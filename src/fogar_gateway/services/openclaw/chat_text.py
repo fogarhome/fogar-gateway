@@ -135,6 +135,27 @@ class ChatTextTracker:
             self._new_message = True
             self._multi = True
 
+    @property
+    def multi(self) -> bool:
+        """El run ya tuvo más de un mensaje de asistente."""
+        return self._multi
+
+    def complete(self, text: str) -> str:
+        """El texto entero del primer mensaje del run (su `session.message` de asistente): la
+        cola que le falta a lo emitido, o "". Con `steer`, OpenClaw deja de mandar los deltas de
+        ese mensaje al absorber otro, y su `session.message` llega antes que la marca del
+        absorbido: así el mensaje sale entero antes que el siguiente. Solo si extiende lo
+        emitido y aún no empezó otro mensaje; si no, nada (copia de lo ya enviado, o tarde)."""
+        if self._multi or not self.emitted:
+            return ""
+        hit = _tail(self.emitted, _paired(text))
+        if hit is None or hit[0] != "ok" or not hit[1]:
+            return ""
+        self._set(text)
+        self.emitted = _paired(text)
+        self.all_out += hit[1]
+        return hit[1]
+
     def _set(self, text: str, append: bool = False) -> None:
         """Cambia `current` mirando solo el texto nuevo: sin surrogates no se re-codifica
         `current` entero en cada delta (sería O(n²))."""
