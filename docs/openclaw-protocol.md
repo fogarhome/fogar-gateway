@@ -1498,13 +1498,16 @@ for a calm channel instead (5.0 PR 2b.3), which also held live.
   device got audio):
   - The dispatcher hands an `assistant` `session.message` to its key's channel, like a `user`
     one, in order with the frames. Its text is never logged.
-  - A push whose run ends (lifecycle `end`) **without any text** stays open up to
-    `PUSH_REPLY_GRACE_S`, waiting for its reply. Late frames of its run (its `final`, a phase)
-    are dropped meanwhile, as after the end.
+  - A push whose run ends (lifecycle `end`) **before its `chat` `final`** stays open up to
+    `PUSH_REPLY_GRACE_S`, waiting for the rest (since 2026-11-28; before, only a push without
+    text waited). Its own run's `chat` deltas and `final` still count; other late frames of its
+    run (a phase, a `run_status`) are dropped, as after the end. With text, its `final` ends it
+    (after the tail it brings); without text (cron), its empty `final` does not.
   - An `assistant` `session.message` without `__openclaw.runId`, or with the push's own, is that
-    reply: its text goes out as the push's `token` (and to the notify device's TTS), then the
-    push ends `done`.
-  - No reply in time: the push ends `done`, empty, as before. A push of another run that opens
+    reply: its text goes out as the push's `token` (and to the notify device's TTS), or only the
+    tail that extends what the push already said (`ChatTextTracker.complete`), then the push
+    ends `done`.
+  - Nothing in time: the push ends `done` with what it had (empty for a cron), as before. A push of another run that opens
     meanwhile ends the waiting one first. An `assistant` message while no push waits (the copy
     of a reply already streamed) is ignored, except the open run's own message while another run
     waits (see "mode `steer`": it completes the run's first message). A push ended by `error`
@@ -1647,6 +1650,14 @@ Each is logged once at INFO as possible drift, and is harmless:
 - **Opening another home device's conversation by id** from a home device worked.
 
 ## Change log of this file
+
+- **2026-11-28**: a push run launched from outside (`openclaw agent --session-key …`, server
+  2026.11.7) ended live with half its text: its lifecycle `end` comes before its last deltas and
+  its `final` (as already written for a drained run in "mode `followup`"), and the push closed at
+  the `end`. Now a push waits for its `final` (or its `assistant` `session.message`) up to
+  `PUSH_REPLY_GRACE_S`; DEBUG lines (`push: fin de su run final_seen=…`, `push: chat … tras el fin
+  de su run tail_len=…`, `push: respuesta por session.message tail_len=…`) show the order live.
+  A user turn ends only on its `chat` terminal, so it never lost this tail.
 
 - **2026-11-28**: "mode `steer`": the deltas of the absorbing run's first message stop at the
   absorption (seen live, every time); the gateway completes that message from its `assistant`
