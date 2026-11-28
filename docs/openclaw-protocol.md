@@ -238,8 +238,9 @@ stripping leading whitespace on both sides → the suffix of the stripped text; 
 non-empty prefix of what was delivered (retraction) → nothing, `emitted` is kept (so regrowth
 does not repeat text) and a fixed INFO line without content is logged; otherwise (real
 divergence, e.g. a non-prefix `replace`, a correction in `final`, or `final.message` holding
-only the last of several assistant messages before 2026-11-28; since then a run with several
-messages is handled as in "mode `steer`") → the **full** current text plus a WARNING with a
+only the last of several assistant messages, when the second one came only as `deltaText`
+appends; one that starts with a `message` snapshot, or after a steer mark, is handled as in "mode
+`steer`" since 2026-11-28) → the **full** current text plus a WARNING with a
 fixed reason (no content): losing the reply is worse than repeating a fragment. An empty
 `current` (empty replace or empty snapshot) emits nothing and does not reset `emitted`. The
 tracker resets after every `final` (and per turn / on opening a push turn). Tokens already sent

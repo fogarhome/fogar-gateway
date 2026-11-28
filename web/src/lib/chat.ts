@@ -224,6 +224,11 @@ export class ChatLog {
    */
   private splitAbsorbed(open: ChatLine, message: ChatLine): void {
     this.lines.splice(this.lines.indexOf(message), 1)
+    if (!open.text) {
+      // Sin texto aún: no queda burbuja vacía arriba; el mensaje va antes del turno.
+      this.lines.splice(this.lines.indexOf(open), 0, message)
+      return
+    }
     const rest: ChatLine = { ...open, key: `${open.key}+${message.key}`, text: '', at: message.at, progress: null }
     open.state = 'ended'
     open.reason = 'done'
