@@ -386,3 +386,81 @@ def test_loads_frame_drops_a_payload_that_appears_when_cleaned():
     raw = '{"type": "event", "event": "agent", "payload\\ud800": {"sessionKey": "agent:x:y"}}'
     with pytest.raises(ValueError):
         _loads_frame(raw)
+
+
+# ── steer (2026-11-28): un run con dos mensajes de asistente ─────────────────
+# OpenClaw (`steer`) metió B en el run de A: la respuesta a B llega bajo el runId de A como
+# otro mensaje de asistente y el `final` trae los dos unidos por "\n\n". Nada se emite dos veces.
+
+_A_FULL = "1. Una bomba de calor mueve calor. 2. Fin."
+_B = "Una nevera enfría."
+
+
+def test_steer_second_message_snapshot_is_a_new_message():
+    t = ChatTextTracker()
+    out = [
+        t.feed(_delta("1. Una bomba de", "1. Una bomba de")),
+        t.feed(_delta(_B, _B)),  # snapshot del 2.º mensaje: no extiende lo emitido
+        t.feed(_final(_A_FULL + "\n\n" + _B)),
+    ]
+    assert out == ["1. Una bomba de", "\n\n" + _B, ""]
+
+
+def test_steer_second_message_appends_after_absorb():
+    """Sin snapshot del 2.º mensaje (solo deltaText): el aviso del canal (`new_message`, al
+    absorber B) es la única señal."""
+    t = ChatTextTracker()
+    out = [t.feed(_delta("1. Una bomba de", "1. Una bomba de"))]
+    t.new_message()
+    out += [
+        t.feed({"state": "delta", "deltaText": "Una nevera"}),
+        t.feed({"state": "delta", "deltaText": " enfría."}),
+        t.feed(_final(_A_FULL + "\n\n" + _B)),
+    ]
+    assert out == ["1. Una bomba de", "\n\nUna nevera", " enfría.", ""]
+
+
+def test_steer_fully_streamed_final_emits_nothing():
+    t = ChatTextTracker()
+    out = [t.feed(_delta(_A_FULL, _A_FULL))]
+    t.new_message()
+    out += [t.feed(_delta(_B, _B)), t.feed(_final(_A_FULL + "\n\n" + _B))]
+    assert out == [_A_FULL, "\n\n" + _B, ""]
+
+
+def test_steer_final_with_missing_tail_of_last_message():
+    t = ChatTextTracker()
+    t.feed(_delta(_A_FULL, _A_FULL))
+    t.new_message()
+    assert t.feed(_delta("Una nevera", "Una nevera")) == "\n\nUna nevera"
+    assert t.feed(_final(_A_FULL + "\n\n" + _B)) == " enfría."
+
+
+def test_new_message_before_any_text_changes_nothing():
+    t = ChatTextTracker()
+    t.new_message()
+    assert t.feed(_final("Hola")) == "Hola"
+
+
+def test_new_message_whose_text_continues_everything_is_not_separated():
+    t = ChatTextTracker()
+    t.feed(_delta("Hola", "Hola"))
+    t.new_message()
+    assert t.feed(_delta(" mundo", "Hola mundo")) == " mundo"
+    assert t.feed(_final("Hola mundo")) == ""
+
+
+def test_tool_run_final_with_only_last_message():
+    """Un run con herramienta: dos mensajes de asistente y un `final` con solo el último."""
+    t = ChatTextTracker()
+    out = [t.feed(_delta("Miro.", "Miro.")), t.feed(_delta("Hecho", "Hecho")), t.feed(_final("Hecho."))]
+    assert out == ["Miro.", "\n\nHecho", "."]
+
+
+def test_multi_message_final_that_matches_nothing_is_not_reemitted(caplog):
+    caplog.set_level(logging.DEBUG)
+    t = ChatTextTracker()
+    t.feed(_delta("SECRETO uno", "SECRETO uno"))
+    t.feed(_delta("SECRETO dos", "SECRETO dos"))
+    assert t.feed(_final("SECRETO tres")) == ""
+    assert "SECRETO" not in caplog.text

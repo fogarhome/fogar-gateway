@@ -37,6 +37,10 @@ def extract_message_text(message: object) -> str:
 
 _RETRACTED_MSG = "text retracted to a prefix of what was already emitted; nothing to emit"
 _DIVERGED_MSG = "final text diverges from streamed text; emitting the full final"
+_MULTI_FINAL_MSG = "final text does not match a multi-message reply; nothing re-emitted"
+# Entre dos mensajes de asistente del mismo run (steer, herramientas): el mismo que pone
+# OpenClaw en el `final` que los junta.
+MESSAGE_SEPARATOR = "\n\n"
 
 
 def _is_retraction(emitted: str, text: str) -> bool:
@@ -104,6 +108,10 @@ class ChatTextTracker:
     - `final` -> `current` = texto del `message` final.
     - Un `current` vacio (reemplazo/snapshot vacio) no emite ni retracta lo emitido.
     - `aborted`/`error` no emiten cola de texto (decision deliberada).
+    - Un run puede traer varios mensajes de asistente (steer, herramientas): un snapshot sin
+      `replace` que no casa con nada, o `new_message()` (el canal absorbió un mensaje en este
+      run), abre uno nuevo: se emite `MESSAGE_SEPARATOR` y solo su texto. Con varios mensajes,
+      un `final` que no casa no se reemite (nunca se repite texto, tampoco por voz).
     """
 
     def __init__(self) -> None:
@@ -114,6 +122,18 @@ class ChatTextTracker:
         self.current = ""
         self.all_out = ""
         self._surrogates = False  # `current` trae alguna mitad de surrogate
+        self._new_message = False  # el próximo texto empieza otro mensaje del run
+        self._multi = False  # el run ya tuvo más de un mensaje de asistente
+
+    def new_message(self) -> None:
+        """Lo que llegue ahora es otro mensaje de asistente del mismo run (steer: el canal
+        absorbió un mensaje en este run). Sin nada emitido aún no cambia nada."""
+        if self.all_out:
+            self.emitted = ""
+            self.current = ""
+            self._surrogates = False
+            self._new_message = True
+            self._multi = True
 
     def _set(self, text: str, append: bool = False) -> None:
         """Cambia `current` mirando solo el texto nuevo: sin surrogates no se re-codifica
@@ -121,13 +141,30 @@ class ChatTextTracker:
         self._surrogates = (append and self._surrogates) or bool(_SURROGATE.search(text))
         self.current = self.current + text if append else text
 
-    def _emit_missing(self) -> str:
+    def _emit_missing(self, final: bool = False) -> str:
         # `current` guarda el texto tal cual llega (con surrogates sueltos, B-r4-1); se
         # compara y se emite ya limpio.
         current = _paired(self.current) if self._surrogates else self.current
         if not current:
             return ""
-        hit = _tail(self.emitted, current) or _tail(self.all_out, current)
+        if self._new_message:
+            hit = _tail(self.all_out, current)
+            if hit is None or hit[0] != "ok":
+                if final:
+                    logger.info(_MULTI_FINAL_MSG)
+                    return ""
+                # El texto del mensaje nuevo, separado del anterior.
+                out = MESSAGE_SEPARATOR + current
+                self._new_message = False
+                self.emitted = current
+                self.all_out += out
+                return out
+            self._new_message = False  # snapshot acumulado: sigue lo emitido
+        else:
+            hit = _tail(self.emitted, current) or _tail(self.all_out, current)
+        if hit is None and self._multi:
+            logger.info(_MULTI_FINAL_MSG)
+            return ""
         if hit is None:
             if self.all_out.strip():
                 logger.warning(_DIVERGED_MSG)
@@ -142,6 +179,14 @@ class ChatTextTracker:
         self.emitted = current
         self.all_out += out
         return out
+
+    def _starts_message(self, snapshot: str) -> bool:
+        """Un snapshot sin `replace` que no sigue ni a lo emitido ni a todo lo dicho: otro
+        mensaje de asistente del run (OpenClaw manda `replace:true` en toda reescritura)."""
+        text = _paired(snapshot)
+        return bool(text) and bool(self.all_out) and not self._new_message and (
+            _tail(self.emitted, text) is None and _tail(self.all_out, text) is None
+        )
 
     def feed(self, payload: dict) -> str:
         """Texto a emitir como token para este evento `chat` ("" si nada)."""
@@ -158,7 +203,7 @@ class ChatTextTracker:
                 self._set(snapshot)
             elif delta:
                 self._set(delta, append=True)
-            out = self._emit_missing()
+            out = self._emit_missing(final=True)
             self.reset()
             return out
 
@@ -171,6 +216,8 @@ class ChatTextTracker:
             return self._emit_missing()
 
         if has_snapshot:
+            if payload.get("replace") is not True and self._starts_message(snapshot):
+                self.new_message()
             self._set(snapshot)  # autoritativo: ya incluye deltaText
         elif delta is not None and payload.get("replace") is True:
             self._set(delta)

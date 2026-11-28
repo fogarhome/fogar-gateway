@@ -25,6 +25,48 @@ describe('ChatLog', () => {
     ])
   })
 
+  it('un mensaje absorbido por el turno abierto (steer) queda entre las dos respuestas', () => {
+    const log = new ChatLog('c1')
+    log.apply(msg('a', 'delivered'))
+    log.apply(start('t-1'))
+    log.apply({ type: 'token', turn_id: 't-1', text: '1. Una bomba' })
+    log.apply(msg('b'))
+    log.apply(msg('b', 'delivered'))
+    expect(log.openTurnId).toBe('t-1')
+    log.apply({ type: 'token', turn_id: 't-1', text: '\n\nUna nevera' })
+    log.apply({ type: 'turn_end', turn_id: 't-1', reason: 'done' })
+    expect(log.turnOpen).toBe(false)
+    expect(log.lines.map((l) => [l.role, l.text])).toEqual([
+      ['user', 'texto a'],
+      ['assistant', '1. Una bomba'],
+      ['user', 'texto b'],
+      ['assistant', 'Una nevera'],
+    ])
+    expect(new Set(log.lines.map((l) => l.key)).size).toBe(4)
+  })
+
+  it('absorbido antes de que el turno diga nada: va antes del turno, sin burbuja vacía', () => {
+    const log = new ChatLog('c1')
+    log.apply(msg('a', 'delivered'))
+    log.apply(start('t-1'))
+    log.apply(msg('b'))
+    log.apply(msg('b', 'delivered'))
+    log.apply({ type: 'token', turn_id: 't-1', text: 'Respuesta' })
+    expect(log.lines.map((l) => [l.role, l.text])).toEqual([
+      ['user', 'texto a'],
+      ['user', 'texto b'],
+      ['assistant', 'Respuesta'],
+    ])
+  })
+
+  it('un pendiente entregado sin turno abierto no parte nada', () => {
+    const log = new ChatLog('c1')
+    log.apply(msg('a'))
+    log.apply(msg('a', 'delivered'))
+    log.apply(start('t-1'))
+    expect(log.lines.map((l) => l.role)).toEqual(['user', 'assistant'])
+  })
+
   it('los mensajes de otro aparato llevan su nombre; los pendientes se pueden listar y se quitan', () => {
     const log = new ChatLog('c1')
     log.apply(msg('m1', 'pending', false))
