@@ -2120,6 +2120,14 @@ class ConversationChannel:
         if self.current_turn is None or self.current_turn.run_id != target:
             # El run que lo absorbió ya no está abierto aquí: nada más que esperar de él.
             self._settle_absorbed(None)
+        else:
+            # Su respuesta llega en `target` como otro mensaje de asistente: el texto que
+            # venga ya no sigue al emitido (separador, nada repetido).
+            owner = self._runs.get(target)
+            if owner is not None:
+                owner.chat_text.new_message()
+            elif self._push is not None and self._push.run_id == target:
+                self._push_text.new_message()
         self._touch_head()
 
     def _settle_absorbed(self, ended_run: str | None) -> None:

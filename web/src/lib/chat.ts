@@ -37,6 +37,8 @@ export type MessageState = 'pending' | 'delivered' | 'withdrawn'
 export interface ChatLine {
   key: string
   role: 'user' | 'assistant'
+  /** Solo en las de Fogar: el `turn_id` de su turno (un turno con un mensaje absorbido ocupa dos líneas). */
+  turnId?: string
   text: string
   /** ISO; `null` si no se sabe. */
   at: string | null
@@ -106,7 +108,7 @@ export class ChatLog {
   private turn(turnId: string): ChatLine | undefined {
     for (let i = this.lines.length - 1; i >= 0; i--) {
       const line = this.lines[i]!
-      if (line.role === 'assistant' && line.key === `t-${turnId}`) return line
+      if (line.role === 'assistant' && line.turnId === turnId) return line
     }
     return undefined
   }
@@ -120,7 +122,9 @@ export class ChatLog {
         const key = `m-${m.id}`
         const line = this.lines.find((l) => l.key === key)
         if (line) {
+          const open = line.messageState === 'pending' && m.state === 'delivered' ? this.ownOpenTurn() : undefined
           line.messageState = m.state
+          if (open) this.splitAbsorbed(open, line)
           return true
         }
         this.lines.push({
@@ -142,6 +146,7 @@ export class ChatLog {
         const other = m.conversation && m.conversation !== this.conversationId ? m.conversation : null
         this.lines.push({
           key: `t-${m.turn_id}`,
+          turnId: m.turn_id,
           role: 'assistant',
           text: '',
           at,
@@ -155,7 +160,8 @@ export class ChatLog {
         const m = msg as Extract<ServerMessage, { type: 'token' }>
         const line = this.turn(m.turn_id)
         if (!line || line.state !== 'streaming') return false
-        line.text += m.text
+        // La segunda línea de un turno con mensaje absorbido empieza con el separador del gateway.
+        line.text += line.text ? m.text : m.text.trimStart()
         line.progress = null // el texto ya está llegando
         return true
       }
@@ -204,8 +210,25 @@ export class ChatLog {
 
   /** El `turn_id` del turno abierto de esta conversación (no un aviso de otra que se ve aquí). */
   get openTurnId(): string | null {
-    const line = this.lines.find((l) => l.role === 'assistant' && l.state === 'streaming' && !l.otherConversation)
-    return line ? line.key.slice(2) : null
+    return this.ownOpenTurn()?.turnId ?? null
+  }
+
+  private ownOpenTurn(): ChatLine | undefined {
+    return this.lines.find((l) => l.role === 'assistant' && l.state === 'streaming' && !l.otherConversation)
+  }
+
+  /**
+   * `steer` (OpenClaw) metió `message` en el turno abierto: su respuesta sigue en ese turno. Para que
+   * se lea en orden (A, su respuesta, B, la de B), lo dicho hasta ahora queda arriba, el mensaje
+   * debajo y lo que siga del turno en una línea nueva tras él.
+   */
+  private splitAbsorbed(open: ChatLine, message: ChatLine): void {
+    this.lines.splice(this.lines.indexOf(message), 1)
+    const rest: ChatLine = { ...open, key: `${open.key}+${message.key}`, text: '', at: message.at, progress: null }
+    open.state = 'ended'
+    open.reason = 'done'
+    open.progress = null
+    this.lines.push(message, rest)
   }
 
   /** Mensajes que esperan en la cola (para «Quitar»). */
