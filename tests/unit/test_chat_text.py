@@ -436,6 +436,29 @@ def test_steer_final_with_missing_tail_of_last_message():
     assert t.feed(_final(_A_FULL + "\n\n" + _B)) == " enfría."
 
 
+def test_complete_emits_only_the_missing_tail_of_the_first_message():
+    t = ChatTextTracker()
+    assert t.feed(_delta("1. Una bomba de", "1. Una bomba de")) == "1. Una bomba de"
+    assert t.complete(_A_FULL) == _A_FULL[len("1. Una bomba de") :]
+    assert t.complete(_A_FULL) == ""  # otra copia: nada
+    t.new_message()
+    assert t.feed(_delta(_B, _B)) == "\n\n" + _B
+    assert t.complete(_B) == ""  # ya con otro mensaje: nunca
+    assert t.feed(_final(_A_FULL + "\n\n" + _B)) == ""
+
+
+@pytest.mark.parametrize("text", ["otra cosa", "1. Una", ""], ids=["diverge", "prefix", "empty"])
+def test_complete_that_does_not_extend_emits_nothing(text):
+    t = ChatTextTracker()
+    t.feed(_delta("1. Una bomba de", "1. Una bomba de"))
+    assert t.complete(text) == ""
+    assert t.feed({"state": "delta", "deltaText": " calor"}) == " calor"
+
+
+def test_complete_before_any_text_emits_nothing():
+    assert ChatTextTracker().complete("Hola") == ""
+
+
 def test_new_message_before_any_text_changes_nothing():
     t = ChatTextTracker()
     t.new_message()
