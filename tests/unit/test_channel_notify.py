@@ -725,6 +725,57 @@ async def test_reply_of_another_run_or_a_push_with_text_is_not_taken(session, hu
     assert_pairs(tv_ws)
 
 
+async def _cut_push(channel, sk: str, run_id: str = "run-p") -> None:
+    """A push run launched from outside (`openclaw agent`, live 2026-11-28): its lifecycle `end`
+    comes before its last delta and its `final`."""
+    first = {"sessionKey": sk, "runId": run_id, "deltaText": "Hay que sacar la"}
+    channel.enqueue_push("turn_start", sk, run_id=run_id)
+    channel.enqueue_push("chat", first, run_id=run_id)
+    channel.enqueue_push("turn_end", sk, run_id=run_id)
+    await channel.push_idle()
+
+
+async def test_push_text_after_its_end_still_arrives(session, hub, reply_grace):
+    tv, tv_ws = session("tv", HOME, output_mode=("text",))
+    channel = hub.channel_for(HOME.session_key)
+    sk = HOME.session_key
+    await _cut_push(channel, sk)
+    assert ("turn_end", "t-1", "done", None) not in turns(tv_ws)  # espera el resto
+    last = {"sessionKey": sk, "runId": "run-p", "deltaText": " basura"}
+    text = {"role": "assistant", "content": [{"type": "text", "text": "Hay que sacar la basura."}]}
+    final = {"sessionKey": sk, "runId": "run-p", "state": "final", "message": text}
+    channel.enqueue_push("chat", last, run_id="run-p")
+    channel.enqueue_push("chat", final, run_id="run-p")
+    await channel.push_idle()
+    await settle(tv)
+    assert "".join(texts(tv_ws)) == "Hay que sacar la basura."
+    assert turns(tv_ws) == [("turn_start", "t-1", "push", "conv-home"), ("turn_end", "t-1", "done", None)]
+    assert_pairs(tv_ws)
+
+
+async def test_push_cut_at_its_end_is_completed_by_its_session_message(session, hub, reply_grace):
+    tv, tv_ws = session("tv", HOME, output_mode=("text",))
+    channel = hub.channel_for(HOME.session_key)
+    sk = HOME.session_key
+    await _cut_push(channel, sk)
+    channel.take_session_message(_assistant(sk, "Hay que sacar la basura.", run_id="run-p"))
+    await channel.push_idle()
+    await settle(tv)
+    assert texts(tv_ws) == ["Hay que sacar la", " basura."]
+    assert turns(tv_ws) == [("turn_start", "t-1", "push", "conv-home"), ("turn_end", "t-1", "done", None)]
+    assert_pairs(tv_ws)
+
+
+async def test_push_with_text_and_nothing_after_its_end_closes_after_the_grace(session, hub, monkeypatch):
+    monkeypatch.setattr("fogar_gateway.services.channel.PUSH_REPLY_GRACE_S", 0.05)
+    tv, tv_ws = session("tv", HOME, output_mode=("text",))
+    channel = hub.channel_for(HOME.session_key)
+    await _cut_push(channel, HOME.session_key)
+    await wait_until(lambda: ("turn_end", "t-1", "done", None) in turns(tv_ws))
+    assert texts(tv_ws) == ["Hay que sacar la"]
+    assert_pairs(tv_ws)
+
+
 async def test_another_push_ends_the_one_waiting_for_its_reply(session, hub, reply_grace):
     """A push of another run opens while one still waits for its reply: the waiting one ends
     first, as it was (empty, `done`), and the new one is a pair of its own."""
@@ -734,6 +785,8 @@ async def test_another_push_ends_the_one_waiting_for_its_reply(session, hub, rep
     await _cron_run(channel, sk, run_id="run-1")
     channel.enqueue_push("chat", {"sessionKey": sk, "runId": "run-2", "deltaText": "otro"}, run_id="run-2")
     channel.enqueue_push("turn_end", sk, run_id="run-2")
+    # Con texto, espera su `final` (llega tras el `end`, 2026-11-28).
+    channel.enqueue_push("chat", {"sessionKey": sk, "runId": "run-2", "state": "final"}, run_id="run-2")
     await channel.push_idle()
     await settle(tv)
     assert turns(tv_ws) == [

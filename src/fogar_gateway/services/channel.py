@@ -376,8 +376,11 @@ class ChannelTurn:
     started_at: float = field(default_factory=time.monotonic)
     progress_at: float = field(default_factory=time.monotonic)  # presupuesto del push (#286)
     fallback_reason: str | None = None  # push: la del último `fallback_step` de su run (#397)
-    # Push cuyo run acabó sin texto: hasta cuándo espera su respuesta (`session.message`).
+    # Push cuyo run acabó (lifecycle `end`) sin su `final`: hasta cuándo espera el resto de su
+    # texto (los últimos deltas y el `final`, que llegan tras el `end`) o su respuesta en un
+    # `session.message` (cron, sin texto).
     reply_until: float | None = None
+    final_seen: bool = False  # push: ya llegó el `chat` terminal de su run
     # Its task broke (an unexpected exception, `internal_error`): nobody waits for its audio.
     crashed: bool = False
     # Decision 5: only a weak reference to the sender; the live session is resolved on use
@@ -2145,7 +2148,7 @@ class ConversationChannel:
     # -- push --------------------------------------------------------------------------
 
     def _push_item(self, kind: str, arg: Any, run_id: str | None) -> None:
-        if self._waiting_reply(kind, run_id):
+        if self._waiting_reply(kind, arg, run_id):
             # Su run ya acabó: lo que llegue tarde de él (su `final`, una fase) no cuenta.
             logger.debug(f"[{self._tag}] push {kind} tras el fin de su run: descartado")
             return
@@ -2333,9 +2336,20 @@ class ConversationChannel:
             self.emit(push, ChannelProgress(Progress(phase)))
             return
         # #241: `final` lleva el texto completo sin deltaText (OpenClaw 2026.10.5).
+        had_text = bool(self._push_text.all_out)
         delta = self._push_text.feed(payload)
         if delta:
             self.emit(push, ChannelToken(delta))
+        if push.reply_until is not None:
+            logger.debug(
+                f"[{self._tag}] push: chat {payload.get('state')} tras el fin de su run "
+                f"tail_len={len(delta)}"
+            )
+        if payload.get("state") in _TERMINAL_CHAT:
+            push.final_seen = True
+            # Tras su `end`: con texto ya está todo; sin él (cron), espera su `session.message`.
+            if push.reply_until is not None and (had_text or delta):
+                self._close_push(push)
 
     def _push_tool(self, data: dict, run_id: str | None = None) -> None:
         push = self._open_push(run_id)
@@ -2363,8 +2377,13 @@ class ConversationChannel:
             # #84: un fin sin push abierto (huérfano o ya cerrado) no emite nada.
             logger.debug(f"[{self._tag}] push_turn_end ignorado: no hay push abierto")
             return
-        if failure is None and not self._push_text.all_out and PUSH_REPLY_GRACE_S > 0:
-            # Sin texto: su respuesta puede llegar después como `session.message` (cron).
+        logger.debug(
+            f"[{self._tag}] push: fin de su run final_seen={push.final_seen} "
+            f"text_len={len(self._push_text.all_out)}"
+        )
+        if failure is None and not push.final_seen and PUSH_REPLY_GRACE_S > 0:
+            # El resto de su texto (últimos deltas, `final`) llega tras el `end`; sin texto, su
+            # respuesta puede llegar como `session.message` (cron).
             if push.reply_until is None:
                 push.reply_until = time.monotonic() + PUSH_REPLY_GRACE_S
             return
@@ -2425,19 +2444,27 @@ class ConversationChannel:
         if push is None or push.ended or push.reply_until is None or _other_run(push.run_id, run_id):
             return
         text = extract_message_text(message)
+        if self._push_text.all_out:
+            # Ya habló: solo la cola que extiende lo emitido (nada repetido).
+            text = self._push_text.complete(text)
+        logger.debug(f"[{self._tag}] push: respuesta por session.message tail_len={len(text)}")
         if text:
             self.emit(push, ChannelToken(text))
         self._close_push(push)
 
-    def _waiting_reply(self, kind: str, run_id: str | None) -> bool:
-        """The open push waits for its reply: a frame of its own run (or without a runId) is
-        late and dropped; an opener of another run ends it first, as it was (one push at a time)."""
+    def _waiting_reply(self, kind: str, arg: Any, run_id: str | None) -> bool:
+        """The open push waits for the rest of its text or its reply: its own run's `chat` text
+        (the last deltas, its `final`) still counts; any other frame of its run (or without a
+        runId) is late and dropped; an opener of another run ends it first, as it was (one push
+        at a time)."""
         push = self._push
         if push is None or push.ended or push.reply_until is None:
             return False
         if run_id is not None and run_id != push.run_id and kind in _PUSH_OPENERS:
             self._close_push(push)
             return False
+        if kind == "chat" and not _other_run(push.run_id, run_id) and chat_status_phase(arg) is None:
+            return False  # el resto de su texto (últimos deltas, `final`) llega tras el `end`
         return kind != "turn_error"  # un error de su run (raro tras el fin) aún lo cierra
 
     def _push_timed_out(self) -> None:
