@@ -238,7 +238,9 @@ stripping leading whitespace on both sides → the suffix of the stripped text; 
 non-empty prefix of what was delivered (retraction) → nothing, `emitted` is kept (so regrowth
 does not repeat text) and a fixed INFO line without content is logged; otherwise (real
 divergence, e.g. a non-prefix `replace`, a correction in `final`, or `final.message` holding
-only the last of several assistant messages) → the **full** current text plus a WARNING with a
+only the last of several assistant messages, when the second one came only as `deltaText`
+appends; one that starts with a `message` snapshot, or after a steer mark, is handled as in "mode
+`steer`" since 2026-11-28) → the **full** current text plus a WARNING with a
 fixed reason (no content): losing the reply is worse than repeating a fragment. An empty
 `current` (empty replace or empty snapshot) emits nothing and does not reset `emitted`. The
 tracker resets after every `final` (and per turn / on opening a push turn). Tokens already sent
@@ -1078,6 +1080,21 @@ So a steered message is recognisable on the wire, though only once it is absorbe
 to B by `idempotencyKey` `"<B>:user"`; (b) B's terminal `chat` `final` is `seq: 1` with no
 `message` and no prior event of B. Before that, B looks the same as a queued message (see below).
 
+**The text of the absorbing run (2026-11-28, server 2026.11.7, deduced from what the web panel
+showed, frames not captured):** A's run then carries two assistant messages, and A's `final`
+`message` holds both joined by `"\n\n"` (A's answer, then B's), unlike a tool run, whose `final`
+holds only the last message. Whether B's answer began with a `message` snapshot or only with
+`deltaText` appends is not known (both give the same screen). Not explained: A's own live text
+stopped after a few words, although A's whole answer is in the `final` and in `chat.history`.
+
+How the gateway reacts (`ChatTextTracker`): an assistant message starts when the steer mark
+names the run whose turn is open here (`new_message()`, from `_absorb`), or when a `delta` brings
+a `message` snapshot without `replace` that continues neither the current message nor everything
+emitted. A new message is emitted as `"\n\n"` plus its text; a snapshot that still continues
+everything emitted is not separated. Once a run had two messages, a `final` that matches nothing
+is not emitted again (fixed INFO line, no text): nothing is ever repeated, also for voice. What
+the live text missed (the rest of A above) is only in `chat.history`.
+
 ### `chat.send` while a run is active, mode `followup`
 
 Session in `followup` (via `/queue followup`); A running, then B and C sent back to back:
@@ -1614,6 +1631,10 @@ Each is logged once at INFO as possible drift, and is harmless:
 - **Opening another home device's conversation by id** from a home device worked.
 
 ## Change log of this file
+
+- **2026-11-28**: "mode `steer`" gains the text of the absorbing run: two assistant messages in
+  one run, a `final` that joins them with `"\n\n"`, and how `ChatTextTracker` separates them
+  without repeating text (deduced from the panel, not captured).
 
 - **2026-11-28**: "Aborts while OpenClaw is down": owed aborts (at the reconnection and on the
   run's first frame), a push ends with the drop, a `chat.send` without ack is aborted by its

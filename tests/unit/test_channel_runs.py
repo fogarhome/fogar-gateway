@@ -274,7 +274,8 @@ async def test_steered_message_is_absorbed_into_active_turn(make_bridge, steer_h
     for ws, me in ((tv_ws, True), (mac_ws, False)):
         assert pairs(ws) == [("turn_start", "t-1", "user"), ("turn_end", "t-1", "done")]
         assert ws.of("turn_start")[0]["by"] == {"device_id": "tv", "name": "Tele del salón", "self": me}
-        assert "".join(t["text"] for t in ws.of("token")) == "reply-partial fin"
+        # Tras absorber B, lo que sigue es otro mensaje de asistente: separado, nada repetido.
+        assert "".join(t["text"] for t in ws.of("token")) == "reply-partial \n\nfin"
         assert [m["state"] for m in ws.of("message") if m["id"] == run_b] == ["pending", "delivered"]
         assert ws.of("error") == []
         assert_socket_invariants(ws)
@@ -304,7 +305,7 @@ async def test_session_message_copies_update_by_oc_message_id():
     await feed(dispatcher, channel, session_message("m-1", steer="r1"), final("r2", seq=1))
     await feed(dispatcher, channel, delta("r1", "la"), final("r1"), lifecycle("r1", "end"))
     assert subscriber.got == [
-        ("message", "r2", "delivered"), ("token", "la"), ("end", "done"),
+        ("message", "r2", "delivered"), ("token", "\n\nla"), ("end", "done"),
     ]  # fmt: skip
     assert channel._runs == {}
     await hub.aclose(1.0)
@@ -319,6 +320,24 @@ async def test_an_absorbed_run_ends_with_the_turn_that_absorbed_it():
     await feed(dispatcher, channel, final("r1"))
     assert subscriber.got == [("message", "r2", "delivered"), ("end", "done")]
     assert channel._runs == {}
+    await hub.aclose(1.0)
+
+
+async def test_the_answer_to_an_absorbed_message_is_not_repeated():
+    """2026-11-28, en vivo: la respuesta a B llega en el run de A como otro mensaje de asistente
+    (solo deltaText) y el `final` de A trae las dos. Tras el separador, solo lo nuevo; el
+    `final` no repite nada."""
+    hub, channel, subscriber, dispatcher = _channel()
+    await _a_running_and_b_pending(channel, subscriber, dispatcher)
+    await feed(
+        dispatcher, channel,
+        session_message("m-1", run_id="r2", steer="r1"),
+        delta("r1", "be"),
+        final("r1", message="hola\n\nbe"),
+    )  # fmt: skip
+    assert subscriber.got == [
+        ("message", "r2", "delivered"), ("token", "\n\nbe"), ("end", "done"),
+    ]  # fmt: skip
     await hub.aclose(1.0)
 
 

@@ -416,6 +416,8 @@ Cada turno consiste en tres mensajes en este orden:
 
 Los tokens llegan en orden; concaténalos para reconstruir la respuesta completa. El campo `turn_id` permite asociar tokens con su `turn_start` aunque lleguen entrelazados con frames de audio.
 
+Un turno puede traer más de un mensaje de Fogar: si un mensaje pendiente pasa a `delivered` con el turno abierto (OpenClaw lo metió en ese turno), su respuesta sigue en el mismo turno, y ese mensaje nuevo empieza con un token que abre con `"\n\n"`, sin repetir lo ya enviado. (Un turno con herramientas también puede traer `"\n\n"` entre mensajes, pero no siempre.) Un cliente con pantalla puede partir ahí la burbuja y poner el mensaje entregado entre las dos (la web lo hace).
+
 ### `turn_end` — fin de turno
 
 ```json
