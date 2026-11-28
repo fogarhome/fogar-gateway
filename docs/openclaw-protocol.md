@@ -1084,16 +1084,30 @@ to B by `idempotencyKey` `"<B>:user"`; (b) B's terminal `chat` `final` is `seq: 
 showed, frames not captured):** A's run then carries two assistant messages, and A's `final`
 `message` holds both joined by `"\n\n"` (A's answer, then B's), unlike a tool run, whose `final`
 holds only the last message. Whether B's answer began with a `message` snapshot or only with
-`deltaText` appends is not known (both give the same screen). Not explained: A's own live text
-stopped after a few words, although A's whole answer is in the `final` and in `chat.history`.
+`deltaText` appends is not known (both give the same screen).
+
+**Seen again live (2026-11-28, panel, not captured), every time:** OpenClaw stops sending the
+deltas of A's first message when it absorbs B. The live text of A stops after a few words; the
+rest of A comes only in A's `final` (joined with B's answer) and in `chat.history`.
 
 How the gateway reacts (`ChatTextTracker`): an assistant message starts when the steer mark
 names the run whose turn is open here (`new_message()`, from `_absorb`), or when a `delta` brings
 a `message` snapshot without `replace` that continues neither the current message nor everything
 emitted. A new message is emitted as `"\n\n"` plus its text; a snapshot that still continues
 everything emitted is not separated. Once a run had two messages, a `final` that matches nothing
-is not emitted again (fixed INFO line, no text): nothing is ever repeated, also for voice. What
-the live text missed (the rest of A above) is only in `chat.history`.
+is not emitted again (fixed INFO line, no text): nothing is ever repeated, also for voice.
+
+**Completing A's first message (assumption, not confirmed on the wire).** The transcript ends up
+A, A's answer, B, B's answer, so the gateway assumes that A's answer is appended, as an
+`assistant` `session.message` with `__openclaw.runId: A` and its whole text, **before** B's user
+`session.message` with the steer mark (the steps above never mention that message).
+The channel (`ConversationChannel._complete_message`) uses it only while the run's turn is open here,
+another run of the channel is still `queued` (what `steer` can absorb) and no second message
+started: the tail it adds to what was streamed goes out then (`ChatTextTracker.complete`), so
+A comes out whole before B's `delivered` and B's answer. Arriving after the mark, or not at all,
+it changes nothing (A stays cut until `chat.history` is read again). DEBUG lines (`mensaje
+completado tail_len=…`, `mensaje de asistente tras otro mensaje, ignorado`) tell which order
+OpenClaw used.
 
 ### `chat.send` while a run is active, mode `followup`
 
@@ -1492,7 +1506,9 @@ for a calm channel instead (5.0 PR 2b.3), which also held live.
     push ends `done`.
   - No reply in time: the push ends `done`, empty, as before. A push of another run that opens
     meanwhile ends the waiting one first. An `assistant` message while no push waits (the copy
-    of a reply already streamed) is ignored. A push ended by `error` never waits.
+    of a reply already streamed) is ignored, except the open run's own message while another run
+    waits (see "mode `steer`": it completes the run's first message). A push ended by `error`
+    never waits.
 - **Routing was right.**
   - With the owner's notify device set, the push reached the session attached to the private
     conversation (text) and the notify device as a guest. The guest was `foreign`, in another
@@ -1631,6 +1647,10 @@ Each is logged once at INFO as possible drift, and is harmless:
 - **Opening another home device's conversation by id** from a home device worked.
 
 ## Change log of this file
+
+- **2026-11-28**: "mode `steer`": the deltas of the absorbing run's first message stop at the
+  absorption (seen live, every time); the gateway completes that message from its `assistant`
+  `session.message` if it comes before the steer mark (assumption, not captured).
 
 - **2026-11-28**: "mode `steer`" gains the text of the absorbing run: two assistant messages in
   one run, a `final` that joins them with `"\n\n"`, and how `ChatTextTracker` separates them

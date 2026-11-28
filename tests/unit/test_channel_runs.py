@@ -341,6 +341,64 @@ async def test_the_answer_to_an_absorbed_message_is_not_repeated():
     await hub.aclose(1.0)
 
 
+def assistant_message(run_id, text):
+    """The `assistant` `session.message` of run `run_id` (its message as appended)."""
+    message = {"role": "assistant", "content": [{"type": "text", "text": text}],
+               "__openclaw": {"id": f"a-{run_id}", "seq": 8, "runId": run_id}}  # fmt: skip
+    return _event("session.message", {"message": message, "messageId": f"a-{run_id}"})
+
+
+async def test_the_first_message_cut_by_steer_is_completed_before_the_absorbed_one():
+    """En vivo: OpenClaw deja de mandar deltas del 1.er mensaje al absorber B; el resto solo
+    viene en su `session.message` de asistente (antes de la marca de B) y en el `final`. Sale
+    entero antes del `delivered` de B y de la respuesta a B; nada se repite."""
+    hub, channel, subscriber, dispatcher = _channel()
+    await _a_running_and_b_pending(channel, subscriber, dispatcher)  # A emitió "ho"
+    await feed(
+        dispatcher, channel,
+        assistant_message("r1", "hola"),
+        session_message("m-1", run_id="r2", steer="r1"),
+        delta("r1", "be"),
+        assistant_message("r1", "be"),  # el 2.º mensaje, ya emitido
+        final("r1", message="hola\n\nbe"),
+    )  # fmt: skip
+    assert subscriber.got == [
+        ("token", "la"), ("message", "r2", "delivered"), ("token", "\n\nbe"), ("end", "done"),
+    ]  # fmt: skip
+    await hub.aclose(1.0)
+
+
+async def test_an_assistant_message_after_the_absorption_adds_nothing():
+    """Si la copia del 1.er mensaje llegara tras la marca de B, ya iría detrás de B: nada."""
+    hub, channel, subscriber, dispatcher = _channel()
+    await _a_running_and_b_pending(channel, subscriber, dispatcher)
+    await feed(
+        dispatcher, channel,
+        session_message("m-1", run_id="r2", steer="r1"),
+        assistant_message("r1", "hola"),
+        delta("r1", "be"),
+        final("r1", message="hola\n\nbe"),
+    )  # fmt: skip
+    assert subscriber.got == [
+        ("message", "r2", "delivered"), ("token", "\n\nbe"), ("end", "done"),
+    ]  # fmt: skip
+    await hub.aclose(1.0)
+
+
+async def test_an_assistant_message_with_nothing_queued_adds_nothing():
+    """Sin otro mensaje en cola no hay absorción posible: la copia del mensaje no emite nada
+    (un delta tardío tras ella repetiría texto)."""
+    hub, channel, subscriber, dispatcher = _channel()
+    await channel.send_user_message(subscriber, "a")
+    await feed(dispatcher, channel, delta("r1", "ho"), assistant_message("r1", "hola"))
+    await feed(dispatcher, channel, delta("r1", "la"), final("r1"))
+    assert subscriber.got == [
+        ("message", "r1", "delivered"), ("start", "user", "r1"), ("token", "ho"), ("token", "la"),
+        ("end", "done"),
+    ]  # fmt: skip
+    await hub.aclose(1.0)
+
+
 async def test_a_steer_mark_held_while_its_ack_waits_still_counts():
     """B's `session.message` may arrive before B's ack (decision 3): it waits with what is
     held and is read once the ack names B."""

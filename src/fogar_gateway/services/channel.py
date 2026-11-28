@@ -2075,7 +2075,8 @@ class ConversationChannel:
         message = _as_dict(payload.get("message"))
         meta = _as_dict(message.get("__openclaw"))
         if message.get("role") == "assistant":
-            self._push_reply(message, meta.get("runId"))
+            if not self._complete_message(message, meta.get("runId")):
+                self._push_reply(message, meta.get("runId"))
             return
         oc_message_id = payload.get("messageId", meta.get("id"))
         run_id = (
@@ -2382,11 +2383,44 @@ class ConversationChannel:
             self._turn_registry.end_push(push.run_id)
         self.end_turn(push, "done" if failure is None else "error")
 
+    def _complete_message(self, message: dict, run_id: object) -> bool:
+        """An `assistant` `session.message` of the run whose turn is open here (its own run or
+        the open push): the tail its streamed text lacks goes out now (`ChatTextTracker.complete`;
+        `steer` stops the deltas of the first message when it absorbs another). True if the
+        message was this run's. Text never logged."""
+        if not isinstance(run_id, str) or not run_id:
+            return False
+        info = self._runs.get(run_id)
+        push = self._push
+        if info is not None:
+            turn = info.turn
+            tracker = info.chat_text
+        elif push is not None and push.reply_until is None and push.run_id == run_id:
+            turn, tracker = push, self._push_text
+        else:
+            return False
+        # Solo con un mensaje aún en cola (lo que `steer` puede absorber): sin él, un delta
+        # tardío tras completar repetiría texto.
+        if turn is None or turn.ended or not any(i.state == "queued" for i in self._runs.values()):
+            return True
+        if tracker.multi:
+            logger.debug(f"[{self._tag}] run {run_id}: mensaje de asistente tras otro mensaje, ignorado")
+            return True
+        tail = tracker.complete(extract_message_text(message))
+        if tail:
+            logger.debug(f"[{self._tag}] run {run_id}: mensaje completado tail_len={len(tail)}")
+            if info is not None:
+                self._run_token(info, turn, tail)
+            else:
+                self.emit(turn, ChannelToken(tail))
+        return True
+
     def _push_reply(self, message: dict, run_id: object) -> None:
         """An `assistant` `session.message`: the reply of the push that ended without text and
         waits for it (`reply_until`), unless it names another run (a cron's has no `runId`).
-        Its text goes out as the push's text (and voice), then the push ends `done`. Any other
-        `assistant` message is a copy of text already sent: ignored. Text never logged."""
+        Its text goes out as the push's text (and voice), then the push ends `done`. The open run's
+        own message goes to `_complete_message` first; any other `assistant` message is a copy
+        of text already sent: ignored. Text never logged."""
         push = self._push
         if push is None or push.ended or push.reply_until is None or _other_run(push.run_id, run_id):
             return
