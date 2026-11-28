@@ -4,7 +4,16 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 from fogar_gateway.core.config import settings
-from tests.fakes.bridge import RecWS, blocking, enqueue_push, sent, start_turn, tokens, wait_until
+from tests.fakes.bridge import (
+    RecWS,
+    blocking,
+    empty_reply,
+    enqueue_push,
+    sent,
+    start_turn,
+    tokens,
+    wait_until,
+)
 
 
 class ClosingWS(RecWS):
@@ -56,8 +65,9 @@ async def test_turn_end_of_a_finished_push_precedes_the_next_turn_start(make_bri
     stream.close = slow_close
     bridge, ws = make_bridge(output_mode=("text", "audio"), tts=tts_provider(stream))
     bridge.orchestrator.stream_response = tokens("hola")
-    for kind, arg in (("turn_start", "agent:main:u"), ("turn_end", "agent:main:u")):
+    for kind, arg in (("turn_start", "agent:main:u"), ("chat", {"sessionKey": "agent:main:u", "state": "final"}), ("turn_end", "agent:main:u")):
         enqueue_push(bridge, kind, arg)
+    bridge.channel.take_session_message(empty_reply("agent:main:u"))  # sin texto: su respuesta lo cierra
     await asyncio.wait_for(closing.wait(), 2)
     send = asyncio.create_task(bridge.turns.start_user_turn("x"))
     await asyncio.sleep(0.05)

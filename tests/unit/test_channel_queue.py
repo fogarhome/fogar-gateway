@@ -385,6 +385,7 @@ async def test_frames_held_before_the_ack_go_to_the_right_sender(make_bridge):
     await asyncio.wait_for(tv.turns.user_task, 2)
     await dispatcher.dispatch(event("chat", {"runId": "run-x", "state": "delta", "deltaText": "aviso"}))
     await dispatcher.dispatch(event("agent", {"runId": "run-x", "stream": "lifecycle", "data": {"phase": "end"}}))
+    await dispatcher.dispatch(event("chat", {"runId": "run-x", "state": "final"}))
     await hub.get(SK).push_idle()
     await sent(tv)
 
@@ -510,6 +511,7 @@ async def test_held_frames_wait_for_the_ack_of_a_send_cancelled_before_it():
     orchestrator.ack.set()  # the ack names r1: run-x was a push
     await wait_until(lambda: channel._acks == 0)
     await dispatcher.dispatch(_event("agent", {"runId": "run-x", "stream": "lifecycle", "data": {"phase": "end"}}))
+    await dispatcher.dispatch(_event("chat", {"runId": "run-x", "state": "final"}))
     await channel.push_idle()
     await wait_until(lambda: orchestrator.aborted == ["r1"])
     assert subscriber.got == [("start", "push", "run-x"), ("event", "token"), ("end", "done")]

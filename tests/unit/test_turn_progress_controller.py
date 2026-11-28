@@ -213,6 +213,7 @@ async def test_phases_before_agent_start_open_the_push(make_bridge, interval):
     channel.enqueue_push("chat", _status("r1", "starting_model"), "r1")
     channel.enqueue_push("turn_start", SK, "r1")
     channel.enqueue_push("chat", {"sessionKey": SK, "runId": "r1", "deltaText": "hola"}, "r1")
+    channel.enqueue_push("chat", {"sessionKey": SK, "state": "final"}, "r1")  # su `final` cierra el push
     channel.enqueue_push("turn_end", SK, "r1")
     await bridge.push_idle()
     msgs = await sent(bridge)
@@ -227,9 +228,11 @@ async def _push_with_early_phases(bridge, run_id="r1"):
     turns_.enqueue_push("turn_start", SK, "r0")
     turns_.enqueue_push("chat", _status(run_id, "preparing_workspace"), run_id)
     turns_.enqueue_push("chat", _status(run_id, "starting_model"), run_id)
+    turns_.enqueue_push("chat", {"sessionKey": SK, "state": "final"}, "r0")  # su `final` cierra el push
     turns_.enqueue_push("turn_end", SK, "r0")
     turns_.enqueue_push("turn_start", SK, run_id)
     turns_.enqueue_push("chat", {"sessionKey": SK, "runId": run_id, "deltaText": "hola"}, run_id)
+    turns_.enqueue_push("chat", {"sessionKey": SK, "state": "final"}, run_id)  # su `final` cierra el push
     turns_.enqueue_push("turn_end", SK, run_id)
     await bridge.push_idle()
 

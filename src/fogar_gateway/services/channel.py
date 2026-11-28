@@ -149,10 +149,6 @@ RECONNECT_GRACE_S = 45.0
 # RECOVERY_WINDOW_S tras la reconexión antes de darlo por perdido.
 RECOVERY_WINDOW_S = 30.0
 RECOVERY_POLL_S = 3.0
-# Un push que acaba sin texto espera su respuesta en un `session.message` `assistant`: un cron
-# ligado a la conversación no manda deltas y la respuesta llega ~0,1 s después de su `final`
-# (OpenClaw 2026.11.7, docs/openclaw-protocol.md, «Live check of 5.0»).
-PUSH_REPLY_GRACE_S = 3.0
 _DISCONNECTED = "orchestrator_disconnected"
 # 2c.3: los eventos de push que pueden abrir uno (`push_route`), y el tope de la lectura de su
 # dispositivo de avisos (una lectura por clave primaria en SQLite, en un hilo).
@@ -376,8 +372,10 @@ class ChannelTurn:
     started_at: float = field(default_factory=time.monotonic)
     progress_at: float = field(default_factory=time.monotonic)  # presupuesto del push (#286)
     fallback_reason: str | None = None  # push: la del último `fallback_step` de su run (#397)
-    # Push cuyo run acabó sin texto: hasta cuándo espera su respuesta (`session.message`).
-    reply_until: float | None = None
+    # Push: su run ya mandó lifecycle `end` (lo que sigue de él, salvo su texto, es tardío).
+    run_ended: bool = False
+    # Push: su `chat` `final` llegó sin texto (cron): su respuesta vendrá en un `session.message`.
+    awaits_reply: bool = False
     # Its task broke (an unexpected exception, `internal_error`): nobody waits for its audio.
     crashed: bool = False
     # Decision 5: only a weak reference to the sender; the live session is resolved on use
@@ -1530,6 +1528,9 @@ class ConversationChannel:
             # Ya espera un push (leído al llegar el primero): los que van detrás no releen.
             return False
         push = self._push
+        if push is not None and not push.ended and (push.run_ended or push.awaits_reply):
+            # Su run ya acabó: un opener de otro run lo cierra y abre el suyo (`_waiting_reply`).
+            return run_id is not None and run_id != push.run_id
         return (push is None or push.ended) and self._push_opens(kind, arg, run_id)
 
     async def _read_notify_device(self) -> None:
@@ -1609,7 +1610,15 @@ class ConversationChannel:
             if kind == "fail":
                 return True
             event, payload = arg
-            return _opens_run(event, payload) or _lifecycle_error(event, payload)
+            if not (_opens_run(event, payload) or _lifecycle_error(event, payload)):
+                return False
+            push = self._push
+            if push is not None and self.current_turn is push and push.run_ended and push.awaits_reply:
+                # Su run acabó del todo (`end` y `final` sin texto) y solo esperaba la respuesta
+                # de un cron: un turno de usuario no espera por ella.
+                self._close_push(push)
+                return False
+            return True
         if kind in ("lost", "smsg", "reconcile", "reconnected"):
             return False
         if self._defer_push:
@@ -2018,8 +2027,10 @@ class ConversationChannel:
         left = self._push_budget_left()
         push = self._push
         if left is not None and left <= 0 and push is not None:
-            if push.reply_until is not None:
-                self._close_push(push)  # ninguna respuesta: acaba vacío, como antes
+            if push.awaits_reply:
+                # Red de seguridad: un run sin texto cuya respuesta nunca llegó acaba vacío.
+                logger.debug(f"[{self._tag}] push: sin respuesta en TURN_TIMEOUT_S, acaba vacío")
+                self._close_push(push)
             else:
                 self._push_timed_out()
         deadline = self._lost_deadline
@@ -2145,7 +2156,7 @@ class ConversationChannel:
     # -- push --------------------------------------------------------------------------
 
     def _push_item(self, kind: str, arg: Any, run_id: str | None) -> None:
-        if self._waiting_reply(kind, run_id):
+        if self._waiting_reply(kind, arg, run_id):
             # Su run ya acabó: lo que llegue tarde de él (su `final`, una fase) no cuenta.
             logger.debug(f"[{self._tag}] push {kind} tras el fin de su run: descartado")
             return
@@ -2174,8 +2185,6 @@ class ConversationChannel:
         push = self._push
         if push is None or push.ended:
             return None
-        if push.reply_until is not None:
-            return push.reply_until - time.monotonic()
         return push.progress_at + settings.TURN_TIMEOUT_S - time.monotonic()
 
     def _run_aborted(self, run_id: str | None) -> bool:
@@ -2332,10 +2341,28 @@ class ConversationChannel:
         if phase is not None:  # #254: una fase de arranque, sin texto
             self.emit(push, ChannelProgress(Progress(phase)))
             return
-        # #241: `final` lleva el texto completo sin deltaText (OpenClaw 2026.10.5).
+        state = payload.get("state")
+        if state == "error":
+            self._close_push(push, failure=payload)  # #397: su código, de los campos del error
+            return
+        # #241: `final` lleva el texto completo sin deltaText (OpenClaw 2026.10.5). El tracker
+        # se vacía en el `final`: lo dicho antes se mira ahora.
+        had_text = bool(self._push_text.all_out)
         delta = self._push_text.feed(payload)
         if delta:
             self.emit(push, ChannelToken(delta))
+        if push.run_ended:
+            logger.debug(f"[{self._tag}] push: chat {state} tras el fin de su run tail_len={len(delta)}")
+        if state == "aborted":
+            self._close_push(push, reason="cancelled")
+        elif state == "final":
+            # La respuesta está completa: llegue antes o después del `end`. Sin texto (cron), su
+            # respuesta viene después en un `session.message` de asistente.
+            if had_text or delta:
+                self._close_push(push)
+            else:
+                push.awaits_reply = True
+                logger.debug(f"[{self._tag}] push: final sin texto, espera su session.message")
 
     def _push_tool(self, data: dict, run_id: str | None = None) -> None:
         push = self._open_push(run_id)
@@ -2355,22 +2382,29 @@ class ConversationChannel:
             push.fallback_reason = fallback_reason(data, push.fallback_reason)
 
     def _push_end(self, *, failure: dict | None = None) -> None:
-        """Fin del agente (`end`, o `error` #300 con su `data`): el push del canal se cierra ya
-        (cada suscriptor termina de sonar su audio antes de su turn_end, decisión 1). Si falló,
-        antes su TURN_ERROR con el código clasificado (#397)."""
+        """Fin del agente: `error` (#300, con su `data`) cierra el push ya, tras su TURN_ERROR con
+        el código clasificado (#397). `end` no lo cierra: sus últimos deltas y su `final` pueden
+        llegar detrás (2026-11-28); lo cierra su `chat` terminal o, sin texto, su
+        `session.message` (cada suscriptor termina de sonar su audio antes de su turn_end,
+        decisión 1)."""
         push = self._push
         if push is None or push.ended:
             # #84: un fin sin push abierto (huérfano o ya cerrado) no emite nada.
             logger.debug(f"[{self._tag}] push_turn_end ignorado: no hay push abierto")
             return
-        if failure is None and not self._push_text.all_out and PUSH_REPLY_GRACE_S > 0:
-            # Sin texto: su respuesta puede llegar después como `session.message` (cron).
-            if push.reply_until is None:
-                push.reply_until = time.monotonic() + PUSH_REPLY_GRACE_S
+        if failure is not None:
+            self._close_push(push, failure)
             return
-        self._close_push(push, failure)
+        logger.debug(
+            f"[{self._tag}] push: fin de su run awaits_reply={push.awaits_reply} "
+            f"text_len={len(self._push_text.all_out)}"
+        )
+        push.run_ended = True
+        push.progress_at = time.monotonic()
 
-    def _close_push(self, push: ChannelTurn, failure: dict | None = None) -> None:
+    def _close_push(
+        self, push: ChannelTurn, failure: dict | None = None, reason: EndReason | None = None
+    ) -> None:
         if failure is not None:
             code = classify_failure(failure, fallback_reason=push.fallback_reason)
             logger.warning(f"[{self._tag}] push falló en OpenClaw: {code}")
@@ -2381,7 +2415,7 @@ class ConversationChannel:
             # Lo que llegue tarde de su run (un `run_status`, una fase) no abre otro push, ni
             # aquí ni en un canal nuevo de la clave si este se suelta (en el registro del hub).
             self._turn_registry.end_push(push.run_id)
-        self.end_turn(push, "done" if failure is None else "error")
+        self.end_turn(push, reason or ("done" if failure is None else "error"))
 
     def _complete_message(self, message: dict, run_id: object) -> bool:
         """An `assistant` `session.message` of the run whose turn is open here (its own run or
@@ -2395,7 +2429,7 @@ class ConversationChannel:
         if info is not None:
             turn = info.turn
             tracker = info.chat_text
-        elif push is not None and push.reply_until is None and push.run_id == run_id:
+        elif push is not None and not push.awaits_reply and push.run_id == run_id:
             turn, tracker = push, self._push_text
         else:
             return False
@@ -2416,28 +2450,38 @@ class ConversationChannel:
         return True
 
     def _push_reply(self, message: dict, run_id: object) -> None:
-        """An `assistant` `session.message`: the reply of the push that ended without text and
-        waits for it (`reply_until`), unless it names another run (a cron's has no `runId`).
+        """An `assistant` `session.message`: the reply of the push whose `final` came without
+        text (`awaits_reply`, a cron), unless it names another run (a cron's has no `runId`).
         Its text goes out as the push's text (and voice), then the push ends `done`. The open run's
         own message goes to `_complete_message` first; any other `assistant` message is a copy
         of text already sent: ignored. Text never logged."""
         push = self._push
-        if push is None or push.ended or push.reply_until is None or _other_run(push.run_id, run_id):
+        if push is None or push.ended or not push.awaits_reply or _other_run(push.run_id, run_id):
             return
         text = extract_message_text(message)
+        logger.debug(f"[{self._tag}] push: respuesta por session.message tail_len={len(text)}")
         if text:
             self.emit(push, ChannelToken(text))
         self._close_push(push)
 
-    def _waiting_reply(self, kind: str, run_id: str | None) -> bool:
-        """The open push waits for its reply: a frame of its own run (or without a runId) is
-        late and dropped; an opener of another run ends it first, as it was (one push at a time)."""
+    def _waiting_reply(self, kind: str, arg: Any, run_id: str | None) -> bool:
+        """The open push's run already ended (lifecycle `end`) or its `final` came without text:
+        its own run's `chat` text (the last deltas, its terminal `chat`) still counts; any other
+        frame of its run (or without a runId) is late and dropped; an opener of another run ends
+        it first, as it was (one push at a time)."""
         push = self._push
-        if push is None or push.ended or push.reply_until is None:
+        if push is None or push.ended or not (push.run_ended or push.awaits_reply):
             return False
         if run_id is not None and run_id != push.run_id and kind in _PUSH_OPENERS:
             self._close_push(push)
             return False
+        if (
+            kind == "chat"
+            and not push.awaits_reply
+            and not _other_run(push.run_id, run_id)
+            and chat_status_phase(arg) is None
+        ):
+            return False  # el resto de su texto (últimos deltas, `final`) llega tras el `end`
         return kind != "turn_error"  # un error de su run (raro tras el fin) aún lo cierra
 
     def _push_timed_out(self) -> None:

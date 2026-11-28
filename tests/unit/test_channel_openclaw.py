@@ -17,6 +17,7 @@ from fogar_gateway.services.conversations import ConversationIndex, SessionConve
 from fogar_gateway.services.openclaw.registry import ClientRegistry, TurnRegistry
 from tests.fakes.bridge import (
     blocking,
+    empty_reply,
     keyed_conversation,
     notify_device_is,
     sent,
@@ -159,7 +160,7 @@ async def test_note_turn_once_per_channel_turn(session, hub):
     hub.orchestrator.stream_response = tokens("a")
     await tv.turns.start_user_turn("hola")
     await asyncio.wait_for(tv.turns.user_task, 2)
-    await push(tv.channel, ("turn_start", SK), ("chat", {"deltaText": "aviso"}), ("turn_end", SK))
+    await push(tv.channel, ("turn_start", SK), ("chat", {"deltaText": "aviso"}), ("chat", {"sessionKey": SK, "state": "final"}), ("turn_end", SK))
     await sent(tv), await sent(mac)
 
     assert hub.counted == ["conv-s", "conv-s"]  # one user turn + one push, not per session
@@ -171,7 +172,7 @@ async def test_note_turn_once_per_channel_turn(session, hub):
 async def test_push_reaches_attached_subscribers(session, hub):
     tv, tv_ws = session("tv")
     mac, mac_ws = session("mac")
-    await push(tv.channel, ("turn_start", SK), ("chat", {"deltaText": "aviso"}), ("turn_end", SK))
+    await push(tv.channel, ("turn_start", SK), ("chat", {"deltaText": "aviso"}), ("chat", {"sessionKey": SK, "state": "final"}), ("turn_end", SK))
     await sent(tv), await sent(mac)
 
     for ws in (tv_ws, mac_ws):
@@ -182,7 +183,7 @@ async def test_push_reaches_attached_subscribers(session, hub):
 async def test_push_skips_subscriber_with_push_disabled(session, hub):
     tv, tv_ws = session("tv")
     mac, mac_ws = session("mac", config=ClientConfig(push_enabled=False))
-    await push(tv.channel, ("turn_start", SK), ("chat", {"deltaText": "aviso"}), ("turn_end", SK))
+    await push(tv.channel, ("turn_start", SK), ("chat", {"deltaText": "aviso"}), ("chat", {"sessionKey": SK, "state": "final"}), ("turn_end", SK))
     await sent(tv), await sent(mac)
 
     assert pairs(tv_ws) == [("turn_start", "t-1", "push"), ("turn_end", "t-1", "done")]
@@ -200,7 +201,7 @@ async def test_push_audio_goes_to_the_notify_device_only(session, hub):
     hub.notify_device = notify_device_is("tv")
     tv, tv_ws = session("tv", output_mode=("text", "audio"), tts=tv_tts, client_registry=registry, register=True)
     mac, mac_ws = session("mac", output_mode=("text", "audio"), tts=mac_tts, client_registry=registry, register=True)
-    await push(tv.channel, ("turn_start", SK), ("chat", {"deltaText": "aviso"}), ("turn_end", SK))
+    await push(tv.channel, ("turn_start", SK), ("chat", {"deltaText": "aviso"}), ("chat", {"sessionKey": SK, "state": "final"}), ("turn_end", SK))
     await sent(tv), await sent(mac)
 
     tv_tts.connect.assert_awaited_once()
@@ -215,7 +216,7 @@ async def test_push_without_notify_device_sounds_nowhere(session, hub):
     mac_tts, _ = _tts()
     tv, tv_ws = session("tv", output_mode=("text", "audio"), tts=tv_tts)
     mac, mac_ws = session("mac", output_mode=("text", "audio"), tts=mac_tts)
-    await push(tv.channel, ("turn_start", SK), ("chat", {"deltaText": "aviso"}), ("turn_end", SK))
+    await push(tv.channel, ("turn_start", SK), ("chat", {"deltaText": "aviso"}), ("chat", {"sessionKey": SK, "state": "final"}), ("turn_end", SK))
     await sent(tv), await sent(mac)
 
     tv_tts.connect.assert_not_awaited()
@@ -229,7 +230,9 @@ _TOOL = {"phase": "start", "name": "exec", "toolCallId": "c1", "args": {"command
 async def test_tool_calls_only_to_enabled_subscriber(session, hub):
     tv, tv_ws = session("tv", config=ClientConfig(tool_calls_enabled=True))
     mac, mac_ws = session("mac", config=ClientConfig(tool_calls_enabled=False))
-    await push(tv.channel, ("turn_start", SK), ("tool", _TOOL), ("turn_end", SK))
+    await push(tv.channel, ("turn_start", SK), ("tool", _TOOL), ("chat", {"sessionKey": SK, "state": "final"}), ("turn_end", SK))
+    tv.channel.take_session_message(empty_reply(SK))  # sin texto: su respuesta lo cierra
+    await tv.channel.push_idle()
     await sent(tv), await sent(mac)
 
     assert [m["name"] for m in tv_ws.of("tool_call")] == ["exec"]
@@ -462,7 +465,7 @@ async def test_speech_during_a_push_cuts_no_session_s_copy(session, hub):
 
     await voice._on_transcription("una frase larga", False)
     await voice._on_transcription("una frase larga", True)
-    await push(tv.channel, ("chat", {"deltaText": " y más"}), ("turn_end", SK))
+    await push(tv.channel, ("chat", {"deltaText": " y más"}), ("chat", {"sessionKey": SK, "state": "final"}), ("turn_end", SK))
     await sent(tv), await sent(voice)
 
     assert pairs(voice_ws) == [("turn_start", "t-1", "push"), ("turn_end", "t-1", "done")]
