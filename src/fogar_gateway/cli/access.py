@@ -230,7 +230,7 @@ def _list(ctx: click.Context, out: Out, settings: Any) -> None:
 @click.group(invoke_without_command=True)
 @click.pass_context
 def access(ctx: click.Context) -> None:
-    """Desde dónde se llega al gateway."""
+    """Por dónde entrar: la URL del panel y cómo llegar a ella."""
     if ctx.invoked_subcommand is not None:
         return
     from fogar_gateway.cli import config as cfg
@@ -243,7 +243,7 @@ def access(ctx: click.Context) -> None:
 @access.command()
 @click.pass_context
 def setup(ctx: click.Context) -> None:
-    """Elige cómo entrar: Tailscale o tu dominio."""
+    """Activa HTTPS: Tailscale (en el puerto 8004 del gateway) o tu dominio."""
     from fogar_gateway.cli import api, output
     from fogar_gateway.cli import config as cfg
 

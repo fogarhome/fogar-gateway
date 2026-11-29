@@ -44,6 +44,15 @@ def serve(create_db: bool) -> None:
         raise SystemExit(3) from None
     from fogar_gateway.db import database
 
+    if settings.SINGLE_PROCESS_LOCK:
+        from fogar_gateway import paths
+        from fogar_gateway.cli.service import _lock_busy
+
+        db = paths.sqlite_file(settings.DATABASE_URL)  # None (no SQLite): no hay candado que mirar
+        if db and _lock_busy(db.resolve().parent / paths.LOCK_FILENAME):
+            click.echo("El gateway ya está en marcha (seguramente como servicio). "
+                       "Míralo con `fogar-gw status`.", err=True)
+            raise SystemExit(1)
     database.CREATE_DB = create_db
     uvicorn.run(
         # Como cadena: uvicorn configura sus loggers antes de importar la app, y

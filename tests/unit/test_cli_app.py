@@ -42,3 +42,30 @@ def test_lazy_group_lists_commands_without_importing_them(monkeypatch):
     r = CliRunner().invoke(app.cli, ["--help"])
     assert r.exit_code == 0
     assert "fake" in r.output and "Comando de prueba" in r.output
+    assert r.output.index("Otros") < r.output.index("fake")
+
+
+HEADERS = ["Para empezar", "Día a día", "Entrar", "Servicio", "Avanzado"]
+
+
+def test_help_groups_commands():
+    from fogar_gateway.cli.app import cli
+
+    out = CliRunner().invoke(cli, ["--help"]).output
+    positions = [out.index(h) for h in HEADERS]
+    assert positions == sorted(positions)
+    assert "Por dónde entrar" in out
+    assert "Otros" not in out
+
+
+def test_help_hides_serve():
+    from fogar_gateway.cli.app import cli
+
+    out = CliRunner().invoke(cli, ["--help"]).output
+    assert not any(line.startswith("  serve") for line in out.splitlines())
+
+
+def test_serve_still_invocable():
+    from fogar_gateway.cli.app import cli
+
+    assert CliRunner().invoke(cli, ["serve", "--help"]).exit_code == 0

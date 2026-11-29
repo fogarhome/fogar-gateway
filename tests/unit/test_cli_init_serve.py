@@ -134,6 +134,21 @@ def test_serve_empty_host_listens_on_all_interfaces(uvicorn_calls, monkeypatch):
     assert uvicorn_calls[0][1]["host"] == "0.0.0.0"
 
 
+def test_serve_with_lock_held_exits_1_without_traceback(uvicorn_calls, monkeypatch, tmp_path):
+    import fcntl
+
+    base = tmp_path / "base"
+    assert _cli("--home", str(base), "init", cwd=tmp_path).returncode == 0
+    monkeypatch.setattr(settings, "SINGLE_PROCESS_LOCK", True)
+    monkeypatch.setattr(settings, "DATABASE_URL", f"sqlite:///{base / 'data' / 'gateway.db'}")
+    with (base / "data" / "gateway.lock").open("a") as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        r = CliRunner().invoke(cli, ["serve"])
+    assert r.exit_code == 1
+    assert "fogar-gw status" in r.output and "Traceback" not in r.output
+    assert uvicorn_calls == []
+
+
 def test_serve_create_db_allows_creating_it(uvicorn_calls):
     assert CliRunner().invoke(cli, ["serve", "--create-db"]).exit_code == 0
     assert database.CREATE_DB is True

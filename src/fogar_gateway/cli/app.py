@@ -15,7 +15,7 @@ DEFAULT_URL = "http://127.0.0.1:8004"
 
 # nombre -> ("módulo:atributo", ayuda corta). La ayuda va aquí para no importar el módulo.
 COMMANDS: dict[str, tuple[str, str]] = {
-    "access": ("fogar_gateway.cli.access:access", "Desde dónde se llega al gateway."),
+    "access": ("fogar_gateway.cli.access:access", "Por dónde entrar: la URL del panel (access setup: activar HTTPS)."),
     "clients": ("fogar_gateway.cli.clients:clients", "Gestiona los clientes."),
     "config": ("fogar_gateway.cli.config:config", "Configuración: ver, validar y cambiar."),
     "doctor": ("fogar_gateway.cli.doctor:doctor", "Diagnostica la instalación."),
@@ -37,6 +37,17 @@ COMMANDS: dict[str, tuple[str, str]] = {
 }
 
 
+SECTIONS: list[tuple[str, list[str]]] = [
+    ("Para empezar", ["onboard"]),
+    ("Día a día", ["status", "pair", "users", "clients", "logs"]),
+    ("Entrar", ["access"]),
+    ("Servicio", ["start", "stop", "restart", "install", "uninstall"]),
+    ("Avanzado", ["config", "doctor", "token", "migrate", "version", "init"]),
+]
+# Invocables pero fuera de la ayuda: `serve` lo lanza el servicio, no hace falta a mano.
+HIDDEN = {"serve"}
+
+
 class LazyGroup(click.Group):
     def list_commands(self, ctx: click.Context) -> list[str]:
         return sorted(COMMANDS)
@@ -49,10 +60,13 @@ class LazyGroup(click.Group):
         return command
 
     def format_commands(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
-        rows = [(name, COMMANDS[name][1]) for name in self.list_commands(ctx)]
-        if rows:
-            with formatter.section("Commands"):
-                formatter.write_dl(rows)
+        sections = [(title, [n for n in names if n in COMMANDS]) for title, names in SECTIONS]
+        listed = {n for _, names in sections for n in names} | HIDDEN
+        sections.append(("Otros", [n for n in self.list_commands(ctx) if n not in listed]))
+        for title, names in sections:
+            if names:
+                with formatter.section(title):
+                    formatter.write_dl([(n, COMMANDS[n][1]) for n in names])
 
 
 def _set_home(ctx: click.Context, param: click.Parameter, value: str | None) -> None:
