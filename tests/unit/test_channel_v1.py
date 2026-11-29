@@ -41,6 +41,8 @@ async def test_v1_absorbed_by_a_push_that_started_after_it_is_turn_absorbed():
     await dispatcher.dispatch(_push_start("run-p"))
     await dispatcher.dispatch(_absorbed("r1", "run-p"))
     await dispatcher.dispatch(_event("agent", {"runId": "run-p", "stream": "lifecycle", "data": {"phase": "end"}}))
+    answer = {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}
+    await dispatcher.dispatch(_event("chat", {"runId": "run-p", "state": "final", "message": answer}))
     outcome = await asyncio.wait_for(v1, 2)
     assert (outcome.error, outcome.cut) == ("turn_absorbed", False)
     assert ("message", "r1", "withdrawn") not in subscriber.got

@@ -505,8 +505,13 @@ async def test_an_item_end_does_not_close_the_open_push(make_real_bridge):
     assert push_open(bridge)
     await dispatcher.dispatch(_agent_stream("lifecycle", "end", sk=sk))
     await bridge.push_idle()
+    assert push_open(bridge)  # lifecycle `end` closes nothing either: its `final` does
+    answer = {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}
+    final = {"sessionKey": sk, "runId": "r1", "state": "final", "message": answer}
+    await dispatcher.dispatch({"type": "event", "event": "chat", "payload": final})
+    await bridge.push_idle()
     assert not push_open(bridge)
-    assert [m["type"] for m in await sent(bridge)] == ["turn_start", "turn_end"]
+    assert [m["type"] for m in await sent(bridge)] == ["turn_start", "token", "turn_end"]
 
 
 async def test_session_message_is_known_not_drift_and_reaches_nobody(caplog):

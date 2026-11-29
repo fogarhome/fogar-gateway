@@ -206,11 +206,19 @@ async def push(bridge, *events) -> None:
     await bridge.push_idle()
 
 
+def empty_reply(sk: str = "sk") -> dict:
+    """The `assistant` `session.message` that ends a push without text (a cron's reply, here
+    empty): `channel.take_session_message(empty_reply(sk))`."""
+    return {"sessionKey": sk, "message": {"role": "assistant", "content": ""}}
+
+
 def push_reply(*deltas: str, sk: str = "sk", end: bool = True) -> list[tuple[str, object]]:
-    """The events of a push reply: agent start, one `chat` per delta and (if `end`) agent end."""
+    """The events of a push reply: agent start, one `chat` per delta and (if `end`) its `chat`
+    `final` (what ends a push, 2026-11-28) and agent end."""
     events: list[tuple[str, object]] = [("turn_start", sk)]
     events += [("chat", {"sessionKey": sk, "deltaText": d}) for d in deltas]
     if end:
+        events.append(("chat", {"sessionKey": sk, "state": "final"}))
         events.append(("turn_end", sk))
     return events
 

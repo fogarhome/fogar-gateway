@@ -254,7 +254,7 @@ async def test_push_drain_window_restarts_at_drain_start(make_push_bridge, monke
     bridge = make_push_bridge(tts=tts)
     await push(bridge, ("turn_start", SK), ("chat", {"deltaText": "a"}))
     await asyncio.sleep(0.4)  # longer than the cap: the progress stamp is now stale
-    await asyncio.wait_for(push(bridge, ("turn_end", SK)), timeout=2.0)
+    await asyncio.wait_for(push(bridge, ("chat", {"sessionKey": SK, "state": "final"}), ("turn_end", SK)), timeout=2.0)
 
     msgs = await sent(bridge)
     assert len([m for m in msgs if isinstance(m, bytes)]) == 3

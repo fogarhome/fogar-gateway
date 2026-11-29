@@ -642,6 +642,7 @@ async def test_push_with_audio_playing_counts_as_in_flight(make_bridge, monkeypa
     tts.resolve_voice = lambda v: v
     bridge, _ = make_bridge(output_mode=("audio", "text"), tts=tts)
     enqueue_push(bridge, "turn_start", "sk")
+    enqueue_push(bridge, "chat", {"sessionKey": "sk", "state": "final"})  # su `final` cierra el push
     enqueue_push(bridge, "turn_end", "sk")  # the worker now drains its audio
     try:
         await asyncio.sleep(0.15)  # past TURN_TIMEOUT_S since the last event

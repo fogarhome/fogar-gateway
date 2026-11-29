@@ -414,7 +414,7 @@ async def test_push_events_reset_the_push_budget(make_bridge, monkeypatch):
     for d in "abcd":
         await asyncio.sleep(0.15)
         await push(bridge, ("chat", {"deltaText": d}))
-    await push(bridge, ("turn_end", "sk"))
+    await push(bridge, ("chat", {"sessionKey": "sk", "state": "final"}), ("turn_end", "sk"))
 
     await sent(bridge)
     assert ws.of("error") == []
