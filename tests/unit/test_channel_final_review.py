@@ -148,6 +148,7 @@ async def test_held_overflow_of_a_push_keeps_its_end(monkeypatch):
     for _ in range(3):
         await dispatcher.dispatch(_delta("run-p"))
     await dispatcher.dispatch(_event("agent", {"runId": "run-p", "stream": "lifecycle", "data": {"phase": "end"}}))
+    await dispatcher.dispatch(_final("run-p"))  # what ends a push (2026-11-28): never dropped
     orchestrator.ack.set()  # r1: run-p was a push
     await asyncio.wait_for(sending, 2)
     await channel.push_idle()

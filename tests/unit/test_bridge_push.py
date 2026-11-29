@@ -15,6 +15,7 @@ from fogar_gateway.models.schemas import ClientConfig
 from fogar_gateway.services.openclaw.registry import ClientRegistry, TurnRegistry
 from tests.fakes.bridge import (
     blocking,
+    empty_reply,
     enqueue_push,
     fixed_conversation,
     push,
@@ -81,6 +82,8 @@ async def test_text_push_is_one_turn_with_its_tokens(make_push_bridge):
 async def test_empty_delta_sends_no_token(make_push_bridge):
     bridge, _ = make_push_bridge(output_mode=("text",))
     await push(bridge, *push_reply("", sk=SK))
+    bridge.channel.take_session_message(empty_reply(SK))  # sin texto: su respuesta lo cierra
+    await bridge.push_idle()
     assert [m["type"] for m in await sent(bridge)] == ["turn_start", "turn_end"]
 
 
@@ -237,7 +240,8 @@ async def test_multiple_push_starts_and_ends_collapse_to_single_pair(make_push_b
     turn_seq), only the first end closes it; later ends find no open push and are dropped.
     """
     bridge, ws = make_push_bridge(output_mode=("text",))
-    await push(bridge, *[("turn_start", SK)] * 4, *[("turn_end", SK)] * 3)
+    await push(bridge, *[("turn_start", SK)] * 4, ("chat", {"sessionKey": SK, "deltaText": "hola"}))
+    await push(bridge, ("chat", {"sessionKey": SK, "state": "final"}), *[("turn_end", SK)] * 3)
 
     await sent(bridge)
     assert _turn_frames(ws.sent) == [
@@ -254,7 +258,7 @@ async def test_multiple_push_starts_and_ends_collapse_to_single_pair(make_push_b
 async def test_orphan_push_end_emits_nothing(make_push_bridge):
     """Issue #84 — an agent end without a matching agent start emits no turn_end."""
     bridge, _ = make_push_bridge(output_mode=("text",))
-    await push(bridge, ("turn_end", SK))
+    await push(bridge, ("chat", {"sessionKey": SK, "state": "final"}), ("turn_end", SK))
     assert await sent(bridge) == []
 
 
@@ -266,6 +270,7 @@ async def test_push_payload_outside_a_push_turn_is_dropped(make_push_bridge, kin
     bridge, ws = make_push_bridge(config=ClientConfig(tool_calls_enabled=True))
     channel = bridge.channel
     channel.enqueue_push("turn_start", SK, "r1")
+    channel.enqueue_push("chat", {"sessionKey": SK, "state": "final"}, "r1")  # su `final` cierra el push
     channel.enqueue_push("turn_end", SK, "r1")
     payload = {"deltaText": "Buenos días!"} if kind == "chat" else _TOOL
     channel.enqueue_push(kind, payload, "r1")  # late, of the ended push's run
@@ -280,7 +285,10 @@ async def test_a_push_s_first_event_opens_it_inside_its_envelope(make_push_bridg
     opens the push, always inside a turn_start/turn_end pair (#109)."""
     bridge, ws = make_push_bridge(config=ClientConfig(tool_calls_enabled=True))
     payload = {"deltaText": "Buenos días!"} if kind == "chat" else _TOOL
-    await push(bridge, (kind, payload), ("turn_end", SK))
+    await push(bridge, (kind, payload), ("chat", {"sessionKey": SK, "state": "final"}), ("turn_end", SK))
+    if kind == "tool":  # sin texto: su respuesta lo cierra
+        bridge.channel.take_session_message(empty_reply(SK))
+        await bridge.push_idle()
     types = [m["type"] for m in await sent(bridge)]
     assert types == ["turn_start", "token" if kind == "chat" else "tool_call", "turn_end"]
 
@@ -358,7 +366,9 @@ async def test_cut_while_the_push_drains_its_audio_sends_one_turn_end(make_push_
     bridge, _ = make_push_bridge(output_mode=("audio", "text"), tts=provider)
     await push(bridge, ("turn_start", SK))
 
+    enqueue_push(bridge, "chat", {"sessionKey": SK, "state": "final"})
     enqueue_push(bridge, "turn_end", SK)
+    bridge.channel.take_session_message(empty_reply(SK))  # sin texto: su respuesta lo cierra
     await wait_until(lambda: stream.end.await_count == 1)
     await asyncio.sleep(0.02)  # ya espera al audio
     assert await bridge.turns.cancel("cancelled") == (True, "t-1")
@@ -521,6 +531,7 @@ async def test_a_push_run_is_not_aborted_by_the_user_s_chat_send(make_push_bridg
     await dispatcher.dispatch(event("chat", {"runId": "run-u", "state": "delta", "deltaText": "o"}))
     await dispatcher.dispatch(event("chat", {"runId": "run-u", "state": "final"}))
     await dispatcher.dispatch(event("agent", {"runId": "run-p", "data": {"phase": "end"}}))
+    await dispatcher.dispatch(event("chat", {"runId": "run-p", "state": "final"}))
     await asyncio.wait_for(bridge.turns.user_task, 2)
     await bridge.push_idle()
 
@@ -557,7 +568,9 @@ async def test_a_push_whose_turn_start_fails_leaves_no_turn_and_the_next_send_ab
     await bridge.turns.start_user_turn("hola")
     await bridge.push_idle()
     assert not bridge.turns.user_task.done()  # its run waits behind the push
+    enqueue_push(bridge, "chat", {"sessionKey": SK, "state": "final"}, run_id="run-p")
     enqueue_push(bridge, "turn_end", SK, run_id="run-p")
+    bridge.channel.take_session_message(empty_reply(SK))  # sin texto: su respuesta lo cierra
     await asyncio.wait_for(bridge.turns.user_task, 2)
     bridge.orchestrator.abort_run.assert_not_awaited()
     assert not turns.is_run_aborted("run-p")

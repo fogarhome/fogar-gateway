@@ -66,10 +66,10 @@ async def test_worker_is_lazy_and_supervised(make_push_bridge):
 
 async def test_enqueue_push_runs_events_in_fifo_order_and_is_non_blocking(make_push_bridge):
     bridge = make_push_bridge()
-    for event in (*push_reply("a", "b", sk=SK, end=False), ("tool", _TOOL), ("turn_end", SK)):
+    for event in (*push_reply("a", "b", sk=SK, end=False), ("tool", _TOOL), ("chat", {"sessionKey": SK, "state": "final"}), ("turn_end", SK)):
         enqueue_push(bridge, *event)
 
-    assert _backlog(bridge)["pending"] == 5  # enqueue_push did not run anything synchronously
+    assert _backlog(bridge)["pending"] == 6  # enqueue_push did not run anything synchronously
     await bridge.push_idle()
     assert _summary(await sent(bridge)) == [
         ("turn_start", "t-1"),
@@ -98,6 +98,7 @@ async def test_slow_handler_does_not_block_the_caller_and_keeps_order(make_push_
     bridge = make_push_bridge(stream=stream)
     await push(bridge, *push_reply("uno", sk=SK, end=False))
 
+    enqueue_push(bridge, "chat", {"sessionKey": SK, "state": "final"})  # su `final` cierra el push
     enqueue_push(bridge, "turn_end", SK)  # blocks in the TTS end()
     for event in push_reply("dos", sk=SK):
         enqueue_push(bridge, *event)
@@ -163,6 +164,8 @@ async def test_close_all_cancels_worker_before_closing_push_tts(make_push_bridge
     stream.close = tts_close
     bridge = make_push_bridge(stream=stream)
     await push(bridge, ("turn_start", SK))
+    enqueue_push(bridge, "chat", {"sessionKey": SK, "deltaText": "hola"})
+    enqueue_push(bridge, "chat", {"sessionKey": SK, "state": "final"})  # su `final` lo cierra
     enqueue_push(bridge, "turn_end", SK)
     await blocked.wait()
 
@@ -195,6 +198,8 @@ async def test_close_all_completes_while_worker_waits_for_audio_drain(make_push_
     stream.get_audio_stream = stuck_audio
     bridge = make_push_bridge(stream=stream)
     await push(bridge, ("turn_start", SK))
+    enqueue_push(bridge, "chat", {"sessionKey": SK, "deltaText": "hola"})
+    enqueue_push(bridge, "chat", {"sessionKey": SK, "state": "final"})  # su `final` lo cierra
     enqueue_push(bridge, "turn_end", SK)
     for _ in range(100):  # until the worker is inside the drain
         if stream.end.await_count:

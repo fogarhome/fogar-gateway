@@ -158,6 +158,7 @@ async def push(hub, conversation, *texts_, end=True):
     for text in texts_:
         channel.enqueue_push("chat", {"sessionKey": sk, "deltaText": text})
     if end:
+        channel.enqueue_push("chat", {"sessionKey": sk, "state": "final"})
         channel.enqueue_push("turn_end", sk)
     await channel.push_idle()
     return channel
@@ -165,6 +166,7 @@ async def push(hub, conversation, *texts_, end=True):
 
 async def push_end(hub, conversation):
     channel = hub.channel_for(conversation.session_key)
+    channel.enqueue_push("chat", {"sessionKey": conversation.session_key, "state": "final"})
     channel.enqueue_push("turn_end", conversation.session_key)
     await channel.push_idle()
 
@@ -577,6 +579,8 @@ async def test_early_phase_reaches_the_notify_device_with_nobody_attached(sessio
     )
     channel.enqueue_push("turn_end", sk, "r1")
     channel.enqueue_push("turn_start", sk, "r2")
+    text = {"role": "assistant", "content": [{"type": "text", "text": "aviso"}]}
+    channel.enqueue_push("chat", {"sessionKey": sk, "runId": "r2", "state": "final", "message": text}, "r2")
     channel.enqueue_push("turn_end", sk, "r2")
     await channel.push_idle()
     await settle(speaker)
@@ -659,13 +663,7 @@ async def _cron_run(channel, sk: str, run_id: str = "run-cron") -> None:
     await channel.push_idle()
 
 
-@pytest.fixture
-def reply_grace(monkeypatch):
-    """The production wait (tests run with 0: `tests/conftest.py`)."""
-    monkeypatch.setattr("fogar_gateway.services.channel.PUSH_REPLY_GRACE_S", 3.0)
-
-
-async def test_cron_push_takes_its_text_from_the_assistant_session_message(session, hub, reply_grace):
+async def test_cron_push_takes_its_text_from_the_assistant_session_message(session, hub):
     """A cron reminder sends no delta: its reply arrives after the run's end as an `assistant`
     `session.message`. The push waits for it, shows it to the attached session and speaks it
     on the notify device, then ends `done`: one pair each, never empty."""
@@ -693,10 +691,10 @@ async def test_cron_push_takes_its_text_from_the_assistant_session_message(sessi
     assert audio(speaker_ws) and not audio(tv_ws)
 
 
-async def test_empty_push_without_a_reply_ends_after_the_grace(session, hub, monkeypatch):
-    """No `session.message` comes (a silent run): the push ends `done`, empty, after
-    `PUSH_REPLY_GRACE_S`, as before."""
-    monkeypatch.setattr("fogar_gateway.services.channel.PUSH_REPLY_GRACE_S", 0.05)
+async def test_empty_push_without_a_reply_ends_at_the_safety_net(session, hub, monkeypatch):
+    """No `session.message` comes (a silent run, no signal left): only the safety net
+    (`TURN_TIMEOUT_S` without progress) ends it, `done` and empty, with no error."""
+    monkeypatch.setattr(settings, "TURN_TIMEOUT_S", 0.05)
     tv, tv_ws = session("tv", HOME, output_mode=("text",))
     channel = hub.channel_for(HOME.session_key)
     await _cron_run(channel, HOME.session_key)
@@ -705,7 +703,7 @@ async def test_empty_push_without_a_reply_ends_after_the_grace(session, hub, mon
     assert_pairs(tv_ws)
 
 
-async def test_reply_of_another_run_or_a_push_with_text_is_not_taken(session, hub, reply_grace):
+async def test_reply_of_another_run_or_a_push_with_text_is_not_taken(session, hub):
     """Only a push that ended without text waits; an `assistant` message naming another run
     is not its reply; a push that streamed its text ends at once and a later `assistant`
     copy of it adds nothing."""
@@ -735,7 +733,7 @@ async def _cut_push(channel, sk: str, run_id: str = "run-p") -> None:
     await channel.push_idle()
 
 
-async def test_push_text_after_its_end_still_arrives(session, hub, reply_grace):
+async def test_push_text_after_its_end_still_arrives(session, hub):
     tv, tv_ws = session("tv", HOME, output_mode=("text",))
     channel = hub.channel_for(HOME.session_key)
     sk = HOME.session_key
@@ -753,7 +751,9 @@ async def test_push_text_after_its_end_still_arrives(session, hub, reply_grace):
     assert_pairs(tv_ws)
 
 
-async def test_push_cut_at_its_end_is_completed_by_its_session_message(session, hub, reply_grace):
+async def test_a_push_with_text_ends_only_on_its_final(session, hub):
+    """Neither its `end` nor its `assistant` `session.message` closes a push that has text:
+    its `final` does, with the tail it brings."""
     tv, tv_ws = session("tv", HOME, output_mode=("text",))
     channel = hub.channel_for(HOME.session_key)
     sk = HOME.session_key
@@ -761,22 +761,29 @@ async def test_push_cut_at_its_end_is_completed_by_its_session_message(session, 
     channel.take_session_message(_assistant(sk, "Hay que sacar la basura.", run_id="run-p"))
     await channel.push_idle()
     await settle(tv)
+    assert ("turn_end", "t-1", "done", None) not in turns(tv_ws)
+    text = {"role": "assistant", "content": [{"type": "text", "text": "Hay que sacar la basura."}]}
+    final = {"sessionKey": sk, "runId": "run-p", "state": "final", "message": text}
+    channel.enqueue_push("chat", final, run_id="run-p")
+    await channel.push_idle()
+    await settle(tv)
     assert texts(tv_ws) == ["Hay que sacar la", " basura."]
     assert turns(tv_ws) == [("turn_start", "t-1", "push", "conv-home"), ("turn_end", "t-1", "done", None)]
     assert_pairs(tv_ws)
 
 
-async def test_push_with_text_and_nothing_after_its_end_closes_after_the_grace(session, hub, monkeypatch):
-    monkeypatch.setattr("fogar_gateway.services.channel.PUSH_REPLY_GRACE_S", 0.05)
+async def test_push_whose_final_never_comes_ends_at_the_safety_net(session, hub, monkeypatch):
+    """No `final` after its `end`: only `TURN_TIMEOUT_S` without progress cuts it (#286)."""
+    monkeypatch.setattr(settings, "TURN_TIMEOUT_S", 0.05)
     tv, tv_ws = session("tv", HOME, output_mode=("text",))
     channel = hub.channel_for(HOME.session_key)
     await _cut_push(channel, HOME.session_key)
-    await wait_until(lambda: ("turn_end", "t-1", "done", None) in turns(tv_ws))
+    await wait_until(lambda: ("turn_end", "t-1", "timeout", None) in turns(tv_ws))
     assert texts(tv_ws) == ["Hay que sacar la"]
     assert_pairs(tv_ws)
 
 
-async def test_another_push_ends_the_one_waiting_for_its_reply(session, hub, reply_grace):
+async def test_another_push_ends_the_one_waiting_for_its_reply(session, hub):
     """A push of another run opens while one still waits for its reply: the waiting one ends
     first, as it was (empty, `done`), and the new one is a pair of its own."""
     tv, tv_ws = session("tv", HOME, output_mode=("text",))
@@ -814,6 +821,7 @@ async def test_a_long_fallback_chain_keeps_the_push_alive(session, hub, monkeypa
     await channel.push_idle()
     assert ("turn_end", "t-1", "timeout", None) not in turns(ws)
     channel.enqueue_push("chat", {"sessionKey": sk, "runId": "run-f", "deltaText": "ok"}, run_id="run-f")
+    channel.enqueue_push("chat", {"sessionKey": sk, "runId": "run-f", "state": "final"}, run_id="run-f")
     channel.enqueue_push("turn_end", sk, run_id="run-f")
     await channel.push_idle()
     await settle(tv)

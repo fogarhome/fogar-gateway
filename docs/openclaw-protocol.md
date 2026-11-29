@@ -323,8 +323,9 @@ Read in the npm package `openclaw@2026.10.5` (`server-chat`, `builtin-openclaw`,
   `item` (or `tool`) `start` with no push open could open one; an `end` also marked the run
   ended for the active-run tracking.
 
-How the gateway reacts now: only `stream:"lifecycle"` ends (`end`/`error`) a push; an `item`
-`end` or a `tool` `start` opens or ends nothing. A frame without `stream` (not sent by 2026.10.5)
+How the gateway reacts now: an `item` `end` or a `tool` `start` opens or ends nothing. Since
+2026-11-28 a lifecycle `end` does not end a push either (its `chat` terminal does: see "Cron
+reminders"); lifecycle `error` still does. A frame without `stream` (not sent by 2026.10.5)
 keeps the old reading, as lifecycle. Since 5.0 PR 2b.2 a push also opens on its run's first
 `run_status`, lifecycle `model`/`fallback_step`, `chat` status/delta or `session.tool`, not only
 on lifecycle `start` (see "How the gateway reacts (5.0 PR 2b.2)").
@@ -1492,26 +1493,35 @@ for a calm channel instead (5.0 PR 2b.3), which also held live.
     `token`**: an empty `turn_start`/`turn_end` `done`.
   - The notify device's TTS opened with 0 characters, so **nothing sounded**.
   - The gateway ignored `assistant` `session.message`.
-- **How the gateway reacts now** (`services/channel.py`, `PUSH_REPLY_GRACE_S` = 3 s; tested
-  against the fake with the live sequence, then live the same day: the reply came 0.2 s after
-  lifecycle `end`, the attached session and the notify device got its text, and only the notify
-  device got audio):
+- **How the gateway reacts now** (`services/channel.py`; tested against the fake with the live
+  sequence, then live the same day: the reply came 0.2 s after lifecycle `end`, the attached
+  session and the notify device got its text, and only the notify device got audio; since
+  2026-11-28 the end is decided by OpenClaw's signals, never by a fixed wait):
   - The dispatcher hands an `assistant` `session.message` to its key's channel, like a `user`
     one, in order with the frames. Its text is never logged.
-  - A push whose run ends (lifecycle `end`) **before its `chat` `final`** stays open up to
-    `PUSH_REPLY_GRACE_S`, waiting for the rest (since 2026-11-28; before, only a push without
-    text waited). Its own run's `chat` deltas and `final` still count; other late frames of its
-    run (a phase, a `run_status`) are dropped, as after the end. With text, its `final` ends it
-    (after the tail it brings); without text (cron), its empty `final` does not.
-  - An `assistant` `session.message` without `__openclaw.runId`, or with the push's own, is that
-    reply: its text goes out as the push's `token` (and to the notify device's TTS), or only the
-    tail that extends what the push already said (`ChatTextTracker.complete`), then the push
-    ends `done`.
-  - Nothing in time: the push ends `done` with what it had (empty for a cron), as before. A push of another run that opens
-    meanwhile ends the waiting one first. An `assistant` message while no push waits (the copy
-    of a reply already streamed) is ignored, except the open run's own message while another run
-    waits (see "mode `steer`": it completes the run's first message). A push ended by `error`
-    never waits.
+  - **A push ends when its answer is complete**, whatever the order of its frames:
+    - with text in `chat` (deltas or a snapshot): on its `chat` `final`, before or after its
+      lifecycle `end` (a run launched with `openclaw agent --session-key …` sends `end` before
+      its last deltas and its `final`, live 2026-11-28), after the tail the `final` brings;
+    - without text in `chat` (a cron: no delta, a `final` without `message`): on the
+      `assistant` `session.message` that brings its reply (without `__openclaw.runId`, or with
+      the push's own), whose text goes out as the push's `token` (and to the notify device's
+      TTS);
+    - `chat` `aborted` ends it `cancelled`; `chat` `error` or lifecycle `error` end it with
+      its classified `TURN_ERROR`.
+  - A lifecycle `end` ends nothing. After it, its own run's `chat` text (the last deltas, its
+    terminal `chat`) still counts; any other late frame of its run is dropped.
+  - Meanwhile a push of another run or a user turn waits behind it, as any turn, except when
+    the push's run is fully over (`end` and a `final` without text): then a push of another run
+    or a user run's first event ends it first (`done`, empty), since only a cron's reply could
+    still come. `cancel` cuts it as always.
+  - **Safety net, the only timed end:** `TURN_TIMEOUT_S` without progress (#286). A push that
+    only waits for a cron's reply ends `done`, empty, with no error; any other ends with
+    `turn_timeout` and its run is aborted. Case left to it: a run without text whose reply never
+    comes as a `session.message` (no other signal says "no reply"), unless a turn arrives first.
+  - An `assistant` message of another run, or while no push waits for one (the copy of a reply
+    already streamed), is ignored, except the open run's own message while another run waits
+    (see "mode `steer`": it completes the run's first message).
 - **Routing was right.**
   - With the owner's notify device set, the push reached the session attached to the private
     conversation (text) and the notify device as a guest. The guest was `foreign`, in another
@@ -1654,10 +1664,12 @@ Each is logged once at INFO as possible drift, and is harmless:
 - **2026-11-28**: a push run launched from outside (`openclaw agent --session-key …`, server
   2026.11.7) ended live with half its text: its lifecycle `end` comes before its last deltas and
   its `final` (as already written for a drained run in "mode `followup`"), and the push closed at
-  the `end`. Now a push waits for its `final` (or its `assistant` `session.message`) up to
-  `PUSH_REPLY_GRACE_S`; DEBUG lines (`push: fin de su run final_seen=…`, `push: chat … tras el fin
-  de su run tail_len=…`, `push: respuesta por session.message tail_len=…`) show the order live.
-  A user turn ends only on its `chat` terminal, so it never lost this tail.
+  the `end`. Now a push ends on its answer being complete (its `chat` terminal, or for a cron its
+  `assistant` `session.message`), never on lifecycle `end` nor on a fixed wait
+  (`PUSH_REPLY_GRACE_S` is gone); only `TURN_TIMEOUT_S` stays as a safety net. DEBUG lines
+  (`push: fin de su run awaits_reply=…`, `push: chat … tras el fin de su run tail_len=…`, `push:
+  final sin texto, espera su session.message`, `push: respuesta por session.message tail_len=…`)
+  show the order live. A user turn ends only on its `chat` terminal, so it never lost this tail.
 
 - **2026-11-28**: "mode `steer`": the deltas of the absorbing run's first message stop at the
   absorption (seen live, every time); the gateway completes that message from its `assistant`
@@ -1688,8 +1700,8 @@ Each is logged once at INFO as possible drift, and is harmless:
     - `steer` absorbs only at a model-call boundary.
   - First live try: the per-message `queueMode: "followup"` works.
   - Cron runs bound to a session send no deltas; their reply comes only as an `assistant`
-    `session.message` after the `final`. The gateway showed an empty push; it now waits up to
-    `PUSH_REPLY_GRACE_S` for that message and sends its text.
+    `session.message` after the `final`. The gateway showed an empty push; it now waits for that
+    message and sends its text (until 2026-11-28 for at most `PUSH_REPLY_GRACE_S`, 3 s).
   - On restart, OpenClaw:
     - aborts queued runs with `stopReason: "restart"`;
     - then re-runs them with their original `runId`;
