@@ -113,3 +113,26 @@ def test_configured_public_urls_unreadable_config(monkeypatch, tmp_path):
 
     monkeypatch.setattr(dotenv, "dotenv_values", deny)
     assert configured_public_urls() == []
+
+
+def _trusted(monkeypatch):
+    monkeypatch.setattr(
+        access,
+        "tailscale_routes",
+        lambda *a, **k: [Route("tailscale_https", "https://t:8004/", True, "ok", "tailscale serve")],
+    )
+    monkeypatch.setattr(access, "lan_route", lambda *a, **k: None)
+
+
+def test_collect_does_not_verify_trusted_routes(monkeypatch):
+    _trusted(monkeypatch)
+    calls: list[str] = []
+    monkeypatch.setattr(access, "verify", lambda url, iid: calls.append(url) or ("ok", ""))
+    rs = collect("0.0.0.0", 8004, [], "iid", docker=False)
+    assert calls == [] and rs[0].status == "ok"
+
+
+def test_trusted_route_falls_back_without_instance_id(monkeypatch):
+    _trusted(monkeypatch)
+    rs = collect("0.0.0.0", 8004, [], None, docker=False)
+    assert rs[0].status == "sin_verificar"
