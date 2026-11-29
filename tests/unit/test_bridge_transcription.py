@@ -292,7 +292,7 @@ async def test_final_transcription_does_not_cut_push(make_bridge):
     assert ws.of("turn_end") == []
     assert bridge.turns.snapshot(0.0)["turn"]["kind"] == "push"
     bridge.orchestrator.abort_run.assert_not_called()
-    await push(bridge, ("turn_end", sk))
+    await push(bridge, ("chat", {"sessionKey": sk, "state": "final"}), ("turn_end", sk))
     msgs = [m for m in await sent(bridge) if isinstance(m, dict)]
     assert [m["type"] for m in msgs if m["type"] in ("turn_start", "turn_end")] == [
         "turn_start", "turn_end"

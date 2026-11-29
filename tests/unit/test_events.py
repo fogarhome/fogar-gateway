@@ -78,6 +78,7 @@ async def test_joining_mid_turn_gets_its_start_and_the_text_so_far(hub, events):
     channel = await push(hub, HOME, "a medias", end=False)
     device = events.open(_client(), ClientConfig())
     assert _kinds(device) == [("turn_start", "conv-home", "push"), ("token", "conv-home", "a medias")]
+    channel.enqueue_push("chat", {"sessionKey": HOME.session_key, "state": "final"})  # su `final` cierra el push
     channel.enqueue_push("turn_end", HOME.session_key)
     await channel.push_idle()
     assert _kinds(device)[-1] == ("turn_end", "conv-home", "done")

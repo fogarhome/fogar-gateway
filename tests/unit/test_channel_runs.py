@@ -501,11 +501,27 @@ async def test_a_push_without_start_waits_for_the_open_user_turn():
     hub, channel, subscriber, dispatcher = _channel()
     await channel.send_user_message(subscriber, "a")
     await feed(dispatcher, channel, lifecycle("r1", "start"))
-    await feed(dispatcher, channel, delta("run-x", "aviso"), lifecycle("run-x", "end"))
+    await feed(dispatcher, channel, delta("run-x", "aviso"), lifecycle("run-x", "end"), final("run-x"))
     await feed(dispatcher, channel, final("r1", message="ok"))
     assert subscriber.got == [
         ("message", "r1", "delivered"), ("start", "user", "r1"), ("token", "ok"), ("end", "done"),
         ("start", "push", "run-x"), ("token", "aviso"), ("end", "done"),
+    ]  # fmt: skip
+    await hub.aclose(1.0)
+
+
+async def test_a_push_waiting_only_for_a_cron_reply_does_not_hold_a_user_turn():
+    """A push whose run is fully over (`end` and a `final` without text) only waits for a
+    cron's `session.message`: a user run's first event ends it first (`done`, empty), in order,
+    instead of waiting behind it until TURN_TIMEOUT_S."""
+    hub, channel, subscriber, dispatcher = _channel()
+    await feed(dispatcher, channel, run_status("run-x"), lifecycle("run-x", "end"), final("run-x"))
+    assert subscriber.got == [("start", "push", "run-x")]
+    await channel.send_user_message(subscriber, "a")
+    await feed(dispatcher, channel, lifecycle("r1", "start"), delta("r1", "ok"), final("r1"))
+    assert subscriber.got == [
+        ("start", "push", "run-x"), ("message", "r1", "pending"), ("end", "done"),
+        ("message", "r1", "delivered"), ("start", "user", "r1"), ("token", "ok"), ("end", "done"),
     ]  # fmt: skip
     await hub.aclose(1.0)
 
@@ -740,7 +756,7 @@ async def test_an_open_push_does_not_time_out_while_a_send_waits_for_its_ack(mon
     assert channel._held == []
     orchestrator.ack.set()
     await asyncio.wait_for(sending, 2)
-    await feed(dispatcher, channel, lifecycle("run-x", "end"))
+    await feed(dispatcher, channel, lifecycle("run-x", "end"), final("run-x"))
     assert ("error", "turn_timeout") not in subscriber.got
     assert subscriber.got[:2] == [("start", "push", "run-x"), ("token", ".")]
     assert ("end", "done") in subscriber.got
@@ -1010,7 +1026,10 @@ async def test_a_late_frame_of_a_closed_push_opens_nothing_once_its_channel_is_d
     frame of that run reaches a fresh channel of the key: it must not open a push (it would
     hold the conversation until TURN_TIMEOUT_S and end in `turn_timeout`)."""
     hub, channel, subscriber, dispatcher = _channel()
-    await feed(dispatcher, channel, run_status("run-x"), delta("run-x", "aviso"), lifecycle("run-x", "end"))
+    await feed(
+        dispatcher, channel, run_status("run-x"), delta("run-x", "aviso"), lifecycle("run-x", "end"),
+        final("run-x"),
+    )  # fmt: skip
     assert subscriber.got == [("start", "push", "run-x"), ("token", "aviso"), ("end", "done")]
     channel.unsubscribe(subscriber)
     hub.drop_if_idle(SK)
