@@ -33,16 +33,6 @@ def gateway_instance_id(url: str) -> str | None:
         return None
 
 
-def free_serve_port(serve: dict[str, Any] | None) -> int | None:
-    """Puerto HTTPS libre en `tailscale serve` (443, si no 8443); None si ambos están ocupados
-    o si no se ha podido leer (None: no se sabe qué hay, no se pisa)."""
-    if serve is None:
-        return None
-    tcp = serve.get("TCP")
-    taken = tcp if isinstance(tcp, dict) else {}
-    return next((p for p in (443, 8443) if str(p) not in taken), None)
-
-
 def enable_serve(port: int, gw_port: int, exe: str = "tailscale",
                  timeout: float = 15) -> tuple[str, str]:
     """`tailscale serve --bg` hacia el gateway: ("ok"|"permiso"|"https_off"|"error", detalle). No lanza."""
@@ -66,7 +56,8 @@ def enable_serve(port: int, gw_port: int, exe: str = "tailscale",
         return "permiso", ""
     if m := re.search(r"https://login\.tailscale\.com/\S+", out):
         return "https_off", m.group(0)
-    return "error", f"exit {r.returncode}"
+    first = next((ln.strip() for ln in out.splitlines() if ln.strip()), "")
+    return "error", first[:160] or f"exit {r.returncode}"
 
 
 def _status_text(r: Any) -> str:
@@ -116,11 +107,14 @@ def _tailscale(out: Out, interactive: bool, gw_port: int) -> bool:
     if (current := acc.serve_https_port(serve, gw_port)) is not None:
         out.message(f"Ya está: {_tailscale_url(status, current)}")
         return True
-    if interactive and not _ask("confirm", "¿Activo HTTPS con `tailscale serve`?", default=True):
+    if (owner := acc.serve_port_owner(serve, gw_port)) is not None:
+        out.message(f"El {gw_port} de la tailnet ya sirve {owner}: no lo toco.")
         return False
-    port = free_serve_port(serve)
-    if port is None:
-        out.message("443 y 8443 ya sirven otra cosa: no lo toco")
+    port = gw_port
+    dns = _tailscale_url(status, port).removeprefix("https://").rstrip("/")
+    out.message(f"Con HTTPS, http://{dns} dejará de responder por la tailnet: cambia a "
+                f"{_tailscale_url(status, port)} los clientes que la usen.")
+    if interactive and not _ask("confirm", "¿Activo HTTPS con `tailscale serve`?", default=True):
         return False
     sudo_done = False
     while True:
