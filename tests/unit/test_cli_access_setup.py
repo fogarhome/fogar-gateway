@@ -4,6 +4,8 @@ Nunca toca Tailscale ni sudo de verdad: `tailscale_status`, `serve_status`, `ena
 `subprocess.run` van parcheados; las preguntas de questionary salen de una cola.
 """
 
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -139,28 +141,48 @@ def test_setup_serve_already_on_does_nothing(st):
     assert not [a for a in st.asked if a[0] == "confirm"]  # ni pregunta
 
 
-def test_setup_serve_enables_free_port(st):
-    st.serve = {"TCP": {"443": {}}}  # 443 sirve otra cosa: 8443
+def _green_house() -> dict:
+    return json.loads((Path(__file__).parent.parent / "fixtures" / "tailscale_serve_green_house.json").read_text())
+
+
+def test_setup_serves_on_gateway_port_even_with_openclaw_on_443(st):
+    st.serve = _green_house()
     st.queue = ["tailscale", True]
     r = setup()
     assert r.exit_code == 0, r.output
-    assert st.enabled == [(8443, 8004)]
-    assert f"https://{DNS}:8443/" in r.output
+    assert st.enabled == [(8004, 8004)]
+    assert f"https://{DNS}:8004/" in r.output
+
+
+def test_setup_warns_http_tailnet_url_stops(st):
+    st.queue = ["tailscale", True]
+    r = setup()
+    assert f"http://{DNS}:8004" in r.output and "dejará de responder" in r.output
+
+
+def test_setup_never_touches_busy_gateway_port(st):
+    st.serve = {"TCP": {"8004": {"HTTPS": True}},
+                "Web": {f"{DNS}:8004": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:9999"}}}}}
+    st.queue = ["tailscale", True]
+    r = setup()
+    assert r.exit_code == 0, r.output
+    assert st.enabled == []
+    assert "http://127.0.0.1:9999" in r.output
+    assert "dejará de responder" not in r.output
+
+
+def test_setup_existing_443_to_gateway_is_kept(st):
+    st.serve = OURS
+    st.queue = ["tailscale"]
+    r = setup()
+    assert st.enabled == []
+    assert f"Ya está: https://{DNS}/" in r.output
 
 
 def test_setup_serve_declined_does_nothing(st):
     st.queue = ["tailscale", False]
     r = setup()
     assert r.exit_code == 0, r.output
-    assert st.enabled == []
-
-
-def test_setup_serve_ports_taken(st):
-    st.serve = {"TCP": {"443": {}, "8443": {}}}
-    st.queue = ["tailscale", True]
-    r = setup()
-    assert r.exit_code == 0, r.output
-    assert "443 y 8443 ya sirven otra cosa: no lo toco" in r.output
     assert st.enabled == []
 
 
@@ -172,7 +194,7 @@ def test_setup_permission_offers_sudo_and_retries(st, monkeypatch):
     assert r.exit_code == 0, r.output
     assert "sudo tailscale set --operator=$USER" in r.output
     assert st.sudo == [["sudo", "tailscale", "set", "--operator=sito"]]
-    assert st.enabled == [(443, 8004), (443, 8004)]  # un reintento
+    assert st.enabled == [(8004, 8004), (8004, 8004)]  # un reintento
 
 
 def test_setup_permission_retries_only_once(st):

@@ -1,8 +1,8 @@
-"""free_serve_port y enable_serve: activar `tailscale serve` sin pisar nada."""
+"""enable_serve: activar `tailscale serve` sin pisar nada."""
 
 import pytest
 
-from fogar_gateway.cli.access import enable_serve, free_serve_port
+from fogar_gateway.cli.access import enable_serve
 
 
 @pytest.fixture
@@ -15,22 +15,6 @@ def make_ts(tmp_path):
         return str(script)
 
     return make
-
-
-def test_free_port_prefers_443():
-    assert free_serve_port({}) == 443
-
-
-def test_free_port_none_when_status_unreadable():
-    assert free_serve_port(None) is None
-
-
-def test_free_port_falls_back_8443():
-    assert free_serve_port({"TCP": {"443": {"HTTPS": True}}}) == 8443
-
-
-def test_free_port_none_when_both_taken():
-    assert free_serve_port({"TCP": {"443": {}, "8443": {}}}) is None
 
 
 def test_enable_serve_ok(make_ts):
@@ -51,8 +35,16 @@ def test_enable_serve_https_off(make_ts):
     assert enable_serve(443, 8004, exe) == ("https_off", "https://login.tailscale.com/f/serve?node=x")
 
 
-def test_enable_serve_other_failure(make_ts):
-    assert enable_serve(443, 8004, make_ts(stderr="boom", code=2)) == ("error", "exit 2")
+def test_enable_serve_error_shows_tailscale_reason(make_ts):
+    exe = make_ts(stderr="error: foreground listener already exists for port 443", code=1)
+    assert enable_serve(443, 8004, exe) == ("error", "error: foreground listener already exists for port 443")
+
+
+def test_enable_serve_error_without_output_keeps_exit_code(tmp_path):
+    script = tmp_path / "tailscale"
+    script.write_text("#!/bin/sh\nexit 1\n")
+    script.chmod(0o755)
+    assert enable_serve(443, 8004, str(script)) == ("error", "exit 1")
 
 
 def test_enable_serve_missing_binary():

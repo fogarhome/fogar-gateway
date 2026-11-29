@@ -1162,7 +1162,7 @@ def test_onboard_answers_tailscale_permission_never_runs_sudo(gw, tmp_path, monk
                         lambda *a, **k: pytest.fail("sudo sin terminal"))
     r = onboard(write_answers(tmp_path, access={"tailscale_serve": True}))
     assert r.exit_code == 0, r.output
-    assert tried == [443]
+    assert tried == [8004]
     assert "sudo tailscale set --operator=$USER" in r.output
 
 
