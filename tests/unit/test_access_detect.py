@@ -2,6 +2,7 @@
 
 import json
 import time
+from pathlib import Path
 
 import pytest
 
@@ -11,6 +12,7 @@ from fogar_gateway.access import (
     in_docker,
     lan_route,
     serve_https_port,
+    serve_port_owner,
     tailscale_routes,
 )
 
@@ -128,3 +130,34 @@ def test_in_docker(tmp_path):
     marker = tmp_path / ".dockerenv"
     marker.touch()
     assert in_docker(str(marker))
+
+
+def _green_house() -> dict:
+    return json.loads((Path(__file__).parent.parent / "fixtures" / "tailscale_serve_green_house.json").read_text())
+
+
+def test_port_owner_sees_foreground_listener():
+    js = _green_house()
+    assert serve_port_owner(js, 443) == "http://127.0.0.1:37921"
+    assert serve_port_owner(js, 8443) == "http://127.0.0.1:8787"
+    assert serve_port_owner(js, 8004) is None
+
+
+def test_port_owner_unknown_when_unreadable():
+    assert serve_port_owner(None, 8004) == "desconocido"
+
+
+def test_https_route_on_gateway_port_is_trusted_and_hides_http(make_ts):
+    routes = tailscale_routes("0.0.0.0", 8004, make_ts(serve=_serve("8004")))
+    assert [(r.kind, r.url, r.https, r.status) for r in routes] == [
+        ("tailscale_https", "https://gh.tail1.ts.net:8004/", True, "ok")
+    ]
+    assert routes[0].detail == "tailscale serve"
+
+
+def test_https_route_on_443_keeps_old_behaviour(make_ts):
+    routes = tailscale_routes("0.0.0.0", 8004, make_ts(serve=_serve("443")))
+    assert [(r.kind, r.url, r.status) for r in routes] == [
+        ("tailscale_https", "https://gh.tail1.ts.net/", "sin_verificar"),
+        ("tailscale", "http://gh.tail1.ts.net:8004/", "sin_verificar"),
+    ]

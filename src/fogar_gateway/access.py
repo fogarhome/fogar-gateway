@@ -187,6 +187,33 @@ def serve_https_port(serve: dict[str, Any] | None, port: int) -> int | None:
     return None
 
 
+def serve_port_owner(serve: dict[str, Any] | None, port: int) -> str | None:
+    """Quién sirve un puerto HTTPS de la tailnet, de fondo o en primer plano (`Foreground.*`).
+
+    None si está libre; el destino del handler «/» si se entiende, «otro servicio» si no;
+    «desconocido» si no se pudo leer el serve (no se sabe: no se pisa).
+    """
+    if not isinstance(serve, dict):
+        return "desconocido"
+    scopes = [serve]
+    fg = serve.get("Foreground")
+    if isinstance(fg, dict):
+        scopes += [v for v in fg.values() if isinstance(v, dict)]
+    for scope in scopes:
+        tcp, web = scope.get("TCP"), scope.get("Web")
+        if not isinstance(tcp, dict) or str(port) not in tcp:
+            continue
+        for hostport, cfg in (web.items() if isinstance(web, dict) else ()):
+            if str(hostport).rpartition(":")[2] != str(port):
+                continue
+            handlers = cfg.get("Handlers") if isinstance(cfg, dict) else None
+            root = handlers.get("/") if isinstance(handlers, dict) else None
+            if isinstance(root, dict) and root.get("Proxy"):
+                return str(root["Proxy"])
+        return "otro servicio"
+    return None
+
+
 def tailscale_routes(bind: str, port: int, exe: str = "tailscale") -> list[Route]:
     status = tailscale_status(exe)
     if not status or status.get("BackendState") != "Running":
@@ -199,6 +226,9 @@ def tailscale_routes(bind: str, port: int, exe: str = "tailscale") -> list[Route
     https_port = serve_https_port(serve_status(exe), port)
     if https_port:
         suffix = "" if https_port == 443 else f":{https_port}"
+        if https_port == port:  # nuestro propio serve: por la tailnet ese puerto ya habla TLS
+            routes.append(Route("tailscale_https", f"https://{dns}{suffix}/", True, "ok", "tailscale serve"))
+            return routes
         routes.append(Route("tailscale_https", f"https://{dns}{suffix}/", True))
     if bind in _ALL_INTERFACES:  # solo si escucha en la tailnet: también por HTTP directo
         routes.append(Route("tailscale", f"http://{dns}:{port}/", False))
@@ -275,9 +305,13 @@ def collect(
     if not (in_docker() if docker is None else docker):
         routes += tailscale_routes(bind, port, exe)
         lan = lan_route(bind, port)
-    if routes:
-        with ThreadPoolExecutor(max_workers=len(routes)) as ex:
-            for _ in ex.map(lambda r: _verify_route(r, instance_id), routes):
+    for r in routes:
+        if instance_id is None and r.status == "ok":  # sin identidad no hay con qué confiar
+            r.status = "sin_verificar"
+    pending = [r for r in routes if r.status == "sin_verificar"]
+    if pending:
+        with ThreadPoolExecutor(max_workers=len(pending)) as ex:
+            for _ in ex.map(lambda r: _verify_route(r, instance_id), pending):
                 pass
     if lan:
         routes.append(lan)
