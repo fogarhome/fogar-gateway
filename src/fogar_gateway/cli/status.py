@@ -1,6 +1,7 @@
 """`fogar-gw status`: estado del gateway y de sus servicios (GET /system/state)."""
 
 import shutil
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -39,10 +40,23 @@ def _service_line() -> str:
     if not unit.exists():
         return "no instalado: fogar-gw install"
     # Sin la variable en la unidad, systemd usa la base por defecto (como own_unit_or_fail).
-    theirs = svc._unit_home(unit) or (Path.home() / ".fogar-gateway").resolve()
+    try:
+        theirs = svc._unit_home(unit) or (Path.home() / ".fogar-gateway").resolve()
+    except OSError:
+        return "unidad ilegible"
     if theirs != paths.home().resolve():
         return f"instalado para otra base ({theirs})"
-    return "systemd de usuario · " + ("activado" if svc.is_active() else "parado")
+    return "systemd de usuario · " + _active_text(svc.UNIT_NAME)
+
+
+def _active_text(unit_name: str) -> str:
+    """`systemctl is-active` con plazo: un systemd colgado no cuelga `status`."""
+    try:
+        rc = subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit_name],
+                            capture_output=True, timeout=3, check=False).returncode
+    except (subprocess.TimeoutExpired, OSError):
+        return "no se sabe"
+    return "activado" if rc == 0 else "parado"
 
 
 def _local(settings: Any, instance_id: str | None) -> dict[str, Any]:
@@ -83,7 +97,7 @@ def _local_rows(local: dict[str, Any]) -> list[tuple[str, Any]]:
 
 def _hint(out: Out, local: dict[str, Any]) -> None:
     rec = next((r for r in local["routes"] if r["recommended"]), None)
-    if rec is None or not rec["https"]:
+    if (rec is None or not rec["https"]) and not acc.in_docker():
         out.note("→ Sin HTTPS: fogar-gw access setup")
     if local["service"].startswith("no instalado"):
         out.note("→ Para que arranque solo: fogar-gw install")

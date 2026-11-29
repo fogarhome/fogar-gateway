@@ -148,7 +148,8 @@ def test_status_shows_pending_pairing_with_the_command(use_api):
 
 def test_status_without_access_fields_has_no_access_line(use_api):
     use_api(api_ok(STATE, USERS))
-    assert "acceso OpenClaw" not in run("status").output
+    row = next(ln for ln in run("status").output.splitlines() if ln.startswith("orquestador"))
+    assert "CONNECTED" in row and "admin" not in row and "token" not in row
 
 
 def test_status_unknown_scopes(use_api):
@@ -160,7 +161,8 @@ def test_status_unknown_scopes(use_api):
 def test_status_disconnected_hides_access(use_api):
     state = _with_access(state="RECONNECTING", pairing="unknown")
     use_api(api_ok(state, USERS))
-    assert "acceso OpenClaw" not in run("status").output
+    row = next(ln for ln in run("status").output.splitlines() if ln.startswith("orquestador"))
+    assert "RECONNECTING" in row and "admin" not in row and "token" not in row
 
 
 # --- cómo entrar, quién y dónde (HTTPS 8004) ---
@@ -181,6 +183,46 @@ def test_status_hint_when_no_https(use_api, _local):
     _local["routes"] = LAN_ONLY
     use_api(api_ok())
     assert "fogar-gw access setup" in run("status").output
+
+
+def test_status_hint_skipped_in_docker(use_api, _local, monkeypatch):
+    _local["routes"] = LAN_ONLY
+    monkeypatch.setattr(status_cmd.acc, "in_docker", lambda: True)
+    use_api(api_ok())
+    assert "fogar-gw access setup" not in run("status").output
+
+
+def _own_unit(monkeypatch, tmp_path):
+    unit = tmp_path / "u.service"
+    unit.write_text(f'Environment=FOGAR_GATEWAY_HOME={os.environ["FOGAR_GATEWAY_HOME"]}\n')
+    monkeypatch.setattr("fogar_gateway.cli.service.unit_path", lambda: unit)
+    return unit
+
+
+def test_status_unreadable_unit(use_api, monkeypatch, tmp_path):
+    _own_unit(monkeypatch, tmp_path)
+
+    def boom(unit):
+        raise PermissionError("no")
+
+    monkeypatch.setattr("fogar_gateway.cli.service._unit_home", boom)
+    use_api(api_ok())
+    r = run("status")
+    assert r.exit_code == 0, r.output
+    assert "unidad ilegible" in r.output
+
+
+def test_status_systemctl_timeout(use_api, monkeypatch, tmp_path):
+    _own_unit(monkeypatch, tmp_path)
+
+    def hang(*a, **k):
+        raise status_cmd.subprocess.TimeoutExpired("systemctl", 3)
+
+    monkeypatch.setattr(status_cmd.subprocess, "run", hang)
+    use_api(api_ok())
+    r = run("status")
+    assert r.exit_code == 0, r.output
+    assert "no se sabe" in r.output
 
 
 def test_status_without_systemd(use_api, monkeypatch):
