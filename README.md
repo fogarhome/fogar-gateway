@@ -174,7 +174,7 @@ fogar-gw start|stop|restart     # restart pregunta; en scripts: fogar-gw --yes r
 fogar-gw uninstall              # quita el servicio (pregunta); no toca los datos
 fogar-gw migrate --from-docker DIR   # copia una instalación Docker (.env y BD) a la nativa
 fogar-gw logs [-f] [-n N] [--level NIVEL] [--session ID]
-fogar-gw status                 # gateway, versión, orquestador, STT, TTS y sesiones
+fogar-gw status                 # gateway, servicio, por dónde entrar, orquestador, voz, personas, dispositivos, datos y el siguiente paso
 fogar-gw version
 fogar-gw clients list           # nombre, id corto, tipo, activo, agente y huella fp
 fogar-gw clients show <ref>     # <ref>: id, prefijo de id (≥ 4) o nombre
