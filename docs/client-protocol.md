@@ -84,13 +84,13 @@ GET http://<host>:8004/.well-known/fogar-gateway
 
 Es un Fogar si responde 200 con `"service": "fogar-gateway"`. No basta con `/healthz`: su `{"status": "ok"}` lo devolvería cualquier servicio. El endpoint no dice el nombre del gateway (privacidad): ese nombre llega al canjear un código en `/pair`, en `gateway.name`, y es el que enseñar al usuario. `instance_id` cambia en cada arranque del proceso y sirve para comprobar que una dirección llega a este gateway; no es un secreto.
 
-Una dirección es `host` o `host:puerto` (puerto 8004 por defecto), sin protocolo. En la LAN y en la tailnet se habla en claro (`http://`, `ws://`); detrás de un proxy con TLS, `https://` y `wss://`.
+Una dirección es `host` o `host:puerto` (puerto 8004 por defecto), sin protocolo. En la LAN se habla en claro (`http://`, `ws://`); detrás de un proxy con TLS, `https://` y `wss://`. En la tailnet, un gateway puede servirse por HTTPS en el 8004 (cuando su dueño ha ejecutado `fogar-gw access setup`; desde 2026-11-29): si está activo, el `http://` plano de la tailnet no responde (400). Prueba `https://` primero y, si no hay respuesta, `http://`; con HTTPS usa `wss://` para el WebSocket. Es TLS normal, con un certificado válido de Tailscale para `*.ts.net`.
 
 Si ya estás emparejado, usa la dirección que guardaste junto a la clave: la clave solo vale en el gateway que la emitió. Si no, busca en este orden y quédate con el primero que responda, con un plazo corto por intento (1–2 s):
 
 1. **La dirección configurada**, si el usuario puso una.
 2. **El mismo equipo:** `127.0.0.1:8004`. Vale igual para el gateway nativo y para Docker con el puerto publicado. Si tu cliente admite otro puerto por configuración, úsalo; no barras puertos. Un gateway que escucha solo en una IP de la LAN (`GATEWAY_HOST`) no responde aquí: ese caso cae en el paso 4.
-3. **La tailnet, si hay Tailscale:** `tailscale status --json` lista los equipos (`Peer[*]`, con `Online`, `DNSName` y `TailscaleIPs`). Pregunta en `:8004` a cada equipo en línea, por su `DNSName` sin el punto final, en paralelo y con un plazo total de unos 3 s. Si `tailscale` no está o no tiene sesión, salta este paso. Si responde más de uno, deja elegir al usuario por su `DNSName` (o la IP), que es lo que el discovery devuelve: el endpoint no trae nombre (ver arriba).
+3. **La tailnet, si hay Tailscale:** `tailscale status --json` lista los equipos (`Peer[*]`, con `Online`, `DNSName` y `TailscaleIPs`). Pregunta en `:8004` a cada equipo en línea, por su `DNSName` sin el punto final, probando `https://<DNSName>:8004/.well-known/fogar-gateway` primero y `http://` después, en paralelo y con un plazo total de unos 3 s. Si `tailscale` no está o no tiene sesión, salta este paso. Si responde más de uno, deja elegir al usuario por su `DNSName` (o la IP), que es lo que el discovery devuelve: el endpoint no trae nombre (ver arriba).
 4. **Si no aparece ninguno,** pide la dirección a mano y compruébala igual, con `/.well-known/fogar-gateway`.
 
 No escanees redes ni rangos de IP.

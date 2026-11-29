@@ -113,7 +113,8 @@ def _tailscale(out: Out, interactive: bool, gw_port: int) -> bool:
     port = gw_port
     dns = _tailscale_url(status, port).removeprefix("https://").rstrip("/")
     out.message(f"Con HTTPS, http://{dns} dejará de responder por la tailnet: cambia a "
-                f"{_tailscale_url(status, port)} los clientes que la usen.")
+                f"{_tailscale_url(status, port)} los clientes que la usen. Los que descubren o se "
+                "emparejan por la tailnet con HTTP necesitan una versión que pruebe HTTPS.")
     if interactive and not _ask("confirm", "¿Activo HTTPS con `tailscale serve`?", default=True):
         return False
     sudo_done = False
