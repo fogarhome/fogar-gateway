@@ -56,8 +56,13 @@ def test_ctrl_c_leaves_cleanly(answers):
     assert r.exit_code == 0
 
 
-def test_status_from_the_menu(answers, use_api):
-    use_api(FakeApi({("GET", "/system/state"): STATE, ("GET", "/home/users"): []}))
+def test_status_from_the_menu(answers, use_api, monkeypatch):
+    from fogar_gateway.cli import status as status_cmd
+
+    monkeypatch.setattr(status_cmd, "gateway_instance_id", lambda url: None)
+    monkeypatch.setattr(status_cmd.acc, "collect", lambda *a, **k: [])
+    use_api(FakeApi({("GET", "/system/state"): STATE, ("GET", "/home/users"): [],
+                     ("GET", "/home/devices"): []}))
     answers.extend(["status", "exit"])
     r = run()
     assert r.exit_code == 0, r.output

@@ -1,11 +1,15 @@
 """`fogar-gw status` y `fogar-gw version` (M14a, #293)."""
 
 import json
+import os
 
+import pytest
 from click.testing import CliRunner
 
 from fogar_gateway._version import __version__
+from fogar_gateway.access import Route
 from fogar_gateway.cli import api
+from fogar_gateway.cli import status as status_cmd
 from fogar_gateway.cli.app import cli
 from tests.fakes.cli_api import FakeApi
 
@@ -22,12 +26,36 @@ STATE = {
 }
 
 
+DEVICES = [{"id": "a", "is_active": True}, {"id": "b", "is_active": True},
+           {"id": "c", "is_active": False}]
+HTTPS = [Route("tailscale_https", "https://casa.ts.net:8004/", True, "ok", recommended=True),
+         Route("lan", "http://192.168.1.5:8004/", False)]
+LAN_ONLY = [Route("lan", "http://192.168.1.5:8004/", False, recommended=True)]
+
+
+@pytest.fixture(autouse=True)
+def _local(monkeypatch):
+    """Sin red, sin tailscale ni systemd reales; las vías se cambian con `routes.set`."""
+    box = {"routes": HTTPS}
+    monkeypatch.setattr(status_cmd, "gateway_instance_id", lambda url: "abc")
+    monkeypatch.setattr(status_cmd.acc, "collect", lambda *a, **k: box["routes"])
+    monkeypatch.setattr(status_cmd.shutil, "which", lambda name: "/bin/systemctl")
+    monkeypatch.setattr("fogar_gateway.cli.service.unit_path", lambda: status_cmd.Path("/nonexistent/unit"))
+    return box
+
+
+def api_ok(state=None, users=None):
+    return FakeApi({("GET", "/system/state"): STATE if state is None else state,
+                    ("GET", "/home/users"): USERS if users is None else users,
+                    ("GET", "/home/devices"): DEVICES})
+
+
 def run(*args):
     return CliRunner().invoke(cli, list(args))
 
 
 def test_status_shows_gateway_and_services(use_api):
-    use_api(FakeApi({("GET", "/system/state"): STATE, ("GET", "/home/users"): USERS}))
+    use_api(api_ok(STATE, USERS))
     r = run("status")
     assert r.exit_code == 0, r.output
     for text in ("1.23.0", "1 h 2 min", "CONNECTED", "elevenlabs", "DISCONNECTED", "ConnectError"):
@@ -35,11 +63,14 @@ def test_status_shows_gateway_and_services(use_api):
     assert "2" in r.output
 
 
-def test_status_json_is_the_state(use_api):
-    use_api(FakeApi({("GET", "/system/state"): STATE, ("GET", "/home/users"): USERS}))
+def test_status_json_is_state_plus_local(use_api):
+    use_api(api_ok(STATE, USERS))
     r = run("--json", "status")
     assert r.exit_code == 0
-    assert json.loads(r.output) == STATE
+    data = json.loads(r.output)
+    assert {k: data[k] for k in STATE} == STATE
+    assert "local" in data
+    assert data["devices"] == 2
 
 
 def test_status_unreachable_exits_3(use_api):
@@ -50,7 +81,7 @@ def test_status_unreachable_exits_3(use_api):
 
 
 def test_version_shows_cli_and_gateway(use_api):
-    use_api(FakeApi({("GET", "/system/state"): STATE, ("GET", "/home/users"): USERS}))
+    use_api(api_ok(STATE, USERS))
     r = run("version")
     assert r.exit_code == 0
     assert __version__ in r.output and "1.23.0" in r.output
@@ -76,15 +107,14 @@ def test_version_without_token_still_exits_0(monkeypatch, tmp_path):
 
 
 def test_status_tolerates_a_partial_state(use_api):
-    use_api(FakeApi({("GET", "/system/state"): {"gateway": {}, "services": {"stt": {}}},
-                     ("GET", "/home/users"): []}))
+    use_api(api_ok({"gateway": {}, "services": {"stt": {}}}, []))
     r = run("status")
     assert r.exit_code == 0, r.output
     assert "?" in r.output
 
 
 def test_version_distinguishes_no_version_from_no_answer(use_api):
-    use_api(FakeApi({("GET", "/system/state"): {"gateway": {"uptime_s": 1}}, ("GET", "/home/users"): []}))
+    use_api(api_ok({"gateway": {"uptime_s": 1}}, []))
     r = run("version")
     assert r.exit_code == 0
     assert "sin versión" in r.output and "no responde" not in r.output
@@ -102,7 +132,7 @@ def _with_access(**orch):
 def test_status_shows_openclaw_access(use_api):
     state = _with_access(scopes=["operator.read", "operator.write", "operator.admin"], admin=True,
                          auth_method="device_token", pairing="paired")
-    use_api(FakeApi({("GET", "/system/state"): state, ("GET", "/home/users"): USERS}))
+    use_api(api_ok(state, USERS))
     r = run("status")
     assert r.exit_code == 0, r.output
     assert "admin · token de dispositivo · emparejado" in r.output
@@ -111,23 +141,66 @@ def test_status_shows_openclaw_access(use_api):
 def test_status_shows_pending_pairing_with_the_command(use_api):
     state = _with_access(state="RECONNECTING", last_error="orchestrator_pairing_required",
                          pairing="pending", pairing_request_id="req-3")
-    use_api(FakeApi({("GET", "/system/state"): state, ("GET", "/home/users"): USERS}))
+    use_api(api_ok(state, USERS))
     r = run("status")
     assert "openclaw devices approve req-3" in r.output
 
 
 def test_status_without_access_fields_has_no_access_line(use_api):
-    use_api(FakeApi({("GET", "/system/state"): STATE, ("GET", "/home/users"): USERS}))
+    use_api(api_ok(STATE, USERS))
     assert "acceso OpenClaw" not in run("status").output
 
 
 def test_status_unknown_scopes(use_api):
     state = _with_access(scopes=None, admin=False, auth_method="shared_token", pairing="not_required")
-    use_api(FakeApi({("GET", "/system/state"): state, ("GET", "/home/users"): USERS}))
+    use_api(api_ok(state, USERS))
     assert "permisos desconocidos · token compartido" in run("status").output
 
 
 def test_status_disconnected_hides_access(use_api):
     state = _with_access(state="RECONNECTING", pairing="unknown")
-    use_api(FakeApi({("GET", "/system/state"): state, ("GET", "/home/users"): USERS}))
+    use_api(api_ok(state, USERS))
     assert "acceso OpenClaw" not in run("status").output
+
+
+# --- cómo entrar, quién y dónde (HTTPS 8004) ---
+
+
+def test_status_shows_routes_people_devices_and_paths(use_api):
+    use_api(api_ok())
+    r = run("status")
+    assert r.exit_code == 0, r.output
+    for text in ("https://casa.ts.net:8004/", "http://192.168.1.5:8004/", "sito (dueño)",
+                 os.environ["FOGAR_GATEWAY_HOME"], "no instalado"):
+        assert text in r.output
+    assert any(ln.startswith("dispositivos") and " 2 " in ln for ln in r.output.splitlines())
+    assert "fogar-gw access setup" not in r.output
+
+
+def test_status_hint_when_no_https(use_api, _local):
+    _local["routes"] = LAN_ONLY
+    use_api(api_ok())
+    assert "fogar-gw access setup" in run("status").output
+
+
+def test_status_without_systemd(use_api, monkeypatch):
+    monkeypatch.setattr(status_cmd.shutil, "which", lambda name: None)
+    use_api(api_ok())
+    r = run("status")
+    assert r.exit_code == 0, r.output
+    assert "sin servicio (no hay systemd)" in r.output
+
+
+def test_status_gateway_down_still_shows_local(use_api):
+    use_api(FakeApi(error=api.ApiError("El gateway no responde en 127.0.0.1:8004.", 3)))
+    r = run("status")
+    assert r.exit_code == 3
+    assert os.environ["FOGAR_GATEWAY_HOME"] in r.output
+    assert "http://192.168.1.5:8004/" in r.output and "no responde" in r.output
+
+
+def test_status_json_gateway_down_prints_local(use_api):
+    use_api(FakeApi(error=api.ApiError("no responde", 3)))
+    r = run("--json", "status")
+    assert r.exit_code == 3
+    assert "local" in json.loads(r.output[: r.output.rindex("}") + 1])
