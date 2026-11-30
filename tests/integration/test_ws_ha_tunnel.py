@@ -202,3 +202,14 @@ def test_garbage_tunnel_frames_never_close(client, ha_device, admin_headers):
         _serve_sync(ws)
         _tunnel_status(client, admin_headers, "ready")
         assert _state(client, admin_headers)["home_assistant"]["connected"] is True
+        # Una `reason` no hashable cuenta como `unavailable` y tampoco cierra el puente.
+        ws.send_json({"type": "ha_ws_closed", "reason": ["x"]})
+        _tunnel_status(client, admin_headers, "disconnected")
+        ws.send_json({"type": "ha_ws_opened", "ha_version": "2026.11.2"})
+        _serve_sync(ws)
+        _tunnel_status(client, admin_headers, "ready")
+        ws.send_json({"type": "ha_ws_closed", "reason": {"a": 1}})
+        _tunnel_status(client, admin_headers, "disconnected")
+        assert _state(client, admin_headers)["home_assistant"]["connected"] is True
+        ws.send_json({"type": "nope"})  # sigue leyendo: el socket no se cerró
+        _wait_for(lambda: _ha_totals()["frames_ignored"].get("unknown", 0) == unknown + 3)

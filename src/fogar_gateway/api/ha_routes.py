@@ -205,7 +205,10 @@ def _tunnel(
         ha_home.tunnel_opened(conn, ha_version_or_none(data.get("ha_version")), send)
     elif kind == "ha_ws_closed":
         reason = data.get("reason")
-        ha_home.tunnel_closed(conn, reason if reason in _CLOSE_REASONS else "unavailable")
+        # Un valor de otro tipo (lista, objeto) no se puede buscar en el conjunto: `unavailable`.
+        if not isinstance(reason, str) or reason not in _CLOSE_REASONS:
+            reason = "unavailable"
+        ha_home.tunnel_closed(conn, reason)
     elif kind == "ha_ws":
         if not isinstance(data.get("payload"), dict):
             return False
