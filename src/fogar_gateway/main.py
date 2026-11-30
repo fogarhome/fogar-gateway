@@ -41,6 +41,7 @@ from fogar_gateway.services.channel import ChannelHub
 from fogar_gateway.services.conversations import ConversationService, TitleCache, note_turn_safely
 from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.events import EventHub
+from fogar_gateway.services.ha_link import HomeAssistantLink
 from fogar_gateway.services.openclaw.client import OpenClawClient
 from fogar_gateway.services.openclaw.dispatcher import FrameDispatcher
 from fogar_gateway.services.openclaw.models import OrchestratorAccess
@@ -212,6 +213,7 @@ async def _lifespan_body(app: FastAPI):
     app.state.conversations = conversations
     app.state.conversation_titles = TitleCache()  # títulos de /conversations
     app.state.session_registry = SessionRegistry()
+    app.state.ha_link = HomeAssistantLink()  # el puente de Home Assistant, una conexión (#457)
     app.state.pairing = PairingStore()  # códigos de emparejamiento, en memoria (#317)
     app.state.login_limiter = LoginLimiter()  # intentos de inicio de sesión, en memoria (M20)
 
