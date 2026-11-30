@@ -99,6 +99,58 @@ describe('CasaView', () => {
     expect(el.querySelector('h1')?.textContent).toContain('túnel')
   })
 
+  it('al borrarse la copia deja de enseñar la casa vieja', async () => {
+    const el = await mount()
+    emit(status('ready'))
+    emit(snapshot)
+    await tick()
+    expect(el.textContent).toContain('Luz del techo')
+    emit(status('disconnected', 0))
+    await tick()
+    expect(el.textContent).not.toContain('Luz del techo')
+    expect(el.querySelector('input')).toBeNull()
+    expect(el.querySelector('h1')?.textContent).toContain('Home Assistant sin conectar')
+    // Un state tardío no la resucita.
+    emit({ type: 'state', entity_id: 'light.techo', state: 'on' })
+    await tick()
+    expect(el.textContent).not.toContain('Luz del techo')
+  })
+
+  it('al sincronizar de nuevo tampoco enseña la casa anterior', async () => {
+    const el = await mount()
+    emit(status('ready'))
+    emit(snapshot)
+    await tick()
+    emit(status('syncing', 0))
+    await tick()
+    expect(el.textContent).not.toContain('Luz del techo')
+    expect(el.querySelector('h1')?.textContent).toContain('Sincronizando')
+  })
+
+  it('lista, dice cuándo se sincronizó', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-30T10:05:00Z'))
+    try {
+      const el = await mount()
+      emit({ ...(status('ready') as object), synced_at: '2026-11-30T10:00:00+00:00' } as HaStreamEvent)
+      emit(snapshot)
+      await tick()
+      expect(el.querySelector('.fg-meta')?.textContent).toContain('sincronizado hace 5 min')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('Assist solo con exposed === true (null: no se sabe)', async () => {
+    const el = await mount()
+    emit(status('ready'))
+    const s = snapshot as { entities: object[] }
+    emit({ ...snapshot, entities: s.entities.map((e) => ({ ...e, exposed: null })) } as HaStreamEvent)
+    await tick()
+    expect(el.textContent).toContain('Luz del techo')
+    expect(el.querySelectorAll('[data-testid="assist"]')).toHaveLength(0)
+  })
+
   it('el buscador y el selector de dominio filtran', async () => {
     const el = await mount()
     emit(snapshot)

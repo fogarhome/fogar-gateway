@@ -6,6 +6,7 @@ import type { StreamConnection } from '@/api/stateStream'
 import type { HaSnapshot, HaStreamEvent, HaSummary } from '@/api/types'
 import FgCampo from '@/components/FgCampo.vue'
 import { agrupar, aplicarEstado, estadoLegible, filtrar, textoCabecera } from '@/lib/casa'
+import { formatRelative } from '@/lib/format'
 import { useLiveStore } from '@/stores/live'
 import { useSessionStore } from '@/stores/session'
 
@@ -23,13 +24,21 @@ const dominio = ref('')
 const prohibido = ref(false)
 
 function recibir(evento: HaStreamEvent): void {
-  if (evento.type === 'status') resumen.value = evento
-  else if (evento.type === 'snapshot') snapshot.value = evento
+  if (evento.type === 'status') {
+    resumen.value = evento
+    // Fuera de `ready` el gateway ya borró su copia: tampoco se enseña la vieja.
+    if (evento.status !== 'ready') snapshot.value = null
+  } else if (evento.type === 'snapshot') snapshot.value = evento
   else if (snapshot.value) snapshot.value = aplicarEstado(snapshot.value, evento)
 }
 
+// «sincronizado hace …» se mueve solo con el reloj.
+const ahora = ref(new Date())
+let reloj: ReturnType<typeof setInterval> | null = null
+
 let parar: (() => void) | null = null
 onMounted(() => {
+  reloj = setInterval(() => (ahora.value = new Date()), 30_000)
   if (!session.token) return
   parar = followHaStream({
     token: session.token,
@@ -43,7 +52,10 @@ onMounted(() => {
     onForbidden: () => (prohibido.value = true),
   })
 })
-onBeforeUnmount(() => parar?.())
+onBeforeUnmount(() => {
+  parar?.()
+  if (reloj) clearInterval(reloj)
+})
 
 const puente = computed(() => live.state?.home_assistant?.connected === true)
 const titulo = computed(() => (prohibido.value ? 'No tienes permiso para ver la casa' : textoCabecera(resumen.value, puente.value)))
@@ -51,8 +63,10 @@ const frescura = computed(() => {
   if (prohibido.value) return 'Pide a un administrador que te dé acceso al hogar.'
   if (conexion.value === 'offline') return 'Sin conexión con el gateway'
   if (!resumen.value) return 'Conectando…'
-  const version = resumen.value.ha_version ? ` · HA ${resumen.value.ha_version}` : ''
-  return `En vivo${version}`
+  const { status, synced_at, ha_version } = resumen.value
+  const sincronizado = status === 'ready' && synced_at ? ` · sincronizado ${formatRelative(synced_at, ahora.value)}` : ''
+  const version = ha_version ? ` · HA ${ha_version}` : ''
+  return `En vivo${sincronizado}${version}`
 })
 
 const plantas = computed(() => (snapshot.value ? agrupar(snapshot.value) : []))
@@ -88,10 +102,10 @@ const hayEntidades = computed(() => plantas.value.length > 0)
             <li v-for="e in a.entidades" :key="e.entity_id" class="entidad">
               <span class="nombre">
                 {{ e.name || e.entity_id }}
-                <span v-if="e.exposed" class="assist" data-testid="assist" title="Visible para Assist">Assist</span>
+                <span v-if="e.exposed === true" class="assist" data-testid="assist" title="Visible para Assist">Assist</span>
               </span>
               <code class="fg-meta id">{{ e.entity_id }}</code>
-              <span class="estado" :class="{ tenue: e.state === 'unavailable' || e.state === 'unknown' }">{{ estadoLegible(e) }}</span>
+              <span class="estado" :class="{ tenue: e.state === null || e.state === 'unavailable' || e.state === 'unknown' }">{{ estadoLegible(e) }}</span>
             </li>
           </ul>
         </section>

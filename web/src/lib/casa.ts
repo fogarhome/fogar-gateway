@@ -99,6 +99,7 @@ const ESTADOS: Record<string, string> = {
 }
 
 export function estadoLegible(entity: HaEntity): string {
+  if (entity.state === null) return 'Sin estado'
   const fijo = ESTADOS[entity.state]
   if (fijo) return fijo
   const unidad = entity.attributes.unit_of_measurement

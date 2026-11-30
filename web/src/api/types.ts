@@ -360,10 +360,12 @@ export interface HaEntity {
   area_id: string | null
   device_id: string | null
   labels: string[]
-  state: string
+  /** `null`: la entidad está en el registro pero HA no le da estado. */
+  state: string | null
   last_changed: string | null
   attributes: Record<string, unknown>
-  exposed: boolean
+  /** `null`: no se sabe (el usuario de HA no puede leer la exposición a Assist). */
+  exposed: boolean | null
   hidden: boolean
   entity_category: string | null
 }

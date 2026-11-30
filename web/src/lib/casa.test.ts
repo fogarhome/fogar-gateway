@@ -128,6 +128,9 @@ describe('estadoLegible', () => {
     expect(estadoLegible(ent('sensor.t', { state: '21.5', attributes: { unit_of_measurement: '°C' } }))).toBe('21.5 °C')
     expect(estadoLegible(ent('climate.c', { state: 'heat' }))).toBe('heat')
   })
+  it('sin estado (entidad solo en el registro): «Sin estado»', () => {
+    expect(estadoLegible(ent('sensor.r', { state: null, attributes: { unit_of_measurement: '°C' } }))).toBe('Sin estado')
+  })
 })
 
 describe('textoCabecera', () => {
