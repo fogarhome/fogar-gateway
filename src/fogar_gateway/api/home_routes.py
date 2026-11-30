@@ -75,9 +75,10 @@ from fogar_gateway.services.notify_device import (
 )
 from fogar_gateway.services.scopes import (
     DEFAULT_SCOPES,
+    HA_BRIDGE,
     HOME_READ,
-    HOUSEHOLD_CAP,
     SCOPE_NOT_ALLOWED,
+    household_cap,
     normalize_scopes,
     to_list,
 )
@@ -368,9 +369,10 @@ def _check_agent_consistency(default_agent: str | None, allowed_agents: list[str
         )
 
 
-def check_household_scopes(scopes: frozenset[str]) -> None:
-    """Un aparato del hogar llega como mucho a `home:read` (#410): 422 si piden más."""
-    if not scopes <= HOUSEHOLD_CAP:
+def check_household_scopes(scopes: frozenset[str], client_type: str | None) -> None:
+    """Un aparato del hogar llega como mucho a `home:read` (#410), más el puente de HA si es de
+    tipo `ha` (#457): 422 si piden más."""
+    if not scopes <= household_cap(client_type):
         raise HTTPException(status_code=422, detail=SCOPE_NOT_ALLOWED)
 
 
@@ -408,7 +410,7 @@ def create_client_record(
     _check_agent_consistency(body.default_agent, body.allowed_agents)
     scopes = normalize_scopes(body.scopes) if body.scopes is not None else DEFAULT_SCOPES
     if user_id is None:
-        check_household_scopes(scopes)
+        check_household_scopes(scopes, body.client_type)
     data = _lists_to_json(body.model_dump())
     data["scopes"] = json.dumps(to_list(scopes))
     data["key_hash"] = hash_key(data.pop("client_key") or new_key())
@@ -473,12 +475,22 @@ def update_client(
         scopes = normalize_scopes(patch["scopes"])
         # Uno del hogar, hasta su tope; uno personal solo puede perder lo que pidió (para pedir
         # más, su persona inicia sesión otra vez).
-        limit = HOUSEHOLD_CAP if rec.user_id is None else normalize_scopes(
+        limit = household_cap(patch.get("client_type", rec.client_type)) if rec.user_id is None else normalize_scopes(
             ClientResponse.from_record(rec).scopes
         )
         if not scopes <= limit:
             raise HTTPException(status_code=422, detail=SCOPE_NOT_ALLOWED)
         patch["scopes"] = json.dumps(to_list(scopes))
+    elif (
+        rec.user_id is None
+        and rec.client_type == "ha"
+        and "client_type" in patch
+        and patch["client_type"] != "ha"
+    ):
+        # Un aparato del hogar que deja de ser `ha` pierde el puente también guardado: volver a
+        # `ha` no se lo devuelve en silencio (#457). Sigue siendo 200.
+        stored = [s for s in ClientResponse.from_record(rec).scopes if s != HA_BRIDGE]
+        patch["scopes"] = json.dumps(to_list(stored))
     for field, value in _lists_to_json(patch).items():
         setattr(rec, field, value)
     session.add(rec)
@@ -510,6 +522,16 @@ def close_client_sessions(app: FastAPI, client_id: str) -> None:
         bridge.revoke()
     dictation_routes.revoke(client_id)
     close_client_events(app, client_id)
+    ha_link = getattr(app.state, "ha_link", None)
+    if ha_link is not None:
+        # El puente de Home Assistant (#457), si es suyo: 4200 sin esperar a la revalidación.
+        task = asyncio.get_running_loop().create_task(ha_link.revoke(client_id))
+        _ha_revocations.add(task)
+        task.add_done_callback(_ha_revocations.discard)
+
+
+# Las revocaciones del puente en vuelo: una referencia para que el GC no las corte a medias.
+_ha_revocations: set[asyncio.Task] = set()
 
 
 def close_client_events(app: FastAPI, client_id: str) -> None:

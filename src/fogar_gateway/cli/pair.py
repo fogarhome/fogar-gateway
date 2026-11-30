@@ -11,7 +11,7 @@ from typing import Any
 import click
 
 from fogar_gateway.cli import api
-from fogar_gateway.cli.clients import HOUSEHOLD_SCOPES, set_values
+from fogar_gateway.cli.clients import HA_SCOPES, HOUSEHOLD_SCOPES, set_values
 from fogar_gateway.cli.output import ACCENT, MUTED, Out
 
 POLL_S = 1.0
@@ -56,6 +56,8 @@ def pair(
         body["allowed_agents"] = list(allowed)
     if scopes:
         body["scopes"] = list(scopes)
+    elif client_type == "ha":
+        body["scopes"] = list(HA_SCOPES)  # el puente de HA necesita su scope (#457)
     body.update(set_values(sets, set(ClientCreate.model_fields) - {"client_key", "scopes"}))
 
     out = Out(ctx.find_root().obj["json"])

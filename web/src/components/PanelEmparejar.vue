@@ -24,6 +24,9 @@ const lleno = ref(false) // 409: ya hay 5 códigos abiertos
 // 5.0: lo que concede el código. Siempre conversar; ver el hogar y su estado, si se marca (una tablet
 // en la pared). Nunca administrar: un aparato del hogar no tiene persona detrás.
 const verHogar = ref(false)
+// #457: el puente de Home Assistant es un aparato del hogar de tipo `ha` con su propio permiso
+// (`homeassistant:bridge`). El tipo lo fija el código, así que la casilla lo declara aquí.
+const puenteHa = ref(false)
 const clients = useClientsStore()
 const ahora = ref(performance.now())
 let recibido = 0
@@ -86,9 +89,14 @@ async function abrir(): Promise<void> {
   estado.value = 'abriendo'
   const mio = ++intento
   try {
-    const p = await openPairing({
-      scopes: verHogar.value ? ['conversations:write', 'home:read'] : ['conversations:write'],
-    })
+    const scopes = verHogar.value ? ['conversations:write', 'home:read'] : ['conversations:write']
+    // Como `fogar-gw pair --type ha`: el puente siempre con conversaciones y lectura del hogar,
+    // marque o no «ver el hogar».
+    const p = await openPairing(
+      puenteHa.value
+        ? { client_type: 'ha', scopes: ['conversations:write', 'home:read', 'homeassistant:bridge'] }
+        : { scopes },
+    )
     if (fuera || mio !== intento) {
       void cancelPairing(p.id).catch(() => undefined)
       return
@@ -187,6 +195,10 @@ onBeforeUnmount(() => {
       <label class="permiso fg-meta">
         <input v-model="verHogar" type="checkbox" :disabled="estado === 'abriendo'" @change="cambiarPermiso" />
         Que también pueda ver el hogar y su estado (personas, aparatos, servicios). Nunca administrarlo.
+      </label>
+      <label class="permiso fg-meta">
+        <input v-model="puenteHa" type="checkbox" :disabled="estado === 'abriendo'" @change="cambiarPermiso" />
+        Puente de Home Assistant: este código es para la integración de Home Assistant, que habla con Fogar por su propio canal.
       </label>
       <p class="fg-meta nota">El aparato pondrá su nombre y su tipo; después puedes cambiarlos. Un código vale una sola vez.</p>
     </template>

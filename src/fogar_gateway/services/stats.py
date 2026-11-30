@@ -31,6 +31,10 @@ class GatewayStats:
         self._handshake_rejected: Counter[str] = Counter()
         self._turns: Counter[str] = Counter()
         self._turn_errors: Counter[str] = Counter()
+        # Puente de Home Assistant (#457)
+        self._ha_handshake_rejected: Counter[str] = Counter()
+        self._ha_replaced = 0
+        self._ha_frames_ignored: Counter[str] = Counter()
 
     def session_opened(self) -> None:
         self._sessions_opened += 1
@@ -47,6 +51,15 @@ class GatewayStats:
     def turn_error(self, code: str) -> None:
         self._turn_errors[code] += 1
 
+    def ha_handshake_rejected(self, reason: str) -> None:
+        self._ha_handshake_rejected[reason] += 1
+
+    def ha_replaced(self) -> None:
+        self._ha_replaced += 1
+
+    def ha_frame_ignored(self, kind: Literal["binary", "invalid", "unknown"]) -> None:
+        self._ha_frames_ignored[kind] += 1
+
     def snapshot(self) -> dict:
         return {
             "sessions_opened": self._sessions_opened,
@@ -54,6 +67,11 @@ class GatewayStats:
             "handshake_rejected": dict(self._handshake_rejected),
             "turns": {"normal": self._turns["normal"], "push": self._turns["push"]},
             "turn_errors": dict(self._turn_errors),
+            "home_assistant": {
+                "handshake_rejected": dict(self._ha_handshake_rejected),
+                "replaced": self._ha_replaced,
+                "frames_ignored": dict(self._ha_frames_ignored),
+            },
         }
 
 

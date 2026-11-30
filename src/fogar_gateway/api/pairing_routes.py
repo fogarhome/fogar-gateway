@@ -142,7 +142,7 @@ def open_pairing(body: PairingCreate, request: Request) -> dict[str, Any]:
     # Se valida aquí y no al canjear: un error tiene que salir en la CLI, no en la tele.
     _check_agent_consistency(body.default_agent, body.allowed_agents)
     if body.scopes is not None:
-        check_household_scopes(normalize_scopes(body.scopes))
+        check_household_scopes(normalize_scopes(body.scopes), body.client_type)
     try:
         # Sin los null: no deben pisar lo que proponga el cliente (ni dejarlo sin nombre).
         template = body.model_dump(exclude_unset=True, exclude_none=True)

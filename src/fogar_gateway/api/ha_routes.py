@@ -1,0 +1,188 @@
+"""`WS /ws/ha` (#457): el puente de Home Assistant.
+
+No es una sesión de conversación: ni FogarBridge, ni canal, ni OpenClaw, ni voz. Un aparato del
+hogar de tipo `ha` con `homeassistant:bridge` abre el puente; hay uno vivo por gateway
+(`services/ha_link.py`: el nuevo sustituye al viejo, que recibe 4201). Tras el `ready` el gateway
+no manda nada más: el keepalive es el ping/pong de uvicorn y no hay cierre por inactividad. Lo
+que llega se ignora con su contador (nunca cierra) y la credencial se revalida contra la BD cada
+`SESSION_REVALIDATE_INTERVAL_S` (4200 revocada, 4011 sin el scope). OpenClaw caído no impide el
+`ready`. En los logs, `client_id` y `fp=`; nunca el token ni el contenido de un mensaje.
+"""
+
+import asyncio
+import json
+import logging
+import re
+from datetime import UTC, datetime
+from typing import Literal
+
+from fastapi import APIRouter, WebSocket
+
+from fogar_gateway._version import __version__
+from fogar_gateway.api.pairing_routes import gateway_name
+from fogar_gateway.api.ws_handshake import read_handshake
+from fogar_gateway.core.config import settings
+from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
+from fogar_gateway.core.logging import fingerprint_key
+from fogar_gateway.models.close_codes import Close, send_close
+from fogar_gateway.models.schemas import PROTOCOL_VERSION, Client, HaHandshake
+from fogar_gateway.services.db_client import db_client
+from fogar_gateway.services.ha_link import HaConnection, HomeAssistantLink
+from fogar_gateway.services.reconnection import describe_error, traceback_no_message
+from fogar_gateway.services.scopes import HA_BRIDGE
+from fogar_gateway.services.stats import gateway_stats
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+# Un `type` que se puede escribir en el log tal cual; otro valor se registra solo por su tipo.
+_LOGGABLE_TYPE = re.compile(r"^[a-z_]{1,32}$")
+
+
+@router.websocket("/ws/ha")
+async def ha_websocket(websocket: WebSocket) -> None:
+    await websocket.accept()
+    handshake = await read_handshake(
+        websocket, HaHandshake, reject=gateway_stats.ha_handshake_rejected, log_prefix="/ws/ha: "
+    )
+    if handshake is None:
+        return
+    fp = f"fp={fingerprint_key(handshake.token)}"
+    ha_link: HomeAssistantLink = websocket.scope["app"].state.ha_link
+
+    try:
+        client, _config = await db_client.get_session(handshake.token)
+    except (ClientNotFound, ClientInactive):
+        logger.warning(f"ha: {fp} Handshake rechazado: credencial inválida o aparato inactivo.")
+        gateway_stats.ha_handshake_rejected("invalid_key")
+        await send_close(websocket, Close.INVALID_CREDENTIAL)
+        return
+    except Exception as e:  # noqa: BLE001 — frontera: sin montar no hay puente (1011)
+        await _setup_failed(websocket, fp, e)
+        return
+    try:
+        await db_client.touch(client.id, None)
+    except Exception as e:  # noqa: BLE001 — frontera: sin montar no hay puente (1011)
+        await _setup_failed(websocket, fp, e)
+        return
+    if HA_BRIDGE not in client.scopes:
+        logger.warning(f"ha: client_id={client.id} {fp} Handshake rechazado: sin scope.")
+        gateway_stats.ha_handshake_rejected("missing_scope")
+        await send_close(websocket, Close.MISSING_SCOPE)
+        return
+    conn = HaConnection(
+        client_id=client.id,
+        client_name=client.name,
+        key_fp=client.key_hash[:8],  # = fingerprint_key(token)
+        websocket=websocket,
+        connected_at=datetime.now(UTC),
+        ha_version=handshake.ha_version,
+        integration_version=handshake.integration_version,
+    )
+
+    tasks: set[asyncio.Task[None]] = set()
+    connected = False
+    # Desde `attach` todo va dentro del `try/finally`: una cancelación en cualquier punto
+    # posterior deja igualmente `ha_link.current` limpio.
+    try:
+        try:
+            await ha_link.attach(conn)  # el anterior, si lo había, recibe 4201
+        except Exception as e:  # noqa: BLE001 — frontera: sin montar no hay puente (1011)
+            ha_link.detach(conn)
+            await _setup_failed(websocket, fp, e)
+            return
+        try:
+            await websocket.send_json(
+                {"type": "ready", "gateway": gateway_name(), "version": __version__, "protocol": PROTOCOL_VERSION}
+            )
+        except Exception as e:  # noqa: BLE001 — frontera: el cliente se fue antes del `ready`
+            logger.info(f"ha: client_id={client.id} {fp} Sin `ready`: {describe_error(e)}")
+            return
+        connected = True
+        logger.info(
+            f"ha: client_id={client.id} {fp} Puente de Home Assistant conectado "
+            f"(ha_version={handshake.ha_version}, integration_version={handshake.integration_version})."
+        )
+
+        tasks = {
+            asyncio.create_task(_receive_loop(websocket, client.id), name="ha-receive"),
+            asyncio.create_task(_revalidation_loop(websocket, client), name="ha-revalidate"),
+        }
+        done, _pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            error = task.exception()
+            if error is not None:
+                logger.error(f"ha: client_id={client.id} Fallo del puente: {describe_error(error)}")
+                if "DISCONNECTED" not in websocket.client_state.name:
+                    await send_close(websocket, Close.INTERNAL_ERROR)
+    finally:
+        # Antes de cualquier await: si este handler está cancelado (anyio cancela de nuevo cada
+        # await), el puente sale igual de `ha_link` y del log.
+        ha_link.detach(conn)
+        if connected:
+            logger.info(f"ha: client_id={client.id} {fp} Puente de Home Assistant desconectado.")
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.wait(tasks)
+
+
+async def _setup_failed(websocket: WebSocket, fp: str, error: Exception) -> None:
+    logger.error(f"ha: {fp} Fallo al montar el puente: {describe_error(error)}")
+    logger.debug(f"ha: montaje: {traceback_no_message(error)}")
+    await send_close(websocket, Close.SETUP_FAILED)
+
+
+def _ignored(client_id: str, kind: Literal["binary", "invalid", "unknown"], shown: str = "") -> None:
+    gateway_stats.ha_frame_ignored(kind)
+    logger.debug(f"ha: client_id={client_id} Mensaje ignorado ({kind}{' ' + shown if shown else ''}).")
+
+
+async def _receive_loop(websocket: WebSocket, client_id: str) -> None:
+    """Lee hasta que el cliente se va. Nada de lo que llega cierra el puente: aún no hay mensajes
+    del cliente con efecto (`pong` y los tipos desconocidos se ignoran; `ha_ws` queda reservado)."""
+    while True:
+        message = await websocket.receive()
+        if message["type"] == "websocket.disconnect":
+            return
+        text = message.get("text")
+        if text is None:
+            _ignored(client_id, "binary")
+            continue
+        try:
+            data = json.loads(text)
+        except (ValueError, RecursionError):
+            _ignored(client_id, "invalid")
+            continue
+        if not isinstance(data, dict):
+            _ignored(client_id, "invalid")
+            continue
+        kind = data.get("type")
+        shown = kind if isinstance(kind, str) and _LOGGABLE_TYPE.match(kind) else type(kind).__name__
+        _ignored(client_id, "unknown", f"type={shown}")
+
+
+async def _revalidation_loop(websocket: WebSocket, client: Client) -> None:
+    """Como `FogarBridge._session_revalidation_loop`: borrado, desactivado o clave rotada → 4200;
+    sin `homeassistant:bridge` (le quitaron el scope o cambió su tipo) → 4011. Otro error es
+    transitorio: solo el tipo al log, y se reintenta en el siguiente tick."""
+    while True:
+        await asyncio.sleep(settings.SESSION_REVALIDATE_INTERVAL_S)
+        try:
+            current: Client | None = (await db_client.revalidate(client.key_hash))[0]
+        except (ClientNotFound, ClientInactive):
+            current = None
+        except Exception as e:  # noqa: BLE001 — frontera: un fallo transitorio no cierra el puente
+            logger.warning(
+                f"ha: client_id={client.id} Revalidación fallida ({type(e).__name__}); se reintenta."
+            )
+            continue
+        if current is None or current.id != client.id:
+            logger.warning(f"ha: client_id={client.id} Credencial revocada; se cierra el puente.")
+            await send_close(websocket, Close.REVOKED)
+            return
+        if HA_BRIDGE not in current.scopes:
+            logger.warning(f"ha: client_id={client.id} Sin homeassistant:bridge; se cierra el puente.")
+            await send_close(websocket, Close.MISSING_SCOPE)
+            return

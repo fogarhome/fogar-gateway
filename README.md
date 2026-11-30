@@ -44,6 +44,7 @@ Detalles en [Instalación](#instalación). Si integras un aparato nuevo, el prot
 |----------|------|-------------|
 | `ws://<host>:8004/ws/stream` | `token` en handshake JSON (permiso `conversations:write`) | Sesión interactiva de voz/texto |
 | `ws://<host>:8004/speech/dictation` | `token` en handshake JSON (permiso `conversations:write`) | Solo dictado (5.0): audio → transcripciones; no inicia turnos |
+| `ws://<host>:8004/ws/ha` | `token` en handshake JSON (permiso `homeassistant:bridge`, solo aparatos del hogar de tipo `ha`) | Puente de Home Assistant: una conexión por gateway, la nueva sustituye a la vieja (cierre 4201). Ver [`docs/client-protocol.md` §17](docs/client-protocol.md#17-puente-de-home-assistant-wsha) |
 
 Ver [`docs/client-protocol.md`](docs/client-protocol.md) para la guía completa de integración. Para chatear sin WebSocket (`/events` y `POST`), su §16.
 
@@ -312,6 +313,10 @@ Si lo cortas a medias, `config.env` queda como estaba más lo ya verificado, y v
 
 `stt` y `tts`: `{"provider": "fogar", "url"?, "token"?}` (por defecto `localhost:9000` / `localhost:8005`, sin clave), `{"provider": "elevenlabs", "api_key"}` (la misma en los dos; si el TTS de `config.env` ya usa ElevenLabs con otra clave, la nueva del STT se verifica también para el TTS antes de guardarla, salvo con `"tts": {"provider": "off"}`) o `{"provider": "off"}`. `first_client` (opcional): `{"name", "type"}` (`ha`, `esp32`, `web`, `app` o `screen`) crea ese cliente si aún no hay ninguno; sin él o con `null`, no crea ninguno. `access` (opcional): `tailscale_serve` (por defecto `false`) activa `tailscale serve` como arriba pero sin preguntar (si hace falta permiso o HTTPS, solo lo explica y sigue: nunca ejecuta sudo) y `public_urls` (por defecto `[]`) añade esas URLs a `PUBLIC_URLS`; una URL que no valga sale con 2. Sin `access`, el paso no se ejecuta. Con `--answers` no espera al dashboard ni escribe el token. Un campo que sobre, u otro que falte, es un error.
 
+#### Emparejar Home Assistant
+
+La integración `fogar` se empareja con un código: `fogar-gw pair --type ha --name casa`. Para ese tipo el código propone `conversations:read`, `conversations:write`, `home:read` y `homeassistant:bridge` (el permiso del puente `/ws/ha`, solo para aparatos del hogar de tipo `ha`). Un aparato `ha` de la 5.1 no lo tiene y su `/ws/ha` cierra con 4011: `fogar-gw clients edit <ref> --set 'scopes:=["conversations:write","home:read","homeassistant:bridge"]'` se lo da. Con `fogar-gw status` o el panel ves si Home Assistant está conectado.
+
 #### Emparejar un cliente
 
 En vez de crear el cliente y copiar su clave a mano, el cliente puede darse de alta solo con un código:
@@ -325,9 +330,9 @@ fogar-gw pair --type screen --name tele --agent j-assistant --allowed-agent j-as
 2. Escríbelo en la pantalla de emparejamiento del cliente. El cliente encuentra el gateway solo (en el mismo equipo o en la tailnet, por HTTPS o HTTP; un cliente anterior a HTTPS en el 8004 no lo encuentra en la tailnet si el gateway usa `fogar-gw access setup`) y llama a `POST /pair`.
 3. `fogar-gw pair` espera hasta que se use: «Cliente «tele» emparejado». Ctrl+C anula el código.
 
-Las opciones son las de `clients add` más `--set` para cualquier otro campo (voz, turno…), y deciden cómo se comporta el cliente. `--scope` (repetible: `conversations:read`, `conversations:write` o `home:read`) fija los permisos que concede el código; sin él, `conversations:write`. Un aparato del hogar nunca llega a `home:admin`. `clients add` acepta el mismo `--scope`. El cliente aporta su tipo, lo que sabe reproducir (`output_mode`) y un nombre propuesto; lo que fijes aquí manda. Con `--no-wait` (o `--json`) enseña el código y termina, para scripts.
+Las opciones son las de `clients add` más `--set` para cualquier otro campo (voz, turno…), y deciden cómo se comporta el cliente. `--scope` (repetible: `conversations:read`, `conversations:write`, `home:read` o, solo con `--type ha`, `homeassistant:bridge`) fija los permisos que concede el código; sin él, `conversations:write`. Un aparato del hogar nunca llega a `home:admin`. `clients add` acepta el mismo `--scope`. El cliente aporta su tipo, lo que sabe reproducir (`output_mode`) y un nombre propuesto; lo que fijes aquí manda. Con `--no-wait` (o `--json`) enseña el código y termina, para scripts.
 
-El código es de un solo uso. Si alguien escribe 5 códigos erróneos seguidos, se anulan todos los abiertos y hay que abrir otro. `fogar-gw clients add` sigue siendo la vía manual (y la de Home Assistant, que no puede canjear un código): enseña el `token` una sola vez.
+El código es de un solo uso. Si alguien escribe 5 códigos erróneos seguidos, se anulan todos los abiertos y hay que abrir otro. `fogar-gw clients add` sigue siendo la vía manual: enseña el `token` una sola vez. A diferencia de `pair --type ha`, `clients add --type ha` no propone ningún permiso por defecto (solo `conversations:write`): un aparato `ha` creado a mano necesita `--scope homeassistant:bridge` para abrir `/ws/ha`.
 
 #### Sin el instalador
 
@@ -627,6 +632,7 @@ src/fogar_gateway/
 ├── web/                     el panel compilado (lo mete el build en el wheel; no está en git)
 ├── api/
 │   ├── routes.py            WebSocket /ws/stream — handshake, ready, ciclo de vida del bridge
+│   ├── ha_routes.py         WebSocket /ws/ha — puente de Home Assistant
 │   ├── pairing_routes.py    /.well-known/fogar-gateway, POST /pair y /home/pairing
 │   ├── home_routes.py       /home — el hogar, sus personas y sus aparatos
 │   ├── system_routes.py     /system — sesiones, servicios, voz, vías de acceso y estado en vivo (SSE)

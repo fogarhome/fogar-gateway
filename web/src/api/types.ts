@@ -57,6 +57,16 @@ export interface OpenClawAccess {
   identity_error_text: string | null
 }
 
+export type HomeAssistantBridge =
+  | { connected: false }
+  | {
+      connected: true
+      device: { id: string; name: string }
+      since: string
+      ha_version: string | null
+      integration_version: string | null
+    }
+
 export interface GatewayState {
   gateway: { started_at: string; uptime_s: number; version?: string } // version desde v1.29.0
   services: {
@@ -73,6 +83,8 @@ export interface GatewayState {
     sessions_active: number
   }
   sessions: LiveSession[]
+  /** El puente de Home Assistant (#457); un gateway anterior no lo manda. */
+  home_assistant?: HomeAssistantBridge
 }
 
 // Clientes: src/models/admin_schemas.py. `client_type` se valida solo al escribir (ClientType);

@@ -156,7 +156,7 @@ def _effective_scopes(record: ClientRecord, membership: MembershipRecord | None)
         logger.error("Cliente %s: scopes ilegibles; sin permisos.", record.id)
         return frozenset()
     role = membership.role if membership is not None else None
-    return normalize_scopes(str(g) for g in granted) & scope_cap(record.user_id, role)
+    return normalize_scopes(str(g) for g in granted) & scope_cap(record.user_id, role, record.client_type)
 
 
 def _household_agent(session: Session, record: ClientRecord) -> str | None:

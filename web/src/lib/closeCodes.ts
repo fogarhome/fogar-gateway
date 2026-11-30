@@ -25,6 +25,7 @@ export const CLOSE_CODES = {
   4100: 'fix', // conversación no encontrada
   4101: 'fix', // agente distinto del de la conversación
   4200: 'fix', // credencial revocada
+  4201: 'fix', // sustituido por otra conexión de Home Assistant (no reconectar solo)
   4900: 'backoff', // handshake a destiempo
   4901: 'backoff', // voz no disponible (dictado)
 } as const satisfies Record<number, Reconnect>

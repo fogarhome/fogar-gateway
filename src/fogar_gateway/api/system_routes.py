@@ -274,6 +274,7 @@ def _build_state(app: FastAPI) -> dict[str, Any]:
         },
         "totals": {**gateway_stats.snapshot(), "sessions_active": len(sessions)},
         "sessions": sessions,
+        "home_assistant": app.state.ha_link.snapshot(),  # el puente (#457)
     }
 
 

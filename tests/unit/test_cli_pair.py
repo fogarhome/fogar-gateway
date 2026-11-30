@@ -136,3 +136,19 @@ def test_pair_scopes_go_in_the_template_and_are_shown(use_api):
     assert fake.calls[0][2] == {"scopes": ["conversations:write", "home:read"]}
     assert "conversations:write, home:read" in r.output
     assert run("pair", "--no-wait", "--scope", "home:admin").exit_code == 2
+
+
+def test_pair_type_ha_proposes_the_bridge_scopes(use_api):
+    # #457: un aparato ha sin --scope propone también homeassistant:bridge
+    fake = use_api(PollingApi([]))
+    r = run("pair", "--no-wait", "--type", "ha")
+    assert r.exit_code == 0, r.output
+    assert fake.calls[0][2] == {"client_type": "ha", "scopes": [
+        "conversations:read", "conversations:write", "home:read", "homeassistant:bridge"]}
+    # con --scope explícito manda lo pedido; otro tipo no lo propone
+    fake = use_api(PollingApi([]))
+    run("pair", "--no-wait", "--type", "ha", "--scope", "conversations:write")
+    assert fake.calls[0][2]["scopes"] == ["conversations:write"]
+    fake = use_api(PollingApi([]))
+    run("pair", "--no-wait", "--type", "screen")
+    assert "scopes" not in fake.calls[0][2]
