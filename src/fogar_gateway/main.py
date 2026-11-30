@@ -14,6 +14,7 @@ from fogar_gateway.api.auth_routes import router as auth_router
 from fogar_gateway.api.conversation_routes import router as conversation_router
 from fogar_gateway.api.dictation_routes import router as dictation_router
 from fogar_gateway.api.events_routes import router as events_router
+from fogar_gateway.api.ha_home_routes import router as ha_home_router
 from fogar_gateway.api.ha_routes import router as ha_router
 from fogar_gateway.api.health_routes import router as health_router
 from fogar_gateway.api.home_routes import router as home_router
@@ -301,6 +302,7 @@ app.include_router(health_router)  # HTTP /healthz, /ready
 app.include_router(auth_router)  # HTTP /auth/* (M20)
 app.include_router(system_router)  # HTTP /system/* (5.0)
 app.include_router(home_router)  # HTTP /home, /home/users, /home/devices (5.0)
+app.include_router(ha_home_router)  # HTTP /home/ha (#462, copia de la casa de HA)
 app.include_router(conversation_router)  # HTTP /conversations
 app.include_router(events_router)  # HTTP /events (5.0, SSE por aparato)
 app.include_router(dictation_router)  # WS /speech/dictation (5.0, dictado)

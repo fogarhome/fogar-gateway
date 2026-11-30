@@ -1,0 +1,79 @@
+"""
+ha_home_routes.py
+~~~~~~~~~~~~~~~~~
+`/home/ha` (#462, I2): la copia viva de la casa de Home Assistant, solo lectura, para el panel.
+Ver `services/ha/home.py`. Todo pide `home:read`.
+
+- `GET /home/ha`: estado y recuentos (siempre 200).
+- `GET /home/ha/home`: la casa entera; 503 `ha_unavailable` si la copia no está `ready`.
+- `GET /home/ha/stream` (SSE): `status`, luego `snapshot` si está lista, y después lo que cambie.
+  Dura como mucho `STREAM_MAX_S` (`retry: 1000`: el navegador reconecta y recibe otra foto).
+"""
+
+import asyncio
+import time
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
+
+from fogar_gateway.api.deps import require_scope
+from fogar_gateway.services import events as ev
+from fogar_gateway.services.scopes import HOME_READ
+
+router = APIRouter(
+    prefix="/home/ha",
+    tags=["home-assistant"],
+    dependencies=[Depends(require_scope(HOME_READ))],
+)
+
+
+@router.get("")
+async def get_summary(request: Request) -> dict:
+    return request.app.state.ha_home.summary()
+
+
+@router.get("/home")
+async def get_home(request: Request) -> dict:
+    home = request.app.state.ha_home
+    snapshot = home.snapshot()
+    if snapshot is None:
+        raise HTTPException(
+            status_code=503, detail={"code": "ha_unavailable", "status": home.status}
+        )
+    return snapshot
+
+
+@router.get("/stream")
+async def get_stream(request: Request) -> StreamingResponse:
+    home = request.app.state.ha_home
+
+    async def stream():
+        # Oyente registrado antes de leer el estado y sin await entre medias: nada se pierde
+        # entre la foto inicial y la cola.
+        listener = home.listen()
+        try:
+            yield "retry: 1000\n\n"
+            yield ev.sse({"type": "status", **home.summary()})
+            snapshot = home.snapshot()
+            if snapshot is not None:
+                yield ev.sse({"type": "snapshot", **snapshot})
+            deadline = time.monotonic() + ev.STREAM_MAX_S
+            while (left := deadline - time.monotonic()) > 0:
+                if listener.overflowed:  # lector lento: reconecta y recibe otra foto
+                    return
+                try:
+                    event = await asyncio.wait_for(
+                        listener.queue.get(), timeout=min(left, ev.KEEPALIVE_S)
+                    )
+                except TimeoutError:
+                    yield ": ping\n\n"
+                    continue
+                yield ev.sse(event)
+        finally:
+            listener.close()
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
