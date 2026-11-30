@@ -1183,7 +1183,7 @@ Sin audio 10 s, o pasados 120 s, la toma termina como con `end`. Con el STT apag
 
 ## 17. Puente de Home Assistant (`/ws/ha`)
 
-Lo usa la integración `fogar` de Home Assistant (una sola instancia por gateway). No es una sesión de conversación: no hay agente, canal, voz ni turnos, y no depende de OpenClaw (con OpenClaw caído el puente se abre igual). La conexión la abre siempre la integración hacia el gateway. Por ahora solo se identifica y queda conectada; el túnel hacia la API de Home Assistant llegará en una fase posterior (el tipo de mensaje `ha_ws` queda reservado).
+Lo usa la integración `fogar` de Home Assistant (una sola instancia por gateway). No es una sesión de conversación: no hay agente, canal, voz ni turnos, y no depende de OpenClaw (con OpenClaw caído el puente se abre igual). La conexión la abre siempre la integración hacia el gateway. Se identifica, queda conectada y, desde la I2 (#462), abre por el mismo socket un túnel hacia la API WebSocket de Home Assistant (ver «Túnel de la API de Home Assistant» más abajo).
 
 ### Permiso y cómo se concede
 
@@ -1209,11 +1209,44 @@ Primer mensaje, JSON de texto, con los mismos límites que `/ws/stream` (`HANDSH
 
 ### Tras el `ready`
 
-- El gateway no manda nada más. El keepalive es el ping/pong de la librería WebSocket; **no hay cierre por inactividad**.
-- Lo que mande el cliente se ignora sin cerrar: `pong`, tipos desconocidos, frames binarios y JSON inválido. `ha_ws` está reservado.
+- El gateway no manda nada hasta que la integración abre el túnel (`ha_ws_opened`); entonces le manda órdenes de HA. El keepalive es el ping/pong de la librería WebSocket; **no hay cierre por inactividad**.
+- Lo que mande el cliente y no sea del túnel se ignora sin cerrar: `pong`, tipos desconocidos, frames binarios y JSON inválido. Los mensajes del túnel mal formados también se ignoran (ver más abajo).
 - **Revalidación:** cada `SESSION_REVALIDATE_INTERVAL_S` el gateway vuelve a comprobar la credencial: borrada, desactivada o con la clave rotada, cierre 4200; sin `homeassistant:bridge`, 4011. Retirar, desactivar o rotar la clave desde el panel o la CLI lo cierra al momento con 4200.
 - **Una sola conexión por gateway:** al conectar otra (del mismo aparato o de otro), la anterior se cierra con **4201**. No reconectes solo ante 4201: hay una instancia de más.
 - Si el gateway se reinicia o se para, cierra con 1012: reconecta con espera.
+
+### Túnel de la API de Home Assistant (I2)
+
+Tras el `ready`, la integración abre una conexión WebSocket con HA **dedicada al túnel** y reenvía por `/ws/ha` los mensajes de la API de HA en los dos sentidos. El gateway es el cliente de esa API: con ella mantiene una copia viva de la casa (plantas, áreas, dispositivos, entidades con su estado, etiquetas) y la sirve en `/home/ha` (solo lectura). Ningún token de HA pasa por el gateway: la integración nunca reenvía `auth_required`, `auth` ni `auth_ok`.
+
+| Sentido | Mensaje | Qué es |
+|---|---|---|
+| integración → gateway | `{"type": "ha_ws_opened", "ha_version": "2026.11.2"}` | La integración abrió la API de HA y se autenticó (`auth_ok`). Desde aquí el gateway manda órdenes; los `id` empiezan en 1. `ha_version` opcional, hasta 32 caracteres (otro valor es `null`). Cada `ha_ws_opened` reinicia el túnel y la sincronización |
+| integración → gateway | `{"type": "ha_ws_closed", "reason": "auth_invalid" \| "unavailable"}` | La conexión interna con HA se cayó o se rechazó: las órdenes pendientes fallan y la copia se borra. `auth_invalid` (HA rechazó al usuario «Fogar») es lo único que hay que arreglar en HA; cualquier otro `reason` cuenta como `unavailable` |
+| los dos sentidos | `{"type": "ha_ws", "payload": {…}}` | Un mensaje de la API de HA tal cual (`result`, `event`; las órdenes del gateway: `subscribe_events`, `config/…/list`, `get_states`…). `payload` es un objeto |
+| integración → gateway | `{"type": "ha_ws_part", "data": "…", "last": false}` | Un trozo de un `ha_ws` que serializado pasaría de 1 MiB |
+
+**Reglas**
+
+- **Conexión dedicada, `id` del gateway.** La integración no manda nada propio por esa conexión (ni `ping`, ni suscripciones, ni `supported_features`: sin `coalesce_messages`) y reenvía los `id` sin tocarlos. Si necesita la API para otras cosas, abre otra conexión.
+- **Trozos.** La integración serializa el mensaje completo (`{"type":"ha_ws","payload":…}`) y lo parte por **caracteres Unicode** (nunca por bytes) en trozos de como mucho **200 000** caracteres, para que cada frame quede bajo el tope de 1 MiB en UTF-8. El gateway concatena los `data` hasta `last: true` y procesa el resultado como un `ha_ws`. Tope de un mensaje reunido: `HA_WS_MAX_MESSAGE_BYTES` (32 MiB); las órdenes del gateway son pequeñas y nunca se parten.
+- **El usuario «Fogar» de HA es administrador**: `homeassistant/expose_entity/list` lo exige. Si HA rechaza esa orden, la sincronización sigue y las entidades llevan `exposed: null`.
+- **Sincronización** en cada `ha_ws_opened`: suscripción a `state_changed` y a los cinco `*_registry_updated`, luego las listas (`floor`, `area`, `device`, `entity`, `label`), `get_states` y `expose_entity/list`; la copia se cambia de golpe, nunca se sirve a medias. Un `*_registry_updated` vuelve a pedir esa lista (ráfagas agrupadas en 1 s). Si un paso falla, la copia queda `unavailable` y se reintenta con espera (1 s hasta 60 s) mientras el túnel siga abierto. Cada orden espera su `result` `HA_WS_REQUEST_TIMEOUT_S` (10 s); de un error de HA el gateway solo conserva su `code`.
+- **La copia solo guarda atributos de una lista permitida** (`unit_of_measurement`, `device_class`, `state_class`, `icon`, `brightness`, `color_mode`, `current_temperature`, `temperature`, `hvac_action`, `current_position`, `percentage`): nunca `entity_picture`, tokens de cámaras ni otro atributo. Tampoco guarda las entidades deshabilitadas. Vive solo en memoria, nunca en la BD.
+- **Reintento de la integración.** Tras `ha_ws_closed`, la integración reintenta sola con espera y manda otro `ha_ws_opened` al volver. Una integración que no manda `ha_ws_opened` sigue conectada; la copia queda `disconnected`.
+
+**Qué ignora y cuenta el gateway (el puente no se cierra)**
+
+- Mensajes del túnel de un puente sustituido (`frames_ignored.stale`) y mensajes mal formados (`ha_ws` sin `payload` objeto, `ha_ws_part` sin `data` texto y `last` booleano: `frames_ignored.invalid`).
+- Un `ha_ws` o `ha_ws_part` antes de `ha_ws_opened` (`dropped.before_open`) o con un `id` desconocido (`dropped.unknown_id`).
+- Un mensaje reunido que supera el tope (`dropped.too_large`), o un `ha_ws` que llega con un mensaje partido a medias o un reensamblado que no es un `ha_ws` (`dropped.interrupted`): se descarta y se resincroniza.
+- Contadores en `gateway_stats` (`ha`): túneles abiertos y cerrados, sincronizaciones `ok`/`failed`, órdenes con plazo vencido, trozos recibidos.
+
+**Estado y API de lectura.** La copia está `disconnected` (sin puente o sin túnel), `syncing`, `ready`, `unavailable` (falló, reintentando) o `auth_invalid` (hasta el siguiente `ha_ws_opened`). `/system/state` `home_assistant.tunnel` da `{status, synced_at, entities}`. Con `home:read`:
+
+- `GET /home/ha`: `{status, ha_version, synced_at, counts: {floors, areas, devices, entities}}`, siempre 200.
+- `GET /home/ha/home`: la copia entera (`as_of`, `floors`, `areas`, `devices`, `entities`, `labels`; cada entidad con `state`, `last_changed`, `attributes` permitidos, `area_id` efectivo, `exposed`, `hidden`…). Si no está `ready`: `503 {"detail": {"code": "ha_unavailable", "status": "…"}}`; el mensaje de HA nunca sale.
+- `GET /home/ha/stream` (SSE, `retry: 1000`): primero `status` y, si está `ready`, `snapshot`; luego `state` (`{entity_id, state, last_changed, attributes}` o `removed: true`), un `snapshot` nuevo tras cada cambio de listas o resincronización y `status` al cambiar. Cada stream dura como mucho `STREAM_MAX_S` (como `/events`); un lector lento se corta y al reconectar recibe otra foto.
 
 ### Cierres
 
