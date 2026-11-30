@@ -8,6 +8,17 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Server events the gateway knows and ignores on purpose (OpenClaw 2026.11.7, #456): logged at
+# DEBUG only, never as possible drift. Anything else unhandled still is (docs/openclaw-protocol.md).
+IGNORED_EVENTS = frozenset({
+    "tick", "heartbeat", "health", "presence", "shutdown", "update.available",
+    "node.presence", "node.hostStats", "node.runnerInventory.changed",
+    "cron", "cron.inventory.changed", "plugins.changed", "skills.changed", "config.changed",
+    "voicewake.changed", "chat.metadata.changed", "sessions.changed",
+    "session.operation", "session.observer", "session.narration", "session.approval",
+    "socket.drain",
+})
+
 
 def _as_dict(value: object) -> dict:
     """`payload`/`data` may arrive as null or a non-object: treat that as empty (G-03)."""
@@ -162,6 +173,8 @@ class FrameDispatcher:
             await self._handle_session_tool(payload)
         elif event == "session.message":
             self._handle_session_message(payload)
+        elif event in IGNORED_EVENTS:
+            logger.debug("OpenClaw event %r ignored", event)
         else:
             self._note_unhandled(f"event {event!r}")
 

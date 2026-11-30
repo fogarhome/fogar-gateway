@@ -959,7 +959,8 @@ class ConversationChannel:
         """A message whose answer must be its own run's (a /v1 request, 5.0 PR 2b.3): it never
         steers into another run, nor lets another message steer into its own.
 
-        `queueMode` is untried live, so the channel guarantees it instead: holding the send
+        It sends no `queueMode` (only `followup` was tried live): the channel guarantees it
+        instead: holding the send
         lock (WebSocket sends and other /v1 messages queue behind it, in arrival order), it
         waits until the channel is calm (no open turn, no unfinished run of its own, no ack in
         flight, nothing deferred or waiting for the worker), sends, and keeps the lock until its
