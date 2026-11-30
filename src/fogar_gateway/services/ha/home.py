@@ -1,0 +1,490 @@
+"""Copia viva de la casa de Home Assistant (#462, I2), `app.state.ha_home`.
+
+Por el túnel `ha_ws` de `/ws/ha`: en cada `ha_ws_opened` se suscribe a los eventos,
+pide plantas, áreas, dispositivos, entidades, etiquetas, estados y exposición a Assist,
+monta la copia entera y la cambia de golpe (nunca se sirve una a medias). Después la
+mantiene al día con `state_changed` y los `*_registry_updated`, y avisa a sus oyentes
+(el SSE de `/home/ha/stream`).
+
+Nada de HA cierra el puente: `on_text` es la frontera y nunca lanza. A INFO solo van
+recuentos y duraciones; a DEBUG, tipos, ids y longitudes. Las formas están en `model.py`.
+"""
+
+import asyncio
+import functools
+import json
+import logging
+from collections.abc import Coroutine
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+from fogar_gateway.core.config import settings
+from fogar_gateway.services.ha import model
+from fogar_gateway.services.ha.client import HaClient, HaError, Sender
+from fogar_gateway.services.ha.tunnel import MessageTooLarge, Reassembler
+from fogar_gateway.services.reconnection import describe_error
+from fogar_gateway.services.stats import gateway_stats
+from fogar_gateway.services.teardown import Teardown
+
+logger = logging.getLogger(__name__)
+
+REGISTRY_DEBOUNCE_S = 1.0
+RETRY_BASE_S = 1.0
+RETRY_MAX_S = 60.0
+LISTENER_QUEUE_MAX = 1000
+
+Status = Literal["disconnected", "syncing", "ready", "unavailable", "auth_invalid"]
+
+# Orden fijado: primero las suscripciones, luego las listas (en este orden).
+_REGISTRIES: dict[str, str] = {
+    "floor": "config/floor_registry/list",
+    "area": "config/area_registry/list",
+    "device": "config/device_registry/list",
+    "entity": "config/entity_registry/list",
+    "label": "config/label_registry/list",
+}
+_REGISTRY_EVENTS = {f"{kind}_registry_updated": kind for kind in _REGISTRIES}
+_EVENTS = ("state_changed", *_REGISTRY_EVENTS)
+_EXPOSE = "homeassistant/expose_entity/list"
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+@dataclass
+class _Copy:
+    floors: list[dict]
+    areas: list[dict]
+    devices: dict[str, dict]
+    registry: dict[str, dict]
+    disabled: set[str]
+    labels: list[dict]
+    states: dict[str, dict]
+    exposed: dict[str, bool] | None
+    entities: dict[str, dict]
+
+    def set_registry(self, kind: str, result: object) -> None:
+        if kind == "floor":
+            self.floors = model.floors(result)
+        elif kind == "area":
+            self.areas = model.areas(result)
+        elif kind == "device":
+            self.devices = model.devices(result)
+        elif kind == "entity":
+            self.registry, self.disabled = model.entity_registry(result)
+        else:
+            self.labels = model.labels(result)
+
+    def build(self, entity_id: str) -> dict | None:
+        if entity_id in self.disabled:
+            return None
+        return model.build_entity(
+            entity_id,
+            self.registry.get(entity_id),
+            self.states.get(entity_id),
+            self.devices,
+            self.exposed,
+        )
+
+    def rebuild(self) -> None:
+        entities = {}
+        for entity_id in sorted(self.registry.keys() | self.states.keys()):
+            if (entity := self.build(entity_id)) is not None:
+                entities[entity_id] = entity
+        self.entities = entities
+
+
+class HomeListener:
+    """Un oyente de la copia: cola acotada; si se llena, queda `overflowed` y deja de recibir."""
+
+    def __init__(self, home: "HomeAssistantHome") -> None:
+        self._home = home
+        self.queue: asyncio.Queue[dict] = asyncio.Queue(maxsize=LISTENER_QUEUE_MAX)
+        self.overflowed = False
+
+    def put(self, event: dict) -> None:
+        if self.overflowed:
+            return
+        try:
+            self.queue.put_nowait(event)
+        except asyncio.QueueFull:
+            self.overflowed = True
+
+    def close(self) -> None:
+        self._home._listeners.discard(self)
+
+
+class HomeAssistantHome:
+    def __init__(self) -> None:
+        self._owner: object | None = None
+        self._client: HaClient | None = None
+        self._reassembler = Reassembler(settings.HA_WS_MAX_MESSAGE_BYTES)
+        self._gen = 0
+        self._copy: _Copy | None = None
+        # Eventos `state_changed` llegados mientras se sincroniza (None: no se sincroniza).
+        self._buffer: list[dict] | None = None
+        self._dirty: set[str] = set()
+        self._sync_task: asyncio.Task[None] | None = None
+        self._refetch_task: asyncio.Task[None] | None = None
+        self._listeners: set[HomeListener] = set()
+        self._last_summary: dict | None = None
+        self.status: Status = "disconnected"
+        self.ha_version: str | None = None
+        self.synced_at: datetime | None = None
+
+    # Lectura
+
+    def summary(self) -> dict:
+        c = self._copy
+        return {
+            "status": self.status,
+            "ha_version": self.ha_version,
+            "synced_at": self.synced_at.isoformat() if self.synced_at else None,
+            "counts": {
+                "floors": len(c.floors) if c else 0,
+                "areas": len(c.areas) if c else 0,
+                "devices": len(c.devices) if c else 0,
+                "entities": len(c.entities) if c else 0,
+            },
+        }
+
+    def snapshot(self) -> dict | None:
+        c = self._copy
+        if self.status != "ready" or c is None:
+            return None
+        return {
+            "as_of": _now().isoformat(),
+            "floors": list(c.floors),
+            "areas": list(c.areas),
+            "devices": list(c.devices.values()),
+            "entities": list(c.entities.values()),
+            "labels": list(c.labels),
+        }
+
+    def listen(self) -> HomeListener:
+        listener = HomeListener(self)
+        self._listeners.add(listener)
+        return listener
+
+    # Ciclo de vida del túnel
+
+    def tunnel_opened(self, owner: object, ha_version: str | None, send: Sender) -> None:
+        self._stop()
+        self._owner = owner
+        self.ha_version = ha_version
+        self._client = HaClient(send)
+        self._reassembler = Reassembler(settings.HA_WS_MAX_MESSAGE_BYTES)
+        gateway_stats.ha_tunnel("opened")
+        logger.info("ha: Túnel de Home Assistant abierto (HA %s).", ha_version or "?")
+        self._start_sync(reset_first=False)
+
+    def tunnel_closed(self, owner: object, reason: str) -> None:
+        if self._owner is None:
+            # Un `ha_ws_closed` sin apertura previa (HA rechazó al usuario al primer intento).
+            self._owner = owner
+        if owner is not self._owner:
+            return
+        self._stop()
+        self.ha_version = None
+        status: Status = "auth_invalid" if reason == "auth_invalid" else "disconnected"
+        self._set_status(status)
+
+    def bridge_detached(self, owner: object) -> None:
+        if owner is not self._owner:
+            return
+        self._stop()
+        self._owner = None
+        self.ha_version = None
+        self._set_status("disconnected")
+
+    def on_text(self, owner: object, kind: Literal["ha_ws", "ha_ws_part"], data: dict) -> None:
+        """Un mensaje del túnel. Frontera: nunca lanza, nunca bloquea."""
+        client = self._client
+        if owner is not self._owner or client is None:
+            gateway_stats.ha_dropped("before_open")
+            return
+        try:
+            payload = self._payload(kind, data)
+            if payload is not None and not client.handle(payload):
+                gateway_stats.ha_dropped("unknown_id")
+        except Exception as e:  # noqa: BLE001 — boundary of the /ws/ha receive loop: nothing from HA closes the bridge; the copy may be inconsistent, so resync
+            logger.warning(
+                "ha: fallo al procesar un mensaje de HA (%s); se resincroniza.", describe_error(e)
+            )
+            self.resync()
+
+    def _payload(self, kind: str, data: dict) -> dict | None:
+        if kind == "ha_ws_part":
+            gateway_stats.ha_part()
+            part, last = data.get("data"), data.get("last")
+            if not isinstance(part, str) or not isinstance(last, bool):
+                self._drop("interrupted")
+                return None
+            try:
+                text = self._reassembler.feed_part(part, last)
+            except MessageTooLarge:
+                self._drop("too_large")
+                return None
+            if text is None:
+                return None
+            try:
+                message = json.loads(text)
+            except ValueError:
+                message = None
+            if not isinstance(message, dict) or message.get("type") != "ha_ws":
+                self._drop("interrupted")
+                return None
+            payload = message.get("payload")
+        else:
+            if self._reassembler.pending:
+                self._reassembler.discard()
+                self._drop("interrupted")
+                return None
+            payload = data.get("payload")
+        if not isinstance(payload, dict):
+            gateway_stats.ha_dropped("unknown_id")
+            return None
+        return payload
+
+    def _drop(self, kind: Literal["too_large", "interrupted"]) -> None:
+        logger.debug("ha: mensaje del túnel descartado (%s); se resincroniza", kind)
+        gateway_stats.ha_dropped(kind)
+        self.resync()
+
+    def resync(self) -> None:
+        """Vuelve a sincronizar dentro de la misma apertura del túnel."""
+        if self._client is None:
+            return
+        self._start_sync(reset_first=True)
+
+    async def aclose(self) -> None:
+        tasks = [t for t in (self._sync_task, self._refetch_task) if t is not None]
+        self._stop()
+        self._owner = None
+        self.ha_version = None
+        self._set_status("disconnected")
+        async with Teardown("ha: copia de la casa") as td:
+            for task in tasks:
+                await td.cancel(task, "sincronización", timeout=2.0)
+
+    # Interno
+
+    def _stop(self) -> None:
+        """Olvida la apertura actual: cliente, tareas, copia y trozos."""
+        self._gen += 1
+        self._cancel_tasks()
+        if self._client is not None:
+            self._client.close()
+            self._client = None
+            gateway_stats.ha_tunnel("closed")
+            logger.info("ha: Túnel de Home Assistant cerrado.")
+        self._reassembler.discard()
+        self._copy = None
+        self.synced_at = None
+
+    def _cancel_tasks(self) -> None:
+        current = asyncio.current_task()
+        for task in (self._sync_task, self._refetch_task):
+            if task is not None and task is not current and not task.done():
+                task.cancel()
+        self._sync_task = None
+        self._refetch_task = None
+        self._buffer = None
+        self._dirty.clear()
+
+    def _start_sync(self, reset_first: bool) -> None:
+        client = self._client
+        assert client is not None
+        self._gen += 1
+        self._cancel_tasks()
+        self._reassembler.discard()
+        self._copy = None
+        self.synced_at = None
+        self._set_status("syncing")
+        self._sync_task = self._spawn(self._run(self._gen, client, reset_first), "ha-sync")
+
+    def _spawn(self, coro: Coroutine[Any, Any, None], name: str) -> asyncio.Task[None]:
+        task = asyncio.get_running_loop().create_task(coro, name=name)
+        task.add_done_callback(_log_task_failure)
+        return task
+
+    def _set_status(self, status: Status) -> None:
+        self.status = status
+        summary = self.summary()
+        if summary != self._last_summary:
+            self._last_summary = summary
+            self._emit({"type": "status", **summary})
+
+    def _emit(self, event: dict) -> None:
+        for listener in list(self._listeners):
+            listener.put(event)
+
+    async def _run(self, gen: int, client: HaClient, reset_first: bool) -> None:
+        delay = RETRY_BASE_S
+        if reset_first:
+            await client.reset()
+        while gen == self._gen:
+            try:
+                await self._sync_once(gen, client)
+                return
+            except Exception as e:  # noqa: BLE001 — boundary of the sync task: any HA failure or odd shape is retried with backoff, never reaches the bridge
+                if gen != self._gen:
+                    return
+                gateway_stats.ha_sync("failed")
+                code = e.code if isinstance(e, HaError) else describe_error(e)
+                logger.warning(
+                    "ha: la sincronización de la casa falló (%s); reintento en %.0f s.",
+                    code,
+                    delay,
+                )
+                self._buffer = None
+                self._copy = None
+                self._set_status("unavailable")
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, RETRY_MAX_S)
+            if gen != self._gen:
+                return
+            await client.reset()
+
+    async def _sync_once(self, gen: int, client: HaClient) -> None:
+        started = asyncio.get_running_loop().time()
+        self._buffer = []
+        self._dirty.clear()
+        for event_type in _EVENTS:
+            await client.subscribe(event_type, functools.partial(self._on_event, gen))
+        results = {kind: await client.request({"type": cmd}) for kind, cmd in _REGISTRIES.items()}
+        states = model.states(await client.request({"type": "get_states"}))
+        exposed: dict[str, bool] | None
+        try:
+            exposed = model.exposed(await client.request({"type": _EXPOSE}))
+        except (HaError, ValueError) as e:
+            if isinstance(e, HaError) and e.code == "closed":
+                raise
+            code = e.code if isinstance(e, HaError) else describe_error(e)
+            logger.debug("ha: sin exposición a Assist (%s)", code)
+            exposed = None
+        copy = _Copy([], [], {}, {}, set(), [], states, exposed, {})
+        for kind, result in results.items():
+            copy.set_registry(kind, result)
+        if gen != self._gen:
+            return
+        for data in self._buffer or []:
+            self._merge_buffered(copy, data)
+        self._buffer = None
+        copy.rebuild()
+        self._copy = copy
+        self.synced_at = _now()
+        gateway_stats.ha_sync("ok")
+        logger.info(
+            "ha: Casa sincronizada: %d plantas, %d áreas, %d dispositivos, %d entidades en %.2f s.",
+            len(copy.floors),
+            len(copy.areas),
+            len(copy.devices),
+            len(copy.entities),
+            asyncio.get_running_loop().time() - started,
+        )
+        self._set_status("ready")
+        self._emit_snapshot()
+        if self._dirty:
+            self._schedule_refetch(gen, client)
+
+    @staticmethod
+    def _merge_buffered(copy: _Copy, data: dict) -> None:
+        entity_id = data.get("entity_id")
+        if not isinstance(entity_id, str):
+            return
+        fetched = copy.states.get(entity_id)
+        new = data.get("new_state")
+        if isinstance(new, dict):
+            reduced = model.reduce_state(new)
+            if fetched is None or model.is_newer(reduced["last_updated"], fetched["last_updated"]):
+                copy.states[entity_id] = reduced
+        elif fetched is not None:
+            old = data.get("old_state")
+            old_updated = old.get("last_updated") if isinstance(old, dict) else None
+            if not model.is_newer(fetched["last_updated"], old_updated):
+                del copy.states[entity_id]
+
+    def _emit_snapshot(self) -> None:
+        if (snap := self.snapshot()) is not None:
+            self._emit({"type": "snapshot", **snap})
+
+    def _on_event(self, gen: int, event: dict) -> None:
+        """Handler de las suscripciones; síncrono, dentro de `on_text`."""
+        if gen != self._gen:
+            return
+        event_type = event.get("event_type")
+        data = event.get("data")
+        if not isinstance(data, dict):
+            return
+        if event_type == "state_changed":
+            if self._buffer is not None:
+                self._buffer.append(data)
+            elif self._copy is not None:
+                self._apply_state(self._copy, data)
+        elif isinstance(event_type, str) and (kind := _REGISTRY_EVENTS.get(event_type)):
+            self._dirty.add(kind)
+            if self._buffer is None and self._copy is not None and self._client is not None:
+                self._schedule_refetch(gen, self._client)
+
+    def _apply_state(self, copy: _Copy, data: dict) -> None:
+        entity_id = data.get("entity_id")
+        if not isinstance(entity_id, str):
+            return
+        new = data.get("new_state")
+        if not isinstance(new, dict):
+            copy.states.pop(entity_id, None)
+            if copy.entities.pop(entity_id, None) is not None:
+                self._emit({"type": "state", "entity_id": entity_id, "removed": True})
+            return
+        copy.states[entity_id] = model.reduce_state(new)
+        entity = copy.build(entity_id)
+        if entity is None:
+            return
+        copy.entities[entity_id] = entity
+        self._emit(
+            {
+                "type": "state",
+                "entity_id": entity_id,
+                "state": entity["state"],
+                "last_changed": entity["last_changed"],
+                "attributes": entity["attributes"],
+            }
+        )
+
+    def _schedule_refetch(self, gen: int, client: HaClient) -> None:
+        if self._refetch_task is None or self._refetch_task.done():
+            self._refetch_task = self._spawn(self._refetch(gen, client), "ha-refetch")
+
+    async def _refetch(self, gen: int, client: HaClient) -> None:
+        while self._dirty and gen == self._gen:
+            await asyncio.sleep(REGISTRY_DEBOUNCE_S)
+            kinds = [kind for kind in _REGISTRIES if kind in self._dirty]
+            self._dirty.clear()
+            logger.debug("ha: se recargan %d registros", len(kinds))
+            try:
+                results = {
+                    kind: await client.request({"type": _REGISTRIES[kind]}) for kind in kinds
+                }
+                copy = self._copy
+                if gen != self._gen or copy is None:
+                    return
+                for kind, result in results.items():
+                    copy.set_registry(kind, result)
+            except Exception as e:  # noqa: BLE001 — boundary of the refetch task: a failed reload leaves the copy unknown, so resync
+                if gen != self._gen:
+                    return
+                code = e.code if isinstance(e, HaError) else describe_error(e)
+                logger.warning("ha: no se pudo recargar un registro (%s); se resincroniza.", code)
+                self.resync()
+                return
+            copy.rebuild()
+            self._set_status("ready")
+            self._emit_snapshot()
+
+
+def _log_task_failure(task: asyncio.Task[None]) -> None:
+    if not task.cancelled() and (e := task.exception()) is not None:
+        logger.warning("ha: %s terminó con un fallo (%s)", task.get_name(), describe_error(e))
