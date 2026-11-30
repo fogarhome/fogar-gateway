@@ -248,6 +248,21 @@ async def test_leaving_ha_type_is_accepted_and_cap_drops_bridge(http, admin_head
     assert "conversations:write" in client.scopes
 
 
+async def test_leaving_ha_type_drops_stored_bridge_scope(http, admin_headers):
+    from fogar_gateway.services.db_client import db_client
+
+    ha = http.post("/home/devices", json={"name": "HA", "client_type": "ha", "scopes": BRIDGE},
+                   headers=admin_headers).json()
+    r = http.patch(f"/home/devices/{ha['id']}", json={"client_type": "screen"}, headers=admin_headers)
+    assert r.status_code == 200 and "homeassistant:bridge" not in r.json()["scopes"]
+    r = http.patch(f"/home/devices/{ha['id']}", json={"client_type": "ha"}, headers=admin_headers)
+    assert r.status_code == 200 and "homeassistant:bridge" not in r.json()["scopes"]
+    client, _ = await db_client.get_session(ha["client_key"])
+    assert "homeassistant:bridge" not in client.scopes
+    listed = http.get(f"/home/devices/{ha['id']}", headers=admin_headers).json()["scopes"]
+    assert "homeassistant:bridge" not in listed
+
+
 async def test_personal_device_never_has_bridge(db_engine, users):
     from fogar_gateway.services.auth import hash_key
     from fogar_gateway.services.db_client import db_client

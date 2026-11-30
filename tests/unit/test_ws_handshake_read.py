@@ -51,3 +51,12 @@ async def test_reject_reason_and_close(text, reason, close):
     assert got is None
     assert reasons == [reason]
     assert ws.closed == [close.code]
+
+
+async def test_log_prefix_is_prepended(caplog):
+    import logging
+
+    caplog.set_level(logging.WARNING)
+    ws = _WS(json.dumps({"protocol": 1, "token": "t"}))
+    await read_handshake(ws, _Other, reject=lambda r: None, log_prefix="/ws/ha: ")  # type: ignore[arg-type]
+    assert any(r.getMessage().startswith("/ws/ha: Handshake rechazado") for r in caplog.records)

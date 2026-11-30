@@ -44,64 +44,71 @@ _LOGGABLE_TYPE = re.compile(r"^[a-z_]{1,32}$")
 async def ha_websocket(websocket: WebSocket) -> None:
     await websocket.accept()
     handshake = await read_handshake(
-        websocket, HaHandshake, reject=gateway_stats.ha_handshake_rejected
+        websocket, HaHandshake, reject=gateway_stats.ha_handshake_rejected, log_prefix="/ws/ha: "
     )
     if handshake is None:
         return
     fp = f"fp={fingerprint_key(handshake.token)}"
     ha_link: HomeAssistantLink = websocket.scope["app"].state.ha_link
 
-    conn: HaConnection | None = None
     try:
-        try:
-            client, _config = await db_client.get_session(handshake.token)
-        except (ClientNotFound, ClientInactive):
-            logger.warning(f"ha: {fp} Handshake rechazado: credencial inválida o aparato inactivo.")
-            gateway_stats.ha_handshake_rejected("invalid_key")
-            await send_close(websocket, Close.INVALID_CREDENTIAL)
-            return
-        await db_client.touch(client.id, None)
-        if HA_BRIDGE not in client.scopes:
-            logger.warning(f"ha: client_id={client.id} {fp} Handshake rechazado: sin scope.")
-            gateway_stats.ha_handshake_rejected("missing_scope")
-            await send_close(websocket, Close.MISSING_SCOPE)
-            return
-        conn = HaConnection(
-            client_id=client.id,
-            client_name=client.name,
-            key_hash=client.key_hash,
-            websocket=websocket,
-            connected_at=datetime.now(UTC),
-            ha_version=handshake.ha_version,
-            integration_version=handshake.integration_version,
-        )
-        await ha_link.attach(conn)  # el anterior, si lo había, recibe 4201
+        client, _config = await db_client.get_session(handshake.token)
+    except (ClientNotFound, ClientInactive):
+        logger.warning(f"ha: {fp} Handshake rechazado: credencial inválida o aparato inactivo.")
+        gateway_stats.ha_handshake_rejected("invalid_key")
+        await send_close(websocket, Close.INVALID_CREDENTIAL)
+        return
     except Exception as e:  # noqa: BLE001 — frontera: sin montar no hay puente (1011)
-        logger.error(f"ha: {fp} Fallo al montar el puente: {describe_error(e)}")
-        logger.debug(f"ha: montaje: {traceback_no_message(e)}")
-        if conn is not None:
-            ha_link.detach(conn)
-        await send_close(websocket, Close.SETUP_FAILED)
+        await _setup_failed(websocket, fp, e)
         return
-
     try:
-        await websocket.send_json(
-            {"type": "ready", "gateway": gateway_name(), "version": __version__, "protocol": PROTOCOL_VERSION}
-        )
-    except Exception as e:  # noqa: BLE001 — frontera: el cliente se fue antes del `ready`
-        logger.info(f"ha: client_id={client.id} {fp} Sin `ready`: {describe_error(e)}")
-        ha_link.detach(conn)
+        await db_client.touch(client.id, None)
+    except Exception as e:  # noqa: BLE001 — frontera: sin montar no hay puente (1011)
+        await _setup_failed(websocket, fp, e)
         return
-    logger.info(
-        f"ha: client_id={client.id} {fp} Puente de Home Assistant conectado "
-        f"(ha_version={handshake.ha_version}, integration_version={handshake.integration_version})."
+    if HA_BRIDGE not in client.scopes:
+        logger.warning(f"ha: client_id={client.id} {fp} Handshake rechazado: sin scope.")
+        gateway_stats.ha_handshake_rejected("missing_scope")
+        await send_close(websocket, Close.MISSING_SCOPE)
+        return
+    conn = HaConnection(
+        client_id=client.id,
+        client_name=client.name,
+        key_fp=client.key_hash[:8],  # = fingerprint_key(token)
+        websocket=websocket,
+        connected_at=datetime.now(UTC),
+        ha_version=handshake.ha_version,
+        integration_version=handshake.integration_version,
     )
 
-    tasks = {
-        asyncio.create_task(_receive_loop(websocket, client.id), name="ha-receive"),
-        asyncio.create_task(_revalidation_loop(websocket, client), name="ha-revalidate"),
-    }
+    tasks: set[asyncio.Task[None]] = set()
+    connected = False
+    # Desde `attach` todo va dentro del `try/finally`: una cancelación en cualquier punto
+    # posterior deja igualmente `ha_link.current` limpio.
     try:
+        try:
+            await ha_link.attach(conn)  # el anterior, si lo había, recibe 4201
+        except Exception as e:  # noqa: BLE001 — frontera: sin montar no hay puente (1011)
+            ha_link.detach(conn)
+            await _setup_failed(websocket, fp, e)
+            return
+        try:
+            await websocket.send_json(
+                {"type": "ready", "gateway": gateway_name(), "version": __version__, "protocol": PROTOCOL_VERSION}
+            )
+        except Exception as e:  # noqa: BLE001 — frontera: el cliente se fue antes del `ready`
+            logger.info(f"ha: client_id={client.id} {fp} Sin `ready`: {describe_error(e)}")
+            return
+        connected = True
+        logger.info(
+            f"ha: client_id={client.id} {fp} Puente de Home Assistant conectado "
+            f"(ha_version={handshake.ha_version}, integration_version={handshake.integration_version})."
+        )
+
+        tasks = {
+            asyncio.create_task(_receive_loop(websocket, client.id), name="ha-receive"),
+            asyncio.create_task(_revalidation_loop(websocket, client), name="ha-revalidate"),
+        }
         done, _pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
             error = task.exception()
@@ -113,10 +120,18 @@ async def ha_websocket(websocket: WebSocket) -> None:
         # Antes de cualquier await: si este handler está cancelado (anyio cancela de nuevo cada
         # await), el puente sale igual de `ha_link` y del log.
         ha_link.detach(conn)
-        logger.info(f"ha: client_id={client.id} {fp} Puente de Home Assistant desconectado.")
+        if connected:
+            logger.info(f"ha: client_id={client.id} {fp} Puente de Home Assistant desconectado.")
         for task in tasks:
             task.cancel()
-        await asyncio.wait(tasks)
+        if tasks:
+            await asyncio.wait(tasks)
+
+
+async def _setup_failed(websocket: WebSocket, fp: str, error: Exception) -> None:
+    logger.error(f"ha: {fp} Fallo al montar el puente: {describe_error(error)}")
+    logger.debug(f"ha: montaje: {traceback_no_message(error)}")
+    await send_close(websocket, Close.SETUP_FAILED)
 
 
 def _ignored(client_id: str, kind: Literal["binary", "invalid", "unknown"], shown: str = "") -> None:

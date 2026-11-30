@@ -28,7 +28,7 @@ def conn(cid: str = "c1", ws: FakeWs | None = None) -> HaConnection:
     return HaConnection(
         client_id=cid,
         client_name="HA salón",
-        key_hash="deadbeef" * 8,
+        key_fp="deadbeef",
         websocket=ws or FakeWs(),  # type: ignore[arg-type]
         connected_at=datetime(2026, 11, 30, 10, 0, tzinfo=UTC),
         ha_version="2026.11.0",
@@ -107,3 +107,17 @@ async def test_concurrent_attaches_keep_the_last_and_close_every_displaced_once(
         assert displaced.websocket.closes == [(4201, "replaced by a newer connection")]  # type: ignore[attr-defined]
     assert b.websocket.closes == []  # type: ignore[attr-defined]
     assert gateway_stats.snapshot()["home_assistant"]["replaced"] == 2
+
+
+async def test_replacement_log_has_both_clients_and_fingerprints(caplog):
+    import logging
+
+    caplog.set_level(logging.INFO)
+    link = HomeAssistantLink()
+    old, new = conn("a"), conn("b")
+    new.key_fp = "cafebabe"
+    await link.attach(old)
+    await link.attach(new)
+    msg = next(r.getMessage() for r in caplog.records if "sustituida" in r.getMessage())
+    for part in ("a", "b", "fp=deadbeef", "fp=cafebabe"):
+        assert part in msg

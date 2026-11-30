@@ -21,11 +21,13 @@ async def read_handshake[M: BaseModel](
     model: type[M],
     *,
     reject: Callable[[str], None],
+    log_prefix: str = "",
     loads: Callable[[str], Any] = json.loads,
 ) -> M | None:
     """Lee y valida el handshake con `model`. Devuelve `None` si ya cerró el socket (llamando
     antes a `reject(motivo)`: `too_large`, `protocol`, `invalid`, `timeout`, `not_text`) o si el
-    cliente se desconectó (sin cierre ni `reject`). `loads` permite a un test sustituir el
+    cliente se desconectó (sin cierre ni `reject`). `log_prefix` se antepone a sus logs (qué
+    endpoint rechaza). `loads` permite a un test sustituir el
     parseo (p. ej. para simular un RecursionError)."""
     try:
         raw_msg = await asyncio.wait_for(
@@ -34,7 +36,7 @@ async def read_handshake[M: BaseModel](
         if len(raw_msg) > settings.HANDSHAKE_MAX_BYTES:
             # Antes de parsear/autenticar: json.loads + pydantic cuestan ~8x el tamaño.
             logger.warning(
-                f"Handshake rechazado: {len(raw_msg)} caracteres > HANDSHAKE_MAX_BYTES."
+                f"{log_prefix}Handshake rechazado: {len(raw_msg)} caracteres > HANDSHAKE_MAX_BYTES."
             )
             reject("too_large")
             await send_close(websocket, Close.HANDSHAKE_TOO_LARGE)
@@ -47,7 +49,7 @@ async def read_handshake[M: BaseModel](
             if type(protocol) is not int or protocol != PROTOCOL_VERSION:
                 # Solo un entero se registra: otro tipo puede traer la credencial o texto del usuario.
                 shown = protocol if type(protocol) is int else type(protocol).__name__
-                logger.warning(f"Handshake rechazado: protocol={shown} != {PROTOCOL_VERSION}.")
+                logger.warning(f"{log_prefix}Handshake rechazado: protocol={shown} != {PROTOCOL_VERSION}.")
                 reject("protocol")
                 await send_close(websocket, Close.PROTOCOL_UNSUPPORTED)
                 return None
@@ -67,22 +69,22 @@ async def read_handshake[M: BaseModel](
             detail = f"JSON inválido ({e.msg})"
         else:
             detail = f"JSON inválido ({type(e).__name__})"
-        logger.error(f"Payload inicial inválido de handshake. {detail}")
+        logger.error(f"{log_prefix}Payload inicial inválido de handshake. {detail}")
         reject("invalid")
         await send_close(websocket, Close.HANDSHAKE_INVALID)
         return None
     except TimeoutError:
-        logger.warning("Handshake no recibido dentro de HANDSHAKE_TIMEOUT_S.")
+        logger.warning(f"{log_prefix}Handshake no recibido dentro de HANDSHAKE_TIMEOUT_S.")
         reject("timeout")
         await send_close(websocket, Close.HANDSHAKE_TIMEOUT)
         return None
     except KeyError:
         # #232: starlette's receive_text() lee message["text"]; un primer frame binario
         # (o cualquier mensaje sin "text") lanza KeyError. Sin contenido en el log.
-        logger.warning("Handshake rechazado: el primer mensaje no es texto.")
+        logger.warning(f"{log_prefix}Handshake rechazado: el primer mensaje no es texto.")
         reject("not_text")
         await send_close(websocket, Close.HANDSHAKE_NOT_TEXT)
         return None
     except WebSocketDisconnect:
-        logger.info("Cliente desconectado antes o durante el handshake.")
+        logger.info(f"{log_prefix}Cliente desconectado antes o durante el handshake.")
         return None

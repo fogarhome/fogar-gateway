@@ -109,6 +109,23 @@ def test_ready_and_state_show_the_bridge(client, ha_devices, admin_headers, capl
     assert any("fp=" in m and HA_ID in m for m in logged)
 
 
+def test_unsafe_versions_become_null(client, ha_devices, admin_headers):
+    with client.websocket_connect("/ws/ha") as ws:
+        ws.send_json(_hs(ha_version="1\nX", integration_version="\x1b[31m"))
+        assert ws.receive_json()["type"] == "ready"
+        ha = _state(client, admin_headers)["home_assistant"]
+        assert ha["connected"] is True
+        assert ha["ha_version"] is None and ha["integration_version"] is None
+
+
+def test_rejection_logs_name_the_endpoint(client, ha_devices, caplog):
+    caplog.set_level(logging.INFO)
+    with client.websocket_connect("/ws/ha") as ws:
+        ws.send_json({"protocol": 1, "token": "x"})
+        _expect_close(ws)
+    assert any("/ws/ha: Handshake rechazado" in r.getMessage() for r in caplog.records)
+
+
 def test_ready_even_with_openclaw_down(client, ha_devices, mock_orchestrator):
     mock_orchestrator.ping.return_value = False
     mock_orchestrator.status.return_value = ServiceStatus(

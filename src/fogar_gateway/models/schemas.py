@@ -1,6 +1,7 @@
+import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from fogar_gateway.core.session_key import AGENT_ID_PATTERN
 
@@ -102,6 +103,7 @@ class Handshake(BaseModel):
 
 # Versión de Home Assistant o de su integración: corta, solo para enseñarla.
 HaVersion = Annotated[str, StringConstraints(max_length=32)]
+_HA_VERSION_RE = re.compile(r"[\w.+-]{1,32}")
 
 
 class HaHandshake(BaseModel):
@@ -116,6 +118,13 @@ class HaHandshake(BaseModel):
     integration_version: HaVersion | None = None
 
     model_config = ConfigDict(extra="allow")
+
+    @field_validator("ha_version", "integration_version", mode="after")
+    @classmethod
+    def _cosmetic_version(cls, value: str | None) -> str | None:
+        """Es cosmético y acaba en logs y en `fogar-gw status`: lo que no parece una versión
+        (saltos de línea, secuencias ANSI…) se descarta sin rechazar el handshake."""
+        return value if value is not None and _HA_VERSION_RE.fullmatch(value) else None
 
 
 # =====================================================================

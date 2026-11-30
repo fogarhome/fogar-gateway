@@ -1,7 +1,7 @@
 """El puente de Home Assistant (#457): una conexión viva por gateway.
 
 `/ws/ha` registra aquí su conexión; una nueva sustituye a la anterior (la vieja recibe 4201).
-Solo ids y versiones: nunca la clave ni su hash en logs o en `snapshot()`.
+Solo ids, huellas (`key_fp`) y versiones: nunca la clave ni su hash en logs o en `snapshot()`.
 """
 
 import logging
@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 class HaConnection:
     client_id: str
     client_name: str
-    key_hash: str
+    key_fp: str  # huella de la clave (8 hex, `fingerprint_key`): para los logs, nunca la clave ni su hash
     websocket: WebSocket
     connected_at: datetime
     ha_version: str | None
@@ -44,9 +44,8 @@ class HomeAssistantLink:
                 logger.debug("ha_link: closing replaced socket failed (%s)", describe_error(e))
             gateway_stats.ha_replaced()
             logger.info(
-                "ha_link: connection replaced old_client=%s new_client=%s",
-                old.client_id,
-                conn.client_id,
+                f"ha_link: Conexión sustituida: client_id={old.client_id} fp={old.key_fp} "
+                f"cede el puente a client_id={conn.client_id} fp={conn.key_fp}."
             )
 
     def detach(self, conn: HaConnection) -> None:
