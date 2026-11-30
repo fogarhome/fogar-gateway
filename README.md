@@ -332,7 +332,7 @@ fogar-gw pair --type screen --name tele --agent j-assistant --allowed-agent j-as
 
 Las opciones son las de `clients add` más `--set` para cualquier otro campo (voz, turno…), y deciden cómo se comporta el cliente. `--scope` (repetible: `conversations:read`, `conversations:write`, `home:read` o, solo con `--type ha`, `homeassistant:bridge`) fija los permisos que concede el código; sin él, `conversations:write`. Un aparato del hogar nunca llega a `home:admin`. `clients add` acepta el mismo `--scope`. El cliente aporta su tipo, lo que sabe reproducir (`output_mode`) y un nombre propuesto; lo que fijes aquí manda. Con `--no-wait` (o `--json`) enseña el código y termina, para scripts.
 
-El código es de un solo uso. Si alguien escribe 5 códigos erróneos seguidos, se anulan todos los abiertos y hay que abrir otro. `fogar-gw clients add` sigue siendo la vía manual (y la de Home Assistant, que no puede canjear un código): enseña el `token` una sola vez.
+El código es de un solo uso. Si alguien escribe 5 códigos erróneos seguidos, se anulan todos los abiertos y hay que abrir otro. `fogar-gw clients add` sigue siendo la vía manual: enseña el `token` una sola vez. A diferencia de `pair --type ha`, `clients add --type ha` no propone ningún permiso por defecto (solo `conversations:write`): un aparato `ha` creado a mano necesita `--scope homeassistant:bridge` para abrir `/ws/ha`.
 
 #### Sin el instalador
 
