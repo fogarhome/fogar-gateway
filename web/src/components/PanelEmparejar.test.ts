@@ -133,6 +133,25 @@ describe('PanelEmparejar: ningún código queda abierto sin verse', () => {
     expect(toast).toHaveBeenCalledWith('ok', 'Código nuevo', expect.any(String))
   })
 
+  it('«Puente de Home Assistant» pide tipo ha y su permiso; al quitarla, los pierde', async () => {
+    openPairing.mockResolvedValueOnce(codigo('c1')).mockResolvedValueOnce(codigo('c2')).mockResolvedValueOnce(codigo('c3'))
+    const { el } = mount()
+    await flush()
+    const casilla = [...el.querySelectorAll('label')].find((l) => l.textContent?.includes('Puente de Home Assistant'))!
+      .querySelector('input') as HTMLInputElement
+    casilla.checked = true
+    casilla.dispatchEvent(new Event('change'))
+    await flush()
+    expect(openPairing).toHaveBeenLastCalledWith({
+      client_type: 'ha',
+      scopes: ['conversations:write', 'homeassistant:bridge'],
+    })
+    casilla.checked = false
+    casilla.dispatchEvent(new Event('change'))
+    await flush()
+    expect(openPairing).toHaveBeenLastCalledWith({ scopes: ['conversations:write'] })
+  })
+
   it('usado: no se anula', async () => {
     openPairing.mockResolvedValue(codigo('c1'))
     getPairing.mockResolvedValue({ ...codigo('c1'), state: 'used', client_id: 'x', client_name: 'Tele' })

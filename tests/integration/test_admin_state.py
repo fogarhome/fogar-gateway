@@ -56,6 +56,7 @@ def test_state_shape_with_active_session(client, admin_headers):
     assert r.status_code == 200
     body = r.json()
     assert set(body) == {"gateway", "services", "totals", "sessions", "home_assistant"}
+    assert body["home_assistant"] == {"connected": False}
     assert set(body["gateway"]) == {"started_at", "uptime_s", "version", "dashboards"}
     assert body["gateway"]["dashboards"] == 0
     from fogar_gateway._version import __version__

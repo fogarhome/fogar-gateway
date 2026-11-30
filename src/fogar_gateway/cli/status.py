@@ -31,6 +31,18 @@ def _service(svc: dict[str, Any]) -> str:
     return f"{text} ({svc['last_error']})" if svc.get("last_error") else text
 
 
+def _home_assistant(block: Any) -> str:
+    """El puente de HA; un gateway sin el bloque (o con otra forma) cuenta como sin conectar."""
+    if not isinstance(block, dict) or not block.get("connected"):
+        return "sin conectar"
+    parts = ["conectado"]
+    if block.get("ha_version"):
+        parts.append(f"HA {block['ha_version']}")
+    if block.get("integration_version"):
+        parts.append(f"integración {block['integration_version']}")
+    return " · ".join(parts)
+
+
 def _service_line() -> str:
     from fogar_gateway.cli import service as svc
 
@@ -149,6 +161,7 @@ def status(ctx: click.Context) -> None:
             *local_rows[:-1],
             ("orquestador", _service(orch) + (f" · {access}" if access else "")),
             ("voz", f"STT {_service(services.get('stt', {}))} · TTS {_service(services.get('tts', {}))}"),
+            ("home assistant", _home_assistant(state.get("home_assistant"))),
             ("personas", who),
             ("dispositivos", f"{active_devices} · {sessions} sesiones abiertas"),
             local_rows[-1],

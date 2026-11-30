@@ -246,3 +246,46 @@ def test_status_json_gateway_down_prints_local(use_api):
     r = run("--json", "status")
     assert r.exit_code == 3
     assert "local" in json.loads(r.output[: r.output.rindex("}") + 1])
+
+
+def _ha(**block):
+    return {**STATE, "home_assistant": block}
+
+
+def test_status_shows_home_assistant_connected(use_api):
+    state = _ha(connected=True, device={"id": "d", "name": "HA"}, since="2026-11-30T10:00:00",
+                ha_version="2026.11.2", integration_version="0.3.0")
+    use_api(api_ok(state, USERS))
+    r = run("status")
+    assert r.exit_code == 0, r.output
+    assert "home assistant" in r.output
+    assert "conectado · HA 2026.11.2 · integración 0.3.0" in r.output
+
+
+def test_status_home_assistant_connected_without_versions(use_api):
+    state = _ha(connected=True, device={"id": "d", "name": "HA"}, since="x",
+                ha_version=None, integration_version="0.3.0")
+    use_api(api_ok(state, USERS))
+    out = run("status").output
+    assert "conectado · integración 0.3.0" in out
+    assert "HA None" not in out
+    use_api(api_ok(_ha(connected=True, ha_version=None, integration_version=None), USERS))
+    line = next(x for x in run("status").output.splitlines() if "home assistant" in x)
+    assert line.rstrip().endswith("conectado")
+
+
+def test_status_home_assistant_not_connected(use_api):
+    use_api(api_ok(_ha(connected=False), USERS))
+    assert "sin conectar" in run("status").output
+
+
+def test_status_old_gateway_without_home_assistant_block(use_api):
+    use_api(api_ok(STATE, USERS))
+    r = run("status")
+    assert "home assistant" in r.output and "sin conectar" in r.output
+
+
+def test_status_json_carries_home_assistant(use_api):
+    use_api(api_ok(_ha(connected=False), USERS))
+    data = json.loads(run("--json", "status").output)
+    assert data["home_assistant"] == {"connected": False}
