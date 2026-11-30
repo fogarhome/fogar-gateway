@@ -30,7 +30,7 @@ describe('followHaStream', () => {
     vi.stubGlobal('fetch', fetchMock)
     const eventos: unknown[] = []
     const conexion: string[] = []
-    const stop = followHaStream({ token: 't0k', onEvent: (e) => eventos.push(e), onConnection: (c) => conexion.push(c), onUnauthorized: vi.fn() })
+    const stop = followHaStream({ token: 't0k', onEvent: (e) => eventos.push(e), onConnection: (c) => conexion.push(c), onUnauthorized: vi.fn(), onForbidden: vi.fn() })
     await flush()
     expect(eventos).toEqual([
       { type: 'status', status: 'ready' },
@@ -48,7 +48,7 @@ describe('followHaStream', () => {
     const fetchMock = vi.fn().mockRejectedValueOnce(new Error('red')).mockRejectedValueOnce(new Error('red')).mockReturnValue(new Promise(() => {}))
     vi.stubGlobal('fetch', fetchMock)
     const conexion: string[] = []
-    const stop = followHaStream({ token: 't', onEvent: vi.fn(), onConnection: (c) => conexion.push(c), onUnauthorized: vi.fn() })
+    const stop = followHaStream({ token: 't', onEvent: vi.fn(), onConnection: (c) => conexion.push(c), onUnauthorized: vi.fn(), onForbidden: vi.fn() })
     await flush()
     expect(fetchMock).toHaveBeenCalledTimes(1)
     await vi.advanceTimersByTimeAsync(1000)
@@ -61,21 +61,26 @@ describe('followHaStream', () => {
     stop()
   })
 
-  it.each([401, 403])('para con %i y avisa', async (status) => {
+  it.each([
+    [401, 1, 0],
+    [403, 0, 1],
+  ])('con %i para y avisa solo a quien toca', async (status, noAutorizado, prohibido) => {
     const fetchMock = vi.fn().mockResolvedValue(new Response('', { status }))
     vi.stubGlobal('fetch', fetchMock)
     const onUnauthorized = vi.fn()
-    followHaStream({ token: 't', onEvent: vi.fn(), onConnection: vi.fn(), onUnauthorized })
+    const onForbidden = vi.fn()
+    followHaStream({ token: 't', onEvent: vi.fn(), onConnection: vi.fn(), onUnauthorized, onForbidden })
     await flush()
     await vi.advanceTimersByTimeAsync(60_000)
-    expect(onUnauthorized).toHaveBeenCalledTimes(1)
+    expect(onUnauthorized).toHaveBeenCalledTimes(noAutorizado)
+    expect(onForbidden).toHaveBeenCalledTimes(prohibido)
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
   it('la función devuelta lo para', async () => {
     const fetchMock = vi.fn().mockRejectedValue(new Error('red'))
     vi.stubGlobal('fetch', fetchMock)
-    const stop = followHaStream({ token: 't', onEvent: vi.fn(), onConnection: vi.fn(), onUnauthorized: vi.fn() })
+    const stop = followHaStream({ token: 't', onEvent: vi.fn(), onConnection: vi.fn(), onUnauthorized: vi.fn(), onForbidden: vi.fn() })
     await flush()
     stop()
     await vi.advanceTimersByTimeAsync(60_000)

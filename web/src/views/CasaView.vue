@@ -20,6 +20,7 @@ const snapshot = shallowRef<HaSnapshot | null>(null)
 const conexion = ref<StreamConnection>('connecting')
 const texto = ref('')
 const dominio = ref('')
+const prohibido = ref(false)
 
 function recibir(evento: HaStreamEvent): void {
   if (evento.type === 'status') resumen.value = evento
@@ -38,13 +39,16 @@ onMounted(() => {
       session.signOut()
       void router?.replace('/conectar')
     },
+    // Sin `home:read` la sesión sigue valiendo: solo se avisa.
+    onForbidden: () => (prohibido.value = true),
   })
 })
 onBeforeUnmount(() => parar?.())
 
 const puente = computed(() => live.state?.home_assistant?.connected === true)
-const titulo = computed(() => textoCabecera(resumen.value, puente.value))
+const titulo = computed(() => (prohibido.value ? 'No tienes permiso para ver la casa' : textoCabecera(resumen.value, puente.value)))
 const frescura = computed(() => {
+  if (prohibido.value) return 'Pide a un administrador que te dé acceso al hogar.'
   if (conexion.value === 'offline') return 'Sin conexión con el gateway'
   if (!resumen.value) return 'Conectando…'
   const version = resumen.value.ha_version ? ` · HA ${resumen.value.ha_version}` : ''
@@ -95,7 +99,7 @@ const hayEntidades = computed(() => plantas.value.length > 0)
     </template>
     <p v-else-if="hayEntidades" class="fg-meta">Nada coincide con la búsqueda.</p>
     <p v-else-if="snapshot" class="fg-meta">Home Assistant no tiene entidades que enseñar.</p>
-    <p v-else class="fg-meta">Aquí aparece la casa en cuanto Home Assistant se sincronice con Fogar.</p>
+    <p v-else-if="!prohibido" class="fg-meta">Aquí aparece la casa en cuanto Home Assistant se sincronice con Fogar.</p>
   </div>
 </template>
 

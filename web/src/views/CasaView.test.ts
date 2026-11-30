@@ -6,11 +6,15 @@ import type { HaStreamEvent } from '@/api/types'
 import { useLiveStore } from '@/stores/live'
 import { useSessionStore } from '@/stores/session'
 
+let forbid: () => void = () => {}
+let unauth: () => void = () => {}
 let emit: (e: HaStreamEvent) => void = () => {}
 const stop = vi.fn()
 vi.mock('@/api/haStream', () => ({
-  followHaStream: vi.fn((o: { onEvent: (e: HaStreamEvent) => void }) => {
+  followHaStream: vi.fn((o: { onEvent: (e: HaStreamEvent) => void; onForbidden: () => void; onUnauthorized: () => void }) => {
     emit = o.onEvent
+    forbid = o.onForbidden
+    unauth = o.onUnauthorized
     return stop
   }),
 }))
@@ -113,6 +117,23 @@ describe('CasaView', () => {
     await tick()
     expect(el.textContent).not.toContain('Luz del techo')
     expect(el.textContent).toContain('Temperatura')
+  })
+
+  it('un 403 enseña que no hay permiso y no cierra la sesión', async () => {
+    const el = await mount()
+    const session = useSessionStore()
+    forbid()
+    await tick()
+    expect(el.querySelector('h1')?.textContent).toContain('No tienes permiso para ver la casa')
+    expect(session.token).toBe('tok')
+  })
+
+  it('un 401 sí cierra la sesión', async () => {
+    await mount()
+    const session = useSessionStore()
+    unauth()
+    await tick()
+    expect(session.token).toBeFalsy()
   })
 
   it('para el flujo al salir', async () => {

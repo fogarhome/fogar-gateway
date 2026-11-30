@@ -5,7 +5,10 @@ export interface HaStreamOptions {
   token: string
   onEvent: (event: HaStreamEvent) => void
   onConnection: (connection: StreamConnection) => void
+  /** 401: la credencial ya no vale. */
   onUnauthorized: () => void
+  /** 403: la credencial vale, pero sin `home:read`. El flujo queda parado para siempre. */
+  onForbidden: () => void
 }
 
 const MAX_BACKOFF_MS = 30_000
@@ -14,7 +17,7 @@ const MAX_BACKOFF_MS = 30_000
  * Sigue /home/ha/stream (la casa de Home Assistant, #462) con la misma reconexión que
  * /system/state/stream: fetch con Bearer, el gateway corta cada flujo a los ~25 s y se reabre al
  * momento; si falla, espera creciente (1 s → 30 s); con la pestaña oculta se para.
- * 401/403 paran para siempre. Devuelve la función que lo detiene.
+ * 401 y 403 paran para siempre (401: onUnauthorized; 403: onForbidden, sin cerrar sesión). Devuelve la función que lo detiene.
  */
 export function followHaStream(options: HaStreamOptions): () => void {
   let stopped = false
@@ -34,7 +37,8 @@ export function followHaStream(options: HaStreamOptions): () => void {
       })
       if (response.status === 401 || response.status === 403) {
         stopped = true
-        options.onUnauthorized()
+        if (response.status === 401) options.onUnauthorized()
+        else options.onForbidden()
         return
       }
       if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`)
