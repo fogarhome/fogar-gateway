@@ -1,5 +1,18 @@
 # Changelog
 
+## [5.1.0](https://github.com/fogarhome/fogar-gateway/compare/v5.0.0...v5.1.0) (2026-11-30)
+
+### Features
+
+* **access:** ver los serve en primer plano y confiar en el propio en el 8004 ([408de9e](https://github.com/fogarhome/fogar-gateway/commit/408de9e4f136e9732b44cfd884873b2073fae03e))
+* **cli:** ayuda por grupos, serve oculto y sin traceback con el servicio en marcha ([1306916](https://github.com/fogarhome/fogar-gateway/commit/1306916d53abb735b761cb19afa02bd7b9c3a8ba))
+* **cli:** status enseña cómo entrar, quién tiene acceso y dónde están los datos ([9221a1a](https://github.com/fogarhome/fogar-gateway/commit/9221a1a080ca17c671a6fd7589e448e315809d14))
+
+### Bug Fixes
+
+* **access:** HTTPS por la tailnet siempre en el 8004, sin chocar con OpenClaw en el 443 ([651708c](https://github.com/fogarhome/fogar-gateway/commit/651708c63077ac15c222908838729dadc4a9b3bc))
+* seguimientos de la revisión (descubrimiento por HTTPS en la tailnet, status más robusto) ([ce8cdbc](https://github.com/fogarhome/fogar-gateway/commit/ce8cdbc402e88dca85daabb210a25da7f4bcf7a0))
+
 ## [5.0.0](https://github.com/fogarhome/fogar-gateway/compare/v4.0.1...v5.0.0) (2026-11-29)
 
 ### ⚠ BREAKING CHANGES
