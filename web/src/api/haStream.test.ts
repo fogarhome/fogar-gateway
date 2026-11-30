@@ -1,0 +1,84 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { followHaStream } from './haStream'
+
+function stream(...chunks: string[]): Response {
+  const enc = new TextEncoder()
+  const body = new ReadableStream({
+    start(c) {
+      chunks.forEach((x) => c.enqueue(enc.encode(x)))
+      c.close()
+    },
+  })
+  return new Response(body, { status: 200 })
+}
+const flush = async () => {
+  for (let i = 0; i < 20; i++) await Promise.resolve()
+}
+
+beforeEach(() => vi.useFakeTimers())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+describe('followHaStream', () => {
+  it('reparte los eventos y manda el Bearer', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(stream('retry: 1000\n\n', 'data: {"type":"status","status":"ready"}\n\n', ': latido\n\n', 'data: {"type":"state","entity_id":"a.b","state":"on"}\n\n'))
+      .mockReturnValue(new Promise(() => {}))
+    vi.stubGlobal('fetch', fetchMock)
+    const eventos: unknown[] = []
+    const conexion: string[] = []
+    const stop = followHaStream({ token: 't0k', onEvent: (e) => eventos.push(e), onConnection: (c) => conexion.push(c), onUnauthorized: vi.fn() })
+    await flush()
+    expect(eventos).toEqual([
+      { type: 'status', status: 'ready' },
+      { type: 'state', entity_id: 'a.b', state: 'on' },
+    ])
+    expect(conexion).toContain('live')
+    expect(fetchMock.mock.calls[0]![0]).toBe('/home/ha/stream')
+    expect(fetchMock.mock.calls[0]![1].headers.Authorization).toBe('Bearer t0k')
+    // fin normal del flujo: se reabre al momento
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    stop()
+  })
+
+  it('reconecta con espera creciente tras un fallo', async () => {
+    const fetchMock = vi.fn().mockRejectedValueOnce(new Error('red')).mockRejectedValueOnce(new Error('red')).mockReturnValue(new Promise(() => {}))
+    vi.stubGlobal('fetch', fetchMock)
+    const conexion: string[] = []
+    const stop = followHaStream({ token: 't', onEvent: vi.fn(), onConnection: (c) => conexion.push(c), onUnauthorized: vi.fn() })
+    await flush()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1999)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(conexion).toEqual(['connecting', 'connecting', 'offline'])
+    stop()
+  })
+
+  it.each([401, 403])('para con %i y avisa', async (status) => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('', { status }))
+    vi.stubGlobal('fetch', fetchMock)
+    const onUnauthorized = vi.fn()
+    followHaStream({ token: 't', onEvent: vi.fn(), onConnection: vi.fn(), onUnauthorized })
+    await flush()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(onUnauthorized).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('la función devuelta lo para', async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new Error('red'))
+    vi.stubGlobal('fetch', fetchMock)
+    const stop = followHaStream({ token: 't', onEvent: vi.fn(), onConnection: vi.fn(), onUnauthorized: vi.fn() })
+    await flush()
+    stop()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+})

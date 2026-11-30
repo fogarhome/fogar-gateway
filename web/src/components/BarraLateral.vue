@@ -31,6 +31,7 @@ const secciones = computed<{ to: string; texto: string; icono: IconoNombre; cuen
       activa: route.path.startsWith('/conversaciones'),
       admin: false,
     },
+    { to: '/casa', texto: 'Casa', icono: 'casa' as const, cuenta: null, activa: route.path.startsWith('/casa'), admin: true },
     {
       to: '/sesiones',
       texto: 'Sesiones',
@@ -61,9 +62,9 @@ const secciones = computed<{ to: string; texto: string; icono: IconoNombre; cuen
   return todas.filter((s) => session.isAdmin || !s.admin)
 })
 
-// En el móvil caben cuatro abajo: a quien cuida del hogar, las de siempre; Personas y Mis
+// En el móvil caben cuatro abajo: a quien cuida del hogar, las de siempre; Casa, Personas y Mis
 // dispositivos van al menú de la cabecera.
-const EN_MENU = ['/personas', '/dispositivos']
+const EN_MENU = ['/casa', '/personas', '/dispositivos']
 const inferior = computed(() => (session.isAdmin ? secciones.value.filter((s) => !EN_MENU.includes(s.to)) : secciones.value))
 const enMenu = computed(() => secciones.value.filter((s) => !inferior.value.includes(s)))
 

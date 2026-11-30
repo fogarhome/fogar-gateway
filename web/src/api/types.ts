@@ -311,3 +311,80 @@ export interface Me {
   /** Mi dispositivo de avisos (uno de mis aparatos personales); `null`, ninguno. */
   notify_client_id: string | null
 }
+
+// La casa de Home Assistant (#462): lo que sirve GET /home/ha/stream. Solo lectura; los atributos
+// llegan ya filtrados por el gateway.
+export type HaStatus = 'disconnected' | 'syncing' | 'ready' | 'unavailable' | 'auth_invalid'
+
+export interface HaSummary {
+  type: 'status'
+  status: HaStatus
+  ha_version: string | null
+  synced_at: string | null
+  counts: { floors: number; areas: number; devices: number; entities: number }
+}
+
+export interface HaFloor {
+  floor_id: string
+  name: string
+  level: number | null
+  icon: string | null
+}
+
+export interface HaArea {
+  area_id: string
+  name: string
+  floor_id: string | null
+  icon: string | null
+}
+
+export interface HaDevice {
+  id: string
+  name: string | null
+  area_id: string | null
+  manufacturer: string | null
+  model: string | null
+}
+
+export interface HaLabel {
+  label_id: string
+  name: string
+  color: string | null
+}
+
+export interface HaEntity {
+  entity_id: string
+  name: string | null
+  domain: string
+  device_class: string | null
+  area_id: string | null
+  device_id: string | null
+  labels: string[]
+  state: string
+  last_changed: string | null
+  attributes: Record<string, unknown>
+  exposed: boolean
+  hidden: boolean
+  entity_category: string | null
+}
+
+export interface HaSnapshot {
+  type: 'snapshot'
+  as_of: string
+  floors: HaFloor[]
+  areas: HaArea[]
+  devices: HaDevice[]
+  entities: HaEntity[]
+  labels: HaLabel[]
+}
+
+export interface HaStateEvent {
+  type: 'state'
+  entity_id: string
+  state?: string
+  last_changed?: string | null
+  attributes?: Record<string, unknown>
+  removed?: boolean
+}
+
+export type HaStreamEvent = HaSummary | HaSnapshot | HaStateEvent
