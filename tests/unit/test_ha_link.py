@@ -1,5 +1,6 @@
 """`HomeAssistantLink` (#457): una conexión de HA viva por gateway; la nueva sustituye a la vieja."""
 
+import asyncio
 from datetime import UTC, datetime
 
 import pytest
@@ -9,12 +10,15 @@ from fogar_gateway.services.stats import gateway_stats
 
 
 class FakeWs:
-    def __init__(self, fail: bool = False) -> None:
+    def __init__(self, fail: bool = False, slow: float = 0.0) -> None:
         self.scope: dict = {}
+        self._slow = slow
         self.closes: list[tuple[int, str]] = []
         self._fail = fail
 
     async def close(self, code: int = 1000, reason: str = "") -> None:
+        if self._slow:
+            await asyncio.sleep(self._slow)
         if self._fail:
             raise RuntimeError("socket muerto")
         self.closes.append((code, reason))
@@ -91,3 +95,15 @@ async def test_snapshot_without_and_with_connection():
         "integration_version": "1.0.0",
     }
     assert "deadbeef" not in str(snap)
+
+
+async def test_concurrent_attaches_keep_the_last_and_close_every_displaced_once():
+    link = HomeAssistantLink()
+    x, a, b = conn("x", FakeWs(slow=0.02)), conn("a", FakeWs(slow=0.02)), conn("b", FakeWs())
+    await link.attach(x)
+    await asyncio.gather(link.attach(a), link.attach(b))
+    assert link.current is b
+    for displaced in (x, a):
+        assert displaced.websocket.closes == [(4201, "replaced by a newer connection")]  # type: ignore[attr-defined]
+    assert b.websocket.closes == []  # type: ignore[attr-defined]
+    assert gateway_stats.snapshot()["home_assistant"]["replaced"] == 2

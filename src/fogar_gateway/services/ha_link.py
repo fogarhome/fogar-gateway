@@ -34,7 +34,9 @@ class HomeAssistantLink:
 
     async def attach(self, conn: HaConnection) -> None:
         """Registra `conn`; si había otra, la cierra con 4201 antes de quedarse con el sitio."""
-        old = self.current
+        # El cambio va antes de cualquier await: el último attach gana siempre y cada conexión
+        # desplazada se cierra una sola vez, aunque dos attach se crucen.
+        old, self.current = self.current, conn
         if old is not None and old is not conn:
             try:
                 await send_close(old.websocket, Close.HA_REPLACED)
@@ -46,7 +48,6 @@ class HomeAssistantLink:
                 old.client_id,
                 conn.client_id,
             )
-        self.current = conn
 
     def detach(self, conn: HaConnection) -> None:
         """Quita `conn` solo si sigue siendo la actual (una sustituida no borra a su sucesora)."""
