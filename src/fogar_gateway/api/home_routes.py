@@ -511,6 +511,16 @@ def close_client_sessions(app: FastAPI, client_id: str) -> None:
         bridge.revoke()
     dictation_routes.revoke(client_id)
     close_client_events(app, client_id)
+    ha_link = getattr(app.state, "ha_link", None)
+    if ha_link is not None:
+        # El puente de Home Assistant (#457), si es suyo: 4200 sin esperar a la revalidación.
+        task = asyncio.get_running_loop().create_task(ha_link.revoke(client_id))
+        _ha_revocations.add(task)
+        task.add_done_callback(_ha_revocations.discard)
+
+
+# Las revocaciones del puente en vuelo: una referencia para que el GC no las corte a medias.
+_ha_revocations: set[asyncio.Task] = set()
 
 
 def close_client_events(app: FastAPI, client_id: str) -> None:

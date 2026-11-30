@@ -14,6 +14,7 @@ from fogar_gateway.api.auth_routes import router as auth_router
 from fogar_gateway.api.conversation_routes import router as conversation_router
 from fogar_gateway.api.dictation_routes import router as dictation_router
 from fogar_gateway.api.events_routes import router as events_router
+from fogar_gateway.api.ha_routes import router as ha_router
 from fogar_gateway.api.health_routes import router as health_router
 from fogar_gateway.api.home_routes import router as home_router
 from fogar_gateway.api.openai_routes import router as openai_router
@@ -291,6 +292,7 @@ app.add_middleware(TransportCaptureMiddleware)
 app.add_middleware(BodySizeLimitMiddleware)
 
 app.include_router(stream_router)  # WS /ws/stream
+app.include_router(ha_router)  # WS /ws/ha (#457, puente de Home Assistant)
 app.include_router(openai_router)  # HTTP /v1/*
 app.include_router(health_router)  # HTTP /healthz, /ready
 app.include_router(auth_router)  # HTTP /auth/* (M20)

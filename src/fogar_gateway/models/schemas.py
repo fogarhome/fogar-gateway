@@ -100,6 +100,24 @@ class Handshake(BaseModel):
     model_config = ConfigDict(extra="allow")
 
 
+# Versión de Home Assistant o de su integración: corta, solo para enseñarla.
+HaVersion = Annotated[str, StringConstraints(max_length=32)]
+
+
+class HaHandshake(BaseModel):
+    """Primer mensaje de `/ws/ha` (#457), el puente de Home Assistant. Misma credencial y mismos
+    límites que `Handshake`; abrirlo exige `homeassistant:bridge` (si no, cierre 4011). Los campos
+    que no conoce se ignoran."""
+
+    token: Annotated[str, StringConstraints(max_length=CREDENTIAL_MAX_LEN)]
+    # La versión la comprueba `read_handshake` sobre el JSON crudo (cierre 4003) antes de validar.
+    protocol: int | None = None
+    ha_version: HaVersion | None = None
+    integration_version: HaVersion | None = None
+
+    model_config = ConfigDict(extra="allow")
+
+
 # =====================================================================
 # Transcriber (Gateway <-> FogarTranscriber)
 # =====================================================================
