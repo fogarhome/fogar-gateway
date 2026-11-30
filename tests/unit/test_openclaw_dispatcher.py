@@ -528,6 +528,19 @@ async def test_session_message_is_known_not_drift_and_reaches_nobody(caplog):
                      "logged at DEBUG) — possible protocol drift, see docs/openclaw-protocol.md"]
 
 
+async def test_known_server_events_are_not_drift(caplog):
+    """#456: the events OpenClaw 2026.11.7 sends that the gateway ignores on purpose never log
+    as possible drift; an unknown one still does, once."""
+    dispatcher, _, _ = make_dispatcher()
+    with caplog.at_level(logging.INFO, logger="fogar_gateway.services.openclaw.dispatcher"):
+        for event in ("tick", "health", "chat.metadata.changed", "sessions.changed", "cron"):
+            await dispatcher.dispatch({"type": "event", "event": event, "payload": {}})
+        await dispatcher.dispatch({"type": "event", "event": "brand.new", "payload": {}})
+        await dispatcher.dispatch({"type": "event", "event": "brand.new", "payload": {}})
+    assert [r.getMessage().split(" (")[0] for r in caplog.records] == [
+        "unhandled OpenClaw event 'brand.new'"]
+
+
 async def test_a_user_session_message_goes_to_its_channel(caplog):
     """5.0 PR 2b.2: a `user` `session.message` goes to its key's channel
     (`take_session_message`), never as a push and never logged; other roles go nowhere."""

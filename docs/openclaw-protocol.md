@@ -1630,7 +1630,9 @@ for about 15 s.
 
 ### Events seen and not handled
 
-Each is logged once at INFO as possible drift, and is harmless:
+All harmless. Since 2026-11-30 (#456) they are known and ignored on purpose (`IGNORED_EVENTS`
+in `dispatcher.py`, DEBUG only); the full list and what each is for are in «Review against the
+official docs» below.
 
 - `shutdown`
 - `cron`
@@ -1643,6 +1645,7 @@ Each is logged once at INFO as possible drift, and is harmless:
 - `node.hostStats`
 - `presence`
 - `health`
+- `tick`, `update.available`, `sessions.changed` (seen on green-house 2026-11-29/30)
 
 ### Through the gateway: matched `docs/client-protocol.md`
 
@@ -1659,7 +1662,107 @@ Each is logged once at INFO as possible drift, and is harmless:
     with `by` = the Home Assistant device.
 - **Opening another home device's conversation by id** from a home device worked.
 
+## Review against the official docs (2026-11-30, server 2026.11.7)
+
+Issue #456. Source: the protocol docs shipped inside the installed 2026.11.7 package
+(`docs/gateway/protocol/*.md`, `docs/gateway/protocol.md`, `CHANGELOG.md`), compared with this
+file and the code. Nothing here was captured live: where the official docs and an observed
+section above disagree, the observed section stands until a live check says otherwise.
+
+The official docs do not cover agent lifecycle `start`/`end`/`fallback_step`, `timeoutPhase`,
+`errorObservation`, `stopReason`, the `chat` `status` phases, `runId == idempotencyKey`,
+`steerTargetRunId`, `queuedCount` nor the `pendingInputs` item shape. Those stay as observed
+above: "not covered", not "agrees".
+
+### Server events and how the gateway treats them
+
+- **Handled:** `chat`, `agent`, `session.message`, `session.tool`.
+- **Ignored on purpose** (`IGNORED_EVENTS`, DEBUG only, never drift):
+  - `tick`: the server's keepalive. The reference client closes with 4000 after 2 × `tickIntervalMs`
+    without one; the gateway does not watch it and relies on WebSocket ping/pong (websockets'
+    defaults, 20 s + 20 s) plus its own `health` request.
+  - `heartbeat`, `health`, `presence`, `node.presence`, `node.hostStats`,
+    `node.runnerInventory.changed`, `update.available`, `shutdown`.
+  - `cron`, `cron.inventory.changed` (no payload), `plugins.changed` (`{generation}`),
+    `skills.changed` (`{reason}`), `config.changed`, `voicewake.changed`.
+  - `chat.metadata.changed`: model catalog and commands only (`commandsChanged`,
+    `modelCatalogChanged`, `modelCatalogStatusChanged`). It carries **no title**.
+  - `sessions.changed`: a session row changed (the gateway calls `sessions.subscribe`, so it gets
+    them). A finished generated title arrives here with `reason: "chat.title"` and the row:
+    useful for conversation titles (#451).
+  - `session.operation`, `session.observer`, `session.narration`, `session.approval`,
+    `socket.drain` (a session reset or deleted).
+- **Still drift** (one INFO line each): anything else, including approval and pairing events
+  (`exec.approval.*`, `plugin.approval.*`, `device.pair.*`, `node.pair.*`,
+  `node.invoke.request`), which an operator connection should not get in practice.
+
+### Where the official docs differ from this file or the code
+
+| What | 2026.11.7 docs | Here / the code | Status |
+|---|---|---|---|
+| Session titles | `sessions.list` rows carry *stored* titles: generated from the first message by the agent's **utility model** (never the primary model; `sessions.title.prepare` returns `null` without one), set at `sessions.create` (`displayName`, `label`, `titleSource`), or repaired by `openclaw doctor --fix`. No `includeDerivedTitles`/`derivedTitle` in the docs. | `list_openclaw_sessions` sends `includeDerivedTitles: true` and `session_title` reads `derivedTitle` → `displayName` → `label` («Reading sessions», 2026.10.5). The journal on green-house shows no rejected `sessions.list` (2026-11-30). | To check live in #451 |
+| Connect `caps` | Without `chat-queue-status`, a queued input gets "a transient textual acknowledgment". | The C3 probes connected with `caps: ["chat-queue-status"]`; `frames.connect_backend` sends no `caps`. | To check live: can that text reach a turn? |
+| Restart resume | Only queued inputs in the graceful-shutdown marker resume; rows left by a crash stay inert. | «Live check of 5.0» saw the re-listing after `systemctl restart` (graceful). After a crash, `reconcile_pending` fails them after `RECOVERY_WINDOW_S`. | Consistent; crash case not observed |
+| `chat.send` | `queueMode` per request: `steer`, `followup`, `collect`, `interrupt`; `sessions.steer` is a deprecated alias. New: `timeoutMs`, `expectedLeafEntryId`, `messageSeq` in the ack. Same key again → `{runId, status: "in_flight" \| "ok"}`; same key, different request → `INVALID_REQUEST` `details.reason: "chat-request-conflict"`. | Sends `sessionKey`, `message`, `idempotencyKey`; no caller passes `queueMode` (`followup` worked on its first live try, 2026-11-25). Never retries with the same key. | Docs only |
+| `chat.abort` | Optional `sessionId` fence next to `runId`; `sessions.abort` gains `clearQueued`. | Sends `{sessionKey, runId}`. | Docs only (`sessionId` would guard a stale abort after a reset) |
+| `errorDetail` | 7 fields; no `providerErrorCode`. | «C3 queue behaviour» lists 8 with `providerErrorCode` (read in the source); `failures.py` does not use it. | Docs only |
+| Auth error codes | New `OPERATOR_ACCESS_DENIED` ("keep reconnecting with backoff"); `AUTH_DEVICE_TOKEN_MISMATCH` not mentioned. | `client.py` maps `AUTH_DEVICE_TOKEN_MISMATCH`/`AUTH_SCOPE_MISMATCH`; `OPERATOR_ACCESS_DENIED` falls to a generic error. | Only on servers with access policies |
+| Protocol range | `MIN_CLIENT_PROTOCOL_VERSION` 4; v3 only for nodes. | `minProtocol: 3`, `maxProtocol: 4`. | Harmless |
+| Auth order | The reference client tries the shared token first, then the device token. | The gateway prefers the stored device token and falls back once to `OPENCLAW_TOKEN`. | Deliberate (M19) |
+
+Never advertise `roster-message-bodies-optional`: it strips `session.message` bodies, and a cron
+run's reply comes only there.
+
+### Since 2026.11.7: release 2026.11.12 and upstream `main`
+
+Compared the same docs in `openclaw/openclaw` at `v2026.11.7` (`e31bbf0`, identical to the
+package above), `v2026.11.12` (`d8f98b6`, latest release, 2026-11-28) and `main` (`0977b96`,
+2026-11-30, unreleased). No event was added, renamed or removed (`IGNORED_EVENTS` unchanged), no
+new error code, the protocol range is the same (4; v3 only for nodes), and the `connect`,
+`chat.send`, `chat.abort`, `chat.history` and `sessions.list` params the gateway sends are
+unchanged. Nothing breaks the gateway. What changed:
+
+- **2026.11.12**
+  - **Server capabilities:** `hello-ok.features.capabilities` lists markers such as
+    `chat-input-custody-v1` (per-request `queueMode` and exact input receipts). A missing
+    marker means support is unknown; a client must not infer it from the protocol version or
+    the method list. If the gateway ever sends `queueMode`, it should check this marker first.
+  - **Input reconciliation:** `chat.history` accepts `inputRunIds` and returns
+    `inputReceipts` (`pending`/`consumed`) and `inputConsumptions`; a missing receipt does not
+    prove consumption. A pending item can carry `steerNow: {status, tools}` (new method
+    `chat.steerNow`). Exact receipts would be a stronger check than re-reading `pendingInputs`
+    in `reconcile_pending`.
+  - **`sessions.changed` reasons:** `agent.input.steering` and a catalog-only `groups` (no
+    session key) are new. A handler for titles (#451) must filter on `reason: "chat.title"` and
+    check that the row and its key are there.
+  - Hello for `operator.admin` clients also carries `authMode`, `bindHost` and
+    `tailscaleMode`; `expectedLeafEntryId` (not sent) now rejects only on a rewind, branch
+    switch or reset.
+- **`main` (unreleased, may still change)**
+  - `chat.send` `expectedSessionId`: a missing or replaced session fails with
+    `INVALID_REQUEST` `details.reason: "session-incarnation-changed"` (would guard a send after a
+    reset).
+  - Client cap `chat-history-queue-observation`: `pendingInputs.hasQueuedInput` covers the whole
+    queue, read in the same snapshot as the run state; without the cap the field is absent, and
+    absence does not mean an empty queue.
+  - `chat.history` `inFlightRun.textThroughEventSeq`: which event the in-flight text already
+    covers (a late attach could join without repeating text).
+  - A reply that is only `NO_REPLY` is hidden from `chat.history` in any casing; a key-only
+    `chat.abort` also cancels child runs (the gateway always sends a `runId`).
+  - New event `models.snapshot`, only for clients that advertise `model-catalog-snapshot`.
+
+Titles (#451): `sessions.title.prepare`, `sessions.create` `titleSource`, `label`/`displayName`,
+`sessions.changed` `reason: "chat.title"` and the `sessions.patch` scopes are unchanged in both.
+
 ## Change log of this file
+
+- **2026-11-30**: «Review against the official docs» (server 2026.11.7, #456): the events the
+  gateway now ignores on purpose, and where the official docs differ (titles, `caps`, crash
+  resume, `chat.send`/`chat.abort` fields, `errorDetail`, auth codes). `tick`, `update.available`
+  and `sessions.changed` join «Events seen and not handled». The `queueMode` notes from 2026-11-24
+  («untested live») are superseded by the 2026-11-25 live try; the gateway still sends none.
+  Also what changed up to release 2026.11.12 and upstream `main` (`0977b96`): nothing breaks the
+  gateway; server capability markers, input receipts and new `sessions.changed` reasons.
 
 - **2026-11-28**: a push run launched from outside (`openclaw agent --session-key …`, server
   2026.11.7) ended live with half its text: its lifecycle `end` comes before its last deltas and

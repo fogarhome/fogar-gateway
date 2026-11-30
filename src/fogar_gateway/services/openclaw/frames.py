@@ -68,8 +68,8 @@ def chat_send(
     *,
     queue_mode: str | None = None,
 ) -> dict:
-    """`queue_mode` (`queueMode`, `ChatSendParamsSchema`) only when given: read in OpenClaw's
-    source, not tried live (docs/openclaw-protocol.md, «C3 queue behaviour»)."""
+    """`queue_mode` (`queueMode`, `ChatSendParamsSchema`) only when given (no caller passes it
+    today). `followup` worked on its first live try (2026-11-25, docs/openclaw-protocol.md)."""
     params = {
         "sessionKey": session_key,
         "message": message,

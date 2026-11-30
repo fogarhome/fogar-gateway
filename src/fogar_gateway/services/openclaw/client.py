@@ -786,7 +786,7 @@ class OpenClawClient:
     async def send(self, text: str, session_key: str, *, queue_mode: str | None = None) -> str:
         """`chat.send` and its ack: the run's `runId` (5.0, #406). The run's frames reach the
         conversation's channel through the dispatcher; this only waits for the ack, never for
-        the reply. `queue_mode` goes as `queueMode` only when given (not tried live).
+        the reply. `queue_mode` goes as `queueMode` only when given (no caller passes it).
 
         Raises:
             OrchestratorError: a stable code: `orchestrator_unavailable` (not connected),
