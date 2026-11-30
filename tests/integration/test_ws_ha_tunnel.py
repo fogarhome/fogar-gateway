@@ -144,7 +144,14 @@ def test_disconnect_clears_tunnel(client, ha_device, admin_headers):
     assert _ha_totals()["tunnels"]["closed"] == closed + 1
 
 
-def test_replaced_bridge_detach_keeps_new_tunnel(client, ha_device, admin_headers):
+def test_replaced_bridge_detach_keeps_new_tunnel(client, ha_device, admin_headers, caplog):
+    caplog.set_level(logging.INFO, logger="fogar_gateway.api.ha_routes")
+
+    def detached() -> int:
+        return sum(
+            "Puente de Home Assistant desconectado" in r.getMessage() for r in caplog.records
+        )
+
     ctx1, ws1, ready1 = _open(client)
     assert ready1["type"] == "ready"
     try:
@@ -163,10 +170,13 @@ def test_replaced_bridge_detach_keeps_new_tunnel(client, ha_device, admin_header
             stale = _ha_totals()["frames_ignored"].get("stale", 0)
             ws1.send_json({"type": "ha_ws_closed", "reason": "auth_invalid"})
             _wait_for(lambda: _ha_totals()["frames_ignored"].get("stale", 0) == stale + 1)
+            # El handler del viejo sigue vivo (acaba de contar ese `stale`): su `finally` aún
+            # no ha corrido.
+            assert detached() == 0
             ctx1.__exit__(None, None, None)
             ctx1 = None
-            # El `finally` del viejo (bridge_detached) tampoco.
-            _wait_for(lambda: _ha_totals()["replaced"] >= 1)
+            # El `finally` del viejo (bridge_detached) tampoco: se espera a que haya corrido.
+            _wait_for(lambda: detached() == 1)
             assert _tunnel(client, admin_headers)["status"] == "ready"
             assert client.app.state.ha_home.ha_version == "2.0"
     finally:
