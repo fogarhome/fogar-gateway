@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.1.1](https://github.com/fogarhome/fogar-gateway/compare/v5.1.0...v5.1.1) (2026-11-30)
+
+### Bug Fixes
+
+* **openclaw:** eventos conocidos sin aviso de deriva y revisión del protocolo hasta 2026.11.12 ([0dba58f](https://github.com/fogarhome/fogar-gateway/commit/0dba58ffd05c96a3b2240b98aac99feaf082d30b)), closes [#456](https://github.com/fogarhome/fogar-gateway/issues/456)
+
 ## [5.1.0](https://github.com/fogarhome/fogar-gateway/compare/v5.0.0...v5.1.0) (2026-11-30)
 
 ### Features
