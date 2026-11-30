@@ -1,0 +1,163 @@
+import asyncio
+
+import pytest
+
+from fogar_gateway.core.config import settings
+from fogar_gateway.services.ha.client import HaClient, HaError
+from fogar_gateway.services.stats import gateway_stats
+
+
+class Wire:
+    def __init__(self) -> None:
+        self.sent: list[dict] = []
+        self.fail = False
+
+    async def __call__(self, msg: dict) -> None:
+        if self.fail:
+            raise ConnectionError("x")
+        self.sent.append(msg)
+
+
+async def _tick() -> None:
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+
+async def test_request_assigns_increasing_ids():
+    wire = Wire()
+    c = HaClient(wire)
+    t1 = asyncio.create_task(c.request({"type": "a"}))
+    await _tick()
+    c.handle({"id": 1, "type": "result", "success": True, "result": None})
+    await t1
+    t2 = asyncio.create_task(c.request({"type": "b"}))
+    await _tick()
+    c.handle({"id": 2, "type": "result", "success": True, "result": None})
+    await t2
+    assert wire.sent == [
+        {"type": "ha_ws", "payload": {"type": "a", "id": 1}},
+        {"type": "ha_ws", "payload": {"type": "b", "id": 2}},
+    ]
+
+
+async def test_request_returns_result():
+    wire = Wire()
+    c = HaClient(wire)
+    t = asyncio.create_task(c.request({"type": "a"}))
+    await _tick()
+    assert c.handle({"id": 1, "type": "result", "success": True, "result": [1, 2]})
+    assert await t == [1, 2]
+
+
+async def test_error_result_raises_code_only():
+    c = HaClient(Wire())
+    t = asyncio.create_task(c.request({"type": "a"}))
+    await _tick()
+    c.handle(
+        {
+            "id": 1,
+            "type": "result",
+            "success": False,
+            "error": {"code": "unauthorized", "message": "secreto"},
+        }
+    )
+    with pytest.raises(HaError) as ei:
+        await t
+    assert ei.value.code == "unauthorized"
+    assert str(ei.value) == "unauthorized"
+    assert "secreto" not in repr(ei.value)
+
+
+async def test_request_timeout(monkeypatch):
+    monkeypatch.setattr(settings, "HA_WS_REQUEST_TIMEOUT_S", 0.05)
+    before = gateway_stats.snapshot()["home_assistant"]["request_timeouts"]
+    c = HaClient(Wire())
+    with pytest.raises(HaError) as ei:
+        await c.request({"type": "a"})
+    assert ei.value.code == "timeout"
+    assert gateway_stats.snapshot()["home_assistant"]["request_timeouts"] == before + 1
+    assert c.handle({"id": 1, "type": "result", "success": True}) is False
+
+
+async def test_subscribe_routes_events():
+    wire = Wire()
+    c = HaClient(wire)
+    got: list[dict] = []
+    t = asyncio.create_task(c.subscribe("state_changed", got.append))
+    await _tick()
+    assert wire.sent[0]["payload"] == {
+        "type": "subscribe_events",
+        "event_type": "state_changed",
+        "id": 1,
+    }
+    c.handle({"id": 1, "type": "result", "success": True, "result": None})
+    assert await t == 1
+    assert c.handle({"id": 1, "type": "event", "event": {"a": 1}}) is True
+    assert got == [{"a": 1}]
+
+
+async def test_unknown_id_returns_false():
+    c = HaClient(Wire())
+    assert c.handle({"id": 99, "type": "result", "success": True}) is False
+    assert c.handle({"type": "result", "success": True}) is False
+    assert c.handle({"id": 99, "type": "event", "event": {}}) is False
+
+
+async def test_fail_all_fails_pending():
+    c = HaClient(Wire())
+    t = asyncio.create_task(c.request({"type": "a"}))
+    await _tick()
+    c.fail_all("unavailable")
+    with pytest.raises(HaError) as ei:
+        await t
+    assert ei.value.code == "unavailable"
+
+
+async def _subscribe(c: HaClient, got: list) -> int:
+    t = asyncio.create_task(c.subscribe("state_changed", got.append))
+    await _tick()
+    c.handle({"id": 1, "type": "result", "success": True, "result": None})
+    return await t
+
+
+async def test_reset_unsubscribes_and_keeps_counting():
+    wire = Wire()
+    c = HaClient(wire)
+    got: list = []
+    sid = await _subscribe(c, got)
+    await c.reset()
+    assert wire.sent[-1]["payload"]["type"] == "unsubscribe_events"
+    assert wire.sent[-1]["payload"]["subscription"] == sid
+    assert c.handle({"id": sid, "type": "event", "event": {}}) is False
+    t = asyncio.create_task(c.request({"type": "a"}))
+    await _tick()
+    assert wire.sent[-1]["payload"]["id"] > sid
+    c.handle({"id": wire.sent[-1]["payload"]["id"], "type": "result", "success": True})
+    await t
+
+
+async def test_reset_ignores_send_failure():
+    wire = Wire()
+    c = HaClient(wire)
+    await _subscribe(c, [])
+    wire.fail = True
+    await c.reset()
+
+
+async def test_close_then_request_fails():
+    c = HaClient(Wire())
+    c.close()
+    assert c.closed
+    with pytest.raises(HaError) as ei:
+        await c.request({"type": "a"})
+    assert ei.value.code == "closed"
+
+
+async def test_cancelled_request_cleans_pending():
+    c = HaClient(Wire())
+    t = asyncio.create_task(c.request({"type": "a"}))
+    await _tick()
+    t.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t
+    assert c.handle({"id": 1, "type": "result", "success": True}) is False

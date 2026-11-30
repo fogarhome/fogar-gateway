@@ -1,0 +1,114 @@
+"""Cliente de la API WebSocket de Home Assistant por el túnel (#462, I2).
+
+Asigna los `id`, espera cada `result` y reparte los `event` de las suscripciones.
+Nunca guarda ni propaga el `message` de un error de HA: solo su `code`.
+"""
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from fogar_gateway.core.config import settings
+from fogar_gateway.services.reconnection import describe_error
+from fogar_gateway.services.stats import gateway_stats
+
+logger = logging.getLogger(__name__)
+
+Sender = Callable[[dict], Awaitable[None]]
+
+
+class HaError(Exception):
+    """Fallo de una petición a HA: `code` de HA, o `timeout` / `closed` del gateway."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+class HaClient:
+    def __init__(self, send: Sender) -> None:
+        self._send = send
+        self._next_id = 0
+        self._pending: dict[int, asyncio.Future[Any]] = {}
+        self._subs: dict[int, Callable[[dict], None]] = {}
+        self.closed = False
+
+    async def _call(
+        self, msg: dict, handler: Callable[[dict], None] | None = None
+    ) -> tuple[int, Any]:
+        if self.closed:
+            raise HaError("closed")
+        self._next_id += 1
+        n = self._next_id
+        fut: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        self._pending[n] = fut
+        if handler is not None:
+            self._subs[n] = handler
+        try:
+            await self._send({"type": "ha_ws", "payload": {**msg, "id": n}})
+            result = await asyncio.wait_for(fut, settings.HA_WS_REQUEST_TIMEOUT_S)
+        except TimeoutError:
+            gateway_stats.ha_request_timeout()
+            self._subs.pop(n, None)
+            raise HaError("timeout") from None
+        except BaseException:
+            self._subs.pop(n, None)
+            raise
+        finally:
+            self._pending.pop(n, None)
+        return n, result
+
+    async def request(self, msg: dict) -> Any:
+        return (await self._call(msg))[1]
+
+    async def subscribe(self, event_type: str, handler: Callable[[dict], None]) -> int:
+        n, _ = await self._call({"type": "subscribe_events", "event_type": event_type}, handler)
+        return n
+
+    def handle(self, payload: dict) -> bool:
+        n = payload.get("id")
+        if not isinstance(n, int) or isinstance(n, bool):
+            return False
+        kind = payload.get("type")
+        if kind == "result":
+            fut = self._pending.get(n)
+            if fut is None or fut.done():
+                return False
+            if payload.get("success") is False:
+                error = payload.get("error")
+                code = error.get("code") if isinstance(error, dict) else None
+                fut.set_exception(HaError(code if isinstance(code, str) and code else "error"))
+            else:
+                fut.set_result(payload.get("result"))
+            return True
+        if kind == "event":
+            handler = self._subs.get(n)
+            event = payload.get("event")
+            if handler is None or not isinstance(event, dict):
+                return False
+            handler(event)
+            return True
+        return False
+
+    def fail_all(self, code: str = "closed") -> None:
+        for fut in self._pending.values():
+            if not fut.done():
+                fut.set_exception(HaError(code))
+        self._pending.clear()
+        self._subs.clear()
+
+    async def reset(self) -> None:
+        forgotten = list(self._subs)
+        self.fail_all("closed")
+        for sub in forgotten:
+            self._next_id += 1
+            msg = {"type": "unsubscribe_events", "subscription": sub, "id": self._next_id}
+            try:
+                await self._send({"type": "ha_ws", "payload": msg})
+            except Exception as e:  # noqa: BLE001 — best-effort cleanup at a boundary; a dead tunnel is already handled
+                logger.debug("ha unsubscribe not sent (%s)", describe_error(e))
+
+    def close(self) -> None:
+        self.fail_all("closed")
+        self.closed = True
