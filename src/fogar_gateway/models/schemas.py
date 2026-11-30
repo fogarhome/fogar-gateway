@@ -106,6 +106,14 @@ HaVersion = Annotated[str, StringConstraints(max_length=32)]
 _HA_VERSION_RE = re.compile(r"[\w.+-]{1,32}")
 
 
+def ha_version_or_none(value: object) -> str | None:
+    """Una versión de HA o de su integración, solo si parece una versión (`^[\\w.+-]{1,32}$`).
+
+    Es cosmética y acaba en logs y en `fogar-gw status`: lo demás (saltos de línea, secuencias
+    ANSI, otro tipo…) queda en None. La usan `HaHandshake` y el túnel `ha_ws_opened` (#462)."""
+    return value if isinstance(value, str) and _HA_VERSION_RE.fullmatch(value) else None
+
+
 class HaHandshake(BaseModel):
     """Primer mensaje de `/ws/ha` (#457), el puente de Home Assistant. Misma credencial y mismos
     límites que `Handshake`; abrirlo exige `homeassistant:bridge` (si no, cierre 4011). Los campos
@@ -124,7 +132,7 @@ class HaHandshake(BaseModel):
     def _cosmetic_version(cls, value: str | None) -> str | None:
         """Es cosmético y acaba en logs y en `fogar-gw status`: lo que no parece una versión
         (saltos de línea, secuencias ANSI…) se descarta sin rechazar el handshake."""
-        return value if value is not None and _HA_VERSION_RE.fullmatch(value) else None
+        return ha_version_or_none(value)
 
 
 # =====================================================================

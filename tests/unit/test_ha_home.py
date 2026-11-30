@@ -503,3 +503,43 @@ async def test_no_names_in_info_logs(home, monkeypatch, caplog):
     every = " ".join(r.getMessage() for r in caplog.records)
     assert "secreto" not in every
     assert "texto de HA" not in every
+
+
+async def test_buffered_event_holds_no_raw_attributes(home):
+    """Lo que llega durante la sincronización se guarda ya reducido: ni tokens ni atributos
+    fuera de la lista permitida esperan en memoria."""
+    fake = FakeHa(home)
+    fake.hold("get_states")
+    fake.open()
+    await _until(lambda: fake.requests["get_states"] == 1)
+    fake.emit_state(
+        "camera.puerta",
+        {
+            "state": "idle",
+            "attributes": {
+                "entity_picture": "/api/camera_proxy/camera.puerta?token=secreto",
+                "access_token": "secreto",
+                "icon": "mdi:cctv",
+            },
+            "last_changed": T1,
+            "last_updated": T1,
+        },
+    )
+    await _until(lambda: bool(home._buffer))
+    held = json.dumps(home._buffer)
+    assert "secreto" not in held
+    assert "entity_picture" not in held and "access_token" not in held
+    fake.release("get_states")
+    await _until(lambda: home.status == "ready")
+    assert _entities(home)["camera.puerta"]["attributes"] == {"icon": "mdi:cctv"}
+
+
+async def test_odd_ha_version_becomes_none(home):
+    fake = FakeHa(home)
+    fake.open(ha_version="1\nX")
+    assert home.ha_version is None
+    assert home.summary()["ha_version"] is None
+    fake.open(ha_version="x" * 33)
+    assert home.ha_version is None
+    fake.open(ha_version="2026.11.2")
+    assert home.ha_version == "2026.11.2"

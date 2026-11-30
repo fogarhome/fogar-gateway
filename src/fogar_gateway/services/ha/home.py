@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from fogar_gateway.core.config import settings
+from fogar_gateway.models.schemas import ha_version_or_none
 from fogar_gateway.services.ha import model
 from fogar_gateway.services.ha.client import HaClient, HaError, Sender
 from fogar_gateway.services.ha.tunnel import MessageTooLarge, Reassembler
@@ -123,7 +124,8 @@ class HomeAssistantHome:
         self._reassembler = Reassembler(settings.HA_WS_MAX_MESSAGE_BYTES)
         self._gen = 0
         self._copy: _Copy | None = None
-        # Eventos `state_changed` llegados mientras se sincroniza (None: no se sincroniza).
+        # Eventos `state_changed` llegados mientras se sincroniza, ya reducidos (`_buffered`);
+        # None: no se sincroniza.
         self._buffer: list[dict] | None = None
         self._dirty: set[str] = set()
         self._sync_task: asyncio.Task[None] | None = None
@@ -173,11 +175,11 @@ class HomeAssistantHome:
     def tunnel_opened(self, owner: object, ha_version: str | None, send: Sender) -> None:
         self._stop()
         self._owner = owner
-        self.ha_version = ha_version
+        self.ha_version = ha_version_or_none(ha_version)
         self._client = HaClient(send)
         self._reassembler = Reassembler(settings.HA_WS_MAX_MESSAGE_BYTES)
         gateway_stats.ha_tunnel("opened")
-        logger.info("ha: Túnel de Home Assistant abierto (HA %s).", ha_version or "?")
+        logger.info("ha: Túnel de Home Assistant abierto (HA %s).", self.ha_version or "?")
         self._start_sync(reset_first=False)
 
     def tunnel_closed(self, owner: object, reason: str) -> None:
@@ -370,8 +372,8 @@ class HomeAssistantHome:
             copy.set_registry(kind, result)
         if gen != self._gen:
             return
-        for data in self._buffer or []:
-            self._merge_buffered(copy, data)
+        for entry in self._buffer or []:
+            self._merge_buffered(copy, entry)
         self._buffer = None
         copy.rebuild()
         self._copy = copy
@@ -391,20 +393,29 @@ class HomeAssistantHome:
             self._schedule_refetch(gen, client)
 
     @staticmethod
-    def _merge_buffered(copy: _Copy, data: dict) -> None:
+    def _buffered(data: dict) -> dict | None:
+        """Un `state_changed` reducido al llegar: nunca se guardan atributos crudos de HA."""
         entity_id = data.get("entity_id")
         if not isinstance(entity_id, str):
-            return
+            return None
+        new, old = data.get("new_state"), data.get("old_state")
+        old_updated = old.get("last_updated") if isinstance(old, dict) else None
+        return {
+            "entity_id": entity_id,
+            "new": model.reduce_state(new) if isinstance(new, dict) else None,
+            "old_updated": old_updated if isinstance(old_updated, str) else None,
+        }
+
+    @staticmethod
+    def _merge_buffered(copy: _Copy, entry: dict) -> None:
+        entity_id = entry["entity_id"]
         fetched = copy.states.get(entity_id)
-        new = data.get("new_state")
-        if isinstance(new, dict):
-            reduced = model.reduce_state(new)
+        reduced = entry["new"]
+        if reduced is not None:
             if fetched is None or model.is_newer(reduced["last_updated"], fetched["last_updated"]):
                 copy.states[entity_id] = reduced
         elif fetched is not None:
-            old = data.get("old_state")
-            old_updated = old.get("last_updated") if isinstance(old, dict) else None
-            if not model.is_newer(fetched["last_updated"], old_updated):
+            if not model.is_newer(fetched["last_updated"], entry["old_updated"]):
                 del copy.states[entity_id]
 
     def _emit_snapshot(self) -> None:
@@ -421,7 +432,8 @@ class HomeAssistantHome:
             return
         if event_type == "state_changed":
             if self._buffer is not None:
-                self._buffer.append(data)
+                if (entry := self._buffered(data)) is not None:
+                    self._buffer.append(entry)
             elif self._copy is not None:
                 self._apply_state(self._copy, data)
         elif isinstance(event_type, str) and (kind := _REGISTRY_EVENTS.get(event_type)):

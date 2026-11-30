@@ -162,12 +162,13 @@ def _parse(ts: str) -> datetime:
 
 
 def is_newer(candidate: str | None, reference: str | None) -> bool:
-    """True si `candidate` es posterior a `reference`; ante la duda (falta o no se lee), True."""
+    """True si `candidate` es posterior a `reference`; ante la duda (falta, no se lee o no se
+    puede comparar, como una marca sin zona frente a una con zona), True."""
     if candidate is None or reference is None:
         return True
     try:
         return _parse(candidate) > _parse(reference)
-    except ValueError:
+    except (ValueError, TypeError):
         return True
 
 
