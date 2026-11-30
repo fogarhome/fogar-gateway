@@ -144,7 +144,7 @@ describe('PanelEmparejar: ningún código queda abierto sin verse', () => {
     await flush()
     expect(openPairing).toHaveBeenLastCalledWith({
       client_type: 'ha',
-      scopes: ['conversations:write', 'homeassistant:bridge'],
+      scopes: ['conversations:write', 'home:read', 'homeassistant:bridge'],
     })
     casilla.checked = false
     casilla.dispatchEvent(new Event('change'))

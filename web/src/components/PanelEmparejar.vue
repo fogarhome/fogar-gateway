@@ -90,8 +90,12 @@ async function abrir(): Promise<void> {
   const mio = ++intento
   try {
     const scopes = verHogar.value ? ['conversations:write', 'home:read'] : ['conversations:write']
+    // Como `fogar-gw pair --type ha`: el puente siempre con conversaciones y lectura del hogar,
+    // marque o no «ver el hogar».
     const p = await openPairing(
-      puenteHa.value ? { client_type: 'ha', scopes: [...scopes, 'homeassistant:bridge'] } : { scopes },
+      puenteHa.value
+        ? { client_type: 'ha', scopes: ['conversations:write', 'home:read', 'homeassistant:bridge'] }
+        : { scopes },
     )
     if (fuera || mio !== intento) {
       void cancelPairing(p.id).catch(() => undefined)
