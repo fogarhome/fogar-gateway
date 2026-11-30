@@ -164,9 +164,9 @@ Cada aparato tiene **una sola credencial**, su `token`: el mismo en el handshake
 | `homeassistant:bridge` | abrir el puente `/ws/ha` (§17). No incluye ni lo incluye ningún otro; solo lo puede tener un aparato del hogar de tipo `ha` |
 
 - **Los pide el aparato** en `POST /auth/login` y `POST /pair` (`scopes`); se le concede lo pedido ∩ su tope. Sin la lista, el login concede `conversations:write` y `/pair`, lo que aprobó el administrador.
-- **Tope:** un aparato personal, el rol de su persona (dueño y administrador, los cuatro; miembro, `conversations:*`); uno del hogar, lo que aprobó el administrador, como mucho `home:read` (`home:admin` exige una persona detrás). El tope se aplica en cada petición: si a una persona le bajan el rol, sus aparatos pierden al momento lo que ya no le toca (una sesión de `/ws/stream`, en la siguiente revalidación).
+- **Tope:** un aparato personal, el rol de su persona (dueño y administrador, los cuatro; miembro, `conversations:*`); uno del hogar, lo que aprobó el administrador, como mucho `home:read` (`home:admin` exige una persona detrás), más `homeassistant:bridge` si es de tipo `ha` (§17). El tope se aplica en cada petición: si a una persona le bajan el rol, sus aparatos pierden al momento lo que ya no le toca (una sesión de `/ws/stream`, en la siguiente revalidación).
 - **Pedir más:** un aparato personal inicia sesión otra vez; a uno del hogar se los cambia un administrador.
-- **Sin el permiso:** HTTP `403 {"detail": "missing_scope"}` con `WWW-Authenticate: Bearer error="insufficient_scope", scope="<el que falta>"`; `/ws/stream` cierra con **4011** (§13). Los permisos no cambian qué conversaciones ves: una privada de otra persona nunca, ni siquiera con `home:admin`.
+- **Sin el permiso:** HTTP `403 {"detail": "missing_scope"}` con `WWW-Authenticate: Bearer error="insufficient_scope", scope="<el que falta>"`; `/ws/stream` cierra con **4011** (§13), y `/ws/ha` también (§17). Los permisos no cambian qué conversaciones ves: una privada de otra persona nunca, ni siquiera con `home:admin`.
 
 ### Cuando la clave deja de valer
 
@@ -994,7 +994,7 @@ Los códigos estándar se quedan donde el significado es de transporte y el est�
 | 4002 | `handshake too large` | El handshake supera `HANDSHAKE_MAX_BYTES` | No, hay que arreglar algo (bug del cliente) |
 | 4003 | `protocol version not supported` | El handshake no trae `protocol: 5` | No, hay que arreglar algo: actualiza el cliente a la versión 5 |
 | 4010 | `invalid or inactive credential` | `token` no válido, o el cliente está desactivado o retirado | No, hay que arreglar algo: vuelve a emparejar (§0) |
-| 4011 | `missing scope` | La credencial vale pero el aparato no tiene `conversations:write` (§0, «Permisos»): en el handshake o, con la sesión abierta, porque se lo quitaron o bajaron el rol a su persona (`SESSION_REVALIDATE_INTERVAL_S`; antes recibes el `turn_end` (`closed`) del turno abierto). La clave sigue valiendo | No, hay que arreglar algo: que el administrador le dé el permiso, o iniciar sesión otra vez pidiéndolo |
+| 4011 | `missing scope` | La credencial vale pero el aparato no tiene `conversations:write` o, en `/ws/ha`, `homeassistant:bridge` (§17) (§0, «Permisos»): en el handshake o, con la sesión abierta, porque se lo quitaron o bajaron el rol a su persona (`SESSION_REVALIDATE_INTERVAL_S`; antes recibes el `turn_end` (`closed`) del turno abierto). La clave sigue valiendo | No, hay que arreglar algo: que el administrador le dé el permiso, o iniciar sesión otra vez pidiéndolo |
 | 4020 | `agent not permitted` | El agente no está en `allowed_agents` del cliente, en el handshake o, con la sesión abierta, porque el administrador lo quitó (`SESSION_REVALIDATE_INTERVAL_S`; antes recibes el `turn_end` (`closed`) del turno abierto). La clave sigue valiendo | No, hay que arreglar algo: otro agente, o que el administrador lo permita |
 | 4021 | `agent not available` | El agente pedido no existe en OpenClaw | No, hay que arreglar algo: otro agente |
 | 4100 | `conversation not found` | La conversación pedida no existe o no es tuya | No, hay que arreglar algo: olvida ese id; sin `conversation` o con `"new"` |
@@ -1187,7 +1187,7 @@ Lo usa la integración `fogar` de Home Assistant (una sola instancia por gateway
 
 ### Permiso y cómo se concede
 
-`/ws/ha` pide el scope **`homeassistant:bridge`**. Solo puede tenerlo un aparato **del hogar** de tipo **`ha`**: una persona no, ni siquiera el dueño, y otro tipo de aparato tampoco. Se concede al abrir el código, que aprueba un administrador: `fogar-gw pair --type ha` propone por defecto `conversations:read`, `conversations:write`, `home:read` y `homeassistant:bridge` (en el panel, la casilla «Puente de Home Assistant», solo para aparatos de tipo `ha`; con otro tipo, 422 `scope_not_allowed`). Un aparato `ha` que ya existía no lo gana solo: edítalo o empareja uno nuevo. El permiso efectivo es el guardado ∩ el tope de hoy, así que cambiar el tipo del aparato o quitarle el scope corta el puente en la siguiente revalidación.
+`/ws/ha` pide el scope **`homeassistant:bridge`**. Solo puede tenerlo un aparato **del hogar** de tipo **`ha`**: una persona no, ni siquiera el dueño, y otro tipo de aparato tampoco. Se concede al abrir el código, que aprueba un administrador: `fogar-gw pair --type ha` propone por defecto `conversations:read`, `conversations:write`, `home:read` y `homeassistant:bridge` (en el panel, la casilla «Puente de Home Assistant» marca el código como de tipo `ha` y le añade el permiso; con otro tipo, 422 `scope_not_allowed`). Un aparato `ha` que ya existía (p. ej. el de la 5.1) no lo gana solo y su `/ws/ha` cerrará con 4011: dale el permiso con `fogar-gw clients edit <ref> --set 'scopes:=["conversations:write","home:read","homeassistant:bridge"]'` o empareja uno nuevo. Si cambias el tipo de un aparato `ha` a otro, pierde también el permiso guardado. El permiso efectivo es el guardado ∩ el tope de hoy, así que cambiar el tipo del aparato o quitarle el scope corta el puente en la siguiente revalidación.
 
 ### Handshake
 
@@ -1225,7 +1225,7 @@ Primer mensaje, JSON de texto, con los mismos límites que `/ws/stream` (`HANDSH
 | 4200 | Credencial revocada con la conexión abierta |
 | 4201 | Sustituida por una conexión más nueva; sin reconexión automática |
 | 4900 | No llega el handshake a tiempo; reconecta con espera |
-| 1011 | El gateway no pudo montar el puente |
+| 1011 | Error interno del gateway (al montar el puente o después) |
 | 1012 | El gateway se reinicia o se para |
 
 El significado y el comportamiento de cada uno está en §13. En `/system/state` el puente aparece como `home_assistant` (`connected`, `device`, `since`, `ha_version`, `integration_version`), en el panel y en `fogar-gw status`.

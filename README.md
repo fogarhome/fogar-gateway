@@ -315,7 +315,7 @@ Si lo cortas a medias, `config.env` queda como estaba más lo ya verificado, y v
 
 #### Emparejar Home Assistant
 
-La integración `fogar` se empareja con un código: `fogar-gw pair --type ha --name casa`. Para ese tipo el código propone `conversations:read`, `conversations:write`, `home:read` y `homeassistant:bridge` (el permiso del puente `/ws/ha`, solo para aparatos del hogar de tipo `ha`). Con `fogar-gw status` o el panel ves si Home Assistant está conectado.
+La integración `fogar` se empareja con un código: `fogar-gw pair --type ha --name casa`. Para ese tipo el código propone `conversations:read`, `conversations:write`, `home:read` y `homeassistant:bridge` (el permiso del puente `/ws/ha`, solo para aparatos del hogar de tipo `ha`). Un aparato `ha` de la 5.1 no lo tiene y su `/ws/ha` cierra con 4011: `fogar-gw clients edit <ref> --set 'scopes:=["conversations:write","home:read","homeassistant:bridge"]'` se lo da. Con `fogar-gw status` o el panel ves si Home Assistant está conectado.
 
 #### Emparejar un cliente
 
