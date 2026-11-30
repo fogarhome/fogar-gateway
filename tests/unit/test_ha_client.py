@@ -161,3 +161,85 @@ async def test_cancelled_request_cleans_pending():
     with pytest.raises(asyncio.CancelledError):
         await t
     assert c.handle({"id": 1, "type": "result", "success": True}) is False
+
+
+async def test_send_failure_becomes_closed():
+    wire = Wire()
+    wire.fail = True
+    c = HaClient(wire)
+    with pytest.raises(HaError) as ei:
+        await c.request({"type": "a"})
+    assert ei.value.code == "closed"
+    assert c.handle({"id": 1, "type": "result", "success": True}) is False
+    with pytest.raises(HaError) as ei:
+        await c.subscribe("state_changed", lambda _e: None)
+    assert ei.value.code == "closed"
+    assert c.handle({"id": 2, "type": "event", "event": {}}) is False
+
+
+async def test_send_cancelled_propagates():
+    async def send(_msg: dict) -> None:
+        raise asyncio.CancelledError
+
+    c = HaClient(send)
+    with pytest.raises(asyncio.CancelledError):
+        await c.request({"type": "a"})
+
+
+@pytest.mark.parametrize(
+    "code, expected",
+    [
+        ("not_found", "not_found"),
+        ("Not Found", "error"),
+        ("x" * 65, "error"),
+        ("a\nb", "error"),
+        (123, "error"),
+        ("", "error"),
+    ],
+)
+async def test_error_code_sanitized(code, expected):
+    c = HaClient(Wire())
+    t = asyncio.create_task(c.request({"type": "a"}))
+    await _tick()
+    c.handle({"id": 1, "type": "result", "success": False, "error": {"code": code}})
+    with pytest.raises(HaError) as ei:
+        await t
+    assert ei.value.code == expected
+
+
+async def test_subscribe_error_leaves_no_handler():
+    c = HaClient(Wire())
+    got: list = []
+    t = asyncio.create_task(c.subscribe("state_changed", got.append))
+    await _tick()
+    c.handle({"id": 1, "type": "result", "success": False, "error": {"code": "unauthorized"}})
+    with pytest.raises(HaError) as ei:
+        await t
+    assert ei.value.code == "unauthorized"
+    assert c.handle({"id": 1, "type": "event", "event": {"a": 1}}) is False
+    assert got == []
+
+
+async def test_fail_all_then_send_failure_no_unretrieved_noise():
+    import gc
+
+    loop = asyncio.get_running_loop()
+    seen: list[dict] = []
+    previous = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _loop, ctx: seen.append(ctx))
+    try:
+        holder: list[HaClient] = []
+
+        async def send(_msg: dict) -> None:
+            holder[0].fail_all("closed")
+            raise ConnectionError("x")
+
+        holder.append(HaClient(send))
+        with pytest.raises(HaError):
+            await holder[0].request({"type": "a"})
+        holder.clear()
+        gc.collect()
+        await _tick()
+    finally:
+        loop.set_exception_handler(previous)
+    assert not [ctx for ctx in seen if "never retrieved" in str(ctx.get("message", ""))]

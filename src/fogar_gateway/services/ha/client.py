@@ -6,6 +6,7 @@ Nunca guarda ni propaga el `message` de un error de HA: solo su `code`.
 
 import asyncio
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -16,6 +17,14 @@ from fogar_gateway.services.stats import gateway_stats
 logger = logging.getLogger(__name__)
 
 Sender = Callable[[dict], Awaitable[None]]
+
+# Un `code` de HA solo se acepta con esta forma; cualquier otro valor es `error`.
+_CODE_RE = re.compile(r"[a-z_]{1,64}")
+
+
+def _error_code(error: object) -> str:
+    code = error.get("code") if isinstance(error, dict) else None
+    return code if isinstance(code, str) and _CODE_RE.fullmatch(code) else "error"
 
 
 class HaError(Exception):
@@ -46,7 +55,11 @@ class HaClient:
         if handler is not None:
             self._subs[n] = handler
         try:
-            await self._send({"type": "ha_ws", "payload": {**msg, "id": n}})
+            try:
+                await self._send({"type": "ha_ws", "payload": {**msg, "id": n}})
+            except Exception as e:  # noqa: BLE001 — the tunnel's send is a boundary: a dead socket is a closed tunnel
+                logger.debug("ha: orden no enviada (%s)", describe_error(e))
+                raise HaError("closed") from None
             result = await asyncio.wait_for(fut, settings.HA_WS_REQUEST_TIMEOUT_S)
         except TimeoutError:
             gateway_stats.ha_request_timeout()
@@ -57,6 +70,10 @@ class HaClient:
             raise
         finally:
             self._pending.pop(n, None)
+            # `fail_all` pudo resolverlo mientras se enviaba: se recoge para que no salga
+            # «Future exception was never retrieved».
+            if fut.done() and not fut.cancelled():
+                fut.exception()
         return n, result
 
     async def request(self, msg: dict) -> Any:
@@ -76,9 +93,7 @@ class HaClient:
             if fut is None or fut.done():
                 return False
             if payload.get("success") is False:
-                error = payload.get("error")
-                code = error.get("code") if isinstance(error, dict) else None
-                fut.set_exception(HaError(code if isinstance(code, str) and code else "error"))
+                fut.set_exception(HaError(_error_code(payload.get("error"))))
             else:
                 fut.set_result(payload.get("result"))
             return True
