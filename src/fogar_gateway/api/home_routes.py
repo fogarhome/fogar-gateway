@@ -76,8 +76,8 @@ from fogar_gateway.services.notify_device import (
 from fogar_gateway.services.scopes import (
     DEFAULT_SCOPES,
     HOME_READ,
-    HOUSEHOLD_CAP,
     SCOPE_NOT_ALLOWED,
+    household_cap,
     normalize_scopes,
     to_list,
 )
@@ -368,9 +368,10 @@ def _check_agent_consistency(default_agent: str | None, allowed_agents: list[str
         )
 
 
-def check_household_scopes(scopes: frozenset[str]) -> None:
-    """Un aparato del hogar llega como mucho a `home:read` (#410): 422 si piden más."""
-    if not scopes <= HOUSEHOLD_CAP:
+def check_household_scopes(scopes: frozenset[str], client_type: str | None) -> None:
+    """Un aparato del hogar llega como mucho a `home:read` (#410), más el puente de HA si es de
+    tipo `ha` (#457): 422 si piden más."""
+    if not scopes <= household_cap(client_type):
         raise HTTPException(status_code=422, detail=SCOPE_NOT_ALLOWED)
 
 
@@ -408,7 +409,7 @@ def create_client_record(
     _check_agent_consistency(body.default_agent, body.allowed_agents)
     scopes = normalize_scopes(body.scopes) if body.scopes is not None else DEFAULT_SCOPES
     if user_id is None:
-        check_household_scopes(scopes)
+        check_household_scopes(scopes, body.client_type)
     data = _lists_to_json(body.model_dump())
     data["scopes"] = json.dumps(to_list(scopes))
     data["key_hash"] = hash_key(data.pop("client_key") or new_key())
@@ -473,7 +474,7 @@ def update_client(
         scopes = normalize_scopes(patch["scopes"])
         # Uno del hogar, hasta su tope; uno personal solo puede perder lo que pidió (para pedir
         # más, su persona inicia sesión otra vez).
-        limit = HOUSEHOLD_CAP if rec.user_id is None else normalize_scopes(
+        limit = household_cap(patch.get("client_type", rec.client_type)) if rec.user_id is None else normalize_scopes(
             ClientResponse.from_record(rec).scopes
         )
         if not scopes <= limit:

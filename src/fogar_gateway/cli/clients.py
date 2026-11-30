@@ -21,7 +21,9 @@ COLUMNS = [
 
 
 # Lo que un administrador puede conceder a un aparato del hogar (5.0, #410): nunca home:admin.
-HOUSEHOLD_SCOPES = ("conversations:read", "conversations:write", "home:read")
+HOUSEHOLD_SCOPES = ("conversations:read", "conversations:write", "home:read", "homeassistant:bridge")
+# Lo que propone `pair --type ha` sin `--scope` (#457).
+HA_SCOPES = HOUSEHOLD_SCOPES
 
 
 def _out(ctx: click.Context) -> Out:

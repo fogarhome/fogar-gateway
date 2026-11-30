@@ -192,3 +192,73 @@ def test_household_device_with_home_read_sees_but_cannot_write(http, admin_heade
 def test_admin_paths_are_gone(http, admin_headers):
     r = http.get("/admin/clients", headers=admin_headers)
     assert r.status_code == 404 and r.headers["content-type"].startswith("application/json")
+
+
+# --- homeassistant:bridge (#457): solo aparatos del hogar de tipo ha ---
+
+BRIDGE = ["conversations:write", "home:read", "homeassistant:bridge"]
+
+
+def test_bridge_scope_pairing_only_for_ha(http, admin_headers):
+    r = http.post("/home/pairing", json={"client_type": "ha", "scopes": BRIDGE},
+                  headers=admin_headers)
+    assert r.status_code == 201
+    r = http.post("/home/pairing", json={"scopes": BRIDGE}, headers=admin_headers)
+    assert r.status_code == 422 and r.json()["detail"] == "scope_not_allowed"
+    r = http.post("/home/pairing", json={"client_type": "screen", "scopes": BRIDGE},
+                  headers=admin_headers)
+    assert r.status_code == 422
+
+
+def test_bridge_scope_on_create_device(http, admin_headers):
+    r = http.post("/home/devices", json={"name": "HA", "client_type": "ha", "scopes": BRIDGE},
+                  headers=admin_headers)
+    assert r.status_code == 201 and "homeassistant:bridge" in r.json()["scopes"]
+    r = http.post("/home/devices", json={"name": "X", "scopes": BRIDGE}, headers=admin_headers)
+    assert r.status_code == 422 and r.json()["detail"] == "scope_not_allowed"
+
+
+def test_bridge_scope_on_patch(http, admin_headers):
+    ha = http.post("/home/devices", json={"name": "HA", "client_type": "ha"},
+                   headers=admin_headers).json()
+    screen = http.post("/home/devices", json={"name": "T", "client_type": "screen"},
+                       headers=admin_headers).json()
+    r = http.patch(f"/home/devices/{ha['id']}", json={"scopes": BRIDGE}, headers=admin_headers)
+    assert r.status_code == 200 and "homeassistant:bridge" in r.json()["scopes"]
+    r = http.patch(f"/home/devices/{screen['id']}", json={"scopes": BRIDGE}, headers=admin_headers)
+    assert r.status_code == 422
+    # cambiar a ha y añadir el scope en la misma petición
+    r = http.patch(f"/home/devices/{screen['id']}", json={"client_type": "ha", "scopes": BRIDGE},
+                   headers=admin_headers)
+    assert r.status_code == 200 and "homeassistant:bridge" in r.json()["scopes"]
+
+
+async def test_leaving_ha_type_is_accepted_and_cap_drops_bridge(http, admin_headers):
+    from fogar_gateway.services.db_client import db_client
+
+    ha = http.post("/home/devices", json={"name": "HA", "client_type": "ha", "scopes": BRIDGE},
+                   headers=admin_headers).json()
+    client, _ = await db_client.get_session(ha["client_key"])
+    assert "homeassistant:bridge" in client.scopes
+    r = http.patch(f"/home/devices/{ha['id']}", json={"client_type": "screen"},
+                   headers=admin_headers)
+    assert r.status_code == 200
+    client, _ = await db_client.get_session(ha["client_key"])
+    assert "homeassistant:bridge" not in client.scopes
+    assert "conversations:write" in client.scopes
+
+
+async def test_personal_device_never_has_bridge(db_engine, users):
+    from fogar_gateway.services.auth import hash_key
+    from fogar_gateway.services.db_client import db_client
+
+    with Session(db_engine) as s:
+        s.add(ClientRecord(
+            name="p", key_hash=hash_key("kk-personal"), is_active=True, client_type="ha",
+            user_id=users["sito"], home_id="home",
+            scopes='["conversations:write","homeassistant:bridge"]',
+        ))
+        s.commit()
+    client, _ = await db_client.get_session("kk-personal")
+    assert "homeassistant:bridge" not in client.scopes
+    assert "conversations:write" in client.scopes

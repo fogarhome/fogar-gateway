@@ -21,6 +21,21 @@ def test_unknown_scopes_are_dropped():
 def test_caps():
     assert scope_cap(None, None) == HOUSEHOLD_CAP  # del hogar: nunca home:admin
     assert "home:admin" not in HOUSEHOLD_CAP
-    assert scope_cap("u", "owner") == scope_cap("u", "admin") == ALL_SCOPES
+    assert scope_cap("u", "owner") == scope_cap("u", "admin") == ALL_SCOPES - {"homeassistant:bridge"}
     assert scope_cap("u", "member") == DEFAULT_SCOPES
     assert scope_cap("u", None) == frozenset()  # sin membresía, nada
+
+
+def test_ha_bridge_only_for_household_ha_devices():
+    from fogar_gateway.services.scopes import HA_BRIDGE, household_cap
+
+    assert normalize_scopes(["homeassistant:bridge"]) == {HA_BRIDGE}  # sin implicaciones
+    assert HA_BRIDGE in ALL_SCOPES
+    assert scope_cap(None, None, "ha") == HOUSEHOLD_CAP | {HA_BRIDGE}
+    assert scope_cap(None, None, "screen") == HOUSEHOLD_CAP
+    assert scope_cap(None, None) == HOUSEHOLD_CAP
+    assert household_cap("ha") == HOUSEHOLD_CAP | {HA_BRIDGE}
+    assert household_cap(None) == HOUSEHOLD_CAP
+    # una persona nunca, ni siquiera owner
+    assert HA_BRIDGE not in scope_cap("u1", "owner", "ha")
+    assert HA_BRIDGE not in scope_cap("u1", "admin", "ha")
