@@ -63,7 +63,7 @@ class GatewayStats:
     def ha_replaced(self) -> None:
         self._ha_replaced += 1
 
-    def ha_frame_ignored(self, kind: Literal["binary", "invalid", "unknown"]) -> None:
+    def ha_frame_ignored(self, kind: Literal["binary", "invalid", "unknown", "stale"]) -> None:
         self._ha_frames_ignored[kind] += 1
 
     def ha_tunnel(self, event: Literal["opened", "closed"]) -> None:

@@ -40,6 +40,17 @@ def _home_assistant(block: Any) -> str:
         parts.append(f"HA {block['ha_version']}")
     if block.get("integration_version"):
         parts.append(f"integración {block['integration_version']}")
+    tunnel = block.get("tunnel")
+    if isinstance(tunnel, dict):  # un gateway sin túnel (I0) no lo manda
+        status = tunnel.get("status")
+        if status == "ready":
+            parts.append(f"{tunnel.get('entities', 0)} entidades")
+        elif status == "syncing":
+            parts.append("sincronizando")
+        elif status in ("disconnected", "unavailable"):
+            parts.append("sin túnel")
+        elif status == "auth_invalid":
+            parts.append("HA rechazó al usuario Fogar")
     return " · ".join(parts)
 
 

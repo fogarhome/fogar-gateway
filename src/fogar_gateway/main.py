@@ -42,6 +42,7 @@ from fogar_gateway.services.channel import ChannelHub
 from fogar_gateway.services.conversations import ConversationService, TitleCache, note_turn_safely
 from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.events import EventHub
+from fogar_gateway.services.ha.home import HomeAssistantHome
 from fogar_gateway.services.ha_link import HomeAssistantLink
 from fogar_gateway.services.openclaw.client import OpenClawClient
 from fogar_gateway.services.openclaw.dispatcher import FrameDispatcher
@@ -215,6 +216,7 @@ async def _lifespan_body(app: FastAPI):
     app.state.conversation_titles = TitleCache()  # títulos de /conversations
     app.state.session_registry = SessionRegistry()
     app.state.ha_link = HomeAssistantLink()  # el puente de Home Assistant, una conexión (#457)
+    app.state.ha_home = HomeAssistantHome()  # la copia de la casa, por su túnel (#462)
     app.state.pairing = PairingStore()  # códigos de emparejamiento, en memoria (#317)
     app.state.login_limiter = LoginLimiter()  # intentos de inicio de sesión, en memoria (M20)
 
@@ -237,6 +239,7 @@ async def _lifespan_body(app: FastAPI):
             for provider in (speech.stt, speech.tts):
                 await td.step(provider.aclose(), f"cierre del proveedor {provider.name}")
             await td.step(app.state.conversation_titles.aclose(), "títulos de conversaciones")
+            await td.step(app.state.ha_home.aclose(), "copia de la casa de Home Assistant")
             # Los turnos que siguen en los canales (sin nadie adjunto) antes que OpenClaw.
             await td.step(
                 channel_hub.aclose(settings.SESSION_TEARDOWN_S), "canales de conversación"

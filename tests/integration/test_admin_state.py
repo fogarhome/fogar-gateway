@@ -255,3 +255,17 @@ async def test_state_reflects_a_real_pairing_flow(tmp_path, monkeypatch):
         orch = system_routes._build_state(app)["services"]["orchestrator"]
         assert orch["pairing"] == "unknown" and orch["admin"] is False
         assert orch["device_id"] is not None
+
+
+def test_state_home_assistant_tunnel_only_when_connected(client, admin_headers, db_engine):
+    """#462: con el puente conectado, `home_assistant` lleva el estado del túnel; sin él, no."""
+    from tests.integration.test_ws_ha import BRIDGE_SCOPES, HA_ID, HA_KEY, _add
+
+    _add(db_engine, HA_ID, HA_KEY, "ha", BRIDGE_SCOPES)
+    assert "tunnel" not in client.get("/system/state", headers=admin_headers).json()["home_assistant"]
+    with client.websocket_connect("/ws/ha") as ws:
+        ws.send_json({"protocol": 5, "token": HA_KEY})
+        assert ws.receive_json()["type"] == "ready"
+        ha = client.get("/system/state", headers=admin_headers).json()["home_assistant"]
+        assert ha["connected"] is True
+        assert ha["tunnel"] == {"status": "disconnected", "synced_at": None, "entities": 0}

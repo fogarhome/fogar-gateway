@@ -274,8 +274,21 @@ def _build_state(app: FastAPI) -> dict[str, Any]:
         },
         "totals": {**gateway_stats.snapshot(), "sessions_active": len(sessions)},
         "sessions": sessions,
-        "home_assistant": app.state.ha_link.snapshot(),  # el puente (#457)
+        "home_assistant": _home_assistant(app),
     }
+
+
+def _home_assistant(app: FastAPI) -> dict[str, Any]:
+    """El puente (#457) y, si está conectado, el túnel de su API (#462)."""
+    block = app.state.ha_link.snapshot()
+    if block.get("connected"):
+        summary = app.state.ha_home.summary()
+        block["tunnel"] = {
+            "status": summary["status"],
+            "synced_at": summary["synced_at"],
+            "entities": summary["counts"]["entities"],
+        }
+    return block
 
 
 @router.get("/state")

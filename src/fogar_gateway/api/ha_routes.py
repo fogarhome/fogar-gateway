@@ -2,11 +2,18 @@
 
 No es una sesión de conversación: ni FogarBridge, ni canal, ni OpenClaw, ni voz. Un aparato del
 hogar de tipo `ha` con `homeassistant:bridge` abre el puente; hay uno vivo por gateway
-(`services/ha_link.py`: el nuevo sustituye al viejo, que recibe 4201). Tras el `ready` el gateway
-no manda nada más: el keepalive es el ping/pong de uvicorn y no hay cierre por inactividad. Lo
-que llega se ignora con su contador (nunca cierra) y la credencial se revalida contra la BD cada
-`SESSION_REVALIDATE_INTERVAL_S` (4200 revocada, 4011 sin el scope). OpenClaw caído no impide el
-`ready`. En los logs, `client_id` y `fp=`; nunca el token ni el contenido de un mensaje.
+(`services/ha_link.py`: el nuevo sustituye al viejo, que recibe 4201). Tras el `ready` el
+keepalive es el ping/pong de uvicorn y no hay cierre por inactividad.
+
+Por el mismo socket va el túnel de la API de Home Assistant (#462, I2): la integración avisa con
+`ha_ws_opened`/`ha_ws_closed` y, mientras está abierto, el gateway le manda órdenes de HA
+(`ha_ws`, desde `services/ha/home.py`) y ella le contesta con `ha_ws` o en trozos `ha_ws_part`.
+Solo el puente vigente (`ha_link.current`) mueve el túnel: lo que llegue de uno sustituido se
+ignora (`stale`). Nada del túnel cierra el puente: un mensaje mal formado se ignora con su
+contador, igual que el binario, el JSON roto y los tipos desconocidos. La credencial se revalida
+contra la BD cada `SESSION_REVALIDATE_INTERVAL_S` (4200 revocada, 4011 sin el scope). OpenClaw
+caído no impide el `ready`. En los logs, `client_id` y `fp=`; nunca el token ni el contenido de
+un mensaje.
 """
 
 import asyncio
@@ -14,7 +21,7 @@ import json
 import logging
 import re
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, WebSocket
 
@@ -25,8 +32,14 @@ from fogar_gateway.core.config import settings
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
 from fogar_gateway.core.logging import fingerprint_key
 from fogar_gateway.models.close_codes import Close, send_close
-from fogar_gateway.models.schemas import PROTOCOL_VERSION, Client, HaHandshake
+from fogar_gateway.models.schemas import (
+    PROTOCOL_VERSION,
+    Client,
+    HaHandshake,
+    ha_version_or_none,
+)
 from fogar_gateway.services.db_client import db_client
+from fogar_gateway.services.ha.home import HomeAssistantHome
 from fogar_gateway.services.ha_link import HaConnection, HomeAssistantLink
 from fogar_gateway.services.reconnection import describe_error, traceback_no_message
 from fogar_gateway.services.scopes import HA_BRIDGE
@@ -38,6 +51,8 @@ router = APIRouter()
 
 # Un `type` que se puede escribir en el log tal cual; otro valor se registra solo por su tipo.
 _LOGGABLE_TYPE = re.compile(r"^[a-z_]{1,32}$")
+_TUNNEL_TYPES = frozenset({"ha_ws_opened", "ha_ws_closed", "ha_ws", "ha_ws_part"})
+_CLOSE_REASONS = frozenset({"auth_invalid", "unavailable"})
 
 
 @router.websocket("/ws/ha")
@@ -50,6 +65,7 @@ async def ha_websocket(websocket: WebSocket) -> None:
         return
     fp = f"fp={fingerprint_key(handshake.token)}"
     ha_link: HomeAssistantLink = websocket.scope["app"].state.ha_link
+    ha_home: HomeAssistantHome = websocket.scope["app"].state.ha_home
 
     try:
         client, _config = await db_client.get_session(handshake.token)
@@ -106,7 +122,9 @@ async def ha_websocket(websocket: WebSocket) -> None:
         )
 
         tasks = {
-            asyncio.create_task(_receive_loop(websocket, client.id), name="ha-receive"),
+            asyncio.create_task(
+                _receive_loop(websocket, conn, ha_link, ha_home), name="ha-receive"
+            ),
             asyncio.create_task(_revalidation_loop(websocket, client), name="ha-revalidate"),
         }
         done, _pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -120,6 +138,7 @@ async def ha_websocket(websocket: WebSocket) -> None:
         # Antes de cualquier await: si este handler está cancelado (anyio cancela de nuevo cada
         # await), el puente sale igual de `ha_link` y del log.
         ha_link.detach(conn)
+        ha_home.bridge_detached(conn)  # solo si el túnel era de este puente
         if connected:
             logger.info(f"ha: client_id={client.id} {fp} Puente de Home Assistant desconectado.")
         for task in tasks:
@@ -134,14 +153,19 @@ async def _setup_failed(websocket: WebSocket, fp: str, error: Exception) -> None
     await send_close(websocket, Close.SETUP_FAILED)
 
 
-def _ignored(client_id: str, kind: Literal["binary", "invalid", "unknown"], shown: str = "") -> None:
+def _ignored(
+    client_id: str, kind: Literal["binary", "invalid", "unknown", "stale"], shown: str = ""
+) -> None:
     gateway_stats.ha_frame_ignored(kind)
     logger.debug(f"ha: client_id={client_id} Mensaje ignorado ({kind}{' ' + shown if shown else ''}).")
 
 
-async def _receive_loop(websocket: WebSocket, client_id: str) -> None:
-    """Lee hasta que el cliente se va. Nada de lo que llega cierra el puente: aún no hay mensajes
-    del cliente con efecto (`pong` y los tipos desconocidos se ignoran; `ha_ws` queda reservado)."""
+async def _receive_loop(
+    websocket: WebSocket, conn: HaConnection, ha_link: HomeAssistantLink, ha_home: HomeAssistantHome
+) -> None:
+    """Lee hasta que el cliente se va. Nada de lo que llega cierra el puente: los mensajes del
+    túnel van a `ha_home` (solo los del puente vigente) y el resto se ignora con su contador."""
+    client_id = conn.client_id
     while True:
         message = await websocket.receive()
         if message["type"] == "websocket.disconnect":
@@ -159,8 +183,38 @@ async def _receive_loop(websocket: WebSocket, client_id: str) -> None:
             _ignored(client_id, "invalid")
             continue
         kind = data.get("type")
+        if isinstance(kind, str) and kind in _TUNNEL_TYPES:
+            if ha_link.current is not conn:
+                _ignored(client_id, "stale", f"type={kind}")
+            elif not _tunnel(websocket, conn, ha_home, kind, data):
+                _ignored(client_id, "invalid", f"type={kind}")
+            continue
         shown = kind if isinstance(kind, str) and _LOGGABLE_TYPE.match(kind) else type(kind).__name__
         _ignored(client_id, "unknown", f"type={shown}")
+
+
+def _tunnel(
+    websocket: WebSocket, conn: HaConnection, ha_home: HomeAssistantHome, kind: str, data: dict
+) -> bool:
+    """Un mensaje del túnel para `ha_home`; False si le falta un campo o tiene otro tipo."""
+    if kind == "ha_ws_opened":
+
+        async def send(msg: dict[str, Any]) -> None:
+            await websocket.send_json(msg)
+
+        ha_home.tunnel_opened(conn, ha_version_or_none(data.get("ha_version")), send)
+    elif kind == "ha_ws_closed":
+        reason = data.get("reason")
+        ha_home.tunnel_closed(conn, reason if reason in _CLOSE_REASONS else "unavailable")
+    elif kind == "ha_ws":
+        if not isinstance(data.get("payload"), dict):
+            return False
+        ha_home.on_text(conn, "ha_ws", data)
+    else:  # ha_ws_part
+        if not isinstance(data.get("data"), str) or not isinstance(data.get("last"), bool):
+            return False
+        ha_home.on_text(conn, "ha_ws_part", data)
+    return True
 
 
 async def _revalidation_loop(websocket: WebSocket, client: Client) -> None:
