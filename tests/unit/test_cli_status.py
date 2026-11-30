@@ -309,7 +309,7 @@ def _ha_block(tunnel: dict | None) -> dict:
         ({"status": "disconnected", "synced_at": None, "entities": 0},
          "conectado · HA 2026.11.2 · integración 0.4.0 · sin túnel"),
         ({"status": "unavailable", "synced_at": None, "entities": 0},
-         "conectado · HA 2026.11.2 · integración 0.4.0 · sin túnel"),
+         "conectado · HA 2026.11.2 · integración 0.4.0 · HA no responde"),
         ({"status": "auth_invalid", "synced_at": None, "entities": 0},
          "conectado · HA 2026.11.2 · integración 0.4.0 · HA rechazó al usuario Fogar"),
     ],

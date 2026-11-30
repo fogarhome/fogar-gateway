@@ -132,6 +132,10 @@ class HomeAssistantHome:
         self._refetch_task: asyncio.Task[None] | None = None
         self._listeners: set[HomeListener] = set()
         self._last_summary: dict | None = None
+        # Resincronizaciones seguidas con la copia lista (`resync`): la primera es inmediata;
+        # otra antes de RETRY_MAX_S espera el doble que la anterior (RETRY_BASE_S…RETRY_MAX_S).
+        self._resync_delay = 0.0
+        self._resync_at: float | None = None
         self.status: Status = "disconnected"
         self.ha_version: str | None = None
         self.synced_at: datetime | None = None
@@ -178,16 +182,17 @@ class HomeAssistantHome:
         self.ha_version = ha_version_or_none(ha_version)
         self._client = HaClient(send)
         self._reassembler = Reassembler(settings.HA_WS_MAX_MESSAGE_BYTES)
+        self._resync_delay = 0.0
+        self._resync_at = None
         gateway_stats.ha_tunnel("opened")
         logger.info("ha: Túnel de Home Assistant abierto (HA %s).", self.ha_version or "?")
         self._start_sync(reset_first=False)
 
     def tunnel_closed(self, owner: object, reason: str) -> None:
-        if self._owner is None:
-            # Un `ha_ws_closed` sin apertura previa (HA rechazó al usuario al primer intento).
-            self._owner = owner
-        if owner is not self._owner:
-            return
+        # Las rutas solo llaman con el puente vigente (`ha_link.current`): pasa a ser el dueño
+        # aunque no abriera el túnel (HA rechazó al usuario al primer intento) o aunque el
+        # sustituido aún no haya hecho su `bridge_detached`, que ya no tocará nada.
+        self._owner = owner
         self._stop()
         self.ha_version = None
         status: Status = "auth_invalid" if reason == "auth_invalid" else "disconnected"
@@ -256,10 +261,26 @@ class HomeAssistantHome:
         self.resync()
 
     def resync(self) -> None:
-        """Vuelve a sincronizar dentro de la misma apertura del túnel."""
-        if self._client is None:
+        """Vuelve a sincronizar dentro de la misma apertura del túnel.
+
+        Con una sincronización en marcha, la falla (`interrupted`): su backoff decide cuándo
+        reintentar y la copia queda `unavailable`. Con la copia lista, empieza otra; si la
+        anterior fue hace menos de RETRY_MAX_S, tras una espera que crece (nunca en bucle).
+        """
+        client = self._client
+        if client is None:
             return
-        self._start_sync(reset_first=True)
+        task = self._sync_task
+        if task is not None and not task.done():
+            client.fail_pending("interrupted")
+            return
+        now = asyncio.get_running_loop().time()
+        if self._resync_at is not None and now - self._resync_at < RETRY_MAX_S:
+            self._resync_delay = min(max(self._resync_delay * 2, RETRY_BASE_S), RETRY_MAX_S)
+        else:
+            self._resync_delay = 0.0
+        self._resync_at = now
+        self._start_sync(reset_first=True, wait=self._resync_delay)
 
     async def aclose(self) -> None:
         tasks = [t for t in (self._sync_task, self._refetch_task) if t is not None]
@@ -296,7 +317,7 @@ class HomeAssistantHome:
         self._buffer = None
         self._dirty.clear()
 
-    def _start_sync(self, reset_first: bool) -> None:
+    def _start_sync(self, reset_first: bool, wait: float = 0.0) -> None:
         client = self._client
         assert client is not None
         self._gen += 1
@@ -305,7 +326,7 @@ class HomeAssistantHome:
         self._copy = None
         self.synced_at = None
         self._set_status("syncing")
-        self._sync_task = self._spawn(self._run(self._gen, client, reset_first), "ha-sync")
+        self._sync_task = self._spawn(self._run(self._gen, client, reset_first, wait), "ha-sync")
 
     def _spawn(self, coro: Coroutine[Any, Any, None], name: str) -> asyncio.Task[None]:
         task = asyncio.get_running_loop().create_task(coro, name=name)
@@ -323,8 +344,13 @@ class HomeAssistantHome:
         for listener in list(self._listeners):
             listener.put(event)
 
-    async def _run(self, gen: int, client: HaClient, reset_first: bool) -> None:
+    async def _run(self, gen: int, client: HaClient, reset_first: bool, wait: float) -> None:
         delay = RETRY_BASE_S
+        if wait > 0:
+            logger.debug("ha: resincronización en %.1f s", wait)
+            await asyncio.sleep(wait)
+            if gen != self._gen:
+                return
         if reset_first:
             await client.reset()
         while gen == self._gen:
@@ -362,7 +388,7 @@ class HomeAssistantHome:
         try:
             exposed = model.exposed(await client.request({"type": _EXPOSE}))
         except (HaError, ValueError) as e:
-            if isinstance(e, HaError) and e.code == "closed":
+            if isinstance(e, HaError) and e.code in ("closed", "interrupted"):
                 raise
             code = e.code if isinstance(e, HaError) else describe_error(e)
             logger.debug("ha: sin exposición a Assist (%s)", code)

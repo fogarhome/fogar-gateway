@@ -2,6 +2,11 @@
 
 Asigna los `id`, espera cada `result` y reparte los `event` de las suscripciones.
 Nunca guarda ni propaga el `message` de un error de HA: solo su `code`.
+
+Una suscripción enviada que no llegó a confirmarse (timeout, cancelada, fallida por el
+gateway) queda huérfana: HA pudo crearla, así que su resultado tardío y sus eventos se
+consumen sin handler y `reset()` también la da de baja. Las respuestas a esas bajas se
+consumen en silencio (no cuentan como id desconocido).
 """
 
 import asyncio
@@ -41,6 +46,10 @@ class HaClient:
         self._next_id = 0
         self._pending: dict[int, asyncio.Future[Any]] = {}
         self._subs: dict[int, Callable[[dict], None]] = {}
+        # Suscripciones enviadas sin confirmar: `reset()` las da de baja.
+        self._orphans: set[int] = set()
+        # Ids cuyo `result` se consume sin más (las bajas de `reset()`).
+        self._fire_and_forget: set[int] = set()
         self.closed = False
 
     async def _call(
@@ -54,22 +63,25 @@ class HaClient:
         self._pending[n] = fut
         if handler is not None:
             self._subs[n] = handler
+        sent = ok = False
         try:
             try:
                 await self._send({"type": "ha_ws", "payload": {**msg, "id": n}})
             except Exception as e:  # noqa: BLE001 — the tunnel's send is a boundary: a dead socket is a closed tunnel
                 logger.debug("ha: orden no enviada (%s)", describe_error(e))
                 raise HaError("closed") from None
+            sent = True
             result = await asyncio.wait_for(fut, settings.HA_WS_REQUEST_TIMEOUT_S)
+            ok = True
         except TimeoutError:
             gateway_stats.ha_request_timeout()
-            self._subs.pop(n, None)
             raise HaError("timeout") from None
-        except BaseException:
-            self._subs.pop(n, None)
-            raise
         finally:
             self._pending.pop(n, None)
+            # Una suscripción enviada y sin confirmar sigue viva en HA quizá: huérfana. Si HA
+            # la rechazó, `handle` ya quitó su handler.
+            if not ok and self._subs.pop(n, None) is not None and sent:
+                self._orphans.add(n)
             # `fail_all` pudo resolverlo mientras se enviaba: se recoge para que no salga
             # «Future exception was never retrieved».
             if fut.done() and not fut.cancelled():
@@ -89,15 +101,22 @@ class HaClient:
             return False
         kind = payload.get("type")
         if kind == "result":
+            if n in self._fire_and_forget:
+                self._fire_and_forget.discard(n)
+                return True
             fut = self._pending.get(n)
             if fut is None or fut.done():
-                return False
+                # El resultado tardío de una suscripción huérfana: esperado, sin más.
+                return n in self._orphans
             if payload.get("success") is False:
+                self._subs.pop(n, None)  # HA no la creó: nada que dar de baja
                 fut.set_exception(HaError(_error_code(payload.get("error"))))
             else:
                 fut.set_result(payload.get("result"))
             return True
         if kind == "event":
+            if n in self._orphans:
+                return True
             handler = self._subs.get(n)
             event = payload.get("event")
             if handler is None or not isinstance(event, dict):
@@ -106,18 +125,24 @@ class HaClient:
             return True
         return False
 
-    def fail_all(self, code: str = "closed") -> None:
+    def fail_pending(self, code: str) -> None:
+        """Falla las peticiones en vuelo; las suscripciones siguen (las da de baja `reset`)."""
         for fut in self._pending.values():
             if not fut.done():
                 fut.set_exception(HaError(code))
         self._pending.clear()
+
+    def fail_all(self, code: str = "closed") -> None:
+        self.fail_pending(code)
         self._subs.clear()
 
     async def reset(self) -> None:
-        forgotten = list(self._subs)
+        forgotten = [*self._subs, *sorted(self._orphans)]
+        self._orphans.clear()
         self.fail_all("closed")
         for sub in forgotten:
             self._next_id += 1
+            self._fire_and_forget.add(self._next_id)
             msg = {"type": "unsubscribe_events", "subscription": sub, "id": self._next_id}
             try:
                 await self._send({"type": "ha_ws", "payload": msg})

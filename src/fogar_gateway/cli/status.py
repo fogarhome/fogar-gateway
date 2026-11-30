@@ -47,7 +47,9 @@ def _home_assistant(block: Any) -> str:
             parts.append(f"{tunnel.get('entities', 0)} entidades")
         elif status == "syncing":
             parts.append("sincronizando")
-        elif status in ("disconnected", "unavailable"):
+        elif status == "unavailable":
+            parts.append("HA no responde")
+        elif status == "disconnected":
             parts.append("sin túnel")
         elif status == "auth_invalid":
             parts.append("HA rechazó al usuario Fogar")

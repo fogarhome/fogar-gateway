@@ -243,3 +243,73 @@ async def test_fail_all_then_send_failure_no_unretrieved_noise():
     finally:
         loop.set_exception_handler(previous)
     assert not [ctx for ctx in seen if "never retrieved" in str(ctx.get("message", ""))]
+
+
+async def test_reset_unsubscribe_results_consumed_silently():
+    wire = Wire()
+    c = HaClient(wire)
+    sid = await _subscribe(c, [])
+    await c.reset()
+    unsub = wire.sent[-1]["payload"]
+    assert unsub["subscription"] == sid
+    # La respuesta al `unsubscribe_events` no es un id desconocido...
+    assert c.handle({"id": unsub["id"], "type": "result", "success": True}) is True
+    # ...y solo se consume una vez.
+    assert c.handle({"id": unsub["id"], "type": "result", "success": True}) is False
+
+
+async def test_timed_out_subscribe_is_unsubscribed_on_reset(monkeypatch):
+    monkeypatch.setattr(settings, "HA_WS_REQUEST_TIMEOUT_S", 0.02)
+    wire = Wire()
+    c = HaClient(wire)
+    got: list = []
+    with pytest.raises(HaError):
+        await c.subscribe("state_changed", got.append)
+    # HA pudo suscribirse igualmente: su resultado tardío y sus eventos se consumen sin
+    # llamar al handler ni contar como desconocidos.
+    assert c.handle({"id": 1, "type": "result", "success": True}) is True
+    assert c.handle({"id": 1, "type": "event", "event": {"a": 1}}) is True
+    assert got == []
+    await c.reset()
+    assert wire.sent[-1]["payload"]["type"] == "unsubscribe_events"
+    assert wire.sent[-1]["payload"]["subscription"] == 1
+    assert c.handle({"id": 1, "type": "event", "event": {"a": 1}}) is False
+
+
+async def test_cancelled_subscribe_is_unsubscribed_on_reset():
+    wire = Wire()
+    c = HaClient(wire)
+    t = asyncio.create_task(c.subscribe("state_changed", lambda _e: None))
+    await _tick()
+    t.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t
+    await c.reset()
+    assert [m["payload"]["type"] for m in wire.sent] == ["subscribe_events", "unsubscribe_events"]
+    assert wire.sent[-1]["payload"]["subscription"] == 1
+
+
+async def test_subscribe_not_sent_is_not_unsubscribed():
+    wire = Wire()
+    wire.fail = True
+    c = HaClient(wire)
+    with pytest.raises(HaError):
+        await c.subscribe("state_changed", lambda _e: None)
+    wire.fail = False
+    await c.reset()
+    assert wire.sent == []
+
+
+async def test_fail_pending_keeps_subscriptions():
+    wire = Wire()
+    c = HaClient(wire)
+    got: list = []
+    sid = await _subscribe(c, got)
+    t = asyncio.create_task(c.request({"type": "a"}))
+    await _tick()
+    c.fail_pending("interrupted")
+    with pytest.raises(HaError) as ei:
+        await t
+    assert ei.value.code == "interrupted"
+    assert c.handle({"id": sid, "type": "event", "event": {"a": 1}}) is True
+    assert got == [{"a": 1}]

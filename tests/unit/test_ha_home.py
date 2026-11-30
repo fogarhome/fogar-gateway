@@ -340,16 +340,30 @@ async def test_bridge_detached_forgets_owner(home):
     await _ready(home, other)
 
 
-async def test_closed_from_other_owner_ignored(home):
+async def test_detach_and_text_from_other_owner_ignored(home):
     fake = await _ready(home)
     stranger = object()
-    home.tunnel_closed(stranger, "auth_invalid")
     home.bridge_detached(stranger)
     assert home.status == "ready"
     before = _ha()["dropped"].get("before_open", 0)
     home.on_text(stranger, "ha_ws", {"type": "ha_ws", "payload": {"id": 1, "type": "result"}})
     assert _ha()["dropped"].get("before_open", 0) == before + 1
     assert fake.requests["get_states"] == 1
+
+
+async def test_closed_from_current_bridge_takes_over_owner(home):
+    # Las rutas solo llaman con el puente vigente (`ha_link.current`): un `ha_ws_closed`
+    # suyo cuenta aunque el sustituido aún no haya hecho su `bridge_detached`.
+    old = await _ready(home)
+    current = object()
+    home.tunnel_closed(current, "auth_invalid")
+    assert home.status == "auth_invalid"
+    assert home.snapshot() is None
+    # El `finally` tardío del sustituido ya no toca nada.
+    home.bridge_detached(old.owner)
+    assert home.status == "auth_invalid"
+    home.bridge_detached(current)
+    assert home.status == "disconnected"
 
 
 async def test_unknown_id_counted(home):
@@ -543,3 +557,80 @@ async def test_odd_ha_version_becomes_none(home):
     assert home.ha_version is None
     fake.open(ha_version="2026.11.2")
     assert home.ha_version == "2026.11.2"
+
+
+async def test_always_too_large_reply_backs_off(home, monkeypatch):
+    monkeypatch.setattr(settings, "HA_WS_MAX_MESSAGE_BYTES", 100)
+    monkeypatch.setattr(home_mod, "RETRY_BASE_S", 0.05)
+    failed = _ha()["syncs"]["failed"]
+    listener = home.listen()
+    fake = FakeHa(home)
+    fake.hold("get_states")
+
+    async def huge_reply(*_a) -> None:
+        while True:
+            await _until(lambda: fake._held_replies.get("get_states"))
+            fake._held_replies["get_states"].clear()
+            home.on_text(
+                fake.owner, "ha_ws_part", {"type": "ha_ws_part", "data": "x" * 101, "last": False}
+            )
+
+    feeder = asyncio.create_task(huge_reply())
+    try:
+        fake.open()
+        await asyncio.sleep(0.3)
+    finally:
+        feeder.cancel()
+    # 0.05 + 0.1 + 0.2 s de espera: como mucho 3-4 intentos, no un bucle.
+    assert 2 <= fake.requests["get_states"] <= 4
+    assert home.status == "unavailable"
+    assert _ha()["syncs"]["failed"] >= failed + 2
+    statuses = [e["status"] for e in _drain(listener) if e["type"] == "status"]
+    assert statuses[:2] == ["syncing", "unavailable"]
+
+
+async def test_handler_error_during_sync_fails_it_with_backoff(home, monkeypatch):
+    monkeypatch.setattr(home_mod, "RETRY_BASE_S", 0.05)
+    failed = _ha()["syncs"]["failed"]
+    fake = FakeHa(home)
+    fake.hold("get_states")
+    fake.open()
+    await _until(lambda: fake.requests["get_states"] == 1)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("secreto")
+
+    monkeypatch.setattr(home, "_buffered", boom)
+    fake.emit_state(
+        "light.lampara",
+        {"state": "off", "attributes": {}, "last_changed": T1, "last_updated": T1},
+    )
+    await _until(lambda: home.status == "unavailable")
+    assert _ha()["syncs"]["failed"] == failed + 1
+    monkeypatch.undo()
+    fake.release("get_states")
+    await _until(lambda: home.status == "ready")
+    assert fake.requests["get_states"] == 2
+
+
+async def test_repeated_resyncs_when_ready_back_off(home, monkeypatch):
+    monkeypatch.setattr(settings, "HA_WS_MAX_MESSAGE_BYTES", 100)
+    monkeypatch.setattr(home_mod, "RETRY_BASE_S", 0.2)
+    fake = await _ready(home)
+
+    def too_large() -> None:
+        home.on_text(
+            fake.owner, "ha_ws_part", {"type": "ha_ws_part", "data": "x" * 101, "last": False}
+        )
+
+    # La primera resincroniza al momento.
+    too_large()
+    await _until(lambda: home.status == "ready")
+    assert fake.requests["get_states"] == 2
+    # La siguiente, tan seguida, espera RETRY_BASE_S antes de pedir nada.
+    too_large()
+    await asyncio.sleep(0.1)
+    assert home.status == "syncing"
+    assert fake.requests["get_states"] == 2
+    await _until(lambda: home.status == "ready")
+    assert fake.requests["get_states"] == 3

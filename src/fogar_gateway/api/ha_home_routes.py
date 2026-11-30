@@ -48,8 +48,9 @@ async def get_stream(request: Request) -> StreamingResponse:
     home = request.app.state.ha_home
 
     async def stream():
-        # Oyente registrado antes de leer el estado y sin await entre medias: nada se pierde
-        # entre la foto inicial y la cola.
+        # Oyente registrado antes de leer el estado: nada se pierde entre la foto inicial y la
+        # cola. Entre `listen()` y las lecturas hay un `yield`, así que un cambio de ese hueco
+        # puede llegar en la foto y otra vez como evento: repetido e inofensivo.
         listener = home.listen()
         try:
             yield "retry: 1000\n\n"
