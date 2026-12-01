@@ -52,7 +52,7 @@ async function entrar(): Promise<void> {
         client_type: 'web',
         capabilities: ['screen'],
         // Pide todo: el gateway lo recorta al rol de la persona (5.0, #410).
-        scopes: ['conversations:write', 'home:admin'],
+        scopes: ['conversations:write', 'home:admin', 'home:control'],
       }),
     })
     clave.value = ''

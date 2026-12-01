@@ -16,14 +16,14 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from fogar_gateway.api.deps import require_scope
+from fogar_gateway.api.deps import require_any_scope
 from fogar_gateway.services import events as ev
-from fogar_gateway.services.scopes import HOME_READ
+from fogar_gateway.services.scopes import HOME_CONTROL, HOME_READ
 
 router = APIRouter(
     prefix="/home/ha",
     tags=["home-assistant"],
-    dependencies=[Depends(require_scope(HOME_READ))],
+    dependencies=[Depends(require_any_scope(HOME_READ, HOME_CONTROL))],
 )
 
 

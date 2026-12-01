@@ -160,6 +160,18 @@ def require_scope(scope: Scope) -> Callable[..., Awaitable[Principal]]:
     return dependency
 
 
+def require_any_scope(*scopes: Scope) -> Callable[..., Awaitable[Principal]]:
+    """Como `require_scope`, pero basta con tener alguno de `scopes` (#464); si no, 403
+    `missing_scope` con el primero."""
+
+    async def dependency(principal: Principal = Depends(current_principal)) -> Principal:
+        if isinstance(principal, Caller) and not any(s in principal.device.scopes for s in scopes):
+            raise missing_scope(scopes[0])
+        return principal
+
+    return dependency
+
+
 # `/admin`: la máquina, o un aparato con `home:admin` (solo una persona dueña o administradora
 # puede tenerlo).
 require_admin = require_scope(HOME_ADMIN)
