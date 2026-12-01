@@ -14,6 +14,8 @@ from fogar_gateway.api.auth_routes import router as auth_router
 from fogar_gateway.api.conversation_routes import router as conversation_router
 from fogar_gateway.api.dictation_routes import router as dictation_router
 from fogar_gateway.api.events_routes import router as events_router
+from fogar_gateway.api.ha_control_routes import prune_actions_loop
+from fogar_gateway.api.ha_control_routes import router as ha_control_router
 from fogar_gateway.api.ha_home_routes import router as ha_home_router
 from fogar_gateway.api.ha_routes import router as ha_router
 from fogar_gateway.api.health_routes import router as health_router
@@ -218,6 +220,10 @@ async def _lifespan_body(app: FastAPI):
     app.state.session_registry = SessionRegistry()
     app.state.ha_link = HomeAssistantLink()  # el puente de Home Assistant, una conexión (#457)
     app.state.ha_home = HomeAssistantHome()  # la copia de la casa, por su túnel (#462)
+    # El registro de acciones de la casa (#464): se poda al arrancar y una vez al día.
+    app.state.ha_actions_prune = asyncio.create_task(
+        prune_actions_loop(), name="ha-actions-prune"
+    )
     app.state.pairing = PairingStore()  # códigos de emparejamiento, en memoria (#317)
     app.state.login_limiter = LoginLimiter()  # intentos de inicio de sesión, en memoria (M20)
 
@@ -241,6 +247,7 @@ async def _lifespan_body(app: FastAPI):
                 await td.step(provider.aclose(), f"cierre del proveedor {provider.name}")
             await td.step(app.state.conversation_titles.aclose(), "títulos de conversaciones")
             await td.step(app.state.ha_home.aclose(), "copia de la casa de Home Assistant")
+            await td.cancel(app.state.ha_actions_prune, "poda del registro de la casa")
             # Los turnos que siguen en los canales (sin nadie adjunto) antes que OpenClaw.
             await td.step(
                 channel_hub.aclose(settings.SESSION_TEARDOWN_S), "canales de conversación"
@@ -303,6 +310,7 @@ app.include_router(auth_router)  # HTTP /auth/* (M20)
 app.include_router(system_router)  # HTTP /system/* (5.0)
 app.include_router(home_router)  # HTTP /home, /home/users, /home/devices (5.0)
 app.include_router(ha_home_router)  # HTTP /home/ha (#462, copia de la casa de HA)
+app.include_router(ha_control_router)  # HTTP /home/ha (#464, control, ajustes y registro)
 app.include_router(conversation_router)  # HTTP /conversations
 app.include_router(events_router)  # HTTP /events (5.0, SSE por aparato)
 app.include_router(dictation_router)  # WS /speech/dictation (5.0, dictado)

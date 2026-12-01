@@ -1,0 +1,651 @@
+"""`/home/ha` de control (#464, I3): órdenes, lo que cada quien puede, ajustes y registro."""
+
+import asyncio
+import json
+import logging
+import threading
+import time
+
+import pytest
+from sqlmodel import Session, select
+
+from fogar_gateway.api import ha_control_routes
+from fogar_gateway.core.config import settings
+from fogar_gateway.db.models import ClientRecord, HaEntityPolicyRecord, HomeActionRecord
+from fogar_gateway.services.auth import hash_key
+from fogar_gateway.services.stats import gateway_stats
+from tests.fakes.fake_ha import T0, FakeHa
+from tests.integration.conftest import ADMIN_TOKEN
+from tests.integration.test_auth import _add_user
+from tests.integration.test_ha_home_api import _until
+
+ADMIN_SCOPES = ["conversations:read", "conversations:write", "home:read", "home:control", "home:admin"]
+CONTROL_SCOPES = ["conversations:read", "conversations:write", "home:control"]
+
+
+def _state(entity_id: str, state: str, attributes: dict | None = None) -> dict:
+    return {
+        "entity_id": entity_id, "state": state, "attributes": attributes or {},
+        "last_changed": T0, "last_updated": T0,
+    }
+
+
+def _house(fake: FakeHa) -> None:
+    fake.data["get_states"] = [
+        _state("light.salon", "off", {"friendly_name": "Salón", "supported_color_modes": ["brightness"]}),
+        _state("lock.entrada", "locked", {"friendly_name": "Entrada"}),
+        _state("light.taller", "off", {"supported_color_modes": ["onoff"]}),
+        _state("cover.garaje", "closed", {"device_class": "garage", "supported_features": 15}),
+    ]
+    fake.data["homeassistant/expose_entity/list"] = {
+        "exposed_entities": {
+            "light.salon": {"conversation": True},
+            "lock.entrada": {"conversation": True},
+            "light.taller": {"conversation": False},
+            "cover.garaje": {"conversation": True},
+        }
+    }
+
+
+@pytest.fixture
+def house(client):
+    """Un HA falso con la casa de prueba, abierto y sincronizado sobre la copia de la app."""
+    from fogar_gateway.main import app
+
+    home = app.state.ha_home
+    fake = FakeHa(home)
+    _house(fake)
+
+    def run(coro_fn):
+        return client.portal.call(coro_fn)
+
+    def open_ready():
+        async def go():
+            fake.open()
+            await _until(lambda: home.status == "ready")
+
+        run(go)
+
+    fake.run = run
+    fake.open_ready = open_ready
+    return fake
+
+
+@pytest.fixture
+def ready(house):
+    house.open_ready()
+    return house
+
+
+def _device(db_engine, name: str, scopes: list[str], user_id: str | None = None) -> dict[str, str]:
+    key = f"key-{name}"
+    with Session(db_engine) as s:
+        s.add(ClientRecord(id=name, name=name.title(), key_hash=hash_key(key), user_id=user_id,
+                           scopes=json.dumps(scopes)))
+        s.commit()
+    return {"authorization": f"Bearer {key}"}
+
+
+@pytest.fixture
+def owner(db_engine):
+    """El móvil de un dueño que pidió `home:admin`."""
+    return _device(db_engine, "movil-sito", ADMIN_SCOPES, _add_user(db_engine, "sito", "owner"))
+
+
+@pytest.fixture
+def member(db_engine):
+    return _device(db_engine, "movil-ana", CONTROL_SCOPES, _add_user(db_engine, "ana"))
+
+
+@pytest.fixture
+def tv(db_engine):
+    """Un aparato del hogar con `home:control`."""
+    return _device(db_engine, "tele", CONTROL_SCOPES)
+
+
+def _act(client, headers, entity_id: str, action: str, **body):
+    return client.post(f"/home/ha/entities/{entity_id}/actions", json={"action": action, **body},
+                       headers=headers)
+
+
+def _calls(fake: FakeHa) -> list[dict]:
+    return [p for p in fake.received if p["type"] == "call_service"]
+
+
+def _rows(db_engine) -> list[HomeActionRecord]:
+    with Session(db_engine) as s:
+        return list(s.exec(select(HomeActionRecord).order_by(HomeActionRecord.id)).all())
+
+
+def _gateway_log(caplog) -> str:
+    """Lo que loguea el gateway (el cliente HTTP de los tests loguea la URL, con el id)."""
+    return "\n".join(
+        f"{r.levelname} {r.getMessage()}" for r in caplog.records if r.name.startswith("fogar_gateway")
+    )
+
+
+def _detail(r) -> dict:
+    return r.json()["detail"]
+
+
+# --- La tabla de respuestas ---
+
+
+def test_missing_scope_not_logged(client, ready, ha_bearer_headers, db_engine):
+    # El aparato de prueba solo tiene `conversations:write`.
+    r = _act(client, ha_bearer_headers, "light.salon", "turn_on")
+    assert r.status_code == 403 and r.json()["detail"] == "missing_scope"
+    assert 'scope="home:control"' in r.headers["www-authenticate"]
+    assert client.post("/home/ha/entities/light.salon/actions", json={"action": "turn_on"}).status_code == 401
+    assert _rows(db_engine) == [] and _calls(ready) == []
+
+
+def test_action_503_when_copy_not_ready(client, admin_headers, db_engine):
+    r = _act(client, admin_headers, "light.salon", "turn_on")
+    assert r.status_code == 503
+    assert _detail(r) == {"code": "ha_unavailable", "status": "disconnected"}
+    assert _rows(db_engine) == []
+
+
+def test_action_entity_gone_is_404(client, ready, admin_headers, db_engine):
+    r = _act(client, admin_headers, "light.fantasma", "turn_on")
+    assert r.status_code == 404 and _detail(r) == {"code": "entity_not_found"}
+    # Estaba y HA la quita entre el `controls` y la orden.
+    assert "light.salon" in client.get("/home/ha/controls", headers=admin_headers).json()["entities"]
+
+    async def gone():
+        ready.emit_state("light.salon", None)
+        await _until(lambda: ready.home.entity("light.salon") is None)
+
+    ready.run(gone)
+    r = _act(client, admin_headers, "light.salon", "turn_on")
+    assert r.status_code == 404 and _detail(r) == {"code": "entity_not_found"}
+    assert _rows(db_engine) == [] and _calls(ready) == []
+
+
+@pytest.mark.parametrize("entity_id", [
+    "light.x%2F..%2Fy", "Light.Salon", "lightsalon", "light.", ".salon", "light.sa lon", "light.salon.x",
+    "light.sal%C3%B3n",
+])
+def test_action_bad_entity_id_is_404(client, ready, admin_headers, db_engine, entity_id, monkeypatch):
+    touched: list[str] = []
+    monkeypatch.setattr(ha_control_routes.store, "overrides", lambda home_id: touched.append(home_id) or {})
+    monkeypatch.setattr(ha_control_routes.store, "record_action", lambda *a: touched.append("record"))
+    r = _act(client, admin_headers, entity_id, "turn_on")
+    assert r.status_code == 404 and _detail(r) == {"code": "entity_not_found"}, r.text
+    r = client.put(f"/home/ha/policies/{entity_id}", json={"mode": "blocked"}, headers=admin_headers)
+    assert r.status_code == 404 and _detail(r) == {"code": "entity_not_found"}, r.text
+    assert touched == [] and _calls(ready) == [] and _rows(db_engine) == []
+
+
+def test_bad_entity_id_code_is_stable(client, ready, admin_headers):
+    r = _act(client, admin_headers, "Light.Salon", "turn_on")
+    assert r.status_code == 404 and _detail(r) == {"code": "entity_not_found"}
+
+
+def test_unsupported_action_is_422(client, ready, admin_headers, db_engine):
+    r = _act(client, admin_headers, "light.salon", "unlock")  # no es del dominio
+    assert r.status_code == 422 and _detail(r) == {"code": "unsupported_action"}
+    r = _act(client, admin_headers, "lock.entrada", "open")  # la entidad no lo soporta
+    assert r.status_code == 422 and _detail(r) == {"code": "unsupported_action"}
+    r = _act(client, admin_headers, "light.salon", "DROP TABLE\nx")  # nunca se guarda tal cual
+    assert r.status_code == 422 and _detail(r) == {"code": "unsupported_action"}
+    rows = _rows(db_engine)
+    assert [(x.action, x.outcome, x.reason) for x in rows] == [
+        ("unlock", "invalid", "unsupported_action"),
+        ("open", "invalid", "unsupported_action"),
+        ("?", "invalid", "unsupported_action"),
+    ]
+    assert _calls(ready) == []
+    assert gateway_stats.snapshot()["home_assistant"]["actions"] == {"invalid": 3}
+
+
+def test_invalid_params_is_422_without_the_value(client, ready, admin_headers, db_engine, caplog):
+    caplog.set_level(logging.DEBUG)
+    r = _act(client, admin_headers, "light.salon", "turn_on", params={"brightness_pct": "secreto-40"})
+    assert r.status_code == 422
+    assert _detail(r) == {"code": "invalid_params", "field": "brightness_pct", "error": "type"}
+    r = _act(client, admin_headers, "light.salon", "turn_on", params={"brightness_pct": 400})
+    assert _detail(r) == {"code": "invalid_params", "field": "brightness_pct", "error": "range"}
+    r = _act(client, admin_headers, "light.salon", "turn_on", params={"brightness_pct": True})
+    assert _detail(r) == {"code": "invalid_params", "field": "brightness_pct", "error": "type"}
+    # Un `code` no existe en el catálogo.
+    r = _act(client, admin_headers, "lock.entrada", "lock", params={"code": "1234"})
+    assert _detail(r) == {"code": "invalid_params", "field": "code", "error": "unknown"}
+    # Una clave que no parece un nombre de parámetro no se devuelve.
+    r = _act(client, admin_headers, "light.salon", "turn_on", params={"Clave Rara <script>": 1})
+    assert _detail(r) == {"code": "invalid_params", "field": "params", "error": "unknown"}
+    r = client.post("/home/ha/entities/light.salon/actions", headers={**admin_headers, "content-type": "application/json"},
+                    content='{"action": "turn_on", "params": {"brightness_pct": NaN}}')
+    assert _detail(r) == {"code": "invalid_params", "field": "brightness_pct", "error": "type"}
+    assert "secreto-40" not in caplog.text and "Clave Rara" not in caplog.text and "1234" not in caplog.text
+    assert {(x.outcome, x.reason) for x in _rows(db_engine)} == {("invalid", "invalid_params")}
+    assert len(_rows(db_engine)) == 6 and _calls(ready) == []
+
+
+@pytest.mark.parametrize("content, field, error", [
+    ("no es json", "body", "type"),
+    ("[1, 2]", "body", "type"),
+    ("{}", "action", "missing"),
+    ('{"action": 7}', "action", "type"),
+    ('{"action": "turn_on", "params": [1]}', "params", "type"),
+    ('{"action": "turn_on", "confirm": "si"}', "confirm", "type"),
+    ('{"action": "turn_on", "confirm": 1}', "confirm", "type"),
+    ('{"action": "turn_on", "code": "1234"}', "body", "unknown"),
+])
+def test_invalid_body_is_422(client, ready, admin_headers, db_engine, caplog, content, field, error):
+    caplog.set_level(logging.DEBUG)
+    r = client.post("/home/ha/entities/light.salon/actions", content=content,
+                    headers={**admin_headers, "content-type": "application/json"})
+    assert r.status_code == 422, r.text
+    assert _detail(r) == {"code": "invalid_params", "field": field, "error": error}
+    assert "1234" not in caplog.text and "no es json" not in caplog.text
+    assert _calls(ready) == [] and _rows(db_engine) == []
+
+
+def test_invalid_body_comes_after_503_and_404(client, house, admin_headers):
+    post = lambda eid: client.post(f"/home/ha/entities/{eid}/actions", content="x", headers=admin_headers)  # noqa: E731
+    assert post("light.salon").status_code == 503
+    house.open_ready()
+    assert post("light.fantasma").status_code == 404
+    assert post("light.salon").status_code == 422
+
+
+def test_admin_turns_on_light(client, ready, admin_headers, db_engine, caplog):
+    caplog.set_level(logging.INFO)
+    r = _act(client, admin_headers, "light.salon", "turn_on", params={"brightness_pct": 40})
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    [call] = _calls(ready)
+    assert {k: v for k, v in call.items() if k != "id"} == {
+        "type": "call_service", "domain": "light", "service": "turn_on",
+        "service_data": {"brightness_pct": 40}, "target": {"entity_id": "light.salon"},
+    }
+    [row] = _rows(db_engine)
+    assert (row.entity_id, row.action, row.outcome, row.reason) == ("light.salon", "turn_on", "ok", None)
+    assert (row.client_id, row.user_id, row.home_id) == (None, None, "home")  # la máquina
+    log = _gateway_log(caplog)
+    assert "INFO ha: acción client_id=machine domain=light action=turn_on outcome=ok ms=" in log
+    assert "light.salon" not in log and "Salón" not in log and "brightness" not in log and "salon" not in log
+    assert gateway_stats.snapshot()["home_assistant"]["actions"] == {"ok": 1}
+
+
+def test_entity_id_only_at_debug(client, ready, admin_headers, caplog):
+    caplog.set_level(logging.DEBUG, logger=ha_control_routes.__name__)
+    assert _act(client, admin_headers, "light.salon", "turn_on").status_code == 200
+    with_id = [r for r in caplog.records
+               if r.name.startswith("fogar_gateway") and "light.salon" in r.getMessage()]
+    assert with_id and all(r.levelno == logging.DEBUG for r in with_id)
+
+
+def test_person_action_is_recorded_with_device_and_user(client, ready, owner, db_engine, caplog):
+    caplog.set_level(logging.INFO)
+    assert _act(client, owner, "light.salon", "toggle").status_code == 200
+    [row] = _rows(db_engine)
+    assert row.client_id == "movil-sito" and row.user_id is not None
+    assert "ha: acción client_id=movil-sito domain=light action=toggle outcome=ok" in caplog.text
+
+
+def test_admin_unlock_needs_confirm(client, ready, owner, admin_headers, db_engine):
+    for headers in (owner, admin_headers):
+        r = _act(client, headers, "lock.entrada", "unlock")
+        assert r.status_code == 409 and _detail(r) == {"code": "confirmation_required"}
+        r = _act(client, headers, "lock.entrada", "unlock", confirm=False)
+        assert r.status_code == 409
+    assert _calls(ready) == []
+    r = _act(client, owner, "lock.entrada", "unlock", confirm=True)
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert [c["service"] for c in _calls(ready)] == ["unlock"]
+    assert [(x.outcome, x.reason) for x in _rows(db_engine)] == [("confirmation_required", None)] * 4 + [("ok", None)]
+
+
+def test_household_control_light_ok_lock_denied(client, ready, tv, db_engine):
+    assert _act(client, tv, "light.salon", "turn_on").status_code == 200
+    assert _act(client, tv, "lock.entrada", "lock").status_code == 200  # cerrar es cotidiano
+    for confirm in (False, True):
+        r = _act(client, tv, "lock.entrada", "unlock", confirm=confirm)
+        assert r.status_code == 403
+        assert _detail(r) == {"code": "action_not_allowed", "reason": "delicate_requires_admin"}
+    assert [c["service"] for c in _calls(ready)] == ["turn_on", "lock"]
+    rows = _rows(db_engine)
+    assert [(x.outcome, x.reason) for x in rows[2:]] == [("denied", "delicate_requires_admin")] * 2
+    assert {x.client_id for x in rows} == {"tele"} and {x.user_id for x in rows} == {None}
+
+
+def test_member_not_exposed(client, ready, member, owner):
+    r = _act(client, member, "light.taller", "turn_on")
+    assert r.status_code == 403 and _detail(r) == {"code": "action_not_allowed", "reason": "not_exposed"}
+    assert _calls(ready) == []
+    assert _act(client, member, "light.salon", "turn_on").status_code == 200
+    assert _act(client, owner, "light.taller", "turn_on").status_code == 200  # un admin no depende de eso
+
+
+def test_member_denied_when_expose_unknown(client, house, member, tv, owner):
+    house.fail("homeassistant/expose_entity/list", "unauthorized")
+    house.open_ready()
+    assert house.home.entity("light.salon")["exposed"] is None
+    for headers in (member, tv):
+        r = _act(client, headers, "light.salon", "turn_on")
+        assert r.status_code == 403 and _detail(r) == {"code": "action_not_allowed", "reason": "not_exposed"}
+    assert _calls(house) == []
+    assert _act(client, owner, "light.salon", "turn_on").status_code == 200
+
+
+def test_blocked_entity(client, ready, owner, admin_headers, tv, db_engine):
+    r = client.put("/home/ha/policies/light.salon", json={"mode": "blocked"}, headers=owner)
+    assert r.status_code == 200, r.text
+    for headers in (owner, admin_headers, tv):
+        r = _act(client, headers, "light.salon", "turn_on", confirm=True)
+        assert r.status_code == 403 and _detail(r) == {"code": "action_not_allowed", "reason": "entity_blocked"}
+    assert _calls(ready) == []
+    assert client.delete("/home/ha/policies/light.salon", headers=owner).status_code == 200
+    assert _act(client, owner, "light.salon", "turn_on").status_code == 200
+
+
+def test_unknown_stored_mode_counts_as_blocked(client, ready, owner, db_engine):
+    with Session(db_engine) as s:
+        s.add(HaEntityPolicyRecord(home_id="home", entity_id="light.salon", mode="del_futuro"))
+        s.commit()
+    r = _act(client, owner, "light.salon", "turn_on", confirm=True)
+    assert r.status_code == 403 and _detail(r)["reason"] == "entity_blocked"
+    [row] = client.get("/home/ha/policies", headers=owner).json()["policies"]
+    assert (row["entity_id"], row["mode"], row["known"]) == ("light.salon", "del_futuro", False)
+
+
+def test_all_delicate_entity(client, ready, owner, tv):
+    r = client.put("/home/ha/policies/light.salon", json={"mode": "all_delicate"}, headers=owner)
+    assert r.status_code == 200
+    r = _act(client, owner, "light.salon", "turn_on")
+    assert r.status_code == 409 and _detail(r) == {"code": "confirmation_required"}
+    assert _act(client, owner, "light.salon", "turn_on", confirm=True).status_code == 200
+    r = _act(client, tv, "light.salon", "turn_on", confirm=True)
+    assert r.status_code == 403 and _detail(r)["reason"] == "delicate_requires_admin"
+
+
+def test_policy_failure_denies(client, ready, owner, monkeypatch, db_engine):
+    def boom(*a):
+        raise RuntimeError("nunca sale")
+
+    monkeypatch.setattr("fogar_gateway.services.ha.policy.decide", boom)
+    r = _act(client, owner, "light.salon", "turn_on", confirm=True)
+    assert r.status_code == 403 and _detail(r) == {"code": "action_not_allowed", "reason": "policy_error"}
+    assert _calls(ready) == []
+    assert [(x.outcome, x.reason) for x in _rows(db_engine)] == [("denied", "policy_error")]
+
+
+def test_garage_open_delicate_close_everyday(client, ready, owner, tv):
+    assert _act(client, tv, "cover.garaje", "close_cover").status_code == 200
+    assert _act(client, tv, "cover.garaje", "stop_cover").status_code == 200
+    r = _act(client, tv, "cover.garaje", "open_cover")
+    assert r.status_code == 403 and _detail(r)["reason"] == "delicate_requires_admin"
+    r = _act(client, tv, "cover.garaje", "set_cover_position", params={"position": 10})
+    assert r.status_code == 403 and _detail(r)["reason"] == "delicate_requires_admin"
+    assert _act(client, owner, "cover.garaje", "open_cover").status_code == 409
+    assert _act(client, owner, "cover.garaje", "open_cover", confirm=True).status_code == 200
+    assert [c["service"] for c in _calls(ready)] == ["close_cover", "stop_cover", "open_cover"]
+
+
+def test_ha_error_message_never_leaks(client, ready, admin_headers, db_engine, caplog):
+    caplog.set_level(logging.DEBUG)
+    ready.fail("call_service", "home_assistant_error")
+    r = _act(client, admin_headers, "light.salon", "turn_on")
+    assert r.status_code == 502
+    assert _detail(r) == {"code": "ha_action_failed", "ha_code": "home_assistant_error"}
+    assert "texto de HA" not in r.text and "texto de HA" not in caplog.text
+    # Un código que no es `[a-z_]` llega como `error`: sin `ha_code`.
+    ready.fail("call_service", "Código Raro 500")
+    r = _act(client, admin_headers, "light.salon", "turn_on")
+    assert r.status_code == 502 and _detail(r) == {"code": "ha_action_failed"}
+    assert [(x.outcome, x.reason) for x in _rows(db_engine)] == [
+        ("ha_action_failed", "home_assistant_error"), ("ha_action_failed", None),
+    ]
+    assert ready.home.status == "ready"  # un fallo de una orden solo afecta a esa orden
+
+
+def test_action_timeout_is_504(client, ready, admin_headers, db_engine, monkeypatch):
+    monkeypatch.setattr(settings, "HA_WS_REQUEST_TIMEOUT_S", 0.05)
+    ready.hold("call_service")
+    r = _act(client, admin_headers, "light.salon", "turn_on")
+    assert r.status_code == 504 and _detail(r) == {"code": "ha_timeout"}
+    assert [(x.outcome, x.reason) for x in _rows(db_engine)] == [("ha_timeout", None)]
+
+
+def _in_flight(client, fake, headers) -> tuple[threading.Thread, list]:
+    """Una orden esperando a HA, en otro hilo."""
+    fake.hold("call_service")
+    out: list = []
+    thread = threading.Thread(target=lambda: out.append(_act(client, headers, "light.salon", "turn_on")))
+    thread.start()
+    end = time.monotonic() + 5
+    while not _calls(fake):
+        assert time.monotonic() < end, "la orden no llegó a HA"
+        time.sleep(0.005)
+    return thread, out
+
+
+@pytest.mark.parametrize("cut", ["closed", "reopened", "resync", "detached"])
+def test_action_tunnel_closed_midflight_is_503(client, ready, admin_headers, db_engine, cut):
+    thread, out = _in_flight(client, ready, admin_headers)
+    home = ready.home
+    started = time.monotonic()
+
+    async def go():
+        if cut == "closed":
+            home.tunnel_closed(ready.owner, "ha_stopped")
+        elif cut == "reopened":
+            ready.open()
+        elif cut == "resync":
+            home.resync()
+        else:
+            home.bridge_detached(ready.owner)
+
+    ready.run(go)
+    thread.join(5)
+    assert not thread.is_alive() and time.monotonic() - started < 3  # enseguida, sin esperar 10 s
+    [r] = out
+    assert r.status_code == 503 and _detail(r)["code"] == "ha_unavailable"
+    assert [(x.outcome, x.reason) for x in _rows(db_engine)] == [("ha_unavailable", None)]
+
+
+def test_audit_failure_does_not_change_the_answer(client, ready, admin_headers, monkeypatch, caplog):
+    def boom(*a):
+        raise RuntimeError("BD rota con light.salon")
+
+    monkeypatch.setattr(ha_control_routes.store, "record_action", boom)
+    r = _act(client, admin_headers, "light.salon", "turn_on")
+    assert r.status_code == 200 and len(_calls(ready)) == 1
+    assert "RuntimeError" in caplog.text and "BD rota" not in caplog.text
+
+
+# --- GET /controls ---
+
+
+def test_controls_per_caller(client, ready, owner, tv, member, admin_headers, ha_bearer_headers):
+    def controls(headers) -> dict:
+        r = client.get("/home/ha/controls", headers=headers)
+        assert r.status_code == 200, r.text
+        return {eid: {a["action"]: a for a in acts} for eid, acts in r.json()["entities"].items()}
+
+    admin, household = controls(owner), controls(tv)
+    assert admin["lock.entrada"]["unlock"] == {
+        "action": "unlock", "level": "delicate", "decision": "confirm", "reason": None}
+    assert household["lock.entrada"]["unlock"] == {
+        "action": "unlock", "level": "delicate", "decision": "deny", "reason": "delicate_requires_admin"}
+    assert household["lock.entrada"]["lock"]["decision"] == "allow"
+    assert "open" not in admin["lock.entrada"]  # la entidad no lo soporta
+    assert list(admin["light.salon"]) == ["turn_on", "turn_off", "toggle"]
+    assert admin["light.taller"]["turn_on"]["decision"] == "allow"
+    assert household["light.taller"]["turn_on"] == {
+        "action": "turn_on", "level": "everyday", "decision": "deny", "reason": "not_exposed"}
+    assert admin["cover.garaje"]["open_cover"]["level"] == "delicate"
+    assert admin["cover.garaje"]["close_cover"] == {
+        "action": "close_cover", "level": "everyday", "decision": "allow", "reason": None}
+    assert controls(member) == household and controls(admin_headers) == admin
+    # Con el ajuste de un admin.
+    client.put("/home/ha/policies/light.salon", json={"mode": "blocked"}, headers=owner)
+    client.put("/home/ha/policies/lock.entrada", json={"mode": "all_delicate"}, headers=owner)
+    admin = controls(owner)
+    assert admin["light.salon"]["turn_on"]["decision"] == "deny"
+    assert admin["light.salon"]["turn_on"]["reason"] == "entity_blocked"
+    assert admin["lock.entrada"]["lock"]["decision"] == "confirm"
+    assert admin["lock.entrada"]["lock"]["level"] == "everyday"  # el del catálogo
+    # Sin `home:read` ni `home:control`.
+    r = client.get("/home/ha/controls", headers=ha_bearer_headers)
+    assert r.status_code == 403 and r.json()["detail"] == "missing_scope"
+
+
+def test_controls_readable_with_home_read_only(client, ready, admin_headers):
+    r = client.post("/home/devices", json={"name": "Panel", "scopes": ["conversations:write", "home:read"]},
+                    headers=admin_headers)
+    assert r.status_code == 201
+    r = client.get("/home/ha/controls", headers={"authorization": f"Bearer {r.json()['client_key']}"})
+    assert r.status_code == 200 and "light.salon" in r.json()["entities"]
+
+
+def test_controls_503_when_not_ready(client, admin_headers):
+    r = client.get("/home/ha/controls", headers=admin_headers)
+    assert r.status_code == 503 and _detail(r) == {"code": "ha_unavailable", "status": "disconnected"}
+
+
+# --- Ajustes por entidad ---
+
+
+def test_policies_admin_only(client, ready, tv, member, owner, admin_headers):
+    for headers in (tv, member):
+        assert client.put("/home/ha/policies/light.salon", json={"mode": "blocked"}, headers=headers).status_code == 403
+        assert client.get("/home/ha/policies", headers=headers).status_code == 403
+        assert client.delete("/home/ha/policies/light.salon", headers=headers).status_code == 403
+    assert client.get("/home/ha/policies", headers=owner).json() == {"policies": []}
+    assert client.put("/home/ha/policies/light.salon", json={"mode": "blocked"}, headers=owner).status_code == 200
+    assert client.put("/home/ha/policies/lock.entrada", json={"mode": "all_delicate"},
+                      headers=admin_headers).status_code == 200
+    rows = client.get("/home/ha/policies", headers=admin_headers).json()["policies"]
+    assert [(x["entity_id"], x["mode"], x["known"]) for x in rows] == [
+        ("light.salon", "blocked", True), ("lock.entrada", "all_delicate", True)]
+    assert rows[0]["updated_by"] == {"id": "movil-sito", "name": "Movil-Sito"}
+    assert rows[1]["updated_by"] is None and rows[0]["updated_at"]  # la máquina
+
+
+def test_policy_put_validation(client, house, owner):
+    put = lambda eid, body: client.put(f"/home/ha/policies/{eid}", json=body, headers=owner)  # noqa: E731
+    r = put("light.salon", {"mode": "blocked"})  # sin la copia no se sabe si existe
+    assert r.status_code == 503 and _detail(r)["code"] == "ha_unavailable"
+    house.open_ready()
+    r = put("light.fantasma", {"mode": "blocked"})
+    assert r.status_code == 404 and _detail(r) == {"code": "entity_not_found"}
+    r = put("Light.Salon", {"mode": "blocked"})
+    assert r.status_code == 404 and _detail(r) == {"code": "entity_not_found"}
+    for body in ({"mode": "abierto"}, {}, {"mode": 3}, {"mode": "blocked", "otra": 1}):
+        r = put("light.salon", body)
+        assert r.status_code == 422 and _detail(r)["code"] == "invalid_params", body
+    assert client.get("/home/ha/policies", headers=owner).json() == {"policies": []}
+
+
+def test_policy_delete(client, ready, owner):
+    r = client.delete("/home/ha/policies/light.salon", headers=owner)
+    assert r.status_code == 404 and _detail(r) == {"code": "entity_not_found"}
+    client.put("/home/ha/policies/light.salon", json={"mode": "blocked"}, headers=owner)
+
+    async def close():
+        ready.home.tunnel_closed(ready.owner, "x")
+
+    ready.run(close)  # la fila de una entidad que ya no está se puede borrar
+    assert client.delete("/home/ha/policies/light.salon", headers=owner).status_code == 200
+    assert client.delete("/home/ha/policies/light.salon", headers=owner).status_code == 404
+
+
+# --- Registro ---
+
+
+def test_actions_list_admin_only_and_paged(client, ready, owner, tv, member, admin_headers):
+    assert _act(client, tv, "light.salon", "turn_on").status_code == 200
+    assert _act(client, owner, "lock.entrada", "unlock").status_code == 409
+    assert _act(client, admin_headers, "light.salon", "turn_off").status_code == 200
+    for headers in (tv, member):
+        assert client.get("/home/ha/actions", headers=headers).status_code == 403
+    rows = client.get("/home/ha/actions", headers=owner).json()["actions"]
+    assert [(x["entity_id"], x["action"], x["outcome"]) for x in rows] == [
+        ("light.salon", "turn_off", "ok"),
+        ("lock.entrada", "unlock", "confirmation_required"),
+        ("light.salon", "turn_on", "ok"),
+    ]
+    assert rows[0]["device"] is None and rows[0]["user"] is None  # la máquina
+    assert rows[1]["device"] == {"id": "movil-sito", "name": "Movil-Sito"}
+    assert rows[1]["user"]["name"] == "Sito"
+    assert rows[2]["device"]["id"] == "tele" and rows[2]["user"] is None
+    assert rows[0]["at"] and "params" not in rows[0]
+    page = client.get("/home/ha/actions?limit=2", headers=admin_headers).json()["actions"]
+    assert [x["id"] for x in page] == [rows[0]["id"], rows[1]["id"]]
+    rest = client.get(f"/home/ha/actions?limit=2&before={page[-1]['id']}", headers=owner).json()["actions"]
+    assert [x["id"] for x in rest] == [rows[2]["id"]]
+
+
+def test_actions_list_limits(client, admin_headers, monkeypatch):
+    seen: list[tuple] = []
+    monkeypatch.setattr(ha_control_routes.store, "list_actions",
+                        lambda home_id, before, limit: seen.append((home_id, before, limit)) or [])
+    for query in ("", "?limit=0", "?limit=-5", "?limit=200", "?limit=5000", "?before=7&limit=3"):
+        assert client.get(f"/home/ha/actions{query}", headers=admin_headers).status_code == 200, query
+    assert seen == [("home", None, 50), ("home", None, 1), ("home", None, 1), ("home", None, 200),
+                    ("home", None, 200), ("home", 7, 3)]
+    for query in ("?before=0", "?before=-1", "?before=x", "?before=1.5", "?limit=x", "?before="):
+        r = client.get(f"/home/ha/actions{query}", headers=admin_headers)
+        assert r.status_code == 422 and _detail(r)["code"] == "invalid_params", query
+    assert len(seen) == 6
+
+
+# --- Poda ---
+
+
+async def test_prune_loop_prunes_at_start_and_daily(monkeypatch):
+    calls: list = []
+    sleeps: list[float] = []
+    monkeypatch.setattr(ha_control_routes.store, "prune", lambda now: calls.append(now) or 3)
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        if len(sleeps) == 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(ha_control_routes.asyncio, "sleep", fake_sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await ha_control_routes.prune_actions_loop()
+    assert len(calls) == 2 and calls[0].tzinfo is not None
+    assert sleeps == [86_400, 86_400] and ha_control_routes.ACTIONS_PRUNE_EVERY_S == 86_400
+
+
+async def test_prune_loop_survives_a_failure(monkeypatch, caplog):
+    calls: list = []
+
+    def prune(now):
+        calls.append(now)
+        if len(calls) == 1:
+            raise RuntimeError("texto que no sale")
+        return 0
+
+    async def fake_sleep(seconds: float) -> None:
+        if len(calls) == 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(ha_control_routes.store, "prune", prune)
+    monkeypatch.setattr(ha_control_routes.asyncio, "sleep", fake_sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await ha_control_routes.prune_actions_loop()
+    assert len(calls) == 2
+    assert "RuntimeError" in caplog.text and "texto que no sale" not in caplog.text
+
+
+def test_lifespan_runs_and_stops_the_prune(mock_services, mock_registry, monkeypatch):
+    from starlette.testclient import TestClient
+
+    from fogar_gateway.main import app
+    from tests.integration.conftest import _configure_app_mocks
+
+    _configure_app_mocks(mock_registry, monkeypatch)
+    with TestClient(app):
+        task = app.state.ha_actions_prune
+        assert isinstance(task, asyncio.Task) and not task.done()
+    assert task.cancelled()
+
+
+def test_machine_uses_default_home(client, ready, admin_headers):
+    assert ADMIN_TOKEN and _act(client, admin_headers, "light.salon", "turn_on").status_code == 200
