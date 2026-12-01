@@ -6,6 +6,11 @@ monta la copia entera y la cambia de golpe (nunca se sirve una a medias). Despu�
 mantiene al día con `state_changed` y los `*_registry_updated`, y avisa a sus oyentes
 (el SSE de `/home/ha/stream`).
 
+I3 (#464): `entity`/`entities` para leer, `call_service` para mandar una orden por el túnel,
+la exposición a Assist releída cada `EXPOSE_REFRESH_S` (HA no avisa cuando cambia; si la
+lectura falla queda `exposed: null`, que la política trata como «no expuesta») y el estado
+`disabled` (la integración cortó el túnel con su interruptor).
+
 Nada de HA cierra el puente: `on_text` es la frontera y nunca lanza. A INFO solo van
 recuentos y duraciones; a DEBUG, tipos, ids y longitudes. Las formas están en `model.py`.
 """
@@ -34,8 +39,11 @@ REGISTRY_DEBOUNCE_S = 1.0
 RETRY_BASE_S = 1.0
 RETRY_MAX_S = 60.0
 LISTENER_QUEUE_MAX = 1000
+# Cada cuánto se relee la exposición a Assist con la copia lista: un cambio en HA tarda como
+# mucho esto en llegar.
+EXPOSE_REFRESH_S = 30.0
 
-Status = Literal["disconnected", "syncing", "ready", "unavailable", "auth_invalid"]
+Status = Literal["disconnected", "syncing", "ready", "unavailable", "auth_invalid", "disabled"]
 
 # Orden fijado: primero las suscripciones, luego las listas (en este orden).
 _REGISTRIES: dict[str, str] = {
@@ -130,6 +138,10 @@ class HomeAssistantHome:
         self._dirty: set[str] = set()
         self._sync_task: asyncio.Task[None] | None = None
         self._refetch_task: asyncio.Task[None] | None = None
+        self._expose_task: asyncio.Task[None] | None = None
+        # Lecturas de la exposición: la que empezó antes nunca pisa a una posterior.
+        self._expose_seq = 0
+        self._expose_applied = 0
         self._listeners: set[HomeListener] = set()
         self._last_summary: dict | None = None
         # Resincronizaciones seguidas con la copia lista (`resync`): la primera es inmediata;
@@ -169,6 +181,39 @@ class HomeAssistantHome:
             "labels": list(c.labels),
         }
 
+    def entity(self, entity_id: str) -> dict | None:
+        """La entidad pública (`model.build_entity`), solo con la copia lista."""
+        c = self._copy
+        if self.status != "ready" or c is None:
+            return None
+        return c.entities.get(entity_id)
+
+    def entities(self) -> list[dict]:
+        c = self._copy
+        if self.status != "ready" or c is None:
+            return []
+        return list(c.entities.values())
+
+    async def call_service(self, domain: str, service: str, data: dict, entity_id: str) -> None:
+        """Manda una orden a HA y espera su resultado.
+
+        `HaError("unavailable")` sin túnel o sin la copia lista. Lo demás se propaga tal cual:
+        `timeout`, `closed` (el túnel se cerró o se abrió otro), `interrupted` (una
+        resincronización la cortó) o el `code` de HA.
+        """
+        client = self._client
+        if client is None or self.status != "ready":
+            raise HaError("unavailable")
+        await client.request(
+            {
+                "type": "call_service",
+                "domain": domain,
+                "service": service,
+                "service_data": data,
+                "target": {"entity_id": entity_id},
+            }
+        )
+
     def listen(self) -> HomeListener:
         listener = HomeListener(self)
         self._listeners.add(listener)
@@ -195,7 +240,11 @@ class HomeAssistantHome:
         self._owner = owner
         self._stop()
         self.ha_version = None
-        status: Status = "auth_invalid" if reason == "auth_invalid" else "disconnected"
+        status: Status = "disconnected"
+        if reason == "auth_invalid":
+            status = "auth_invalid"
+        elif reason == "disabled":
+            status = "disabled"
         self._set_status(status)
 
     def bridge_detached(self, owner: object) -> None:
@@ -281,9 +330,13 @@ class HomeAssistantHome:
             self._resync_delay = 0.0
         self._resync_at = now
         self._start_sync(reset_first=True, wait=self._resync_delay)
+        # Una orden en vuelo (`call_service`) no espera a su timeout: la copia ya no es de fiar.
+        client.fail_pending("interrupted")
 
     async def aclose(self) -> None:
-        tasks = [t for t in (self._sync_task, self._refetch_task) if t is not None]
+        tasks = [
+            t for t in (self._sync_task, self._refetch_task, self._expose_task) if t is not None
+        ]
         self._stop()
         self._owner = None
         self.ha_version = None
@@ -309,11 +362,12 @@ class HomeAssistantHome:
 
     def _cancel_tasks(self) -> None:
         current = asyncio.current_task()
-        for task in (self._sync_task, self._refetch_task):
+        for task in (self._sync_task, self._refetch_task, self._expose_task):
             if task is not None and task is not current and not task.done():
                 task.cancel()
         self._sync_task = None
         self._refetch_task = None
+        self._expose_task = None
         self._buffer = None
         self._dirty.clear()
 
@@ -384,15 +438,7 @@ class HomeAssistantHome:
             await client.subscribe(event_type, functools.partial(self._on_event, gen))
         results = {kind: await client.request({"type": cmd}) for kind, cmd in _REGISTRIES.items()}
         states = model.states(await client.request({"type": "get_states"}))
-        exposed: dict[str, bool] | None
-        try:
-            exposed = model.exposed(await client.request({"type": _EXPOSE}))
-        except (HaError, ValueError) as e:
-            if isinstance(e, HaError) and e.code in ("closed", "interrupted"):
-                raise
-            code = e.code if isinstance(e, HaError) else describe_error(e)
-            logger.debug("ha: sin exposición a Assist (%s)", code)
-            exposed = None
+        seq, exposed = await self._read_exposed(client)
         copy = _Copy([], [], {}, {}, set(), [], states, exposed, {})
         for kind, result in results.items():
             copy.set_registry(kind, result)
@@ -403,6 +449,7 @@ class HomeAssistantHome:
         self._buffer = None
         copy.rebuild()
         self._copy = copy
+        self._expose_applied = seq
         self.synced_at = _now()
         gateway_stats.ha_sync("ok")
         logger.info(
@@ -415,8 +462,58 @@ class HomeAssistantHome:
         )
         self._set_status("ready")
         self._emit_snapshot()
+        self._expose_task = self._spawn(self._expose_loop(gen, client), "ha-expose")
         if self._dirty:
             self._schedule_refetch(gen, client)
+
+    async def _read_exposed(self, client: HaClient) -> tuple[int, dict[str, bool] | None]:
+        """Lee la exposición a Assist: su número de orden y la lista, o None si no se sabe.
+
+        Un fallo de HA (o una forma rara) es None: falla cerrado. `closed`/`interrupted` son
+        del gateway (el túnel o la sincronización se cortaron) y se propagan.
+        """
+        self._expose_seq += 1
+        seq = self._expose_seq
+        try:
+            return seq, model.exposed(await client.request({"type": _EXPOSE}))
+        except (HaError, ValueError) as e:
+            if isinstance(e, HaError) and e.code in ("closed", "interrupted"):
+                raise
+            code = e.code if isinstance(e, HaError) else describe_error(e)
+            logger.debug("ha: sin exposición a Assist (%s)", code)
+            return seq, None
+
+    def _set_exposed(self, copy: _Copy, seq: int, exposed: dict[str, bool] | None) -> bool:
+        """Pone en la copia una lectura de la exposición; False si no cambia nada o es vieja."""
+        if seq < self._expose_applied:
+            return False
+        self._expose_applied = seq
+        if exposed == copy.exposed:
+            return False
+        copy.exposed = exposed
+        return True
+
+    async def _expose_loop(self, gen: int, client: HaClient) -> None:
+        """Con la copia lista, relee la exposición cada EXPOSE_REFRESH_S (HA no avisa)."""
+        while gen == self._gen:
+            await asyncio.sleep(EXPOSE_REFRESH_S)
+            if gen != self._gen:
+                return
+            try:
+                seq, exposed = await self._read_exposed(client)
+            except HaError:
+                # `closed`/`interrupted`: quien cortó (cierre, resincronización) ya cambió
+                # `gen` y decide el estado; aquí no hay nada que corregir.
+                return
+            copy = self._copy
+            if gen != self._gen or copy is None:
+                return
+            if not self._set_exposed(copy, seq, exposed):
+                continue
+            before = copy.entities
+            copy.rebuild()
+            if copy.entities != before:
+                self._emit_snapshot()
 
     @staticmethod
     def _buffered(data: dict) -> dict | None:
@@ -506,11 +603,15 @@ class HomeAssistantHome:
                 results = {
                     kind: await client.request({"type": _REGISTRIES[kind]}) for kind in kinds
                 }
+                # HA no avisa de un cambio de exposición: se relee con el registro de entidades.
+                expose = await self._read_exposed(client) if "entity" in kinds else None
                 copy = self._copy
                 if gen != self._gen or copy is None:
                     return
                 for kind, result in results.items():
                     copy.set_registry(kind, result)
+                if expose is not None:
+                    self._set_exposed(copy, *expose)
             except Exception as e:  # noqa: BLE001 — boundary of the refetch task: a failed reload leaves the copy unknown, so resync
                 if gen != self._gen:
                     return

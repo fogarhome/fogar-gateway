@@ -52,7 +52,7 @@ router = APIRouter()
 # Un `type` que se puede escribir en el log tal cual; otro valor se registra solo por su tipo.
 _LOGGABLE_TYPE = re.compile(r"^[a-z_]{1,32}$")
 _TUNNEL_TYPES = frozenset({"ha_ws_opened", "ha_ws_closed", "ha_ws", "ha_ws_part"})
-_CLOSE_REASONS = frozenset({"auth_invalid", "unavailable"})
+_CLOSE_REASONS = frozenset({"auth_invalid", "disabled", "unavailable"})
 
 
 @router.websocket("/ws/ha")

@@ -312,6 +312,8 @@ def _ha_block(tunnel: dict | None) -> dict:
          "conectado · HA 2026.11.2 · integración 0.4.0 · HA no responde"),
         ({"status": "auth_invalid", "synced_at": None, "entities": 0},
          "conectado · HA 2026.11.2 · integración 0.4.0 · HA rechazó al usuario Fogar"),
+        ({"status": "disabled", "synced_at": None, "entities": 0},
+         "conectado · HA 2026.11.2 · integración 0.4.0 · cortado desde HA"),
     ],
 )
 def test_status_home_assistant_tunnel(use_api, tunnel, tail):

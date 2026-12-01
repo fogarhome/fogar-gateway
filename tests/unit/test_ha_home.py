@@ -7,6 +7,7 @@ import pytest
 from fogar_gateway.core.config import settings
 from fogar_gateway.services.ha import home as home_mod
 from fogar_gateway.services.ha import model
+from fogar_gateway.services.ha.client import HaError
 from fogar_gateway.services.ha.home import HomeAssistantHome
 from fogar_gateway.services.stats import gateway_stats
 from tests.fakes.fake_ha import FakeHa
@@ -635,6 +636,246 @@ async def test_repeated_resyncs_when_ready_back_off(home, monkeypatch):
     assert fake.requests["get_states"] == 2
     await _until(lambda: home.status == "ready")
     assert fake.requests["get_states"] == 3
+
+
+# I3 (#464): órdenes, exposición al día y corte desde HA
+
+EXPOSE = "homeassistant/expose_entity/list"
+
+
+def _snapshots(listener) -> list[dict]:
+    return [e for e in list(listener.queue._queue) if e["type"] == "snapshot"]
+
+
+async def test_entity_only_when_ready(home):
+    assert home.entity("light.lampara") is None
+    assert home.entities() == []
+    fake = FakeHa(home)
+    fake.open()
+    assert home.entity("light.lampara") is None
+    assert home.entities() == []
+    await _until(lambda: home.status == "ready")
+    entity = home.entity("light.lampara")
+    assert isinstance(entity, dict)
+    assert entity == _entities(home)["light.lampara"]
+    assert home.entity("light.no_existe") is None
+    assert home.entity("switch.apagado") is None  # deshabilitada en HA
+    assert home.entities() == list(_entities(home).values())
+    home.tunnel_closed(fake.owner, "unavailable")
+    assert home.entity("light.lampara") is None
+    assert home.entities() == []
+
+
+async def test_call_service_sends_and_returns(home):
+    fake = await _ready(home)
+    data = {"brightness_pct": 40, "rgb_color": [255, 0, 0]}
+    assert await home.call_service("light", "turn_on", data, "light.lampara") is None
+    sent = [p for p in fake.received if p["type"] == "call_service"]
+    assert len(sent) == 1
+    assert {k: v for k, v in sent[0].items() if k != "id"} == {
+        "type": "call_service",
+        "domain": "light",
+        "service": "turn_on",
+        "service_data": {"brightness_pct": 40, "rgb_color": [255, 0, 0]},
+        "target": {"entity_id": "light.lampara"},
+    }
+    assert home.status == "ready"
+
+
+async def test_call_service_ha_error_code(home):
+    fake = await _ready(home)
+    fake.fail("call_service", "not_found")
+    with pytest.raises(HaError) as exc:
+        await home.call_service("light", "turn_on", {}, "light.lampara")
+    assert exc.value.code == "not_found"
+    assert home.status == "ready"
+
+
+async def test_call_service_timeout_propagates(home, monkeypatch):
+    fake = await _ready(home)
+    monkeypatch.setattr(settings, "HA_WS_REQUEST_TIMEOUT_S", 0.05)
+    fake.hold("call_service")
+    with pytest.raises(HaError) as exc:
+        await home.call_service("light", "turn_on", {}, "light.lampara")
+    assert exc.value.code == "timeout"
+    assert home.status == "ready"
+
+
+async def test_call_service_unavailable_when_not_ready(home):
+    with pytest.raises(HaError) as exc:
+        await home.call_service("light", "turn_on", {}, "light.lampara")
+    assert exc.value.code == "unavailable"
+    fake = FakeHa(home)
+    fake.hold("get_states")
+    fake.open()
+    await _until(lambda: fake.requests["get_states"] == 1)
+    assert home.status == "syncing"
+    with pytest.raises(HaError) as exc:
+        await home.call_service("light", "turn_on", {}, "light.lampara")
+    assert exc.value.code == "unavailable"
+    assert fake.requests["call_service"] == 0
+
+
+async def _in_flight_call(home, fake) -> asyncio.Task:
+    fake.hold("call_service")
+    task = asyncio.create_task(home.call_service("light", "turn_on", {}, "light.lampara"))
+    await _until(lambda: fake.requests["call_service"] == 1)
+    return task
+
+
+async def test_call_service_fails_fast_when_tunnel_closes(home):
+    fake = await _ready(home)
+    task = await _in_flight_call(home, fake)
+    home.tunnel_closed(fake.owner, "unavailable")
+    with pytest.raises(HaError) as exc:
+        await asyncio.wait_for(task, 0.5)
+    assert exc.value.code == "closed"
+
+
+async def test_call_service_fails_fast_when_tunnel_reopens(home):
+    fake = await _ready(home)
+    task = await _in_flight_call(home, fake)
+    fake.open()
+    with pytest.raises(HaError) as exc:
+        await asyncio.wait_for(task, 0.5)
+    assert exc.value.code == "closed"
+
+
+async def test_call_service_fails_fast_when_bridge_detaches(home):
+    fake = await _ready(home)
+    task = await _in_flight_call(home, fake)
+    home.bridge_detached(fake.owner)
+    with pytest.raises(HaError) as exc:
+        await asyncio.wait_for(task, 0.5)
+    assert exc.value.code == "closed"
+
+
+async def test_call_service_fails_fast_on_resync(home):
+    """Decisión 10: una resincronización corta la orden en vuelo, sin esperar al timeout."""
+    fake = await _ready(home)
+    task = await _in_flight_call(home, fake)
+    home.resync()
+    with pytest.raises(HaError) as exc:
+        await asyncio.wait_for(task, 0.5)
+    assert exc.value.code == "interrupted"
+    await _until(lambda: home.status == "ready")
+
+
+async def test_expose_refresh_updates_exposed(home, monkeypatch):
+    monkeypatch.setattr(home_mod, "EXPOSE_REFRESH_S", 0.05)
+    fake = await _ready(home)
+    assert home.entity("sensor.temperatura")["exposed"] is False
+    listener = home.listen()
+    fake.data[EXPOSE]["exposed_entities"]["sensor.temperatura"] = {"conversation": True}
+    await _until(lambda: home.entity("sensor.temperatura")["exposed"] is True)
+    snaps = _snapshots(listener)
+    assert len(snaps) == 1
+    by_id = {e["entity_id"]: e for e in snaps[0]["entities"]}
+    assert by_id["sensor.temperatura"]["exposed"] is True
+    assert home.status == "ready"
+    assert fake.requests["get_states"] == 1  # sin resincronizar
+
+
+async def test_expose_refresh_failure_sets_null(home, monkeypatch):
+    monkeypatch.setattr(home_mod, "EXPOSE_REFRESH_S", 0.05)
+    fake = await _ready(home)
+    assert home.entity("light.lampara")["exposed"] is True
+    listener = home.listen()
+    seen = fake.requests[EXPOSE]
+    fake.fail(EXPOSE, "unknown_error")
+    await _until(lambda: home.entity("light.lampara")["exposed"] is None)
+    assert {e["exposed"] for e in home.entities()} == {None}
+    assert home.status == "ready"
+    assert fake.requests["get_states"] == 1  # sin resincronizar
+    assert fake.requests[EXPOSE] == seen + 1
+    assert len(_snapshots(listener)) == 1
+    # La siguiente lectura buena la recupera.
+    await _until(lambda: home.entity("light.lampara")["exposed"] is True)
+    assert home.status == "ready"
+
+
+async def test_expose_refresh_bad_shape_sets_null(home, monkeypatch):
+    monkeypatch.setattr(home_mod, "EXPOSE_REFRESH_S", 0.05)
+    fake = await _ready(home)
+    fake.data[EXPOSE] = ["no", "es", "un", "objeto"]
+    await _until(lambda: home.entity("light.lampara")["exposed"] is None)
+    assert home.status == "ready"
+    assert fake.requests["get_states"] == 1
+
+
+async def test_expose_refresh_no_snapshot_when_unchanged(home, monkeypatch):
+    monkeypatch.setattr(home_mod, "EXPOSE_REFRESH_S", 0.02)
+    fake = await _ready(home)
+    listener = home.listen()
+    seen = fake.requests[EXPOSE]
+    await _until(lambda: fake.requests[EXPOSE] >= seen + 3)
+    await asyncio.sleep(0.01)
+    assert _drain(listener) == []
+    assert home.status == "ready"
+
+
+async def test_expose_refresh_stops_when_tunnel_closes(home, monkeypatch):
+    monkeypatch.setattr(home_mod, "EXPOSE_REFRESH_S", 0.02)
+    fake = await _ready(home)
+    await _until(lambda: fake.requests[EXPOSE] >= 2)
+    home.tunnel_closed(fake.owner, "unavailable")
+    seen = fake.requests[EXPOSE]
+    await asyncio.sleep(0.1)
+    assert fake.requests[EXPOSE] == seen
+
+
+async def test_entity_registry_refetch_rereads_exposure(home, monkeypatch):
+    monkeypatch.setattr(home_mod, "REGISTRY_DEBOUNCE_S", 0.02)
+    fake = await _ready(home)
+    listener = home.listen()
+    assert fake.requests[EXPOSE] == 1
+    fake.emit_registry_updated("area")
+    await _until(lambda: fake.requests["config/area_registry/list"] == 2)
+    await _until(lambda: len(_snapshots(listener)) == 1)
+    assert fake.requests[EXPOSE] == 1  # solo con el registro de entidades
+    fake.data[EXPOSE]["exposed_entities"]["sensor.temperatura"] = {"conversation": True}
+    fake.emit_registry_updated("entity")
+    await _until(lambda: home.entity("sensor.temperatura")["exposed"] is True)
+    assert fake.requests[EXPOSE] == 2
+    assert fake.requests["config/entity_registry/list"] == 2
+    assert home.status == "ready"
+
+
+async def test_tunnel_closed_disabled(home):
+    fake = await _ready(home)
+    listener = home.listen()
+    task = await _in_flight_call(home, fake)
+    home.tunnel_closed(fake.owner, "disabled")
+    assert home.status == "disabled"
+    assert home.ha_version is None
+    assert home.snapshot() is None
+    assert home.entity("light.lampara") is None
+    assert home.summary()["counts"]["entities"] == 0
+    assert [e["status"] for e in _drain(listener)] == ["disabled"]
+    with pytest.raises(HaError):
+        await asyncio.wait_for(task, 0.5)
+    with pytest.raises(HaError) as exc:
+        await home.call_service("light", "turn_on", {}, "light.lampara")
+    assert exc.value.code == "unavailable"
+    home.bridge_detached(fake.owner)
+    assert home.status == "disconnected"
+
+
+async def test_disabled_before_any_open(home):
+    owner = object()
+    home.tunnel_closed(owner, "disabled")
+    assert home.status == "disabled"
+
+
+async def test_open_after_disabled_syncs(home):
+    fake = await _ready(home)
+    home.tunnel_closed(fake.owner, "disabled")
+    assert home.status == "disabled"
+    fake.open()
+    assert home.status == "syncing"
+    await _until(lambda: home.status == "ready")
+    assert home.entity("light.lampara") is not None
+    assert fake.requests["get_states"] == 2
 
 
 def test_allowed_attributes_i3():
