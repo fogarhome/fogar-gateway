@@ -30,6 +30,8 @@ def test_stats_counts_and_snapshot():
             "request_timeouts": 0,
             "parts": 0,
             "dropped": {},
+            "actions": {},
+            "policy_errors": 0,
         },
     }
     assert type(s.snapshot()["turns"]) is dict
@@ -61,6 +63,8 @@ def test_reset_zeroes():
             "request_timeouts": 0,
             "parts": 0,
             "dropped": {},
+            "actions": {},
+            "policy_errors": 0,
         },
     }
 
@@ -88,6 +92,22 @@ def test_ha_tunnel_counters_increment():
     assert ha["dropped"] == {"too_large": 1, "unknown_id": 2}
     s.reset()
     assert s.snapshot()["home_assistant"]["tunnels"] == {"opened": 0, "closed": 0}
+
+
+def test_ha_action_counters():
+    s = GatewayStats()
+    s.ha_action("ok")
+    s.ha_action("ok")
+    s.ha_action("denied")
+    s.ha_action("confirmation_required")
+    s.ha_policy_error()
+    ha = s.snapshot()["home_assistant"]
+    assert ha["actions"] == {"ok": 2, "denied": 1, "confirmation_required": 1}
+    assert ha["policy_errors"] == 1
+    s.reset()
+    ha = s.snapshot()["home_assistant"]
+    assert ha["actions"] == {}
+    assert ha["policy_errors"] == 0
 
 
 def test_singleton_exists():
