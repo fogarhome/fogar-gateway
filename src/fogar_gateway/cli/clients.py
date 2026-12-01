@@ -130,7 +130,8 @@ def show(ctx: click.Context, ref: str) -> None:
 @click.option("--agent", help="Agente por defecto.")
 @click.option("--allowed-agent", "allowed", multiple=True, help="Agente permitido (repetible).")
 @click.option("--scope", "scopes", multiple=True, type=click.Choice(HOUSEHOLD_SCOPES),
-              help="Permiso que se le concede (repetible). Sin ninguno, conversations:write.")
+              help="Permiso que se le concede (repetible; home:control deja actuar sobre la "
+                   "casa). Sin ninguno, conversations:write.")
 @click.option("--import-key", is_flag=True, help="Importar una clave existente desde stdin.")
 @click.pass_context
 def add(

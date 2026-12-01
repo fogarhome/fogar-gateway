@@ -15,8 +15,9 @@ máquina o el aparato personal de un dueño o administrador que lo pidió).
   DELETE /home/users/{id}             — borra a la persona, sus aparatos y sus conversaciones
   GET    /home/devices[/{id}]         — aparatos (sin la clave: su huella `key_fp`), con sus scopes
   POST   /home/devices                — alta (la respuesta trae su `client_key`, la única vez)
-  PATCH  /home/devices/{id}           — campos, scopes (uno del hogar hasta `home:read`; a uno
-                                        personal solo se le quitan)
+  PATCH  /home/devices/{id}           — campos, scopes (uno del hogar hasta `home:read` y
+                                        `home:control`, más `homeassistant:bridge` si es de
+                                        tipo `ha`; a uno personal solo se le quitan)
   DELETE /home/devices/{id}           — lo retira (no lo borra) y corta sus sesiones (4200)
   POST   /home/devices/{id}/rotate-key — clave nueva
 
@@ -370,8 +371,8 @@ def _check_agent_consistency(default_agent: str | None, allowed_agents: list[str
 
 
 def check_household_scopes(scopes: frozenset[str], client_type: str | None) -> None:
-    """Un aparato del hogar llega como mucho a `home:read` (#410), más el puente de HA si es de
-    tipo `ha` (#457): 422 si piden más."""
+    """Un aparato del hogar llega como mucho a `home:read` (#410) y `home:control` (#464), más
+    `homeassistant:bridge` si es de tipo `ha` (#457): 422 si piden más."""
     if not scopes <= household_cap(client_type):
         raise HTTPException(status_code=422, detail=SCOPE_NOT_ALLOWED)
 
