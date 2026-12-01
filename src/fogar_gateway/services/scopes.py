@@ -5,8 +5,9 @@ Permisos por aparato (5.0, #410). Solo stdlib: lo usan la BD, los schemas y las 
 
 Cada aparato guarda los scopes que se le concedieron (`clients.scopes`, expandidos: `write`
 incluye `read` y `admin` incluye `read` y `control`). Lo que vale en cada petición es lo guardado ∩ el tope de
-hoy (`scope_cap`): el rol de su persona o, en un aparato del hogar, como mucho `home:read`. Así,
-bajar el rol a alguien recorta sus aparatos sin que inicien sesión otra vez.
+hoy (`scope_cap`): el rol de su persona (un miembro, `conversations:*` y `home:control`) o, en un
+aparato del hogar, como mucho `home:read` y `home:control` (más el puente de HA si es de tipo
+`ha`). Así, bajar el rol a alguien recorta sus aparatos sin que inicien sesión otra vez.
 """
 
 from collections.abc import Iterable
@@ -52,7 +53,8 @@ SCOPE_NOT_ALLOWED = "scope_not_allowed"
 
 
 def normalize_scopes(scopes: Iterable[str]) -> frozenset[str]:
-    """Los scopes con lo que incluyen (`write` → `read`, `admin` → `read`); los desconocidos fuera."""
+    """Los scopes con lo que incluyen (`write` → `read`, `admin` → `read` y `control`); los
+    desconocidos fuera."""
     out = {s for s in scopes if s in ALL_SCOPES}
     for s in list(out):
         out |= _IMPLIES.get(s, frozenset())
