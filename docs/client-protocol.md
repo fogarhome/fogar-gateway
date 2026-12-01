@@ -443,6 +443,14 @@ Señala que el turno terminó. **Todo turno con `turn_start` recibe exactamente 
 
 Trata cualquier otro valor como `error`: la lista puede crecer.
 
+**`message_id` (opcional, #465):** el `id` que la respuesta del agente tiene en el historial (`GET /conversations/{id}/messages`), el que acepta `POST …/messages/{message_id}/speech` para escucharla (§16):
+
+```json
+{ "type": "turn_end", "turn_id": "t-1", "reason": "done", "message_id": "<id de la respuesta en el historial>" }
+```
+
+Va solo si OpenClaw ya guardó la respuesta (con texto) al cerrarse el turno: lo normal en `done`, y puede ir en `cancelled`/`interrupted` si quedó texto guardado. Sin él (no hubo respuesta, o el gateway aún no conocía su id), el campo no va y nunca es un id que dé 404; búscala entonces en el historial. Con varias respuestas en un turno (herramientas, un mensaje absorbido), es la última. Es el mismo en `/ws/stream` y en `/events`.
+
 **Varias sesiones en una conversación (5.0).** Si la conversación está abierta en otras sesiones a la vez (otra pestaña, otro aparato; §14), cada turno de la conversación llega a cada una con su propio par: su `turn_id` y su `turn_seq` (cada sesión numera los suyos), su `turn_start` y su `turn_end`, y su texto según su `output_mode`. El audio solo suena en la sesión que envió el turno (en un push, en la del dispositivo de avisos, §10). Una sesión que entra con un turno ya en marcha recibe su `turn_start` y, si pide `"text"`, un único `token` con lo que el turno llevaba dicho; después, lo que siga (sin audio). Que una sesión se vaya (o se cierre) a mitad de un turno no lo corta para las demás: recibe su propio `turn_end` (`closed`) y el turno sigue en las otras.
 
 ### `message` — los mensajes de la conversación (nuevo en 5.0)
@@ -921,7 +929,7 @@ El cliente escribe; el gateway sintetiza audio con el texto de la respuesta.
 | `turn_start` | `{"type":"turn_start","turn_id":"t-N","turn_seq":N mod 65536,"conversation":"..."\|null,"origin":"user"\|"push","by":{"device_id":"...","name":"...","self":bool}\|null}` | Inicio de cada turno |
 | `message` | `{"type":"message","id":"...","conversation":"...","text":"...","from":{"source":"device","device_id":"...","name":"...","self":bool},"state":"pending"\|"delivered"\|"withdrawn"}` | Cada mensaje de usuario aceptado de la conversación y cada cambio de su estado, a todas las sesiones (§5). Nuevo en 5.0 |
 | `token` | `{"type":"token","turn_id":"t-N","text":"..."}` | `"text"` en `output_mode` — tokens en streaming |
-| `turn_end` | `{"type":"turn_end","turn_id":"t-N","reason":"done"\|"error"\|"cancelled"\|"interrupted"\|"replaced"\|"timeout"\|"closed"}` | Fin de cada turno (§5) |
+| `turn_end` | `{"type":"turn_end","turn_id":"t-N","reason":"done"\|"error"\|"cancelled"\|"interrupted"\|"replaced"\|"timeout"\|"closed","message_id"?:"…"}` | Fin de cada turno (§5); `message_id`, el de la respuesta en el historial, si se conoce (#465) |
 | `tool_call` | `{"type":"tool_call","turn_id":"t-N","phase":"start"\|"result","name":"...","tool_call_id":"...","args":{...}\|null,"result":"..."\|null,"is_error":bool\|null}` | Solo si `tool_calls_enabled=True` para el cliente — uso de herramientas del agente |
 | `turn_progress` | `{"type":"turn_progress","turn_id":"t-N","phase":"preparing"\|"thinking"\|"tool","tool":"..."\|null}` | Solo con `"status"` en `output_mode`: en qué está el turno mientras no llega texto (§5). Nuevo en #254 |
 | `transcription_partial` | `{"type":"transcription_partial","text":"..."}` | `input_mode="audio"` — parciales en tiempo real |
@@ -1178,7 +1186,7 @@ Sin audio 10 s, o pasados 120 s, la toma termina como con `end`. Con el STT apag
 - Como el `turn_end` de un turno con voz espera a su audio, el `turn_start` del siguiente turno de la misma conversación puede llegar antes. Separa por `turn_id` (por WebSocket esto nunca pasa).
 - **Avisos con voz:** abre el stream con **`/events?audio=1`**. Si tu aparato es el dispositivo de avisos de una conversación (§10), su aviso suena ahí. `audio` vale para el aparato: si abre dos streams, manda el último.
 
-**Escuchar una respuesta ya terminada: `POST /conversations/{id}/messages/{message_id}/speech`**, con el `id` de esa respuesta en el historial (`GET …/messages`): es la única fuente de ese id. El `message_id` de un `POST …/messages` (y el `id` de su `message` por `/events`) es el de tu mensaje, no el de la respuesta, y aquí da 404. Devuelve en streaming el audio como cuerpo de la respuesta (`audio/L16;rate=24000;channels=1`, el mismo PCM). No pasa por `/events`. El TTS solo se paga cuando alguien pulsa «escuchar». `404 message_not_found` si no es una respuesta del agente que puedas ver; `503 tts_unavailable` con el TTS `off` o caído. Si el TTS deja de dar audio 30 s (`PUSH_TTS_DRAIN_TIMEOUT_S`), el cuerpo termina ahí.
+**Escuchar una respuesta ya terminada: `POST /conversations/{id}/messages/{message_id}/speech`**, con el `id` de esa respuesta en el historial: el `message_id` de su `turn_end` (§5, #465) si lo trae, o si no el de `GET …/messages`. El `message_id` de un `POST …/messages` (y el `id` de su `message` por `/events`) es el de tu mensaje, no el de la respuesta, y aquí da 404. Devuelve en streaming el audio como cuerpo de la respuesta (`audio/L16;rate=24000;channels=1`, el mismo PCM). No pasa por `/events`. El TTS solo se paga cuando alguien pulsa «escuchar». `404 message_not_found` si no es una respuesta del agente que puedas ver; `503 tts_unavailable` con el TTS `off` o caído. Si el TTS deja de dar audio 30 s (`PUSH_TTS_DRAIN_TIMEOUT_S`), el cuerpo termina ahí.
 
 ---
 

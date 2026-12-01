@@ -510,6 +510,48 @@ async def test_a_push_without_start_waits_for_the_open_user_turn():
     await hub.aclose(1.0)
 
 
+# ── #465: the reply's history id rides on the turn (turn_end `message_id`) ──
+
+
+def _cron_reply(oc_id, text):
+    """A cron's reply: an `assistant` `session.message` with no `runId`."""
+    message = {"role": "assistant", "content": [{"type": "text", "text": text}], "__openclaw": {"id": oc_id}}
+    return _event("session.message", {"message": message, "messageId": oc_id})
+
+
+async def _reply_ids(*frames, user=True):
+    hub, channel, subscriber, dispatcher = _channel()
+    ids = []
+    subscriber.on_turn_end = lambda turn, reason: ids.append(turn.reply_id)
+    if user:
+        await channel.send_user_message(subscriber, "a")
+    await feed(dispatcher, channel, *frames)
+    await hub.aclose(1.0)
+    return ids
+
+
+async def test_the_reply_id_is_the_last_assistant_message_with_text_of_the_run():
+    tool_only = _event("session.message", {
+        "messageId": "a-tool", "message": {"role": "assistant", "content": [], "__openclaw": {"runId": "r1"}},
+    })  # fmt: skip
+    assert await _reply_ids(
+        delta("r1", "ho"), assistant_message("r1", "hola"), tool_only, final("r1"),
+    ) == ["a-r1"]  # fmt: skip
+
+
+async def test_no_reply_id_when_the_message_comes_after_the_turn_or_from_another_run():
+    assert await _reply_ids(
+        delta("r1", "ho"), assistant_message("r9", "otro"), final("r1"), assistant_message("r1", "hola"),
+    ) == [None]  # fmt: skip
+
+
+async def test_a_cron_push_gets_the_id_of_its_reply():
+    assert await _reply_ids(
+        run_status("run-x"), lifecycle("run-x", "end"), final("run-x"), _cron_reply("c-1", "aviso"),
+        user=False,
+    ) == ["c-1"]  # fmt: skip
+
+
 async def test_a_push_waiting_only_for_a_cron_reply_does_not_hold_a_user_turn():
     """A push whose run is fully over (`end` and a `final` without text) only waits for a
     cron's `session.message`: a user run's first event ends it first (`done`, empty), in order,
