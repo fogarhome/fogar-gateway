@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.1.2](https://github.com/fogarhome/fogar-gateway/compare/v5.1.1...v5.1.2) (2026-12-01)
+
+### Bug Fixes
+
+* **turns:** turn_end lleva el id de la respuesta en el historial ([#465](https://github.com/fogarhome/fogar-gateway/issues/465)) ([#466](https://github.com/fogarhome/fogar-gateway/issues/466)) ([37b91f8](https://github.com/fogarhome/fogar-gateway/commit/37b91f80804172242bc402c334aaae4eddc99e3c))
+
 ## [5.1.1](https://github.com/fogarhome/fogar-gateway/compare/v5.1.0...v5.1.1) (2026-11-30)
 
 ### Bug Fixes
