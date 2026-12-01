@@ -376,6 +376,9 @@ class ChannelTurn:
     run_ended: bool = False
     # Push: su `chat` `final` llegó sin texto (cron): su respuesta vendrá en un `session.message`.
     awaits_reply: bool = False
+    # #465: el id en el historial de la última respuesta del asistente con texto de su run (el de
+    # su `session.message`, el que acepta `/speech`); None hasta que llega. Va en `turn_end`.
+    reply_id: str | None = None
     # Its task broke (an unexpected exception, `internal_error`): nobody waits for its audio.
     crashed: bool = False
     # Decision 5: only a weak reference to the sender; the live session is resolved on use
@@ -2087,6 +2090,7 @@ class ConversationChannel:
         message = _as_dict(payload.get("message"))
         meta = _as_dict(message.get("__openclaw"))
         if message.get("role") == "assistant":
+            self._note_reply(payload, message, meta.get("runId"))
             if not self._complete_message(message, meta.get("runId")):
                 self._push_reply(message, meta.get("runId"))
             return
@@ -2117,6 +2121,23 @@ class ConversationChannel:
         info = self._runs.get(run_id)
         if info is not None:
             self._absorb(info, target)
+
+    def _note_reply(self, payload: dict, message: dict, run_id: object) -> None:
+        """#465: an `assistant` `session.message` with text names the history id of its run's
+        open turn (the push waiting for a cron's reply when it has no `runId`); the last one
+        wins. The same rule as `history_messages`, so `/speech` finds it. Text never logged."""
+        oc_id = payload.get("messageId", _as_dict(message.get("__openclaw")).get("id"))
+        if not isinstance(oc_id, str) or not oc_id or not extract_message_text(message).strip():
+            return
+        info = self._runs.get(run_id) if isinstance(run_id, str) and run_id else None
+        turn = info.turn if info is not None else None
+        push = self._push
+        if turn is None and push is not None and (
+            push.run_id == run_id or (run_id is None and push.awaits_reply)
+        ):
+            turn = push
+        if turn is not None and not turn.ended:
+            turn.reply_id = oc_id
 
     def _absorb(self, info: RunInfo, target: str) -> None:
         """`steer` folded this message into run `target`: it is `delivered` for everyone (once)

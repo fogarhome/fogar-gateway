@@ -1756,6 +1756,14 @@ Titles (#451): `sessions.title.prepare`, `sessions.create` `titleSource`, `label
 
 ## Change log of this file
 
+- **2026-12-01**: how the gateway reacts, #465 (no server change): an `assistant`
+  `session.message` with text names its run's open turn (`RunInfo.turn`, or the push waiting for
+  a cron's reply when it has no `runId`) by its `messageId` (= `chat.history` `__openclaw.id`,
+  "Stable message ids"); the last one wins, and `turn_end` carries it as `message_id`. The
+  gateway never waits for it: if it comes after the run's `final` the field is left out. **Not
+  observed live yet:** whether, in a normal run, the assistant `session.message` arrives before
+  or after the `chat` `final` (a cron's comes before its push ends, by construction).
+
 - **2026-11-30**: «Review against the official docs» (server 2026.11.7, #456): the events the
   gateway now ignores on purpose, and where the official docs differ (titles, `caps`, crash
   resume, `chat.send`/`chat.abort` fields, `errorDetail`, auth codes). `tick`, `update.available`

@@ -87,6 +87,17 @@ async def test_empty_delta_sends_no_token(make_push_bridge):
     assert [m["type"] for m in await sent(bridge)] == ["turn_start", "turn_end"]
 
 
+async def test_turn_end_carries_the_reply_history_id(make_push_bridge):
+    """#465: el id de la respuesta en el historial (el que acepta `/speech`) va en `turn_end`;
+    sin respuesta guardada, el campo no va."""
+    bridge, _ = make_push_bridge(output_mode=("text",))
+    await push(bridge, *push_reply("", sk=SK))
+    reply = {"role": "assistant", "content": [{"type": "text", "text": "aviso"}]}
+    bridge.channel.take_session_message({"sessionKey": SK, "messageId": "c-1", "message": reply})
+    await bridge.push_idle()
+    assert (await sent(bridge))[-1] == {"type": "turn_end", "turn_id": "t-1", "reason": "done", "message_id": "c-1"}
+
+
 async def test_text_only_push_opens_no_tts(make_push_bridge):
     provider, _ = _tts()
     bridge, _ = make_push_bridge(output_mode=("text",), tts=provider)

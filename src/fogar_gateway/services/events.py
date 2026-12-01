@@ -337,6 +337,8 @@ class _Adapter:
             "type": "turn_end", "turn_id": turn.id, "conversation": turn.conversation_id,
             "reason": reason,
         }
+        if turn.reply_id is not None:
+            end["message_id"] = turn.reply_id  # #465: el que acepta /speech
         speech = self._speech.pop(turn.id, None)
         if speech is not None and reason == "done":
             # Su audio nunca sale después de su turn_end: el turn_end, detrás del audio.
