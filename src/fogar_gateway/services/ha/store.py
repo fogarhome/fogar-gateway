@@ -6,7 +6,7 @@ pero nunca va a un log a INFO o más. El registro no lleva parámetros."""
 
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import Any, cast, get_args
+from typing import Any, Literal, cast, get_args
 
 from sqlalchemy import CursorResult, delete
 from sqlmodel import Session, col, select
@@ -28,6 +28,18 @@ ACTIONS_KEEP_ROWS = 10_000
 
 _MODES: frozenset[str] = frozenset(get_args(Override))
 
+# Quién hizo algo: la máquina (`X-Admin-Token`) o un aparato. Se guarda aparte de `client_id`,
+# que una FK `SET NULL` vacía al borrar a la persona: sin esto, lo que hizo alguien ya borrado
+# parecería de la máquina.
+Actor = Literal["machine", "device"]
+_ACTORS: frozenset[str] = frozenset(get_args(Actor))
+
+
+def _checked_actor(actor: str) -> str:
+    if actor not in _ACTORS:
+        raise ValueError("actor")
+    return actor
+
 
 def _aware(value: datetime) -> datetime:
     """SQLite devuelve las fechas sin zona; se guardan en UTC."""
@@ -35,7 +47,8 @@ def _aware(value: datetime) -> datetime:
 
 
 def _who(record_id: str | None, name: str | None) -> dict[str, str] | None:
-    """`{id, name}` de un aparato o una persona; None = la máquina (o ya no existe)."""
+    """`{id, name}` de un aparato o una persona; None = no lo hay (la máquina) o ya no existe.
+    Cuál de los dos lo dice `actor`."""
     if record_id is None or name is None:
         return None
     return {"id": record_id, "name": name}
@@ -62,14 +75,21 @@ def overrides(home_id: str) -> dict[str, Override]:
     return result
 
 
-def set_override(home_id: str, entity_id: str, mode: Override, by_client_id: str | None) -> None:
-    """Pone o reemplaza el ajuste de una entidad. `by_client_id` None = la máquina."""
+def set_override(
+    home_id: str, entity_id: str, mode: Override, actor: Actor, by_client_id: str | None
+) -> None:
+    """Pone o reemplaza el ajuste de una entidad. `actor` dice quién (`machine` o `device`);
+    `by_client_id` es None para la máquina."""
+    actor_value = _checked_actor(actor)
     with Session(get_engine()) as session:
         record = session.get(HaEntityPolicyRecord, (home_id, entity_id))
         if record is None:
-            record = HaEntityPolicyRecord(home_id=home_id, entity_id=entity_id, mode=mode)
+            record = HaEntityPolicyRecord(
+                home_id=home_id, entity_id=entity_id, mode=mode, updated_by_actor=actor_value
+            )
         record.mode = mode
         record.updated_at = datetime.now(UTC)
+        record.updated_by_actor = actor_value
         record.updated_by_client_id = by_client_id
         session.add(record)
         session.commit()
@@ -87,7 +107,8 @@ def delete_override(home_id: str, entity_id: str) -> bool:
 
 
 def list_overrides(home_id: str) -> list[dict[str, Any]]:
-    """Los ajustes del hogar por `entity_id`, con el aparato que puso cada uno."""
+    """Los ajustes del hogar por `entity_id`, con quién puso cada uno: `updated_by_actor` y,
+    si fue un aparato que sigue existiendo, `updated_by`."""
     with Session(get_engine()) as session:
         rows = session.exec(
             select(HaEntityPolicyRecord, ClientRecord.name)
@@ -104,6 +125,7 @@ def list_overrides(home_id: str) -> list[dict[str, Any]]:
                 "entity_id": record.entity_id,
                 "mode": record.mode,
                 "updated_at": _aware(record.updated_at),
+                "updated_by_actor": record.updated_by_actor,
                 "updated_by": _who(record.updated_by_client_id, name),
             }
             for record, name in rows
@@ -112,6 +134,7 @@ def list_overrides(home_id: str) -> list[dict[str, Any]]:
 
 def record_action(
     home_id: str,
+    actor: Actor,
     client_id: str | None,
     user_id: str | None,
     entity_id: str,
@@ -119,11 +142,13 @@ def record_action(
     outcome: str,
     reason: str | None,
 ) -> None:
-    """Apunta una orden que llegó a la política. `client_id` y `user_id` None = la máquina."""
+    """Apunta una orden que llegó a la política. `actor` dice quién (`machine` o `device`);
+    `client_id` y `user_id` son None para la máquina."""
+    actor_value = _checked_actor(actor)
     with Session(get_engine()) as session:
         session.add(HomeActionRecord(
-            home_id=home_id, client_id=client_id, user_id=user_id, entity_id=entity_id,
-            action=action, outcome=outcome, reason=reason,
+            home_id=home_id, actor=actor_value, client_id=client_id, user_id=user_id,
+            entity_id=entity_id, action=action, outcome=outcome, reason=reason,
         ))
         session.commit()
 
@@ -145,6 +170,7 @@ def list_actions(home_id: str, before: int | None, limit: int) -> list[dict[str,
             {
                 "id": record.id,
                 "at": _aware(record.at),
+                "actor": record.actor,
                 "entity_id": record.entity_id,
                 "action": record.action,
                 "outcome": record.outcome,

@@ -343,7 +343,9 @@ def test_blocked_entity(client, ready, owner, admin_headers, tv, db_engine):
 
 def test_unknown_stored_mode_counts_as_blocked(client, ready, owner, db_engine):
     with Session(db_engine) as s:
-        s.add(HaEntityPolicyRecord(home_id="home", entity_id="light.salon", mode="del_futuro"))
+        s.add(HaEntityPolicyRecord(
+            home_id="home", entity_id="light.salon", mode="del_futuro", updated_by_actor="machine"
+        ))
         s.commit()
     r = _act(client, owner, "light.salon", "turn_on", confirm=True)
     assert r.status_code == 403 and _detail(r)["reason"] == "entity_blocked"
@@ -456,6 +458,31 @@ def test_audit_failure_does_not_change_the_answer(client, ready, admin_headers, 
     assert "RuntimeError" in caplog.text and "BD rota" not in caplog.text
 
 
+def test_deleted_person_is_not_shown_as_the_machine(client, ready, member, owner, admin_headers):
+    """Borrar a una persona se lleva sus aparatos personales: sus filas pierden `device` y
+    `user`, pero `actor` sigue diciendo que fue un aparato, no la máquina."""
+    assert _act(client, member, "light.salon", "turn_on").status_code == 200
+    assert _act(client, admin_headers, "light.salon", "turn_off").status_code == 200
+    assert client.put("/home/ha/policies/light.salon", json={"mode": "all_delicate"},
+                      headers=owner).status_code == 200
+    users = client.get("/home/users", headers=admin_headers).json()
+    users = users["users"] if isinstance(users, dict) else users
+    by_name = {u["username"]: u["id"] for u in users}
+    # Otro dueño, para poder borrar al que puso el ajuste (siempre queda uno activo).
+    r = client.post("/home/users", headers=admin_headers,
+                    json={"username": "eva", "display_name": "Eva", "password": "una-clave-larga-1",
+                          "role": "owner"})
+    assert r.status_code in (200, 201), r.text
+    for name in ("ana", "sito"):
+        assert client.delete(f"/home/users/{by_name[name]}", headers=admin_headers).status_code == 204
+
+    rows = client.get("/home/ha/actions", headers=admin_headers).json()["actions"]
+    assert [(x["actor"], x["device"], x["user"]) for x in rows] == [
+        ("machine", None, None), ("device", None, None)]
+    [policy] = client.get("/home/ha/policies", headers=admin_headers).json()["policies"]
+    assert policy["updated_by"] is None and policy["updated_by_actor"] == "device"
+
+
 # --- GET /controls ---
 
 
@@ -538,7 +565,9 @@ def test_policies_admin_only(client, ready, tv, member, owner, admin_headers):
     assert [(x["entity_id"], x["mode"], x["known"]) for x in rows] == [
         ("light.salon", "blocked", True), ("lock.entrada", "all_delicate", True)]
     assert rows[0]["updated_by"] == {"id": "movil-sito", "name": "Movil-Sito"}
-    assert rows[1]["updated_by"] is None and rows[0]["updated_at"]  # la máquina
+    assert rows[0]["updated_by_actor"] == "device"
+    assert rows[1]["updated_by"] is None and rows[1]["updated_by_actor"] == "machine"
+    assert rows[0]["updated_at"]
 
 
 def test_policy_put_validation(client, house, owner):
@@ -584,7 +613,8 @@ def test_actions_list_admin_only_and_paged(client, ready, owner, tv, member, adm
         ("lock.entrada", "unlock", "confirmation_required"),
         ("light.salon", "turn_on", "ok"),
     ]
-    assert rows[0]["device"] is None and rows[0]["user"] is None  # la máquina
+    assert rows[0]["device"] is None and rows[0]["user"] is None
+    assert [x["actor"] for x in rows] == ["machine", "device", "device"]
     assert rows[1]["device"] == {"id": "movil-sito", "name": "Movil-Sito"}
     assert rows[1]["user"]["name"] == "Sito"
     assert rows[2]["device"]["id"] == "tele" and rows[2]["user"] is None

@@ -50,7 +50,8 @@ def _user(engine, user_id: str, name: str) -> None:
 def _action_at(engine, at: datetime, entity_id: str = "light.sofa") -> None:
     with Session(engine) as s:
         s.add(HomeActionRecord(
-            home_id=HOME, at=at, entity_id=entity_id, action="turn_on", outcome="ok"
+            home_id=HOME, at=at, actor="machine", entity_id=entity_id, action="turn_on",
+            outcome="ok",
         ))
         s.commit()
 
@@ -59,10 +60,10 @@ def test_override_roundtrip(engine):
     _device(engine, "tv", "Tele")
     assert store.overrides(HOME) == {}
 
-    store.set_override(HOME, "lock.entrada", "all_delicate", "tv")
+    store.set_override(HOME, "lock.entrada", "all_delicate", "device", "tv")
     assert store.overrides(HOME) == {"lock.entrada": "all_delicate"}
 
-    store.set_override(HOME, "lock.entrada", "blocked", None)  # la máquina
+    store.set_override(HOME, "lock.entrada", "blocked", "machine", None)
     assert store.overrides(HOME) == {"lock.entrada": "blocked"}
     assert store.overrides("otro-hogar") == {}
 
@@ -73,28 +74,31 @@ def test_override_roundtrip(engine):
 
 def test_list_overrides_names_who_set_them(engine):
     _device(engine, "tv", "Tele")
-    store.set_override(HOME, "lock.entrada", "blocked", "tv")
-    store.set_override(HOME, "cover.garaje", "all_delicate", None)
+    store.set_override(HOME, "lock.entrada", "blocked", "device", "tv")
+    store.set_override(HOME, "cover.garaje", "all_delicate", "machine", None)
 
     rows = store.list_overrides(HOME)
 
     assert [r["entity_id"] for r in rows] == ["cover.garaje", "lock.entrada"]
     assert rows[0]["mode"] == "all_delicate"
-    assert rows[0]["updated_by"] is None
+    assert rows[0]["updated_by"] is None and rows[0]["updated_by_actor"] == "machine"
     assert rows[1]["mode"] == "blocked"
     assert rows[1]["updated_by"] == {"id": "tv", "name": "Tele"}
+    assert rows[1]["updated_by_actor"] == "device"
     assert all(r["updated_at"].tzinfo is not None for r in rows)
-    assert set(rows[0]) == {"entity_id", "mode", "updated_at", "updated_by"}
+    assert set(rows[0]) == {
+        "entity_id", "mode", "updated_at", "updated_by", "updated_by_actor"
+    }
 
 
 def test_overrides_unknown_mode_counts_as_blocked(engine, caplog):
     """Falla cerrado: un modo que este código no conoce llega a la política como `blocked`,
     con un aviso que no lleva ni la entidad ni el valor; el listado enseña lo guardado."""
-    store.set_override(HOME, "light.sofa", "all_delicate", None)
+    store.set_override(HOME, "light.sofa", "all_delicate", "machine", None)
     with engine.begin() as c:
         c.execute(text(
-            "INSERT INTO ha_entity_policies (home_id, entity_id, mode, updated_at) "
-            "VALUES ('home', 'lock.entrada', 'raro', '2026-12-01')"
+            "INSERT INTO ha_entity_policies (home_id, entity_id, mode, updated_at, "
+            "updated_by_actor) VALUES ('home', 'lock.entrada', 'raro', '2026-12-01', 'machine')"
         ))
 
     with caplog.at_level("WARNING", logger="fogar_gateway.services.ha.store"):
@@ -108,7 +112,7 @@ def test_overrides_unknown_mode_counts_as_blocked(engine, caplog):
 
 
 def test_overrides_known_modes_do_not_warn(engine, caplog):
-    store.set_override(HOME, "light.sofa", "blocked", None)
+    store.set_override(HOME, "light.sofa", "blocked", "machine", None)
     with caplog.at_level("WARNING", logger="fogar_gateway.services.ha.store"):
         assert store.overrides(HOME) == {"light.sofa": "blocked"}
     assert caplog.records == []
@@ -119,18 +123,20 @@ def test_record_and_list_actions(engine):
     _device(engine, "tv", "Tele")
     _device(engine, "phone", "Móvil", user_id="u-ana")
 
-    store.record_action(HOME, "tv", None, "light.sofa", "turn_on", "ok", None)
+    store.record_action(HOME, "device", "tv", None, "light.sofa", "turn_on", "ok", None)
     store.record_action(
-        HOME, "phone", "u-ana", "lock.entrada", "unlock", "denied", "delicate_requires_admin"
+        HOME, "device", "phone", "u-ana", "lock.entrada", "unlock", "denied", "delicate_requires_admin"
     )
-    store.record_action(HOME, None, None, "cover.garaje", "open", "confirmation_required", None)
+    store.record_action(HOME, "machine", None, None, "cover.garaje", "open", "confirmation_required", None)
 
     rows = store.list_actions(HOME, None, 50)
 
     assert [r["entity_id"] for r in rows] == ["cover.garaje", "lock.entrada", "light.sofa"]
     assert [r["id"] for r in rows] == sorted((r["id"] for r in rows), reverse=True)
     machine, phone, tv = rows
-    assert machine["device"] is None and machine["user"] is None  # la máquina
+    assert machine["actor"] == "machine"
+    assert machine["device"] is None and machine["user"] is None
+    assert phone["actor"] == "device" and tv["actor"] == "device"
     assert machine["outcome"] == "confirmation_required"
     assert phone["device"] == {"id": "phone", "name": "Móvil"}
     assert phone["user"] == {"id": "u-ana", "name": "Ana"}
@@ -140,7 +146,7 @@ def test_record_and_list_actions(engine):
     assert tv["reason"] is None
     assert tv["at"].tzinfo is not None
     assert set(tv) == {
-        "id", "at", "entity_id", "action", "outcome", "reason", "device", "user"
+        "id", "at", "actor", "entity_id", "action", "outcome", "reason", "device", "user"
     }
 
     # `before` pagina; `limit` corta; otro hogar no ve nada.
@@ -177,8 +183,8 @@ def test_retired_device_keeps_history(engine):
     _user(engine, "u-ana", "Ana")
     _device(engine, "phone", "Móvil", user_id="u-ana")
     _device(engine, "tv", "Tele")
-    store.record_action(HOME, "phone", "u-ana", "light.sofa", "turn_on", "ok", None)
-    store.set_override(HOME, "lock.entrada", "blocked", "phone")
+    store.record_action(HOME, "device", "phone", "u-ana", "light.sofa", "turn_on", "ok", None)
+    store.set_override(HOME, "lock.entrada", "blocked", "device", "phone")
 
     with Session(engine) as s:
         for record in s.exec(select(ClientRecord)).all():
@@ -196,7 +202,18 @@ def test_retired_device_keeps_history(engine):
         c.execute(text("DELETE FROM users WHERE id = 'u-ana'"))
 
     (row,) = store.list_actions(HOME, None, 50)
-    assert row["device"] is None and row["user"] is None
+    # Quien fue ya no existe, pero no fue la máquina: `actor` lo sigue diciendo.
+    assert row["device"] is None and row["user"] is None and row["actor"] == "device"
     assert (row["entity_id"], row["action"], row["outcome"]) == ("light.sofa", "turn_on", "ok")
     (policy,) = store.list_overrides(HOME)
     assert policy["mode"] == "blocked" and policy["updated_by"] is None
+    assert policy["updated_by_actor"] == "device"
+
+
+def test_actor_is_required_and_checked(engine):
+    """`actor` solo es `machine` o `device`: otro valor es un fallo de quien llama, no una fila."""
+    with pytest.raises(ValueError):
+        store.record_action(HOME, "robot", None, None, "light.sofa", "turn_on", "ok", None)
+    with pytest.raises(ValueError):
+        store.set_override(HOME, "light.sofa", "blocked", "robot", None)
+    assert store.list_actions(HOME, None, 50) == [] and store.list_overrides(HOME) == []

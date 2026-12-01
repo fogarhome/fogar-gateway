@@ -153,7 +153,8 @@ class HaEntityPolicyRecord(SQLModel, table=True):
     `all_delicate` (todas sus acciones cuentan como delicadas) o `blocked` (nadie actúa desde
     Fogar). Sin fila = el catálogo. Es configuración, no la copia de la casa: el `entity_id` se
     guarda a propósito, y la fila de una entidad que ya no está en HA se conserva.
-    `updated_by_client_id` NULL = la máquina (o un aparato ya borrado)."""
+    `updated_by_actor` dice quién lo puso (`machine` o `device`) y no se pierde nunca;
+    `updated_by_client_id` es NULL para la máquina y para un aparato ya borrado."""
 
     __tablename__ = "ha_entity_policies"
 
@@ -161,6 +162,7 @@ class HaEntityPolicyRecord(SQLModel, table=True):
     entity_id: str = Field(primary_key=True)
     mode: str
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    updated_by_actor: str
     updated_by_client_id: str | None = Field(
         default=None, foreign_key="clients.id", ondelete="SET NULL"
     )
@@ -169,14 +171,17 @@ class HaEntityPolicyRecord(SQLModel, table=True):
 class HomeActionRecord(SQLModel, table=True):
     """Una orden a la casa que llegó a la política (I3, #464): quién, sobre qué entidad, qué
     acción y cómo acabó (`outcome`, y `reason` si lo hay: siempre códigos, nunca texto de HA).
-    Sin parámetros. `client_id` y `user_id` NULL = la máquina; un aparato retirado sigue ahí,
-    así que su fila conserva quién fue (solo borrar a la persona los pone a NULL)."""
+    Sin parámetros. `actor` (`machine` o `device`) dice quién fue y no se pierde nunca.
+    `client_id` y `user_id` son NULL para la máquina; un aparato retirado sigue ahí, así que su
+    fila conserva quién fue, y solo borrar a la persona (que se lleva sus aparatos personales)
+    los pone a NULL: por eso «fue la máquina» se lee de `actor`, nunca de esos dos."""
 
     __tablename__ = "home_actions"
 
     id: int | None = Field(default=None, primary_key=True)
     home_id: str = Field(default=DEFAULT_HOME_ID, foreign_key="homes.id")
     at: datetime = Field(default_factory=lambda: datetime.now(UTC), index=True)
+    actor: str
     client_id: str | None = Field(default=None, foreign_key="clients.id", ondelete="SET NULL")
     user_id: str | None = Field(default=None, foreign_key="users.id", ondelete="SET NULL")
     entity_id: str

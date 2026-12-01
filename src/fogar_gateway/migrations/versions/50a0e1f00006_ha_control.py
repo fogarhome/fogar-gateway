@@ -3,7 +3,8 @@
 Controlar la casa (I3, #464): el ajuste por entidad que pone un admin (`all_delicate` o
 `blocked`; sin fila manda el catálogo) y el registro de las órdenes que llegan a la política.
 Las dos nacen vacías. Sus FK a `clients` y `users` ponen NULL al borrar: el registro sobrevive
-a quien lo hizo.
+a quien lo hizo, y `actor` / `updated_by_actor` (`machine` o `device`, nunca NULL) siguen
+diciendo si fue la máquina o un aparato que ya no existe.
 
 Revision ID: 50a0e1f00006
 Revises: 50a0e1f00005
@@ -28,6 +29,7 @@ def upgrade() -> None:
         sa.Column('entity_id', sqlmodel.sql.sqltypes.AutoString(), nullable=False),
         sa.Column('mode', sqlmodel.sql.sqltypes.AutoString(), nullable=False),
         sa.Column('updated_at', sqlmodel.sql.sqltypes.UTCDateTime(), nullable=False),
+        sa.Column('updated_by_actor', sqlmodel.sql.sqltypes.AutoString(), nullable=False),
         sa.Column('updated_by_client_id', sqlmodel.sql.sqltypes.AutoString(), nullable=True),
         sa.ForeignKeyConstraint(['home_id'], ['homes.id']),
         sa.ForeignKeyConstraint(['updated_by_client_id'], ['clients.id'], ondelete='SET NULL'),
@@ -38,6 +40,7 @@ def upgrade() -> None:
         sa.Column('id', sa.Integer(), nullable=False),
         sa.Column('home_id', sqlmodel.sql.sqltypes.AutoString(), nullable=False),
         sa.Column('at', sqlmodel.sql.sqltypes.UTCDateTime(), nullable=False),
+        sa.Column('actor', sqlmodel.sql.sqltypes.AutoString(), nullable=False),
         sa.Column('client_id', sqlmodel.sql.sqltypes.AutoString(), nullable=True),
         sa.Column('user_id', sqlmodel.sql.sqltypes.AutoString(), nullable=True),
         sa.Column('entity_id', sqlmodel.sql.sqltypes.AutoString(), nullable=False),

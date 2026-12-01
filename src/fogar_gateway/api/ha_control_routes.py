@@ -144,6 +144,7 @@ class _Order:
         self.started = time.monotonic()
         device = principal.device if isinstance(principal, Caller) else None
         self.home_id = _home_id(principal)
+        self.actor: store.Actor = "device" if device else "machine"
         self.client_id = device.id if device else None
         self.user_id = device.user_id if device else None
         self.entity_id = entity_id
@@ -174,7 +175,7 @@ class _Order:
             return
         try:
             await asyncio.to_thread(
-                store.record_action, self.home_id, self.client_id, self.user_id,
+                store.record_action, self.home_id, self.actor, self.client_id, self.user_id,
                 self.entity_id, self.action, outcome, reason,
             )
         except Exception as e:  # noqa: BLE001 — frontera: un fallo al apuntar no cambia lo que ya pasó con la orden (HA pudo ejecutarla)
@@ -313,8 +314,9 @@ async def put_policy(
     if body.mode not in _MODES:
         raise _invalid("mode", "choice")
     by = principal.device.id if isinstance(principal, Caller) else None
+    actor: store.Actor = "device" if by else "machine"
     await asyncio.to_thread(
-        store.set_override, _home_id(principal), entity_id, cast(Override, body.mode), by
+        store.set_override, _home_id(principal), entity_id, cast(Override, body.mode), actor, by
     )
     logger.info("ha: ajuste de entidad puesto client_id=%s mode=%s", by or "machine", body.mode)
     return {"ok": True}

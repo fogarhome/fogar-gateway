@@ -416,11 +416,12 @@ def test_migration_adds_ha_control_tables(tmp_path, monkeypatch):
         with engine.connect() as c:
             assert new <= set(inspect(c).get_table_names())
             assert {col["name"] for col in inspect(c).get_columns("ha_entity_policies")} == {
-                "home_id", "entity_id", "mode", "updated_at", "updated_by_client_id"
+                "home_id", "entity_id", "mode", "updated_at", "updated_by_actor",
+                "updated_by_client_id",
             }
             assert {col["name"] for col in inspect(c).get_columns("home_actions")} == {
-                "id", "home_id", "at", "client_id", "user_id", "entity_id", "action", "outcome",
-                "reason",
+                "id", "home_id", "at", "actor", "client_id", "user_id", "entity_id", "action",
+                "outcome", "reason",
             }
             assert inspect(c).get_pk_constraint("ha_entity_policies")["constrained_columns"] == [
                 "home_id", "entity_id"
@@ -433,29 +434,42 @@ def test_migration_adds_ha_control_tables(tmp_path, monkeypatch):
         with engine.begin() as c:
             c.execute(text(
                 "INSERT INTO ha_entity_policies (home_id, entity_id, mode, updated_at, "
-                "updated_by_client_id) VALUES ('home', 'lock.entrada', 'blocked', '2026-12-01', "
-                "'phone')"
+                "updated_by_actor, updated_by_client_id) VALUES ('home', 'lock.entrada', "
+                "'blocked', '2026-12-01', 'device', 'phone')"
             ))
             for _ in range(2):
                 c.execute(text(
-                    "INSERT INTO home_actions (home_id, at, client_id, user_id, entity_id, action, "
-                    "outcome) VALUES ('home', '2026-12-01', 'phone', 'u-ana', 'light.sofa', "
-                    "'turn_on', 'ok')"
+                    "INSERT INTO home_actions (home_id, at, actor, client_id, user_id, entity_id, "
+                    "action, outcome) VALUES ('home', '2026-12-01', 'device', 'phone', 'u-ana', "
+                    "'light.sofa', 'turn_on', 'ok')"
                 ))
         with pytest.raises(IntegrityError), engine.begin() as c:  # un hogar que no existe
             c.execute(text(
+                "INSERT INTO ha_entity_policies (home_id, entity_id, mode, updated_at, "
+                "updated_by_actor) VALUES ('nope', 'light.x', 'blocked', '2026-12-01', 'machine')"
+            ))
+        with pytest.raises(IntegrityError), engine.begin() as c:  # sin decir quién fue
+            c.execute(text(
+                "INSERT INTO home_actions (home_id, at, entity_id, action, outcome) "
+                "VALUES ('home', '2026-12-01', 'light.sofa', 'turn_on', 'ok')"
+            ))
+        with pytest.raises(IntegrityError), engine.begin() as c:
+            c.execute(text(
                 "INSERT INTO ha_entity_policies (home_id, entity_id, mode, updated_at) "
-                "VALUES ('nope', 'light.x', 'blocked', '2026-12-01')"
+                "VALUES ('home', 'light.x', 'blocked', '2026-12-01')"
             ))
         with engine.begin() as c:  # foreign_keys=ON: borra también su aparato personal
             c.execute(text("DELETE FROM users WHERE id = 'u-ana'"))
         with engine.connect() as c:
             assert c.execute(text(
-                "SELECT entity_id, mode, updated_by_client_id FROM ha_entity_policies"
-            )).all() == [("lock.entrada", "blocked", None)]
+                "SELECT entity_id, mode, updated_by_actor, updated_by_client_id "
+                "FROM ha_entity_policies"
+            )).all() == [("lock.entrada", "blocked", "device", None)]
             assert c.execute(text(
-                "SELECT id, client_id, user_id, entity_id FROM home_actions ORDER BY id"
-            )).all() == [(1, None, None, "light.sofa"), (2, None, None, "light.sofa")]
+                "SELECT id, actor, client_id, user_id, entity_id FROM home_actions ORDER BY id"
+            )).all() == [
+                (1, "device", None, None, "light.sofa"), (2, "device", None, None, "light.sofa")
+            ]
             assert c.execute(text("PRAGMA foreign_key_check")).all() == []
         engine.dispose()
         command.downgrade(database._alembic_config(), "50a0e1f00005")
