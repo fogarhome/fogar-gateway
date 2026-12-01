@@ -4,6 +4,7 @@ de acciones. Todo síncrono sobre `get_engine()`; las rutas lo llaman con `async
 El `entity_id` es contenido de HA: aquí se guarda a propósito (es configuración y registro),
 pero nunca va a un log a INFO o más. El registro no lleva parámetros."""
 
+import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast, get_args
 
@@ -18,6 +19,8 @@ from fogar_gateway.db.models import (
     UserRecord,
 )
 from fogar_gateway.services.ha.policy import Override
+
+logger = logging.getLogger(__name__)
 
 # Retención del registro: lo que llegue antes.
 ACTIONS_KEEP_DAYS = 90
@@ -39,14 +42,24 @@ def _who(record_id: str | None, name: str | None) -> dict[str, str] | None:
 
 
 def overrides(home_id: str) -> dict[str, Override]:
-    """`entity_id` → modo, para la política. Un modo que este código no conoce no se entrega."""
+    """`entity_id` → modo, para la política. Un modo que este código no conoce (una versión
+    posterior, una BD tocada a mano) cuenta como `blocked`: un ajuste que restringe nunca se
+    convierte en «sin restricción» (falla cerrado)."""
     with Session(get_engine()) as session:
         rows = session.exec(
             select(HaEntityPolicyRecord.entity_id, HaEntityPolicyRecord.mode).where(
                 HaEntityPolicyRecord.home_id == home_id
             )
         ).all()
-    return {entity_id: cast(Override, mode) for entity_id, mode in rows if mode in _MODES}
+    result: dict[str, Override] = {
+        entity_id: cast(Override, mode) if mode in _MODES else "blocked"
+        for entity_id, mode in rows
+    }
+    unknown = sum(1 for _, mode in rows if mode not in _MODES)
+    if unknown:
+        # Sin `entity_id` ni el valor: es contenido de HA y de la BD.
+        logger.warning("ha: ajustes con un modo desconocido, tratados como bloqueados n=%d", unknown)
+    return result
 
 
 def set_override(home_id: str, entity_id: str, mode: Override, by_client_id: str | None) -> None:

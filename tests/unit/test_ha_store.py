@@ -87,14 +87,31 @@ def test_list_overrides_names_who_set_them(engine):
     assert set(rows[0]) == {"entity_id", "mode", "updated_at", "updated_by"}
 
 
-def test_overrides_skips_an_unknown_mode(engine):
-    """Una fila con un modo que este código no conoce no se entrega como `Override`."""
+def test_overrides_unknown_mode_counts_as_blocked(engine, caplog):
+    """Falla cerrado: un modo que este código no conoce llega a la política como `blocked`,
+    con un aviso que no lleva ni la entidad ni el valor; el listado enseña lo guardado."""
+    store.set_override(HOME, "light.sofa", "all_delicate", None)
     with engine.begin() as c:
         c.execute(text(
             "INSERT INTO ha_entity_policies (home_id, entity_id, mode, updated_at) "
-            "VALUES ('home', 'light.x', 'raro', '2026-12-01')"
+            "VALUES ('home', 'lock.entrada', 'raro', '2026-12-01')"
         ))
-    assert store.overrides(HOME) == {}
+
+    with caplog.at_level("WARNING", logger="fogar_gateway.services.ha.store"):
+        result = store.overrides(HOME)
+
+    assert result == {"light.sofa": "all_delicate", "lock.entrada": "blocked"}
+    (record,) = caplog.records
+    assert record.levelname == "WARNING" and "n=1" in record.getMessage()
+    assert "lock.entrada" not in record.getMessage() and "raro" not in record.getMessage()
+    assert [r["mode"] for r in store.list_overrides(HOME)] == ["all_delicate", "raro"]
+
+
+def test_overrides_known_modes_do_not_warn(engine, caplog):
+    store.set_override(HOME, "light.sofa", "blocked", None)
+    with caplog.at_level("WARNING", logger="fogar_gateway.services.ha.store"):
+        assert store.overrides(HOME) == {"light.sofa": "blocked"}
+    assert caplog.records == []
 
 
 def test_record_and_list_actions(engine):
