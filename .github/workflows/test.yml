@@ -92,7 +92,7 @@ jobs:
         working-directory: web
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: web/package.json
       - uses: actions/setup-node@v7
@@ -122,7 +122,7 @@ jobs:
           version: "0.13.7"
 
       # La web compilada va dentro del wheel (M18), como en la release.
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: web/package.json
       - uses: actions/setup-node@v7
@@ -485,7 +485,7 @@ jobs:
         run: uvx --from shellcheck-py==0.11.0.1 shellcheck install.sh
 
       # El prepareCmd compila la web y construye el wheel de la release (M18).
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: web/package.json
       - uses: actions/setup-node@v7

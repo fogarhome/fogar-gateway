@@ -35,7 +35,7 @@ jobs:
 
       # La web se compila en el prepareCmd (scripts/build-web.sh) para meterla en el wheel.
       - name: Set up pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           package_json_file: web/package.json
 
