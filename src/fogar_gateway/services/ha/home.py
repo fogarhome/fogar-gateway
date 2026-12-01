@@ -494,26 +494,44 @@ class HomeAssistantHome:
         return True
 
     async def _expose_loop(self, gen: int, client: HaClient) -> None:
-        """Con la copia lista, relee la exposición cada EXPOSE_REFRESH_S (HA no avisa)."""
+        """Con la copia lista, relee la exposición cada EXPOSE_REFRESH_S (HA no avisa).
+
+        Solo acaba cuando cambia `gen` (cierre, otra apertura, resincronización): mientras la
+        copia esté lista, una lectura fallida deja `exposed: null` y se vuelve a intentar.
+        """
         while gen == self._gen:
             await asyncio.sleep(EXPOSE_REFRESH_S)
             if gen != self._gen:
                 return
             try:
                 seq, exposed = await self._read_exposed(client)
-            except HaError:
-                # `closed`/`interrupted`: quien cortó (cierre, resincronización) ya cambió
-                # `gen` y decide el estado; aquí no hay nada que corregir.
-                return
+            except Exception as e:  # noqa: BLE001 — boundary of the expose task: it must not die while the copy is ready; a read that failed for any reason is an unknown exposure (fail closed)
+                # `closed` también sale de un `send` roto sin que nadie haya cortado nada: solo
+                # se deja de releer si de verdad cambió la apertura o la sincronización.
+                if gen != self._gen or self._copy is None:
+                    return
+                code = e.code if isinstance(e, HaError) else describe_error(e)
+                logger.debug("ha: sin exposición a Assist (%s)", code)
+                seq, exposed = self._expose_seq, None
             copy = self._copy
             if gen != self._gen or copy is None:
                 return
-            if not self._set_exposed(copy, seq, exposed):
-                continue
-            before = copy.entities
-            copy.rebuild()
-            if copy.entities != before:
-                self._emit_snapshot()
+            try:
+                if not self._set_exposed(copy, seq, exposed):
+                    continue
+                before = copy.entities
+                copy.rebuild()
+                if copy.entities != before:
+                    self._emit_snapshot()
+            except Exception as e:  # noqa: BLE001 — boundary of the expose task: a copy that could not be rebuilt is unknown, so resync (as the refetch task does)
+                if gen != self._gen:
+                    return
+                logger.warning(
+                    "ha: no se pudo aplicar la exposición a Assist (%s); se resincroniza.",
+                    describe_error(e),
+                )
+                self.resync()
+                return
 
     @staticmethod
     def _buffered(data: dict) -> dict | None:

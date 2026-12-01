@@ -803,6 +803,74 @@ async def test_expose_refresh_bad_shape_sets_null(home, monkeypatch):
     assert fake.requests["get_states"] == 1
 
 
+async def test_expose_refresh_survives_send_failure(home, monkeypatch):
+    """Un `send` que falla da `HaError("closed")` sin que nadie haya cortado nada: la lectura
+    cuenta como fallida (falla cerrado) y la tarea sigue releyendo."""
+    monkeypatch.setattr(home_mod, "EXPOSE_REFRESH_S", 0.05)
+    fake = FakeHa(home)
+    broken = {"left": 0, "raised": 0}
+
+    async def send(msg: dict) -> None:
+        if msg["payload"]["type"] == EXPOSE and broken["left"] > 0:
+            broken["left"] -= 1
+            broken["raised"] += 1
+            raise ConnectionError("socket roto")
+        await fake.send(msg)
+
+    home.tunnel_opened(fake.owner, "2026.11.2", send)
+    await _until(lambda: home.status == "ready")
+    assert home.entity("light.lampara")["exposed"] is True
+    listener = home.listen()
+    broken["left"] = 1
+    await _until(lambda: home.entity("light.lampara")["exposed"] is None)
+    assert broken["raised"] == 1
+    assert home.status == "ready"
+    assert len(_snapshots(listener)) == 1
+    # La tarea no murió: la siguiente lectura buena la recupera.
+    await _until(lambda: home.entity("light.lampara")["exposed"] is True)
+    assert home.status == "ready"
+    assert fake.requests["get_states"] == 1  # sin resincronizar
+
+
+async def test_expose_refresh_survives_unexpected_error(home, monkeypatch):
+    monkeypatch.setattr(home_mod, "EXPOSE_REFRESH_S", 0.05)
+    await _ready(home)
+    real = model.exposed
+    calls = {"n": 0}
+
+    def exposed(result):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("inesperado")
+        return real(result)
+
+    monkeypatch.setattr(model, "exposed", exposed)
+    await _until(lambda: home.entity("light.lampara")["exposed"] is None)
+    assert home.status == "ready"
+    await _until(lambda: home.entity("light.lampara")["exposed"] is True)
+    assert calls["n"] >= 2
+
+
+async def test_expose_refresh_rebuild_error_resyncs(home, monkeypatch):
+    """Si ni siquiera se puede rehacer la copia, no se sirve una de la que no fiarse."""
+    monkeypatch.setattr(home_mod, "EXPOSE_REFRESH_S", 0.05)
+    fake = await _ready(home)
+    real = home_mod._Copy.rebuild
+    calls = {"n": 0}
+
+    def rebuild(self):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("inesperado")
+        real(self)
+
+    monkeypatch.setattr(home_mod._Copy, "rebuild", rebuild)
+    fake.data[EXPOSE]["exposed_entities"]["sensor.temperatura"] = {"conversation": True}
+    await _until(lambda: fake.requests["get_states"] == 2)
+    await _until(lambda: home.status == "ready")
+    assert home.entity("sensor.temperatura")["exposed"] is True
+
+
 async def test_expose_refresh_no_snapshot_when_unchanged(home, monkeypatch):
     monkeypatch.setattr(home_mod, "EXPOSE_REFRESH_S", 0.02)
     fake = await _ready(home)
