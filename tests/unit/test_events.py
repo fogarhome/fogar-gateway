@@ -205,3 +205,15 @@ async def test_events_without_audio_never_takes_the_push_from_its_websocket(sess
     await settle(tv)
     tv_ws_tts.connect.assert_awaited_once()
     assert texts(tv_ws) == ["suena"]
+
+
+async def test_turn_end_carries_the_reply_history_id(hub, events):
+    """#465: el id de la respuesta en el historial (el que acepta `/speech`) va en `turn_end`."""
+    device = events.open(_client(), ClientConfig())
+    channel = await push(hub, HOME, end=False)
+    channel.enqueue_push("chat", {"sessionKey": HOME.session_key, "state": "final"})  # cron: sin texto
+    reply = {"role": "assistant", "content": [{"type": "text", "text": "aviso"}]}
+    channel.take_session_message({"sessionKey": HOME.session_key, "messageId": "c-1", "message": reply})
+    await channel.push_idle()
+    end = _events(device)[-1][1]
+    assert end["type"] == "turn_end" and end["message_id"] == "c-1"
