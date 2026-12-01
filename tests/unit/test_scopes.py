@@ -11,7 +11,7 @@ from fogar_gateway.services.scopes import (
 
 def test_write_and_admin_include_their_read():
     assert normalize_scopes(["conversations:write"]) == DEFAULT_SCOPES
-    assert normalize_scopes(["home:admin"]) == {"home:admin", "home:read"}
+    assert normalize_scopes(["home:admin"]) == {"home:admin", "home:read", "home:control"}
 
 
 def test_unknown_scopes_are_dropped():
@@ -22,7 +22,7 @@ def test_caps():
     assert scope_cap(None, None) == HOUSEHOLD_CAP  # del hogar: nunca home:admin
     assert "home:admin" not in HOUSEHOLD_CAP
     assert scope_cap("u", "owner") == scope_cap("u", "admin") == ALL_SCOPES - {"homeassistant:bridge"}
-    assert scope_cap("u", "member") == DEFAULT_SCOPES
+    assert scope_cap("u", "member") == DEFAULT_SCOPES | {"home:control"}
     assert scope_cap("u", None) == frozenset()  # sin membresía, nada
 
 
@@ -39,3 +39,15 @@ def test_ha_bridge_only_for_household_ha_devices():
     # una persona nunca, ni siquiera owner
     assert HA_BRIDGE not in scope_cap("u1", "owner", "ha")
     assert HA_BRIDGE not in scope_cap("u1", "admin", "ha")
+
+
+def test_admin_implies_control():
+    assert normalize_scopes({"home:admin"}) == {"home:admin", "home:read", "home:control"}
+    assert normalize_scopes({"home:control"}) == {"home:control"}  # nada más lo implica
+
+
+def test_caps_include_control():
+    assert "home:control" in scope_cap(None, None, "tv")
+    assert "home:control" in scope_cap("u", "member")
+    assert "home:control" in scope_cap("u", "owner")
+    assert "home:read" not in scope_cap("u", "member")

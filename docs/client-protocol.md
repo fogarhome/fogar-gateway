@@ -6,7 +6,7 @@ Guía completa para implementar clientes que se conecten a fogar-gateway: cómo 
 
 **Una credencial por aparato.** Un aparato se da de alta emparejándose con un código (del hogar: la tele, un altavoz, Home Assistant) o iniciando sesión con la cuenta de una persona (personal: la web, una app). Recibe un **`token`** una sola vez y lo usa siempre igual: como `token` en el handshake de un WebSocket y como `Authorization: Bearer` en HTTP (§0).
 
-**Permisos (scopes).** El aparato los pide al darse de alta y se le concede lo pedido ∩ su tope (§0, «Permisos»): `conversations:read`, `conversations:write`, `home:read`, `home:admin`. La visibilidad no cambia con ellos: un aparato del hogar ve las conversaciones del hogar; uno personal, además las de su persona.
+**Permisos (scopes).** El aparato los pide al darse de alta y se le concede lo pedido ∩ su tope (§0, «Permisos»): `conversations:read`, `conversations:write`, `home:read`, `home:control`, `home:admin` (y `homeassistant:bridge`, solo para el puente de §17). La visibilidad no cambia con ellos: un aparato del hogar ve las conversaciones del hogar; uno personal, además las de su persona.
 
 **Tres puertas, un canal, un vocabulario.** Las tres son suscriptores del mismo canal de cada conversación (§14) y hablan el mismo JSON (`message`, `turn_start`, `token`, `tool_call`, `turn_progress`, `error`, `turn_end`):
 
@@ -160,11 +160,12 @@ Cada aparato tiene **una sola credencial**, su `token`: el mismo en el handshake
 | `conversations:read` | listar las conversaciones que el aparato puede ver y leer su historial |
 | `conversations:write` | crear conversaciones, escribir, parar, quitar un pendiente, la sesión de `/ws/stream` y `/v1`. Incluye `conversations:read` |
 | `home:read` | ver el hogar, sus personas y aparatos y el estado del sistema |
-| `home:admin` | administrar personas, aparatos, emparejamientos y ajustes. Incluye `home:read` |
+| `home:control` | actuar sobre la casa de Home Assistant (§17, «Control de la casa») y verla (`GET /home/ha*`). No incluye ningún otro; solo `home:admin` lo incluye |
+| `home:admin` | administrar personas, aparatos, emparejamientos y ajustes. Incluye `home:read` y `home:control` |
 | `homeassistant:bridge` | abrir el puente `/ws/ha` (§17). No incluye ni lo incluye ningún otro; solo lo puede tener un aparato del hogar de tipo `ha` |
 
 - **Los pide el aparato** en `POST /auth/login` y `POST /pair` (`scopes`); se le concede lo pedido ∩ su tope. Sin la lista, el login concede `conversations:write` y `/pair`, lo que aprobó el administrador.
-- **Tope:** un aparato personal, el rol de su persona (dueño y administrador, los cuatro; miembro, `conversations:*`); uno del hogar, lo que aprobó el administrador, como mucho `home:read` (`home:admin` exige una persona detrás), más `homeassistant:bridge` si es de tipo `ha` (§17). El tope se aplica en cada petición: si a una persona le bajan el rol, sus aparatos pierden al momento lo que ya no le toca (una sesión de `/ws/stream`, en la siguiente revalidación).
+- **Tope:** un aparato personal, el rol de su persona (dueño y administrador, todos menos `homeassistant:bridge`; miembro, `conversations:*` y `home:control`); uno del hogar, lo que aprobó el administrador, como mucho `conversations:*`, `home:read` y `home:control` (`home:admin` exige una persona detrás), más `homeassistant:bridge` si es de tipo `ha` (§17). Nadie gana un permiso solo porque su tope suba: vale lo guardado ∩ el tope, así que `home:control` hay que pedirlo (login) o concederlo (código de emparejamiento, edición del aparato). El tope se aplica en cada petición: si a una persona le bajan el rol, sus aparatos pierden al momento lo que ya no le toca (una sesión de `/ws/stream`, en la siguiente revalidación).
 - **Pedir más:** un aparato personal inicia sesión otra vez; a uno del hogar se los cambia un administrador.
 - **Sin el permiso:** HTTP `403 {"detail": "missing_scope"}` con `WWW-Authenticate: Bearer error="insufficient_scope", scope="<el que falta>"`; `/ws/stream` cierra con **4011** (§13), y `/ws/ha` también (§17). Los permisos no cambian qué conversaciones ves: una privada de otra persona nunca, ni siquiera con `home:admin`.
 
@@ -1222,7 +1223,7 @@ Tras el `ready`, la integración abre una conexión WebSocket con HA **dedicada 
 | Sentido | Mensaje | Qué es |
 |---|---|---|
 | integración → gateway | `{"type": "ha_ws_opened", "ha_version": "2026.11.2"}` | La integración abrió la API de HA y se autenticó (`auth_ok`). Desde aquí el gateway manda órdenes; los `id` empiezan en 1. `ha_version` opcional, hasta 32 caracteres (otro valor es `null`). Cada `ha_ws_opened` reinicia el túnel y la sincronización |
-| integración → gateway | `{"type": "ha_ws_closed", "reason": "auth_invalid" \| "unavailable"}` | La conexión interna con HA se cayó o se rechazó: las órdenes pendientes fallan y la copia se borra. `auth_invalid` (HA rechazó al usuario «Fogar») es lo único que hay que arreglar en HA; cualquier otro `reason` cuenta como `unavailable` |
+| integración → gateway | `{"type": "ha_ws_closed", "reason": "auth_invalid" \| "disabled" \| "unavailable"}` | La conexión interna con HA se cayó, se rechazó o se cortó a propósito: las órdenes pendientes fallan y la copia se borra. `auth_invalid` (HA rechazó al usuario «Fogar») deja la copia `auth_invalid` y es lo único que hay que arreglar en HA; `disabled` (I3, #464: el interruptor de la integración) la deja `disabled`; cualquier otro `reason` (o ninguno) cuenta como `unavailable` y la deja `disconnected` |
 | los dos sentidos | `{"type": "ha_ws", "payload": {…}}` | Un mensaje de la API de HA tal cual (`result`, `event`; las órdenes del gateway: `subscribe_events`, `config/…/list`, `get_states`…). `payload` es un objeto |
 | integración → gateway | `{"type": "ha_ws_part", "data": "…", "last": false}` | Un trozo de un `ha_ws` que serializado pasaría de 1 MiB |
 
@@ -1231,8 +1232,9 @@ Tras el `ready`, la integración abre una conexión WebSocket con HA **dedicada 
 - **Conexión dedicada, `id` del gateway.** La integración no manda nada propio por esa conexión (ni `ping`, ni suscripciones, ni `supported_features`: sin `coalesce_messages`) y reenvía los `id` sin tocarlos. Si necesita la API para otras cosas, abre otra conexión.
 - **Trozos.** La integración serializa el mensaje completo (`{"type":"ha_ws","payload":…}`) y lo parte por **caracteres Unicode** (nunca por bytes) en trozos de como mucho **200 000** caracteres, para que cada frame quede bajo el tope de 1 MiB en UTF-8. El gateway concatena los `data` hasta `last: true` y procesa el resultado como un `ha_ws`. Tope de un mensaje reunido: `HA_WS_MAX_MESSAGE_BYTES` (32 MiB); las órdenes del gateway son pequeñas y nunca se parten.
 - **El usuario «Fogar» de HA es administrador**: `homeassistant/expose_entity/list` lo exige. Si HA rechaza esa orden, la sincronización sigue y las entidades llevan `exposed: null`.
+- **La exposición a Assist se relee** (I3, #464): HA no avisa cuando cambia, así que con la copia `ready` el gateway vuelve a pedir `homeassistant/expose_entity/list` cada **30 s** y también tras cada `entity_registry_updated` (con la relectura de esa lista). Un cambio de exposición hecho en HA tarda, por tanto, hasta unos 30 s en llegar a Fogar. Si una relectura falla, **todas** las entidades pasan a `exposed: null` hasta la siguiente lectura buena, y mientras tanto los miembros y los aparatos del hogar no pueden actuar (ver «Control de la casa»). Si la exposición cambia, el SSE manda un `snapshot` nuevo.
 - **Sincronización** en cada `ha_ws_opened`: suscripción a `state_changed` y a los cinco `*_registry_updated`, luego las listas (`floor`, `area`, `device`, `entity`, `label`), `get_states` y `expose_entity/list`; la copia se cambia de golpe, nunca se sirve a medias. Un `*_registry_updated` vuelve a pedir esa lista (ráfagas agrupadas en 1 s). Si un paso falla, la copia queda `unavailable` y se reintenta con espera (1 s hasta 60 s) mientras el túnel siga abierto. Cada orden espera su `result` `HA_WS_REQUEST_TIMEOUT_S` (10 s); de un error de HA el gateway solo conserva su `code`.
-- **La copia solo guarda atributos de una lista permitida** (`unit_of_measurement`, `device_class`, `state_class`, `icon`, `brightness`, `color_mode`, `current_temperature`, `temperature`, `hvac_action`, `current_position`, `percentage`): nunca `entity_picture`, tokens de cámaras ni otro atributo. Tampoco guarda las entidades deshabilitadas. Vive solo en memoria, nunca en la BD.
+- **La copia solo guarda atributos de una lista permitida** de 25: los 11 de la I2 (`unit_of_measurement`, `device_class`, `state_class`, `icon`, `brightness`, `color_mode`, `current_temperature`, `temperature`, `hvac_action`, `current_position`, `percentage`) y los 14 que la I3 (#464) necesita para validar una acción y pintar su control (`supported_features`, `supported_color_modes`, `min_color_temp_kelvin`, `max_color_temp_kelvin`, `color_temp_kelvin`, `rgb_color`, `hvac_modes`, `min_temp`, `max_temp`, `target_temp_step`, `volume_level`, `is_volume_muted`, `code_format`, `code_arm_required`). Nunca `entity_picture`, tokens de cámaras, los `media_*` de contenido (título, artista, imagen) ni otro atributo. Tampoco guarda las entidades deshabilitadas. Vive solo en memoria, nunca en la BD.
 - **Reintento de la integración.** Tras `ha_ws_closed`, la integración reintenta sola con espera y manda otro `ha_ws_opened` al volver. Una integración que no manda `ha_ws_opened` sigue conectada; la copia queda `disconnected`.
 
 **Qué ignora y cuenta el gateway (el puente no se cierra)**
@@ -1240,13 +1242,127 @@ Tras el `ready`, la integración abre una conexión WebSocket con HA **dedicada 
 - Mensajes del túnel de un puente sustituido (`frames_ignored.stale`) y mensajes mal formados (`ha_ws` sin `payload` objeto, `ha_ws_part` sin `data` texto y `last` booleano: `frames_ignored.invalid`).
 - Un `ha_ws` o `ha_ws_part` antes de `ha_ws_opened` (`dropped.before_open`) o con un `id` desconocido (`dropped.unknown_id`). No cuentan como desconocidos los `result` de las bajas (`unsubscribe_events`) que manda el gateway al resincronizar, ni el `result` tardío o los `event` de una suscripción cuyo `result` no llegó a tiempo: esa suscripción también se da de baja en la siguiente resincronización.
 - Un mensaje reunido que supera el tope (`dropped.too_large`), o un `ha_ws` que llega con un mensaje partido a medias o un reensamblado que no es un `ha_ws` (`dropped.interrupted`): se descarta y se resincroniza. Si pasa durante una sincronización, esa sincronización falla (`unavailable`, `syncs.failed`) y se reintenta con la misma espera; con la copia lista, la primera resincronización es inmediata y otra antes de 60 s espera el doble que la anterior (1 s hasta 60 s), así que un mensaje que siempre llega demasiado grande nunca provoca un bucle.
-- Contadores en `gateway_stats` (`ha`): túneles abiertos y cerrados, sincronizaciones `ok`/`failed`, órdenes con plazo vencido, trozos recibidos.
+- Contadores en `gateway_stats` (`home_assistant`): túneles abiertos y cerrados, sincronizaciones `ok`/`failed`, órdenes con plazo vencido, trozos recibidos.
 
-**Estado y API de lectura.** La copia está `disconnected` (sin puente o sin túnel), `syncing`, `ready`, `unavailable` (falló, reintentando) o `auth_invalid` (hasta el siguiente `ha_ws_opened`). `/system/state` `home_assistant.tunnel` da `{status, synced_at, entities}`; `fogar-gw status` lo resume como `N entidades`, `sincronizando`, `sin túnel` (`disconnected`), `HA no responde` (`unavailable`) o `HA rechazó al usuario Fogar`. Fuera de `ready` no hay copia: el panel deja de enseñar la casa anterior y, lista, dice cuándo se sincronizó. Con `home:read`:
+**Estado y API de lectura.** La copia está `disconnected` (sin puente o sin túnel), `syncing`, `ready`, `unavailable` (falló, reintentando), `auth_invalid` o `disabled` (cortado desde Home Assistant con el interruptor de la integración; I3). `auth_invalid` y `disabled` duran hasta el siguiente `ha_ws_opened`; si entretanto el puente se desconecta, la copia pasa a `disconnected` (una integración que reconecta con el interruptor apagado vuelve a mandar `ha_ws_closed` `disabled`). `/system/state` `home_assistant.tunnel` da `{status, synced_at, entities}`; `fogar-gw status` lo resume como `N entidades`, `sincronizando`, `sin túnel` (`disconnected`), `HA no responde` (`unavailable`), `HA rechazó al usuario Fogar` (`auth_invalid`) o `cortado desde HA` (`disabled`). Fuera de `ready` no hay copia: el panel deja de enseñar la casa anterior y, lista, dice cuándo se sincronizó. Con `home:read` **o** `home:control` (quien controla la casa tiene que verla; sin ninguno, `403 missing_scope` con `scope="home:read"`):
 
 - `GET /home/ha`: `{status, ha_version, synced_at, counts: {floors, areas, devices, entities}}`, siempre 200.
 - `GET /home/ha/home`: la copia entera (`as_of`, `floors`, `areas`, `devices`, `entities`, `labels`; cada entidad con `state`, `last_changed`, `attributes` permitidos, `area_id` efectivo, `exposed`, `hidden`…). Si no está `ready`: `503 {"detail": {"code": "ha_unavailable", "status": "…"}}`; el mensaje de HA nunca sale.
 - `GET /home/ha/stream` (SSE, `retry: 1000`): primero `status` y, si está `ready`, `snapshot`; luego `state` (`{entity_id, state, last_changed, attributes}` o `removed: true`), un `snapshot` nuevo tras cada cambio de listas o resincronización y `status` al cambiar. Cada stream dura como mucho `STREAM_MAX_S` (como `/events`); un lector lento se corta y al reconectar recibe otra foto.
+
+### Control de la casa (I3)
+
+Desde la I3 (#464) Fogar también **actúa** sobre Home Assistant: el panel (vista «Casa») y cualquier cliente con la API. No es una pasarela de servicios de HA: solo existe un catálogo cerrado de acciones, cada orden toca **una** entidad y una política decide quién puede qué. El gateway nunca recibe ni manda un `code` de alarma o cerradura.
+
+**Permiso.** Actuar pide **`home:control`** (§0, «Permisos»):
+
+- lo incluye `home:admin` (dueños y administradores que iniciaron sesión pidiéndolo) y nada más lo incluye; la máquina (`X-Admin-Token`) puede siempre;
+- un **miembro** puede tenerlo (su tope es `conversations:*` + `home:control`) y un **aparato del hogar** de cualquier tipo también (tope: `conversations:*`, `home:read`, `home:control`);
+- nadie lo gana solo: un login lo pide en `scopes`; a un aparato del hogar se lo da un administrador al abrir el código (`fogar-gw pair --scope home:control`, o la casilla «Controlar la casa» del panel) o editándolo. Un código de emparejamiento no lo propone por defecto, tampoco `pair --type ha`.
+
+**Catálogo (v1).** Cada acción es el servicio de HA del mismo nombre en el dominio de la entidad. Lo que no está aquí no existe para Fogar (ni otro servicio, ni otro parámetro):
+
+| Dominio | Acción | Parámetros | Nivel |
+|---|---|---|---|
+| `light` | `turn_on` | opcionales: `brightness_pct` entero 0–100 (si la luz regula), `color_temp_kelvin` entero en el rango de la entidad (si tiene el modo `color_temp`; sin rango publicado, 2000–6535), `rgb_color` `[r, g, b]` enteros 0–255 (si tiene un modo de color) | cotidiana |
+| `light` | `turn_off`, `toggle` | — | cotidiana |
+| `switch`, `input_boolean`, `fan` | `turn_on`, `turn_off`, `toggle` | — | cotidiana |
+| `fan` | `set_percentage` | `percentage` entero 0–100 | cotidiana |
+| `cover` | `open_cover`, `close_cover`, `stop_cover`, `set_cover_position` | `position` entero 0–100 (solo `set_cover_position`) | cotidiana; con `device_class` `garage`, `gate` o `door`, `open_cover` y `set_cover_position` son **delicadas** |
+| `climate` | `set_temperature` | `temperature` número entre `min_temp` y `max_temp` de la entidad (sin ellos, 5–35) | cotidiana |
+| `climate` | `set_hvac_mode` | `hvac_mode`, uno de los `hvac_modes` de la entidad | cotidiana |
+| `climate` | `turn_on`, `turn_off` | — | cotidiana |
+| `media_player` | `media_play`, `media_pause`, `media_stop`, `media_next_track`, `media_previous_track`, `turn_on`, `turn_off` | — | cotidiana |
+| `media_player` | `volume_set` | `volume_level` número 0–1 | cotidiana |
+| `media_player` | `volume_mute` | `is_volume_muted` booleano | cotidiana |
+| `scene`, `script` | `turn_on` | — | cotidiana |
+| `button`, `input_button` | `press` | — | cotidiana |
+| `lock` | `lock` | — | cotidiana |
+| `lock` | `unlock`, `open` | — | **delicada** |
+| `alarm_control_panel` | `alarm_arm_home`, `alarm_arm_away`, `alarm_arm_night` | — | cotidiana |
+| `alarm_control_panel` | `alarm_disarm` | — | **delicada** |
+| `valve` | `close_valve` | — | cotidiana |
+| `valve` | `open_valve`, `set_valve_position` | `position` entero 0–100 (solo `set_valve_position`) | **delicada** |
+| `siren` | `turn_off` | — | cotidiana |
+| `siren` | `turn_on` | — | **delicada** |
+
+- **Lo que la entidad soporta lo decide el gateway, no HA:** una acción que pide un bit de `supported_features` que la entidad no tiene (posición de una persiana, volumen de un reproductor, `lock.open`…) no existe para esa entidad. Sin `code`: armar una alarma con `code_arm_required: true` o desarmar una con `code_format` tampoco existe. Una cerradura que pide código no se sabe de antemano: HA la rechaza y sale `ha_action_failed`.
+- **Parámetros:** salvo en `light.turn_on`, el parámetro de una acción es obligatorio. Los tipos son estrictos: un entero es un entero JSON (`40`, no `"40"` ni `40.0` ni `true`); un número, entero o decimal finito. Uno desconocido, de más, fuera de rango o que la entidad no admite es `invalid_params`; a HA solo llegan los parámetros validados.
+- Ampliar el catálogo es un cambio deliberado del gateway.
+
+**Política.** Cada acción es cotidiana o delicada (el riesgo está en la acción: cerrar una cerradura es cotidiano, abrirla es delicado). La decisión es `allow`, `confirm` o `deny` con su motivo:
+
+| Quién llama | Acción cotidiana | Acción delicada |
+|---|---|---|
+| La máquina, o un aparato con `home:admin` | `allow` | `confirm` |
+| Un aparato con `home:control` y sin `home:admin` (un miembro, un aparato del hogar, o el de un dueño que no pidió `home:admin`) | `allow` solo si la entidad está expuesta a Assist (`exposed: true`); si no, `deny` `not_exposed` | `deny` `delicate_requires_admin` (`not_exposed` si además no está expuesta) |
+
+- **Admin lo decide el aparato, no la persona:** cuenta tener `home:admin` entre los permisos efectivos de ese aparato.
+- **Ajuste por entidad** (lo pone un admin, `/home/ha/policies`): `blocked` = nadie actúa sobre ella desde Fogar, tampoco un admin ni la máquina (`deny` `entity_blocked`; se sigue viendo); `all_delicate` = todas sus acciones cuentan como delicadas. Sin ajuste manda el catálogo.
+- **Falla cerrado:** `exposed` `false` o `null` (HA no dio la lista, o su relectura falló) es `not_exposed` para quien no es admin; un ajuste guardado con un modo que el gateway no conoce cuenta como `blocked`; cualquier fallo al decidir es `deny` `policy_error`.
+- **Confirmación:** una acción `confirm` solo se manda a HA si el cuerpo trae `"confirm": true`. Es la confirmación de intención de la persona en pantalla (el cliente pregunta y repite la orden), no una segunda credencial. En una acción `allow`, `confirm` se ignora.
+
+**`POST /home/ha/entities/{entity_id}/actions`** (`home:control`)
+
+```json
+{"action": "turn_on", "params": {"brightness_pct": 40}, "confirm": false}
+```
+
+`action` es obligatoria; `params` (objeto) y `confirm` (booleano) son opcionales; cualquier otra clave se rechaza. A HA se manda `call_service` con ese dominio y servicio, `service_data` = los parámetros validados y `target.entity_id` = la entidad. La respuesta no trae el estado nuevo: llega por el `state` del SSE de siempre. Las comprobaciones van en este orden y gana la primera que falla; los errores son `{"detail": {"code": …, …}}` salvo `missing_scope`, que conserva su forma (§0):
+
+| Caso | Respuesta |
+|---|---|
+| Sin credencial válida | 401 |
+| Sin `home:control` | 403 `{"detail": "missing_scope"}` (`WWW-Authenticate` con `scope="home:control"`) |
+| `entity_id` que no tiene la forma `dominio.objeto` en minúsculas (`[a-z0-9_]+\.[a-z0-9_]+`) | 404 `entity_not_found`, sin mirar la copia, la BD ni HA |
+| La copia no está `ready` | 503 `ha_unavailable` + `status` |
+| La entidad no está en la copia | 404 `entity_not_found` |
+| El cuerpo no es JSON, le falta `action`, trae una clave de más o un tipo equivocado (`"confirm": 1`) | 422 `invalid_params` + `field` (`action`, `params`, `confirm` o `body`) y `error` (`missing`, `unknown` o `type`) |
+| La acción no está en el catálogo para ese dominio, o la entidad no la soporta | 422 `unsupported_action` (gana a los parámetros) |
+| Parámetros inválidos | 422 `invalid_params` + `field` (el nombre del parámetro, o `params`) y `error` (`missing`, `unknown`, `type`, `range` o `choice`); nunca el valor |
+| La política deniega | 403 `action_not_allowed` + `reason` (`not_exposed`, `delicate_requires_admin`, `entity_blocked` o `policy_error`) |
+| La política pide confirmación y no llega `confirm: true` | 409 `confirmation_required` (no se manda nada a HA) |
+| HA no contesta en `HA_WS_REQUEST_TIMEOUT_S` (10 s) | 504 `ha_timeout` |
+| El túnel se cerró, se reabrió o se resincronizó con la orden en vuelo (o la copia dejó de estar lista justo antes de mandarla) | 503 `ha_unavailable` + `status`, enseguida, sin esperar el plazo |
+| HA devuelve un error | 502 `ha_action_failed`, con `ha_code` solo si el código de HA tiene la forma `[a-z_]{1,64}`; el mensaje de HA nunca sale |
+| Hecho | 200 `{"ok": true}` |
+
+- **Un 504 o un 503 con la orden ya enviada no dice que no se ejecutó:** HA pudo recibirla y hacerla. El cliente no debe repetirla a ciegas (un `toggle` repetido deshace el anterior); que mire el estado que le llega por el SSE.
+- La entidad se vuelve a mirar justo antes de decidir: si desaparece o deja de estar expuesta entre el `GET /home/ha/controls` y el `POST`, la respuesta es la de ese instante (404, 403), nunca un 500.
+- Una orden que falla solo afecta a esa orden: ni el puente ni la copia cambian por ella.
+
+**`GET /home/ha/controls`** (`home:read` o `home:control`). Lo que quien llama puede hacer ahora mismo, para pintar los controles:
+
+```json
+{"entities": {"light.salon": [{"action": "turn_on", "level": "everyday", "decision": "allow", "reason": null}],
+              "lock.entrada": [{"action": "lock", "level": "everyday", "decision": "allow", "reason": null},
+                               {"action": "unlock", "level": "delicate", "decision": "confirm", "reason": null}]}}
+```
+
+Solo aparecen las entidades con alguna acción del catálogo que soporten, y de cada una solo esas acciones. `level` es `everyday` o `delicate` (el del catálogo, sin el ajuste); `decision`, lo que respondería la política (`allow`, `confirm`, `deny`) y `reason`, su motivo si es `deny`. A quien ve la casa con `home:read` pero **sin `home:control`** todas las filas le llegan `deny` con `reason: "missing_scope"`. Si la copia no está `ready`, `503 ha_unavailable`. Es una foto: vuelve a pedirla cuando el SSE mande un `snapshot` (cambió la exposición o las listas) y tras cambiar un ajuste; el `POST` decide siempre de nuevo.
+
+**`/home/ha/policies`** (`home:admin`): el ajuste por entidad. Es configuración y vive en la BD (a diferencia de la copia).
+
+- `GET /home/ha/policies` → `{"policies": [{entity_id, mode, updated_at, updated_by_actor, updated_by, known}]}`, por `entity_id`. `mode` es lo guardado tal cual; `known: false` señala un valor fuera del contrato (que la política trata como `blocked`). `updated_by_actor` dice quién lo puso: `"machine"` (la máquina) o `"device"` (un aparato); `updated_by` es `{id, name}` de ese aparato, o `null` si fue la máquina o si el aparato ya no existe (se borró a su persona): con `updated_by_actor: "device"` y `updated_by: null`, fue un aparato borrado, no la máquina. Incluye los ajustes de entidades que ya no están en HA (se conservan: pueden volver), para poder borrarlos.
+- `PUT /home/ha/policies/{entity_id}` con `{"mode": "all_delicate" | "blocked"}` → `{"ok": true}`. La entidad tiene que estar en la copia: `404 entity_not_found` (también con un id de forma rara), `503 ha_unavailable` sin copia, `422 invalid_params` (`field: "mode"`, `error: "choice"`, o el cuerpo mal formado).
+- `DELETE /home/ha/policies/{entity_id}` → `{"ok": true}` y vuelve a mandar el catálogo; `404 entity_not_found` si no había ajuste. No mira la copia.
+
+**`GET /home/ha/actions?before=&limit=`** (`home:admin`): el registro de órdenes, lo más reciente primero.
+
+```json
+{"actions": [{"id": 812, "at": "2026-12-01T20:14:03.120000+00:00", "entity_id": "lock.entrada", "action": "unlock",
+              "outcome": "denied", "reason": "delicate_requires_admin", "actor": "device",
+              "device": {"id": "…", "name": "Tele del salón"}, "user": null}]}
+```
+
+- `limit`: por defecto 50; se recorta a 1–200 (no entero → `422 invalid_params`). `before`: el `id` de la última fila recibida, para la página siguiente (solo las de `id` menor; no es un entero positivo → `422 invalid_params`).
+- `outcome`: `ok`, `denied` (con su `reason`), `confirmation_required`, `ha_timeout`, `ha_unavailable` o `ha_action_failed` (`reason` = el `ha_code`, si lo hubo). `actor` dice quién dio la orden: `"machine"` (la máquina, `X-Admin-Token`) o `"device"` (un aparato). `device` y `user` son `{id, name}` o `null`: los dos son `null` para la máquina, `user` es `null` en un aparato del hogar, y los dos pasan a `null` cuando se borra a la persona (que se lleva sus aparatos personales). Por eso «fue la máquina» se lee solo de `actor`: una fila con `actor: "device"` y `device: null` es de un aparato que ya no existe.
+- **Solo se apunta lo que llega a la política** (entidad y acción válidas): un 401, un 403 por permiso, un 404 o un 422 no dejan fila, y tampoco un `503 ha_unavailable` anterior a la política (la copia dejó de estar lista justo antes de decidir y mandar); el `503` de una orden ya enviada sí se apunta (`ha_unavailable`). **Sin parámetros**, nunca.
+- Se guarda 90 días o 10 000 filas, lo que llegue antes (se poda al arrancar y una vez al día).
+
+**Privacidad.** El `entity_id` es contenido de Home Assistant: los logs del gateway a INFO llevan solo `client_id`, dominio, acción, resultado y duración, y el log de acceso HTTP enmascara lo que sigue a `/home/ha/entities/` y `/home/ha/policies/` (y quita la query). Los contadores de `gateway_stats` (`home_assistant.actions` por resultado, `policy_errors`) tampoco llevan entidades. El `entity_id` solo se guarda donde hace falta: en los ajustes y en el registro.
+
+**Corte desde Home Assistant.** Si la integración manda `ha_ws_closed` con `reason: "disabled"` (su interruptor), la copia se borra y queda `disabled`: las lecturas y las órdenes responden `503 ha_unavailable` con `status: "disabled"`, el panel dice «Cortado desde Home Assistant» y `fogar-gw status`, `cortado desde HA`. Vuelve con el siguiente `ha_ws_opened`; el gateway nunca reabre un túnel por su cuenta.
 
 ### Cierres
 

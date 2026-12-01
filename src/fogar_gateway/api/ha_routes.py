@@ -52,7 +52,7 @@ router = APIRouter()
 # Un `type` que se puede escribir en el log tal cual; otro valor se registra solo por su tipo.
 _LOGGABLE_TYPE = re.compile(r"^[a-z_]{1,32}$")
 _TUNNEL_TYPES = frozenset({"ha_ws_opened", "ha_ws_closed", "ha_ws", "ha_ws_part"})
-_CLOSE_REASONS = frozenset({"auth_invalid", "unavailable"})
+_CLOSE_REASONS = frozenset({"auth_invalid", "disabled", "unavailable"})
 
 
 @router.websocket("/ws/ha")
@@ -166,6 +166,10 @@ async def _receive_loop(
     """Lee hasta que el cliente se va. Nada de lo que llega cierra el puente: los mensajes del
     túnel van a `ha_home` (solo los del puente vigente) y el resto se ignora con su contador."""
     client_id = conn.client_id
+    # Un cerrojo por conexión para lo que el túnel manda por este socket: varias órdenes a HA
+    # (y la sincronización) envían a la vez, y no todos los backends de WebSocket admiten dos
+    # `send` solapados (uvicorn sans-IO sí; el `websockets` antiguo no).
+    send_lock = asyncio.Lock()
     while True:
         message = await websocket.receive()
         if message["type"] == "websocket.disconnect":
@@ -186,7 +190,7 @@ async def _receive_loop(
         if isinstance(kind, str) and kind in _TUNNEL_TYPES:
             if ha_link.current is not conn:
                 _ignored(client_id, "stale", f"type={kind}")
-            elif not _tunnel(websocket, conn, ha_home, kind, data):
+            elif not _tunnel(websocket, conn, ha_home, kind, data, send_lock):
                 _ignored(client_id, "invalid", f"type={kind}")
             continue
         shown = kind if isinstance(kind, str) and _LOGGABLE_TYPE.match(kind) else type(kind).__name__
@@ -194,13 +198,20 @@ async def _receive_loop(
 
 
 def _tunnel(
-    websocket: WebSocket, conn: HaConnection, ha_home: HomeAssistantHome, kind: str, data: dict
+    websocket: WebSocket,
+    conn: HaConnection,
+    ha_home: HomeAssistantHome,
+    kind: str,
+    data: dict,
+    send_lock: asyncio.Lock,
 ) -> bool:
-    """Un mensaje del túnel para `ha_home`; False si le falta un campo o tiene otro tipo."""
+    """Un mensaje del túnel para `ha_home`; False si le falta un campo o tiene otro tipo.
+    `send_lock` es el de la conexión: lo comparten los `send` de todas sus aperturas."""
     if kind == "ha_ws_opened":
 
         async def send(msg: dict[str, Any]) -> None:
-            await websocket.send_json(msg)
+            async with send_lock:
+                await websocket.send_json(msg)
 
         ha_home.tunnel_opened(conn, ha_version_or_none(data.get("ha_version")), send)
     elif kind == "ha_ws_closed":

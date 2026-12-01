@@ -12,7 +12,7 @@ from tests.integration.test_auth import _add_user, _bearer, _http
 
 ADMIN = ["conversations:write", "home:admin"]
 CONVERSE = ["conversations:read", "conversations:write"]
-EVERYTHING = ["conversations:read", "conversations:write", "home:admin", "home:read"]
+EVERYTHING = ["conversations:read", "conversations:write", "home:admin", "home:control", "home:read"]
 HANDSHAKE = {"token": VALID_KEY, "protocol": 5, "input_mode": "text", "output_mode": ["text"]}
 
 
@@ -60,7 +60,7 @@ def test_login_grants_what_is_asked_within_the_role(http):
     assert owner["scopes"] == EVERYTHING
     assert http.get("/home/devices", headers=_bearer(owner["token"])).status_code == 200
     member = _login(http, "ana", scopes=ADMIN)  # pide de más: se recorta al rol
-    assert member["scopes"] == CONVERSE
+    assert member["scopes"] == [*CONVERSE, "home:control"]
 
 
 def test_unknown_scope_is_422(http):
@@ -78,7 +78,8 @@ def test_demoting_the_person_cuts_her_devices_at_once(http, db_engine, users):
         s.add(m)
         s.commit()
     assert http.get("/home/devices", headers=_bearer(token)).status_code == 403
-    assert http.get("/auth/me", headers=_bearer(token)).json()["scopes"] == CONVERSE
+    # un member conserva `home:control` (tope del rol), pero ya no `home:admin` ni `home:read`
+    assert http.get("/auth/me", headers=_bearer(token)).json()["scopes"] == [*CONVERSE, "home:control"]
     # Lo concedido sigue guardado: si vuelve a ser administradora, lo recupera sin entrar otra vez.
     with Session(db_engine) as s:
         m = s.get(MembershipRecord, (users["sito"], "home"))
@@ -111,6 +112,14 @@ def test_household_device_with_read_lists_but_cannot_create(http, admin_headers)
     assert r.status_code == 403
     assert 'scope="conversations:write"' in r.headers["www-authenticate"]
     assert http.get("/auth/me", headers=tablet).status_code == 401  # /auth es de personas
+
+
+def test_household_can_be_granted_control(http, admin_headers):
+    r = http.post("/home/devices", json={"name": "Panel", "scopes": ["conversations:write", "home:control"]},
+                  headers=admin_headers)
+    assert r.status_code == 201
+    r = http.post("/home/devices", json={"name": "Otro", "scopes": ["home:admin"]}, headers=admin_headers)
+    assert r.status_code == 422 and "scope_not_allowed" in r.text
 
 
 def test_admin_can_only_take_scopes_from_a_personal_device(http, admin_headers):

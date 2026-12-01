@@ -2,7 +2,8 @@
 ha_home_routes.py
 ~~~~~~~~~~~~~~~~~
 `/home/ha` (#462, I2): la copia viva de la casa de Home Assistant, solo lectura, para el panel.
-Ver `services/ha/home.py`. Todo pide `home:read`.
+Ver `services/ha/home.py`. Todo pide `home:read` o `home:control` (#464: quien controla la casa
+tiene que verla); actuar sobre ella es de `ha_control_routes.py`.
 
 - `GET /home/ha`: estado y recuentos (siempre 200).
 - `GET /home/ha/home`: la casa entera; 503 `ha_unavailable` si la copia no está `ready`.
@@ -16,14 +17,14 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from fogar_gateway.api.deps import require_scope
+from fogar_gateway.api.deps import require_any_scope
 from fogar_gateway.services import events as ev
-from fogar_gateway.services.scopes import HOME_READ
+from fogar_gateway.services.scopes import HOME_CONTROL, HOME_READ
 
 router = APIRouter(
     prefix="/home/ha",
     tags=["home-assistant"],
-    dependencies=[Depends(require_scope(HOME_READ))],
+    dependencies=[Depends(require_any_scope(HOME_READ, HOME_CONTROL))],
 )
 
 

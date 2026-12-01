@@ -3,6 +3,7 @@
 Se conecta como `send` de `HomeAssistantHome.tunnel_opened` y contesta cada orden con
 `home.on_text(owner, "ha_ws", {...})` en la siguiente vuelta del bucle, como haría el
 túnel. Los datos son fijos y se pueden cambiar en `fake.data` antes de cada orden.
+Una orden sin datos (`call_service`, I3) se contesta con éxito y `result: null`.
 """
 
 import asyncio

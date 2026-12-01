@@ -27,7 +27,8 @@ def _sleep(seconds: float) -> None:
 @click.option("--agent", help="Agente por defecto.")
 @click.option("--allowed-agent", "allowed", multiple=True, help="Agente permitido (repetible).")
 @click.option("--scope", "scopes", multiple=True, type=click.Choice(HOUSEHOLD_SCOPES),
-              help="Permiso que se le concede (repetible). Sin ninguno, conversations:write.")
+              help="Permiso que se le concede (repetible; home:control deja actuar sobre la "
+                   "casa). Sin ninguno, conversations:write.")
 @click.option("--set", "sets", multiple=True, metavar="CAMPO=TEXTO|CAMPO:=JSON",
               help="Cualquier otro campo del cliente (voz, turno…). Con := el valor va como JSON.")
 @click.option("--no-wait", is_flag=True, help="Enseña el código y termina, sin esperar.")

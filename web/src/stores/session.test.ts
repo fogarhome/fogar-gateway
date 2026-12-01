@@ -33,4 +33,34 @@ describe('sesión (4.0)', () => {
     expect(localStorage.getItem('fogar.session')).toBeNull()
     expect(sessionStorage.getItem('fogar.session')).not.toBeNull()
   })
+
+  it('guarda los scopes de este aparato: ve la casa quien cuida del hogar o tiene home:read o home:control (#464)', () => {
+    const MIEMBRO = { ...SITO, role: 'member' as const }
+    const s = useSessionStore()
+    s.signIn('fgr_tok', 'dev-1', MIEMBRO, true, ['conversations:read', 'conversations:write'])
+    expect(s.canSeeCasa).toBe(false)
+    s.setScopes(['conversations:write', 'home:control'])
+    expect(s.canSeeCasa).toBe(true)
+    // Se recuerdan: al recargar, la guarda de /casa decide antes de que conteste /auth/me.
+    setActivePinia(createPinia())
+    const otra = useSessionStore()
+    expect(otra.scopes).toEqual(['conversations:write', 'home:control'])
+    expect(otra.canSeeCasa).toBe(true)
+    otra.setScopes(['home:read'])
+    expect(otra.canSeeCasa).toBe(true)
+    otra.setScopes([])
+    expect(otra.canSeeCasa).toBe(false)
+    otra.setUser(SITO)
+    expect(otra.canSeeCasa).toBe(true)
+    otra.signOut()
+    expect(otra.scopes).toEqual([])
+  })
+
+  it('una sesión guardada sin scopes (de antes) sigue valiendo', () => {
+    localStorage.setItem('fogar.session', JSON.stringify({ token: 't', deviceId: 'd', user: { ...SITO, role: 'member' } }))
+    const s = useSessionStore()
+    expect(s.token).toBe('t')
+    expect(s.scopes).toEqual([])
+    expect(s.canSeeCasa).toBe(false)
+  })
 })

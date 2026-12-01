@@ -21,6 +21,22 @@ ALLOWED_ATTRIBUTES = frozenset(
         "hvac_action",
         "current_position",
         "percentage",
+        # I3 (#464): lo que hace falta para validar una acción y pintar su control
+        # (`actions.py`). Ampliación deliberada; nada de `media_*` de contenido.
+        "supported_features",
+        "supported_color_modes",
+        "min_color_temp_kelvin",
+        "max_color_temp_kelvin",
+        "color_temp_kelvin",
+        "rgb_color",
+        "hvac_modes",
+        "min_temp",
+        "max_temp",
+        "target_temp_step",
+        "volume_level",
+        "is_volume_muted",
+        "code_format",
+        "code_arm_required",
     }
 )
 

@@ -103,6 +103,8 @@ export interface ClientResponse {
   created_at: string
   /** 4.0: `null`, un aparato del hogar (emparejado); con valor, la sesión de esa persona. */
   user_id?: string | null
+  /** Los permisos concedidos (guardados); lo efectivo lo recorta el gateway. */
+  scopes?: string[]
   /** Lo que sabe hacer (lo manda el propio aparato); solo se enseña. */
   capabilities?: string[] | null
   last_seen_at?: string | null
@@ -125,9 +127,9 @@ export interface ClientWithKey extends ClientResponse {
 export type PairingState = 'open' | 'used' | 'expired' | 'cancelled'
 
 /** Plantilla de `POST /home/pairing`: los campos de crear un cliente, todos opcionales y sin clave. */
-export type PairingTemplate = Partial<Omit<ClientResponse, 'id' | 'key_fp' | 'is_active' | 'created_at' | 'client_type'>> & {
+export type PairingTemplate = Partial<Omit<ClientResponse, 'id' | 'key_fp' | 'is_active' | 'created_at' | 'client_type' | 'scopes'>> & {
   client_type?: ClientType | null
-  /** 5.0: los permisos que concede el código (un aparato del hogar llega como mucho a `home:read`). */
+  /** 5.0: los permisos que concede el código (un aparato del hogar llega como mucho a `home:read` y `home:control`). */
   scopes?: string[]
 }
 
@@ -308,13 +310,15 @@ export interface Me {
   user: { id: string; username: string; display_name: string; role: UserRole }
   home: { id: string; name: string } | null
   device: MyDevice | null
+  /** Los scopes efectivos de este aparato (#410). */
+  scopes?: string[]
   /** Mi dispositivo de avisos (uno de mis aparatos personales); `null`, ninguno. */
   notify_client_id: string | null
 }
 
 // La casa de Home Assistant (#462): lo que sirve GET /home/ha/stream. Solo lectura; los atributos
 // llegan ya filtrados por el gateway.
-export type HaStatus = 'disconnected' | 'syncing' | 'ready' | 'unavailable' | 'auth_invalid'
+export type HaStatus = 'disconnected' | 'syncing' | 'ready' | 'unavailable' | 'auth_invalid' | 'disabled'
 
 export interface HaSummary {
   type: 'status'
@@ -390,3 +394,54 @@ export interface HaStateEvent {
 }
 
 export type HaStreamEvent = HaSummary | HaSnapshot | HaStateEvent
+
+// Control de la casa (#464): src/fogar_gateway/api/ha_control_routes.py.
+export type HaDecision = 'allow' | 'confirm' | 'deny'
+
+/** Una acción del catálogo sobre una entidad, con lo que la política decide para quien llama. */
+export interface HaControl {
+  action: string
+  level: 'everyday' | 'delicate'
+  decision: HaDecision
+  /** Solo con `deny`: `not_exposed`, `delicate_requires_admin`, `entity_blocked`, `policy_error`, `missing_scope`. */
+  reason: string | null
+}
+
+/** `GET /home/ha/controls`: `entity_id` → sus acciones. Una entidad sin acciones no está. */
+export type HaControls = Record<string, HaControl[]>
+
+export type HaPolicyMode = 'all_delicate' | 'blocked'
+
+/** Quién hizo algo en la casa: la máquina (`X-Admin-Token`, la CLI) o un aparato. */
+export type HaActor = 'machine' | 'device'
+
+/** `GET /home/ha/policies`: el ajuste de una entidad. `known: false` = un modo que este gateway no reconoce (cuenta como `blocked`). */
+export interface HaPolicy {
+  entity_id: string
+  mode: string
+  known: boolean
+  updated_at: string
+  /** Quién lo puso: la máquina (CLI) o un aparato. */
+  updated_by_actor: HaActor
+  /** El aparato, si lo fue y sigue existiendo: `null` con `updated_by_actor: "device"` = un aparato borrado. */
+  updated_by: { id: string; name: string } | null
+}
+
+/** `GET /home/ha/actions`: una fila del registro. `actor` dice si fue la máquina; `device: null` con `actor: "device"` = un aparato que ya no existe. */
+export interface HaActionRow {
+  id: number
+  at: string
+  entity_id: string
+  action: string
+  outcome: string
+  reason: string | null
+  actor: HaActor
+  device: { id: string; name: string } | null
+  user: { id: string; name: string } | null
+}
+
+/** Lo que pide un control: la acción y sus parámetros. */
+export interface HaOrder {
+  action: string
+  params?: Record<string, unknown>
+}

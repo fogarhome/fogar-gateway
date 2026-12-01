@@ -118,6 +118,24 @@ def test_closed_auth_invalid_in_state(client, ha_device, admin_headers):
         assert _state(client, admin_headers)["home_assistant"]["connected"] is True
 
 
+def test_ha_ws_closed_disabled(client, ha_device, admin_headers):
+    """El interruptor de la integración (#464): la copia se borra y queda `disabled`."""
+    with client.websocket_connect("/ws/ha") as ws:
+        ws.send_json(_hs())
+        assert ws.receive_json()["type"] == "ready"
+        ws.send_json({"type": "ha_ws_opened", "ha_version": "2026.11.2"})
+        _serve_sync(ws)
+        _tunnel_status(client, admin_headers, "ready")
+        ws.send_json({"type": "ha_ws_closed", "reason": "disabled"})
+        tunnel = _tunnel_status(client, admin_headers, "disabled")
+        assert tunnel == {"status": "disabled", "synced_at": None, "entities": 0}
+        assert _state(client, admin_headers)["home_assistant"]["connected"] is True
+        # El interruptor vuelve a encenderse.
+        ws.send_json({"type": "ha_ws_opened", "ha_version": "2026.11.2"})
+        _serve_sync(ws)
+        _tunnel_status(client, admin_headers, "ready")
+
+
 def test_ha_ws_before_open_ignored_counted(client, ha_device, admin_headers):
     before = _ha_totals()["dropped"].get("before_open", 0)
     with client.websocket_connect("/ws/ha") as ws:

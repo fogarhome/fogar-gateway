@@ -53,6 +53,8 @@ def _home_assistant(block: Any) -> str:
             parts.append("sin túnel")
         elif status == "auth_invalid":
             parts.append("HA rechazó al usuario Fogar")
+        elif status == "disabled":
+            parts.append("cortado desde HA")
     return " · ".join(parts)
 
 

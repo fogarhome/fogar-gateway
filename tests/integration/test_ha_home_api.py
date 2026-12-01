@@ -80,6 +80,16 @@ def test_requires_home_read(client, ha_bearer_headers):
     assert client.get("/home/ha", headers={"x-admin-token": ADMIN_TOKEN}).status_code == 200
 
 
+def test_home_readable_with_control_only(client, admin_headers, ha_bearer_headers):
+    r = client.post("/home/devices", json={"name": "Panel", "scopes": ["conversations:write", "home:control"]},
+                    headers=admin_headers)
+    assert r.status_code == 201
+    control = {"authorization": f"Bearer {r.json()['client_key']}"}
+    assert client.get("/home/ha", headers=control).status_code == 200
+    r = client.get("/home/ha", headers=ha_bearer_headers)  # solo conversations:write
+    assert r.status_code == 403 and "missing_scope" in json.dumps(r.json())
+
+
 def test_prefix_is_not_swallowed_by_the_web(client):
     # Sin credencial: 401 del router, no un 404 ni el index del panel.
     assert client.get("/home/ha/nope").status_code in (401, 404)

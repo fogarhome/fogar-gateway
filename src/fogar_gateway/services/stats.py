@@ -17,6 +17,17 @@ CloseReason = Literal[
     "unknown",
 ]
 
+# Cómo acabó una acción sobre la casa (#464): los mismos valores que su registro.
+HaActionOutcome = Literal[
+    "ok",
+    "denied",
+    "confirmation_required",
+    "ha_timeout",
+    "ha_action_failed",
+    "ha_unavailable",
+    "invalid",
+]
+
 
 class GatewayStats:
     # Sin locks: todo se llama desde el event loop (medir es O(1)).
@@ -41,6 +52,9 @@ class GatewayStats:
         self._ha_request_timeouts = 0
         self._ha_parts = 0
         self._ha_dropped: Counter[str] = Counter()
+        # Control de la casa (#464, I3)
+        self._ha_actions: Counter[str] = Counter()
+        self._ha_policy_errors = 0
 
     def session_opened(self) -> None:
         self._sessions_opened += 1
@@ -83,6 +97,12 @@ class GatewayStats:
     ) -> None:
         self._ha_dropped[kind] += 1
 
+    def ha_action(self, outcome: HaActionOutcome) -> None:
+        self._ha_actions[outcome] += 1
+
+    def ha_policy_error(self) -> None:
+        self._ha_policy_errors += 1
+
     def snapshot(self) -> dict:
         return {
             "sessions_opened": self._sessions_opened,
@@ -102,6 +122,8 @@ class GatewayStats:
                 "request_timeouts": self._ha_request_timeouts,
                 "parts": self._ha_parts,
                 "dropped": dict(self._ha_dropped),
+                "actions": dict(self._ha_actions),
+                "policy_errors": self._ha_policy_errors,
             },
         }
 
