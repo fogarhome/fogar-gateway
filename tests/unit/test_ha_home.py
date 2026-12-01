@@ -6,6 +6,7 @@ import pytest
 
 from fogar_gateway.core.config import settings
 from fogar_gateway.services.ha import home as home_mod
+from fogar_gateway.services.ha import model
 from fogar_gateway.services.ha.home import HomeAssistantHome
 from fogar_gateway.services.stats import gateway_stats
 from tests.fakes.fake_ha import FakeHa
@@ -634,3 +635,51 @@ async def test_repeated_resyncs_when_ready_back_off(home, monkeypatch):
     assert fake.requests["get_states"] == 2
     await _until(lambda: home.status == "ready")
     assert fake.requests["get_states"] == 3
+
+
+def test_allowed_attributes_i3():
+    i2 = {
+        "unit_of_measurement",
+        "device_class",
+        "state_class",
+        "icon",
+        "brightness",
+        "color_mode",
+        "current_temperature",
+        "temperature",
+        "hvac_action",
+        "current_position",
+        "percentage",
+    }
+    i3 = {
+        "supported_features",
+        "supported_color_modes",
+        "min_color_temp_kelvin",
+        "max_color_temp_kelvin",
+        "color_temp_kelvin",
+        "rgb_color",
+        "hvac_modes",
+        "min_temp",
+        "max_temp",
+        "target_temp_step",
+        "volume_level",
+        "is_volume_muted",
+        "code_format",
+        "code_arm_required",
+    }
+    assert len(i3) == 14
+    assert i2 | i3 == model.ALLOWED_ATTRIBUTES
+    kept = model.reduce_state(
+        {
+            "state": "playing",
+            "attributes": {
+                "supported_features": 21389,
+                "volume_level": 0.4,
+                "entity_picture": "/api/media_player_proxy/x?token=secreto",
+                "media_title": "Una canción",
+                "media_artist": "Alguien",
+                "access_token": "secreto",
+            },
+        }
+    )["attributes"]
+    assert kept == {"supported_features": 21389, "volume_level": 0.4}
