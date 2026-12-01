@@ -31,6 +31,8 @@ interface Login {
   client_id: string
   token: string
   user: SessionUser
+  /** Lo concedido: lo pedido, recortado al rol. */
+  scopes?: string[]
 }
 
 async function entrar(): Promise<void> {
@@ -56,7 +58,7 @@ async function entrar(): Promise<void> {
       }),
     })
     clave.value = ''
-    session.signIn(r.token, r.client_id, r.user, recordar.value)
+    session.signIn(r.token, r.client_id, r.user, recordar.value, r.scopes ?? [])
     await router.replace(session.isAdmin ? '/' : '/conversaciones')
   } catch (e) {
     error.value = (e instanceof ApiError && MENSAJES[e.kind]) || 'Algo ha fallado al entrar. Prueba otra vez.'

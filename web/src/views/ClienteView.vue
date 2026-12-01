@@ -272,6 +272,11 @@ frenarRecarga(() => rotando.value)
               <label class="opcion"><input v-model="form.tool_calls_enabled" type="checkbox" />Ve las herramientas que usa Fogar</label>
             </div>
           </details>
+          <!-- #464: solo un aparato del hogar; el de una persona lo pide al iniciar sesión. -->
+          <div v-if="!cliente.user_id" class="interruptores">
+            <label class="opcion"><input v-model="form.home_control" type="checkbox" />Controlar la casa</label>
+            <p class="fg-meta">Puede encender, apagar y ajustar lo que Home Assistant expone a Assist. Lo delicado sigue siendo cosa de admins.</p>
+          </div>
           <div class="guardar">
             <template v-if="hayCambios">
               <FgBoton type="submit" variante="principal" :ocupado="guardando">Guardar cambios</FgBoton>

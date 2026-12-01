@@ -31,7 +31,7 @@ const secciones = computed<{ to: string; texto: string; icono: IconoNombre; cuen
       activa: route.path.startsWith('/conversaciones'),
       admin: false,
     },
-    { to: '/casa', texto: 'Casa', icono: 'casa' as const, cuenta: null, activa: route.path.startsWith('/casa'), admin: true },
+    { to: '/casa', texto: 'Casa', icono: 'casa' as const, cuenta: null, activa: route.path.startsWith('/casa'), admin: true, casa: true },
     {
       to: '/sesiones',
       texto: 'Sesiones',
@@ -59,7 +59,8 @@ const secciones = computed<{ to: string; texto: string; icono: IconoNombre; cuen
     },
   ]
   // Un miembro ve lo suyo y lo común: sin el estado, las sesiones, los clientes ni las personas.
-  return todas.filter((s) => session.isAdmin || !s.admin)
+  // La casa (#464), también si su aparato puede verla o controlarla.
+  return todas.filter((s) => session.isAdmin || !s.admin || ('casa' in s && session.canSeeCasa))
 })
 
 // En el móvil caben cuatro abajo: a quien cuida del hogar, las de siempre; Casa, Personas y Mis

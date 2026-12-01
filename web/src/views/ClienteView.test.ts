@@ -279,3 +279,31 @@ describe('ClienteView: el aparato personal de un dueño (#441)', () => {
     expect(toasts.map((t) => t.body)).toEqual(['Es un aparato de un dueño: solo lo cambia él.'])
   })
 })
+
+describe('ClienteView: «Controlar la casa» (#464)', () => {
+  const casilla = (el: HTMLElement) =>
+    [...el.querySelectorAll('label')].find((l) => l.textContent?.includes('Controlar la casa'))?.querySelector('input') as HTMLInputElement | undefined
+
+  it('en un aparato del hogar, marcarla guarda home:control con sus demás scopes', async () => {
+    const hogar = { ...cliente, user_id: null, scopes: ['conversations:read', 'conversations:write'] }
+    getClient.mockResolvedValue(hogar)
+    updateClient.mockResolvedValue({ ...hogar, scopes: [...hogar.scopes, 'home:control'] })
+    const { el, boton } = await mount('owner')
+    const c = casilla(el)!
+    expect(c.checked).toBe(false)
+    c.checked = true
+    c.dispatchEvent(new Event('change'))
+    await flush()
+    expect(boton('Guardar cambios')).toBeDefined()
+    el.querySelector('form.ajustes')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    expect(updateClient).toHaveBeenCalledWith('c1', { scopes: ['conversations:read', 'conversations:write', 'home:control'] })
+    expect(casilla(el)!.checked).toBe(true)
+  })
+
+  it('en el aparato de una persona no se ofrece: lo pide ella al iniciar sesión', async () => {
+    getClient.mockResolvedValue({ ...cliente, user_id: 'u9', scopes: ['conversations:write'] })
+    const { el } = await mount('owner')
+    expect(casilla(el)).toBeUndefined()
+  })
+})

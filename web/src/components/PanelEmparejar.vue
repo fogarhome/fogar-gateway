@@ -27,6 +27,8 @@ const verHogar = ref(false)
 // #457: el puente de Home Assistant es un aparato del hogar de tipo `ha` con su propio permiso
 // (`homeassistant:bridge`). El tipo lo fija el código, así que la casilla lo declara aquí.
 const puenteHa = ref(false)
+// #464: actuar sobre la casa de Home Assistant (`home:control`). Un código no lo propone por sí solo.
+const controlarCasa = ref(false)
 const clients = useClientsStore()
 const ahora = ref(performance.now())
 let recibido = 0
@@ -89,14 +91,15 @@ async function abrir(): Promise<void> {
   estado.value = 'abriendo'
   const mio = ++intento
   try {
-    const scopes = verHogar.value ? ['conversations:write', 'home:read'] : ['conversations:write']
     // Como `fogar-gw pair --type ha`: el puente siempre con conversaciones y lectura del hogar,
     // marque o no «ver el hogar».
-    const p = await openPairing(
-      puenteHa.value
-        ? { client_type: 'ha', scopes: ['conversations:write', 'home:read', 'homeassistant:bridge'] }
-        : { scopes },
-    )
+    const scopes = puenteHa.value
+      ? ['conversations:write', 'home:read', 'homeassistant:bridge']
+      : verHogar.value
+        ? ['conversations:write', 'home:read']
+        : ['conversations:write']
+    if (controlarCasa.value) scopes.push('home:control')
+    const p = await openPairing(puenteHa.value ? { client_type: 'ha', scopes } : { scopes })
     if (fuera || mio !== intento) {
       void cancelPairing(p.id).catch(() => undefined)
       return
@@ -195,6 +198,10 @@ onBeforeUnmount(() => {
       <label class="permiso fg-meta">
         <input v-model="verHogar" type="checkbox" :disabled="estado === 'abriendo'" @change="cambiarPermiso" />
         Que también pueda ver el hogar y su estado (personas, aparatos, servicios). Nunca administrarlo.
+      </label>
+      <label class="permiso fg-meta">
+        <input v-model="controlarCasa" type="checkbox" :disabled="estado === 'abriendo'" @change="cambiarPermiso" />
+        Controlar la casa: que pueda encender, apagar y ajustar lo que Home Assistant expone a Assist. Lo delicado (abrir una cerradura, desarmar la alarma) sigue siendo cosa de admins.
       </label>
       <label class="permiso fg-meta">
         <input v-model="puenteHa" type="checkbox" :disabled="estado === 'abriendo'" @change="cambiarPermiso" />

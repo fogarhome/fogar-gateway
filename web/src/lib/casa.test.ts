@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { HaEntity, HaSnapshot, HaSummary } from '@/api/types'
-import { agrupar, aplicarEstado, estadoLegible, filtrar, textoCabecera } from './casa'
+import { accionLegible, actionError, agrupar, aplicarEstado, controlsFor, denyLabel, estadoLegible, filtrar, resultadoLegible, statusLabel, textoCabecera } from './casa'
 
 function ent(entity_id: string, extra: Partial<HaEntity> = {}): HaEntity {
   return {
@@ -149,5 +149,62 @@ describe('textoCabecera', () => {
   })
   it('sin resumen todavía, conectando', () => {
     expect(textoCabecera(null, false)).toBe('Conectando…')
+  })
+})
+
+describe('control (#464)', () => {
+  it('controlsFor: los controles de una entidad, o ninguno', () => {
+    const controles = { 'light.salon': [{ action: 'turn_on', level: 'everyday' as const, decision: 'allow' as const, reason: null }] }
+    expect(controlsFor('light.salon', controles)).toBe(controles['light.salon'])
+    expect(controlsFor('sensor.temp', controles)).toEqual([])
+    expect(controlsFor('toString', controles)).toEqual([])
+  })
+
+  it('denyLabel: un motivo corto por cada razón', () => {
+    expect(denyLabel('delicate_requires_admin')).toBe('Solo admins')
+    expect(denyLabel('not_exposed')).toBe('No expuesta a Assist')
+    expect(denyLabel('entity_blocked')).toBe('Bloqueada')
+    expect(denyLabel('policy_error')).toBe('Sin permiso')
+    expect(denyLabel('missing_scope')).toBe('Sin permiso')
+    expect(denyLabel(null)).toBe('Sin permiso')
+    expect(denyLabel('toString')).toBe('Sin permiso')
+  })
+
+  it('actionError: un mensaje fijo y distinto por cada código de la tabla', () => {
+    const codigos = ['missing_scope', 'ha_unavailable', 'entity_not_found', 'unsupported_action', 'invalid_params', 'action_not_allowed', 'confirmation_required', 'ha_timeout', 'ha_action_failed', 'network']
+    const textos = codigos.map(actionError)
+    expect(new Set(textos).size).toBe(codigos.length)
+    const generico = actionError('lo_que_sea')
+    expect(textos).not.toContain(generico)
+    expect(actionError('constructor')).toBe(generico)
+    expect(actionError('ha_unavailable')).toBe('Home Assistant no está disponible ahora.')
+    expect(actionError('ha_timeout')).toBe('Home Assistant no ha contestado a tiempo.')
+  })
+
+  it('statusLabel y la cabecera: cortado desde Home Assistant', () => {
+    expect(statusLabel('disabled')).toBe('Cortado desde Home Assistant')
+    const resumen: HaSummary = { type: 'status', status: 'disabled', ha_version: null, synced_at: null, counts: { floors: 0, areas: 0, devices: 0, entities: 0 } }
+    expect(textoCabecera(resumen, true)).toBe('Cortado desde Home Assistant')
+    expect(textoCabecera(resumen, false)).toBe('Cortado desde Home Assistant')
+    expect(statusLabel('auth_invalid')).toBe('Home Assistant rechazó al usuario Fogar')
+  })
+
+  it('accionLegible: el verbo de cada acción, según el dominio', () => {
+    expect(accionLegible('lock', 'unlock')).toBe('Abrir')
+    expect(accionLegible('lock', 'lock')).toBe('Cerrar')
+    expect(accionLegible('cover', 'open_cover')).toBe('Abrir')
+    expect(accionLegible('light', 'turn_on')).toBe('Encender')
+    expect(accionLegible('scene', 'turn_on')).toBe('Activar')
+    expect(accionLegible('script', 'turn_on')).toBe('Ejecutar')
+    expect(accionLegible('button', 'press')).toBe('Pulsar')
+    expect(accionLegible('alarm_control_panel', 'alarm_disarm')).toBe('Desarmar')
+    expect(accionLegible('x', 'accion_rara')).toBe('accion_rara')
+  })
+
+  it('resultadoLegible: cada salida del registro', () => {
+    const salidas = ['ok', 'denied', 'confirmation_required', 'ha_timeout', 'ha_action_failed', 'ha_unavailable', 'invalid']
+    expect(new Set(salidas.map(resultadoLegible)).size).toBe(salidas.length)
+    expect(resultadoLegible('ok')).toBe('Hecho')
+    expect(resultadoLegible('otra')).toBe('otra')
   })
 })

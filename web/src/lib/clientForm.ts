@@ -16,7 +16,11 @@ export interface ClientForm {
   silence_timeout_s: string
   push_enabled: boolean
   tool_calls_enabled: boolean
+  /** #464: el permiso `home:control` (actuar sobre la casa de Home Assistant). */
+  home_control: boolean
 }
+
+const HOME_CONTROL = 'home:control'
 
 const num = (n: number) => String(n).replace('.', ',')
 
@@ -34,6 +38,7 @@ export function toForm(c: ClientResponse): ClientForm {
     silence_timeout_s: num(c.silence_timeout_s),
     push_enabled: c.push_enabled,
     tool_calls_enabled: c.tool_calls_enabled,
+    home_control: c.scopes?.includes(HOME_CONTROL) ?? false,
   }
 }
 
@@ -88,5 +93,9 @@ export function diff(c: ClientResponse, f: ClientForm): ClientInput {
     const antes = (c as unknown as Record<string, unknown>)[k]
     if (JSON.stringify(antes ?? null) !== JSON.stringify(v ?? null)) out[k] = v
   }
+  // Los scopes van enteros en el PATCH: los que tenía, con o sin `home:control`.
+  const scopes = c.scopes ?? []
+  if (f.home_control !== scopes.includes(HOME_CONTROL))
+    out.scopes = f.home_control ? [...scopes, HOME_CONTROL] : scopes.filter((s) => s !== HOME_CONTROL)
   return out as ClientInput
 }

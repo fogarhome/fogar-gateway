@@ -152,6 +152,33 @@ describe('PanelEmparejar: ningún código queda abierto sin verse', () => {
     expect(openPairing).toHaveBeenLastCalledWith({ scopes: ['conversations:write'] })
   })
 
+  it('«Controlar la casa» añade home:control a lo que concede el código; al quitarla, lo pierde (#464)', async () => {
+    openPairing.mockResolvedValue(codigo('c1'))
+    const { el } = mount()
+    await flush()
+    const casilla = (texto: string) =>
+      [...el.querySelectorAll('label')].find((l) => l.textContent?.includes(texto))!.querySelector('input') as HTMLInputElement
+    const marcar = async (texto: string, valor: boolean) => {
+      casilla(texto).checked = valor
+      casilla(texto).dispatchEvent(new Event('change'))
+      await flush()
+    }
+    await marcar('Controlar la casa', true)
+    expect(openPairing).toHaveBeenLastCalledWith({ scopes: ['conversations:write', 'home:control'] })
+    expect(toast).toHaveBeenCalledWith('ok', 'Código nuevo', expect.any(String))
+    await marcar('ver el hogar', true)
+    expect(openPairing).toHaveBeenLastCalledWith({ scopes: ['conversations:write', 'home:read', 'home:control'] })
+    await marcar('Puente de Home Assistant', true)
+    expect(openPairing).toHaveBeenLastCalledWith({
+      client_type: 'ha',
+      scopes: ['conversations:write', 'home:read', 'homeassistant:bridge', 'home:control'],
+    })
+    await marcar('Puente de Home Assistant', false)
+    await marcar('ver el hogar', false)
+    await marcar('Controlar la casa', false)
+    expect(openPairing).toHaveBeenLastCalledWith({ scopes: ['conversations:write'] })
+  })
+
   it('usado: no se anula', async () => {
     openPairing.mockResolvedValue(codigo('c1'))
     getPairing.mockResolvedValue({ ...codigo('c1'), state: 'used', client_id: 'x', client_name: 'Tele' })

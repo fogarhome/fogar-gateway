@@ -18,6 +18,8 @@ interface Stored {
   /** Este navegador como dispositivo (su `client_id`): sus conversaciones se escriben aquí. */
   deviceId: string
   user: SessionUser
+  /** Los scopes efectivos de este aparato (de /auth/login y /auth/me); falta en una sesión de antes. */
+  scopes?: string[]
 }
 
 const KEY = 'fogar.session'
@@ -60,6 +62,7 @@ export const useSessionStore = defineStore('session', () => {
   const token = ref<string | null>(stored?.token ?? null)
   const user = ref<SessionUser | null>(stored?.user ?? null)
   const deviceId = ref<string | null>(stored?.deviceId ?? null)
+  const scopes = ref<string[]>(Array.isArray(stored?.scopes) ? stored.scopes.filter((s) => typeof s === 'string') : [])
   let remembered = (() => {
     try {
       return localStorage.getItem(KEY) !== null
@@ -71,26 +74,42 @@ export const useSessionStore = defineStore('session', () => {
   // Dueño o administrador: el hogar entero. Un miembro, lo suyo y lo común.
   const isAdmin = computed(() => user.value?.role === 'owner' || user.value?.role === 'admin')
 
-  function signIn(newToken: string, newDeviceId: string, newUser: SessionUser, remember: boolean): void {
+  // La casa de Home Assistant (#464): quien cuida del hogar, o un aparato que puede verla o controlarla.
+  const canSeeCasa = computed(() => isAdmin.value || scopes.value.includes('home:read') || scopes.value.includes('home:control'))
+
+  function save(): void {
+    if (token.value && deviceId.value && user.value)
+      write({ token: token.value, deviceId: deviceId.value, user: user.value, scopes: scopes.value }, remembered)
+  }
+
+  function signIn(newToken: string, newDeviceId: string, newUser: SessionUser, remember: boolean, newScopes: string[] = []): void {
     token.value = newToken
     deviceId.value = newDeviceId
     user.value = newUser
+    scopes.value = [...newScopes]
     remembered = remember
-    write({ token: newToken, deviceId: newDeviceId, user: newUser }, remember)
+    save()
   }
 
   /** Lo que diga /auth/me (el rol puede haber cambiado desde otro sitio). */
   function setUser(newUser: SessionUser): void {
     user.value = newUser
-    if (token.value && deviceId.value) write({ token: token.value, deviceId: deviceId.value, user: newUser }, remembered)
+    save()
+  }
+
+  /** Los scopes efectivos de este aparato, como los dé /auth/me (un cambio de rol los recorta). */
+  function setScopes(newScopes: string[]): void {
+    scopes.value = [...newScopes]
+    save()
   }
 
   function signOut(): void {
     token.value = null
     deviceId.value = null
     user.value = null
+    scopes.value = []
     forget()
   }
 
-  return { token, deviceId, user, isAdmin, signIn, setUser, signOut }
+  return { token, deviceId, user, scopes, isAdmin, canSeeCasa, signIn, setUser, setScopes, signOut }
 })

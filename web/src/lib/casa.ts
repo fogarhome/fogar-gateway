@@ -1,6 +1,7 @@
-import type { HaArea, HaEntity, HaSnapshot, HaStateEvent, HaSummary } from '@/api/types'
+import type { HaArea, HaControl, HaControls, HaEntity, HaSnapshot, HaStateEvent, HaStatus, HaSummary } from '@/api/types'
 
-// La casa de Home Assistant, lista para pintar (#462). Solo lectura: nada de aquí escribe a HA.
+// La casa de Home Assistant, lista para pintar (#462) y los textos de su control (#464). Funciones
+// puras: nada de aquí habla con el gateway.
 
 export interface AreaAgrupada {
   id: string | null
@@ -112,15 +113,118 @@ export function textoCabecera(resumen: HaSummary | null, puenteConectado: boolea
   switch (resumen.status) {
     case 'ready': {
       const n = resumen.counts.entities
-      return `Home Assistant al día · ${n} ${n === 1 ? 'entidad' : 'entidades'}`
+      return `${statusLabel('ready')} · ${n} ${n === 1 ? 'entidad' : 'entidades'}`
     }
-    case 'syncing':
-      return 'Sincronizando con Home Assistant…'
-    case 'unavailable':
-      return 'Home Assistant no responde'
-    case 'auth_invalid':
-      return 'Home Assistant rechazó al usuario Fogar'
+    case 'disconnected':
+      return puenteConectado ? 'Home Assistant conectado, pero sin túnel' : statusLabel('disconnected')
     default:
-      return puenteConectado ? 'Home Assistant conectado, pero sin túnel' : 'Home Assistant sin conectar'
+      return statusLabel(resumen.status)
   }
+}
+
+const ESTADOS_COPIA: Record<HaStatus, string> = {
+  ready: 'Home Assistant al día',
+  syncing: 'Sincronizando con Home Assistant…',
+  unavailable: 'Home Assistant no responde',
+  auth_invalid: 'Home Assistant rechazó al usuario Fogar',
+  // El interruptor de la integración está apagado: se enciende desde Home Assistant.
+  disabled: 'Cortado desde Home Assistant',
+  disconnected: 'Home Assistant sin conectar',
+}
+
+/** El estado de la copia de la casa, en una frase. Un estado que esta web no conoce cuenta como sin conectar. */
+export function statusLabel(status: HaStatus): string {
+  return (Object.hasOwn(ESTADOS_COPIA, status) && ESTADOS_COPIA[status]) || ESTADOS_COPIA.disconnected
+}
+
+// Control (#464).
+
+const propio = <T>(tabla: Record<string, T>, clave: string | null | undefined): T | undefined =>
+  typeof clave === 'string' && Object.hasOwn(tabla, clave) ? tabla[clave] : undefined
+
+/** Las acciones de una entidad con su decisión (`GET /home/ha/controls`); ninguna si no es controlable. */
+export function controlsFor(entityId: string, controls: HaControls): HaControl[] {
+  return propio(controls, entityId) ?? []
+}
+
+const MOTIVOS: Record<string, string> = {
+  delicate_requires_admin: 'Solo admins',
+  not_exposed: 'No expuesta a Assist',
+  entity_blocked: 'Bloqueada',
+}
+
+/** Por qué no se puede: el motivo corto de un `deny`. */
+export function denyLabel(reason: string | null | undefined): string {
+  return propio(MOTIVOS, reason) ?? 'Sin permiso'
+}
+
+const ERRORES: Record<string, string> = {
+  missing_scope: 'No tienes permiso para controlar la casa.',
+  ha_unavailable: 'Home Assistant no está disponible ahora.',
+  entity_not_found: 'Esa entidad ya no está en Home Assistant.',
+  unsupported_action: 'Esa entidad no admite esa acción.',
+  invalid_params: 'Ese valor no vale para esta entidad.',
+  action_not_allowed: 'No tienes permiso para esa acción.',
+  confirmation_required: 'Esa acción necesita confirmación.',
+  ha_timeout: 'Home Assistant no ha contestado a tiempo.',
+  ha_action_failed: 'Home Assistant ha rechazado la orden.',
+  network: 'No llego al gateway.',
+}
+
+/** El mensaje fijo de cada código de error de una orden; nunca texto del gateway ni de HA. */
+export function actionError(code: string): string {
+  return propio(ERRORES, code) ?? 'No se ha podido hacer. Prueba otra vez.'
+}
+
+const ACCIONES: Record<string, string> = {
+  turn_on: 'Encender',
+  turn_off: 'Apagar',
+  toggle: 'Alternar',
+  set_percentage: 'Cambiar la velocidad de',
+  open_cover: 'Abrir',
+  close_cover: 'Cerrar',
+  stop_cover: 'Parar',
+  set_cover_position: 'Mover',
+  set_temperature: 'Cambiar la temperatura de',
+  set_hvac_mode: 'Cambiar el modo de',
+  media_play: 'Reproducir',
+  media_pause: 'Pausar',
+  media_stop: 'Parar',
+  media_next_track: 'Siguiente',
+  media_previous_track: 'Anterior',
+  volume_set: 'Cambiar el volumen de',
+  volume_mute: 'Silenciar',
+  press: 'Pulsar',
+  lock: 'Cerrar',
+  unlock: 'Abrir',
+  open: 'Desenclavar',
+  alarm_arm_home: 'Armar en casa',
+  alarm_arm_away: 'Armar fuera',
+  alarm_arm_night: 'Armar de noche',
+  alarm_disarm: 'Desarmar',
+  close_valve: 'Cerrar',
+  open_valve: 'Abrir',
+  set_valve_position: 'Mover',
+}
+// `turn_on` no «enciende» una escena ni un script.
+const ACCIONES_DE: Record<string, string> = { 'scene.turn_on': 'Activar', 'script.turn_on': 'Ejecutar' }
+
+/** El verbo de una acción del catálogo («Abrir», «Encender»…); una que esta web no conoce, tal cual. */
+export function accionLegible(domain: string, action: string): string {
+  return propio(ACCIONES_DE, `${domain}.${action}`) ?? propio(ACCIONES, action) ?? action
+}
+
+const RESULTADOS: Record<string, string> = {
+  ok: 'Hecho',
+  denied: 'Denegada',
+  confirmation_required: 'Sin confirmar',
+  ha_timeout: 'HA no contestó',
+  ha_action_failed: 'HA la rechazó',
+  ha_unavailable: 'HA no disponible',
+  invalid: 'No válida',
+}
+
+/** Cómo acabó una orden del registro. */
+export function resultadoLegible(outcome: string): string {
+  return propio(RESULTADOS, outcome) ?? outcome
 }
