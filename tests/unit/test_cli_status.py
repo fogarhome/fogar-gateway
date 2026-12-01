@@ -289,3 +289,39 @@ def test_status_json_carries_home_assistant(use_api):
     use_api(api_ok(_ha(connected=False), USERS))
     data = json.loads(run("--json", "status").output)
     assert data["home_assistant"] == {"connected": False}
+
+
+def _ha_block(tunnel: dict | None) -> dict:
+    block = {"connected": True, "device": {"id": "d", "name": "HA"}, "since": "x",
+             "ha_version": "2026.11.2", "integration_version": "0.4.0"}
+    if tunnel is not None:
+        block["tunnel"] = tunnel
+    return block
+
+
+@pytest.mark.parametrize(
+    ("tunnel", "tail"),
+    [
+        ({"status": "ready", "synced_at": "2026-11-30T10:00:00+00:00", "entities": 412},
+         "conectado · HA 2026.11.2 · integración 0.4.0 · 412 entidades"),
+        ({"status": "syncing", "synced_at": None, "entities": 0},
+         "conectado · HA 2026.11.2 · integración 0.4.0 · sincronizando"),
+        ({"status": "disconnected", "synced_at": None, "entities": 0},
+         "conectado · HA 2026.11.2 · integración 0.4.0 · sin túnel"),
+        ({"status": "unavailable", "synced_at": None, "entities": 0},
+         "conectado · HA 2026.11.2 · integración 0.4.0 · HA no responde"),
+        ({"status": "auth_invalid", "synced_at": None, "entities": 0},
+         "conectado · HA 2026.11.2 · integración 0.4.0 · HA rechazó al usuario Fogar"),
+    ],
+)
+def test_status_home_assistant_tunnel(use_api, tunnel, tail):
+    use_api(api_ok(_ha(**_ha_block(tunnel)), USERS))
+    line = next(x for x in run("status").output.splitlines() if "home assistant" in x)
+    assert line.rstrip().endswith(tail), line
+
+
+def test_status_home_assistant_without_tunnel_block(use_api):
+    """Un gateway de la I0 no manda `tunnel`: la línea queda como antes."""
+    use_api(api_ok(_ha(**_ha_block(None)), USERS))
+    line = next(x for x in run("status").output.splitlines() if "home assistant" in x)
+    assert line.rstrip().endswith("conectado · HA 2026.11.2 · integración 0.4.0")

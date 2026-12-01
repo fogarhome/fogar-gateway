@@ -151,6 +151,7 @@ Las personas se gestionan desde la web (Personas) o con `fogar-gw users`. **Si e
 | `/home/users/{id}` | DELETE | Borra a la persona, sus dispositivos y sus conversaciones privadas del gateway (en OpenClaw quedan hasta que se limpie su agente) |
 | `/home` | GET, PATCH | El hogar: `name`, `agent`, el de lo común (`null` = la cascada de siempre), y `notify_client_id`, su dispositivo de avisos: cualquier aparato activo del hogar, del hogar o personal (`null` = ninguno; `422 invalid_notify_device` si no vale). Retirar un aparato lo quita de donde estuviera elegido; desactivarlo, no |
 | `/system/access` | GET | Vías para llegar al gateway (`public`, `tailscale_https`, `tailscale`, `lan`), cada una con su estado (`ok`, `protegida`, `otro_gateway`, `inalcanzable`, `sin_verificar`) y la recomendada; `{"docker": bool, "routes": [...]}`, en caché 15 s |
+| `/home/ha`, `/home/ha/home`, `/home/ha/stream` | GET | Con `home:read`: la casa de Home Assistant que Fogar ve por el túnel de `/ws/ha` (solo lectura, copia en memoria, nunca en la BD): estado y recuentos (siempre 200), la casa entera (`503 ha_unavailable` si no está sincronizada) y un SSE en vivo. Es lo que enseña la vista «Casa» del panel. Ver [`docs/client-protocol.md` §17](docs/client-protocol.md#17-puente-de-home-assistant-wsha) |
 
 En `/home/users`, siempre queda un dueño activo (`409 last_owner`) y solo un dueño o la máquina tocan a un dueño o dan ese rol (`403 owner_only`); lo mismo vale en `/home/devices` para editar, retirar o rotar la clave de un dispositivo personal de un dueño. Los tres de `/system/services/*` comparten la forma `{"name", "state", "connected_at", "reconnect_attempts", "last_error"}`; los de transcriber y TTS añaden `provider` y, con ElevenLabs, `counters`.
 
@@ -315,7 +316,7 @@ Si lo cortas a medias, `config.env` queda como estaba más lo ya verificado, y v
 
 #### Emparejar Home Assistant
 
-La integración `fogar` se empareja con un código: `fogar-gw pair --type ha --name casa`. Para ese tipo el código propone `conversations:read`, `conversations:write`, `home:read` y `homeassistant:bridge` (el permiso del puente `/ws/ha`, solo para aparatos del hogar de tipo `ha`). Un aparato `ha` de la 5.1 no lo tiene y su `/ws/ha` cierra con 4011: `fogar-gw clients edit <ref> --set 'scopes:=["conversations:write","home:read","homeassistant:bridge"]'` se lo da. Con `fogar-gw status` o el panel ves si Home Assistant está conectado.
+La integración `fogar` se empareja con un código: `fogar-gw pair --type ha --name casa`. Para ese tipo el código propone `conversations:read`, `conversations:write`, `home:read` y `homeassistant:bridge` (el permiso del puente `/ws/ha`, solo para aparatos del hogar de tipo `ha`). Un aparato `ha` de la 5.1 no lo tiene y su `/ws/ha` cierra con 4011: `fogar-gw clients edit <ref> --set 'scopes:=["conversations:write","home:read","homeassistant:bridge"]'` se lo da. Con `fogar-gw status` o el panel ves si Home Assistant está conectado y si el túnel está sincronizado; la vista **Casa** (`/casa`, con `home:read`) muestra la casa por plantas y áreas con el estado de cada entidad en vivo, solo lectura (la integración debe reenviar la API de HA por el puente; el usuario «Fogar» de HA es administrador).
 
 #### Emparejar un cliente
 
@@ -632,7 +633,8 @@ src/fogar_gateway/
 ├── web/                     el panel compilado (lo mete el build en el wheel; no está en git)
 ├── api/
 │   ├── routes.py            WebSocket /ws/stream — handshake, ready, ciclo de vida del bridge
-│   ├── ha_routes.py         WebSocket /ws/ha — puente de Home Assistant
+│   ├── ha_routes.py         WebSocket /ws/ha — puente de Home Assistant y su túnel
+│   ├── ha_home_routes.py    /home/ha — la casa de Home Assistant en solo lectura (+ SSE)
 │   ├── pairing_routes.py    /.well-known/fogar-gateway, POST /pair y /home/pairing
 │   ├── home_routes.py       /home — el hogar, sus personas y sus aparatos
 │   ├── system_routes.py     /system — sesiones, servicios, voz, vías de acceso y estado en vivo (SSE)

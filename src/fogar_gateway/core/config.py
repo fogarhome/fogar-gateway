@@ -79,6 +79,11 @@ class Settings(BaseSettings):
     # SESSION_REVALIDATE_INTERVAL_S (db_client no cachea: #265).
     SESSION_REVALIDATE_INTERVAL_S: float = Field(default=10.0, gt=0)
 
+    # Túnel de la API WebSocket de Home Assistant por /ws/ha (#462, I2): tiempo máximo de una
+    # petición a HA y tope del mensaje reensamblado (bytes UTF-8).
+    HA_WS_REQUEST_TIMEOUT_S: float = Field(default=10.0, gt=0)
+    HA_WS_MAX_MESSAGE_BYTES: int = Field(default=33554432, gt=0)
+
     # Admin API
     ADMIN_TOKEN: str = ""
 

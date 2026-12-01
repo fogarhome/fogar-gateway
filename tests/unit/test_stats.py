@@ -25,6 +25,11 @@ def test_stats_counts_and_snapshot():
             "handshake_rejected": {"bad_key": 1},
             "replaced": 1,
             "frames_ignored": {"binary": 2},
+            "tunnels": {"opened": 0, "closed": 0},
+            "syncs": {"ok": 0, "failed": 0},
+            "request_timeouts": 0,
+            "parts": 0,
+            "dropped": {},
         },
     }
     assert type(s.snapshot()["turns"]) is dict
@@ -47,8 +52,42 @@ def test_reset_zeroes():
         "handshake_rejected": {},
         "turns": {"normal": 0, "push": 0},
         "turn_errors": {},
-        "home_assistant": {"handshake_rejected": {}, "replaced": 0, "frames_ignored": {}},
+        "home_assistant": {
+            "handshake_rejected": {},
+            "replaced": 0,
+            "frames_ignored": {},
+            "tunnels": {"opened": 0, "closed": 0},
+            "syncs": {"ok": 0, "failed": 0},
+            "request_timeouts": 0,
+            "parts": 0,
+            "dropped": {},
+        },
     }
+
+
+def test_ha_tunnel_counters_increment():
+    s = GatewayStats()
+    s.ha_tunnel("opened")
+    s.ha_tunnel("opened")
+    s.ha_tunnel("closed")
+    s.ha_sync("ok")
+    s.ha_sync("failed")
+    s.ha_sync("failed")
+    s.ha_request_timeout()
+    s.ha_part()
+    s.ha_part()
+    s.ha_part()
+    s.ha_dropped("too_large")
+    s.ha_dropped("unknown_id")
+    s.ha_dropped("unknown_id")
+    ha = s.snapshot()["home_assistant"]
+    assert ha["tunnels"] == {"opened": 2, "closed": 1}
+    assert ha["syncs"] == {"ok": 1, "failed": 2}
+    assert ha["request_timeouts"] == 1
+    assert ha["parts"] == 3
+    assert ha["dropped"] == {"too_large": 1, "unknown_id": 2}
+    s.reset()
+    assert s.snapshot()["home_assistant"]["tunnels"] == {"opened": 0, "closed": 0}
 
 
 def test_singleton_exists():

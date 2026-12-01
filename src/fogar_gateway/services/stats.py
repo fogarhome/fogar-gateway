@@ -35,6 +35,12 @@ class GatewayStats:
         self._ha_handshake_rejected: Counter[str] = Counter()
         self._ha_replaced = 0
         self._ha_frames_ignored: Counter[str] = Counter()
+        # Túnel de la API WebSocket de HA (#462, I2)
+        self._ha_tunnels: Counter[str] = Counter()
+        self._ha_syncs: Counter[str] = Counter()
+        self._ha_request_timeouts = 0
+        self._ha_parts = 0
+        self._ha_dropped: Counter[str] = Counter()
 
     def session_opened(self) -> None:
         self._sessions_opened += 1
@@ -57,8 +63,25 @@ class GatewayStats:
     def ha_replaced(self) -> None:
         self._ha_replaced += 1
 
-    def ha_frame_ignored(self, kind: Literal["binary", "invalid", "unknown"]) -> None:
+    def ha_frame_ignored(self, kind: Literal["binary", "invalid", "unknown", "stale"]) -> None:
         self._ha_frames_ignored[kind] += 1
+
+    def ha_tunnel(self, event: Literal["opened", "closed"]) -> None:
+        self._ha_tunnels[event] += 1
+
+    def ha_sync(self, result: Literal["ok", "failed"]) -> None:
+        self._ha_syncs[result] += 1
+
+    def ha_request_timeout(self) -> None:
+        self._ha_request_timeouts += 1
+
+    def ha_part(self) -> None:
+        self._ha_parts += 1
+
+    def ha_dropped(
+        self, kind: Literal["too_large", "interrupted", "unknown_id", "before_open"]
+    ) -> None:
+        self._ha_dropped[kind] += 1
 
     def snapshot(self) -> dict:
         return {
@@ -71,6 +94,14 @@ class GatewayStats:
                 "handshake_rejected": dict(self._ha_handshake_rejected),
                 "replaced": self._ha_replaced,
                 "frames_ignored": dict(self._ha_frames_ignored),
+                "tunnels": {
+                    "opened": self._ha_tunnels["opened"],
+                    "closed": self._ha_tunnels["closed"],
+                },
+                "syncs": {"ok": self._ha_syncs["ok"], "failed": self._ha_syncs["failed"]},
+                "request_timeouts": self._ha_request_timeouts,
+                "parts": self._ha_parts,
+                "dropped": dict(self._ha_dropped),
             },
         }
 

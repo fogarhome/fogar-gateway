@@ -7,6 +7,7 @@ export const router = createRouter({
     { path: '/', name: 'estado', component: () => import('./views/EstadoView.vue'), meta: { admin: true } },
     { path: '/conversaciones', name: 'conversaciones', component: () => import('./views/ConversacionesView.vue') },
     { path: '/conversaciones/:id', name: 'conversacion', component: () => import('./views/ConversacionView.vue') },
+    { path: '/casa', name: 'casa', component: () => import('./views/CasaView.vue'), meta: { admin: true } },
     { path: '/sesiones/:id?', name: 'sesiones', component: () => import('./views/SesionesView.vue'), meta: { admin: true } },
     { path: '/clientes', name: 'clientes', component: () => import('./views/ClientesView.vue'), meta: { admin: true } },
     { path: '/clientes/:id', name: 'cliente', component: () => import('./views/ClienteView.vue'), meta: { admin: true } },
