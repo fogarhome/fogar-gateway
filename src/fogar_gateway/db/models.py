@@ -148,6 +148,43 @@ class ConversationRecord(SQLModel, table=True):
     turn_count: int = Field(default=0)
 
 
+class HaEntityPolicyRecord(SQLModel, table=True):
+    """El ajuste de una entidad de Home Assistant (I3, #464), que pone un admin: `mode` es
+    `all_delicate` (todas sus acciones cuentan como delicadas) o `blocked` (nadie actúa desde
+    Fogar). Sin fila = el catálogo. Es configuración, no la copia de la casa: el `entity_id` se
+    guarda a propósito, y la fila de una entidad que ya no está en HA se conserva.
+    `updated_by_client_id` NULL = la máquina (o un aparato ya borrado)."""
+
+    __tablename__ = "ha_entity_policies"
+
+    home_id: str = Field(default=DEFAULT_HOME_ID, foreign_key="homes.id", primary_key=True)
+    entity_id: str = Field(primary_key=True)
+    mode: str
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    updated_by_client_id: str | None = Field(
+        default=None, foreign_key="clients.id", ondelete="SET NULL"
+    )
+
+
+class HomeActionRecord(SQLModel, table=True):
+    """Una orden a la casa que llegó a la política (I3, #464): quién, sobre qué entidad, qué
+    acción y cómo acabó (`outcome`, y `reason` si lo hay: siempre códigos, nunca texto de HA).
+    Sin parámetros. `client_id` y `user_id` NULL = la máquina; un aparato retirado sigue ahí,
+    así que su fila conserva quién fue (solo borrar a la persona los pone a NULL)."""
+
+    __tablename__ = "home_actions"
+
+    id: int | None = Field(default=None, primary_key=True)
+    home_id: str = Field(default=DEFAULT_HOME_ID, foreign_key="homes.id")
+    at: datetime = Field(default_factory=lambda: datetime.now(UTC), index=True)
+    client_id: str | None = Field(default=None, foreign_key="clients.id", ondelete="SET NULL")
+    user_id: str | None = Field(default=None, foreign_key="users.id", ondelete="SET NULL")
+    entity_id: str
+    action: str
+    outcome: str
+    reason: str | None = Field(default=None)
+
+
 # El hogar existe siempre: lo crea la migración inicial y, para `create_all` (tests), este DDL.
 # Tras crear `clients`, no `homes`: con foreign_keys=ON, SQLite no deja escribir en `homes`
 # mientras no exista la tabla a la que apunta `notify_client_id` (y `clients` va detrás de `homes`).
