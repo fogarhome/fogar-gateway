@@ -15,8 +15,10 @@ ha_control_routes.py
 - `GET|PUT|DELETE /home/ha/policies[/{entity_id}]` (`home:admin`): el ajuste por entidad.
 - `GET /home/ha/actions` (`home:admin`): el registro, lo más reciente primero.
 
-Desde que la entidad y la acción se conocen, cada salida se apunta en el registro (sin
-parámetros), se cuenta y va al log a INFO sin `entity_id` (es contenido de HA: solo a DEBUG).
+Desde que la entidad y la acción se conocen, cada salida se cuenta y va al log a INFO sin
+`entity_id` (es contenido de HA: solo a DEBUG; el log de acceso lo enmascara,
+`core/logging.HaEntityAccessFilter`). El registro (sin parámetros) guarda solo lo que llega a
+la política: un 422 del catálogo no.
 Del cuerpo nunca sale un valor: solo el campo y el tipo de fallo. De HA nunca sale su texto.
 """
 
@@ -31,7 +33,13 @@ from typing import Any, cast, get_args
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from fogar_gateway.api.deps import Caller, Principal, require_any_scope, require_scope
+from fogar_gateway.api.deps import (
+    MISSING_SCOPE,
+    Caller,
+    Principal,
+    require_any_scope,
+    require_scope,
+)
 from fogar_gateway.db.models import DEFAULT_HOME_ID
 from fogar_gateway.services.ha import actions as catalog
 from fogar_gateway.services.ha import store
@@ -143,8 +151,14 @@ class _Order:
         # Lo que manda quien llama solo se apunta si tiene forma de nombre de acción.
         self.action = action if _ACTION_NAME.fullmatch(action) else "?"
 
-    async def finish(self, outcome: HaActionOutcome, reason: str | None = None) -> None:
-        """Cuenta, loguea y apunta la salida. Nunca cambia la respuesta de la orden."""
+    async def finish(
+        self, outcome: HaActionOutcome, reason: str | None = None, *, record: bool = True
+    ) -> None:
+        """Cuenta, loguea y apunta la salida. Nunca cambia la respuesta de la orden.
+
+        `record=False` para lo que no llega a la política (`invalid`): se cuenta y se loguea,
+        pero el registro solo guarda órdenes con entidad y acción válidas (y así nadie lo
+        llena a base de peticiones mal hechas)."""
         ms = int((time.monotonic() - self.started) * 1000)
         gateway_stats.ha_action(outcome)
         who = self.client_id or "machine"
@@ -156,6 +170,8 @@ class _Order:
             "ha: acción client_id=%s entity_id=%s action=%s outcome=%s reason=%s",
             who, self.entity_id, self.action, outcome, reason,
         )
+        if not record:
+            return
         try:
             await asyncio.to_thread(
                 store.record_action, self.home_id, self.client_id, self.user_id,
@@ -171,13 +187,13 @@ async def _resolve(
     try:
         return catalog.resolve(entity, body.action, body.params)
     except catalog.UnsupportedAction:
-        await order.finish("invalid", "unsupported_action")
+        await order.finish("invalid", "unsupported_action", record=False)
         raise _error(422, "unsupported_action") from None
     except catalog.InvalidParams as e:
         # La clave la escribe quien llama: solo vuelve si tiene forma de nombre de parámetro.
         field = e.field if _PARAM_NAME.fullmatch(e.field) else "params"
         logger.debug("ha: parámetros inválidos field=%s error=%s", field, e.error)
-        await order.finish("invalid", "invalid_params")
+        await order.finish("invalid", "invalid_params", record=False)
         raise _invalid(field, e.error) from None
 
 
@@ -250,6 +266,9 @@ async def get_controls(
     if home.status != "ready":  # cambió mientras se leía la BD
         raise _unavailable(home)
     actor = actor_kind(principal)
+    # Quien ve la casa sin `home:control` no puede actuar: lo mismo que le diría el `POST`,
+    # sin evaluar la política.
+    can_act = not isinstance(principal, Caller) or HOME_CONTROL in principal.device.scopes
     out: dict[str, list[dict]] = {}
     for entity in home.entities():
         entity_id = entity.get("entity_id")
@@ -261,15 +280,12 @@ async def get_controls(
         rows = []
         for spec in specs:
             level = catalog.level_of(spec, entity)
-            decision = safe_decide(actor, level, exposed, override)
-            rows.append(
-                {
-                    "action": spec.action,
-                    "level": level,
-                    "decision": decision.kind,
-                    "reason": decision.reason,
-                }
-            )
+            if can_act:
+                decision = safe_decide(actor, level, exposed, override)
+                kind, reason = decision.kind, decision.reason
+            else:
+                kind, reason = "deny", MISSING_SCOPE
+            rows.append({"action": spec.action, "level": level, "decision": kind, "reason": reason})
         out[entity_id] = rows
     return {"entities": out}
 

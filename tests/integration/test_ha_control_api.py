@@ -183,21 +183,21 @@ def test_bad_entity_id_code_is_stable(client, ready, admin_headers):
     assert r.status_code == 404 and _detail(r) == {"code": "entity_not_found"}
 
 
-def test_unsupported_action_is_422(client, ready, admin_headers, db_engine):
+def test_unsupported_action_is_422(client, ready, admin_headers, db_engine, caplog):
+    caplog.set_level(logging.INFO)
     r = _act(client, admin_headers, "light.salon", "unlock")  # no es del dominio
     assert r.status_code == 422 and _detail(r) == {"code": "unsupported_action"}
     r = _act(client, admin_headers, "lock.entrada", "open")  # la entidad no lo soporta
     assert r.status_code == 422 and _detail(r) == {"code": "unsupported_action"}
     r = _act(client, admin_headers, "light.salon", "DROP TABLE\nx")  # nunca se guarda tal cual
     assert r.status_code == 422 and _detail(r) == {"code": "unsupported_action"}
-    rows = _rows(db_engine)
-    assert [(x.action, x.outcome, x.reason) for x in rows] == [
-        ("unlock", "invalid", "unsupported_action"),
-        ("open", "invalid", "unsupported_action"),
-        ("?", "invalid", "unsupported_action"),
-    ]
+    assert _rows(db_engine) == []  # no llegó a la política: no se apunta
     assert _calls(ready) == []
     assert gateway_stats.snapshot()["home_assistant"]["actions"] == {"invalid": 3}
+    log = _gateway_log(caplog)
+    assert "INFO ha: acción client_id=machine domain=light action=unlock outcome=invalid ms=" in log
+    assert "INFO ha: acción client_id=machine domain=light action=? outcome=invalid ms=" in log
+    assert "DROP TABLE" not in log
 
 
 def test_invalid_params_is_422_without_the_value(client, ready, admin_headers, db_engine, caplog):
@@ -219,8 +219,8 @@ def test_invalid_params_is_422_without_the_value(client, ready, admin_headers, d
                     content='{"action": "turn_on", "params": {"brightness_pct": NaN}}')
     assert _detail(r) == {"code": "invalid_params", "field": "brightness_pct", "error": "type"}
     assert "secreto-40" not in caplog.text and "Clave Rara" not in caplog.text and "1234" not in caplog.text
-    assert {(x.outcome, x.reason) for x in _rows(db_engine)} == {("invalid", "invalid_params")}
-    assert len(_rows(db_engine)) == 6 and _calls(ready) == []
+    assert _rows(db_engine) == [] and _calls(ready) == []  # no llegó a la política
+    assert gateway_stats.snapshot()["home_assistant"]["actions"] == {"invalid": 6}
 
 
 @pytest.mark.parametrize("content, field, error", [
@@ -493,12 +493,28 @@ def test_controls_per_caller(client, ready, owner, tv, member, admin_headers, ha
     assert r.status_code == 403 and r.json()["detail"] == "missing_scope"
 
 
-def test_controls_readable_with_home_read_only(client, ready, admin_headers):
+def test_controls_readable_with_home_read_only(client, ready, admin_headers, monkeypatch):
     r = client.post("/home/devices", json={"name": "Panel", "scopes": ["conversations:write", "home:read"]},
                     headers=admin_headers)
     assert r.status_code == 201
-    r = client.get("/home/ha/controls", headers={"authorization": f"Bearer {r.json()['client_key']}"})
-    assert r.status_code == 200 and "light.salon" in r.json()["entities"]
+    panel = {"authorization": f"Bearer {r.json()['client_key']}"}
+
+    def no_policy(*a):
+        raise AssertionError("sin home:control no se evalúa la política")
+
+    monkeypatch.setattr(ha_control_routes, "safe_decide", no_policy)
+    r = client.get("/home/ha/controls", headers=panel)
+    assert r.status_code == 200
+    entities = r.json()["entities"]
+    assert set(entities) >= {"light.salon", "lock.entrada", "light.taller", "cover.garaje"}
+    # Ve la casa, pero no puede actuar: lo mismo que le diría el POST.
+    for rows in entities.values():
+        assert rows and all((x["decision"], x["reason"]) == ("deny", "missing_scope") for x in rows)
+    assert entities["light.salon"][0] == {
+        "action": "turn_on", "level": "everyday", "decision": "deny", "reason": "missing_scope"}
+    assert entities["lock.entrada"][1]["level"] == "delicate"
+    r = _act(client, panel, "light.salon", "turn_on")
+    assert r.status_code == 403 and r.json()["detail"] == "missing_scope"
 
 
 def test_controls_503_when_not_ready(client, admin_headers):
