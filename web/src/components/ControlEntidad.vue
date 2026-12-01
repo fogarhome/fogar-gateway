@@ -76,7 +76,12 @@ const deslizadores = computed<Deslizador[]>(() => {
   return lista
 })
 function deslizar(d: Deslizador, e: Event): void {
-  const v = Math.round(Number((e.target as HTMLInputElement).value))
+  const input = e.target as HTMLInputElement
+  const v = Math.round(Number(input.value))
+  // El deslizador enseña la posición real, como el selector de modo: la nueva llega por el SSE
+  // si la orden sale bien. Si se cancela la confirmación o la orden falla, no queda en un valor
+  // que nunca se mandó.
+  input.value = String(d.valor)
   if (Number.isFinite(v)) emit('act', d.orden(Math.min(100, Math.max(0, v))))
 }
 

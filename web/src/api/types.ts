@@ -412,16 +412,22 @@ export type HaControls = Record<string, HaControl[]>
 
 export type HaPolicyMode = 'all_delicate' | 'blocked'
 
+/** Quién hizo algo en la casa: la máquina (`X-Admin-Token`, la CLI) o un aparato. */
+export type HaActor = 'machine' | 'device'
+
 /** `GET /home/ha/policies`: el ajuste de una entidad. `known: false` = un modo que este gateway no reconoce (cuenta como `blocked`). */
 export interface HaPolicy {
   entity_id: string
   mode: string
   known: boolean
   updated_at: string
+  /** Quién lo puso: la máquina (CLI) o un aparato. */
+  updated_by_actor: HaActor
+  /** El aparato, si lo fue y sigue existiendo: `null` con `updated_by_actor: "device"` = un aparato borrado. */
   updated_by: { id: string; name: string } | null
 }
 
-/** `GET /home/ha/actions`: una fila del registro. `device: null` = la máquina (o un aparato que ya no existe). */
+/** `GET /home/ha/actions`: una fila del registro. `actor` dice si fue la máquina; `device: null` con `actor: "device"` = un aparato que ya no existe. */
 export interface HaActionRow {
   id: number
   at: string
@@ -429,6 +435,7 @@ export interface HaActionRow {
   action: string
   outcome: string
   reason: string | null
+  actor: HaActor
   device: { id: string; name: string } | null
   user: { id: string; name: string } | null
 }

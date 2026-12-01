@@ -197,7 +197,9 @@ async function verMas(): Promise<void> {
   }
 }
 const nombres = computed(() => new Map((snapshot.value?.entities ?? []).map((e) => [e.entity_id, e.name || e.entity_id])))
-const quien = (f: HaActionRow) => [f.device?.name ?? 'máquina', f.user?.name].filter(Boolean).join(' · ')
+// «máquina» solo si lo fue (`actor`): un aparato que ya no existe (se borró a su persona) deja
+// `device` a null y no es la máquina.
+const quien = (f: HaActionRow) => [f.actor === 'machine' ? 'máquina' : (f.device?.name ?? 'aparato borrado'), f.user?.name].filter(Boolean).join(' · ')
 const que = (f: HaActionRow) => `${accionLegible(f.entity_id.split('.')[0] ?? '', f.action)} · ${nombres.value.get(f.entity_id) ?? f.entity_id}`
 const como = (f: HaActionRow) => (f.outcome === 'denied' ? `${resultadoLegible(f.outcome)} · ${denyLabel(f.reason)}` : resultadoLegible(f.outcome))
 // Ajustes de entidades que ya no están en HA (pueden volver): se listan aparte para quitarlos.

@@ -390,6 +390,51 @@ describe('CasaView: controles (#464)', () => {
     expect(postAction).toHaveBeenCalledWith('light.salon', { action: 'turn_on', params: { brightness_pct: 80 } })
   })
 
+  it('cancelar la confirmación devuelve el deslizador a la posición real', async () => {
+    getControls.mockResolvedValue({ 'valve.riego': [ctl('set_valve_position', 'confirm')] })
+    const valvula = entidad('valve.riego', 'Válvula del riego', { state: 'open', attributes: { current_position: 30 } })
+    const el = await lista(await mount('owner'), valvula)
+    const rango = () => fila(el, 'valve.riego').querySelector('input[type="range"]') as HTMLInputElement
+    expect(rango().value).toBe('30')
+    rango().value = '90'
+    rango().dispatchEvent(new Event('change'))
+    await tick()
+    boton(el.querySelector('[role="alertdialog"]')!, 'Cancelar').click()
+    await tick()
+    expect(postAction).not.toHaveBeenCalled()
+    expect(rango().value).toBe('30')
+  })
+
+  it.each([403, 409, 422, 502, 503])('si la orden falla (%i), el deslizador vuelve a la posición real', async (codigo) => {
+    getControls.mockResolvedValue({ 'cover.garaje': [ctl('set_cover_position')] })
+    postAction.mockRejectedValue(fallo(codigo, 'ha_action_failed'))
+    const garaje = entidad('cover.garaje', 'Garaje', { state: 'open', attributes: { current_position: 100 } })
+    const el = await lista(await mount(), garaje)
+    const rango = () => fila(el, 'cover.garaje').querySelector('input[type="range"]') as HTMLInputElement
+    rango().value = '10'
+    rango().dispatchEvent(new Event('change'))
+    await tick()
+    expect(postAction).toHaveBeenCalledWith('cover.garaje', { action: 'set_cover_position', params: { position: 10 } })
+    // Cancela el diálogo de un 409 inesperado, si lo hay.
+    const dialogo = el.querySelector('[role="alertdialog"]')
+    if (dialogo) boton(dialogo, 'Cancelar').click()
+    await tick()
+    expect(rango().value).toBe('100')
+  })
+
+  it('con la orden hecha, el deslizador enseña la posición que llega por el SSE', async () => {
+    getControls.mockResolvedValue({ 'cover.garaje': [ctl('set_cover_position')] })
+    const garaje = entidad('cover.garaje', 'Garaje', { state: 'open', attributes: { current_position: 100 } })
+    const el = await lista(await mount(), garaje)
+    const rango = () => fila(el, 'cover.garaje').querySelector('input[type="range"]') as HTMLInputElement
+    rango().value = '10'
+    rango().dispatchEvent(new Event('change'))
+    await tick()
+    emit({ type: 'state', entity_id: 'cover.garaje', state: 'open', attributes: { current_position: 10 } })
+    await tick()
+    expect(rango().value).toBe('10')
+  })
+
   it('el clima sube y baja en pasos de target_temp_step y cambia de modo', async () => {
     getControls.mockResolvedValue({ 'climate.salon': [ctl('set_temperature'), ctl('set_hvac_mode')] })
     const clima = entidad('climate.salon', 'Termostato', { state: 'heat', attributes: { temperature: 21, hvac_modes: ['off', 'heat'], min_temp: 7, max_temp: 21.5 } })
@@ -492,6 +537,7 @@ describe('CasaView: ajuste por entidad y actividad, solo para admins (#464)', ()
     action: 'turn_on',
     outcome: 'ok',
     reason: null,
+    actor: 'device',
     device: { id: 'd1', name: 'Tele' },
     user: null,
     ...extra,
@@ -518,7 +564,7 @@ describe('CasaView: ajuste por entidad y actividad, solo para admins (#464)', ()
     expect([...selector().options].map((o) => o.textContent?.trim())).toEqual(['Según el catálogo', 'Todo delicado', 'No se toca'])
     expect(selector().value).toBe('')
     const antes = getControls.mock.calls.length
-    getPolicies.mockResolvedValue([{ entity_id: 'light.salon', mode: 'blocked', known: true, updated_at: 'x', updated_by: null }])
+    getPolicies.mockResolvedValue([{ entity_id: 'light.salon', mode: 'blocked', known: true, updated_at: 'x', updated_by_actor: 'machine', updated_by: null }])
     selector().value = 'blocked'
     selector().dispatchEvent(new Event('change'))
     await tick()
@@ -532,7 +578,7 @@ describe('CasaView: ajuste por entidad y actividad, solo para admins (#464)', ()
   })
 
   it('un ajuste con un modo desconocido se ve como «no se toca» y lo avisa', async () => {
-    getPolicies.mockResolvedValue([{ entity_id: 'light.salon', mode: 'raro', known: false, updated_at: 'x', updated_by: null }])
+    getPolicies.mockResolvedValue([{ entity_id: 'light.salon', mode: 'raro', known: false, updated_at: 'x', updated_by_actor: 'machine', updated_by: null }])
     const el = await lista(await mount('owner'), LUZ)
     boton(fila(el, 'light.salon'), 'Ajustes').click()
     await tick()
@@ -542,7 +588,7 @@ describe('CasaView: ajuste por entidad y actividad, solo para admins (#464)', ()
   })
 
   it('los ajustes de entidades que ya no están en HA se listan aparte para quitarlos', async () => {
-    getPolicies.mockResolvedValue([{ entity_id: 'lock.vieja', mode: 'blocked', known: true, updated_at: 'x', updated_by: null }])
+    getPolicies.mockResolvedValue([{ entity_id: 'lock.vieja', mode: 'blocked', known: true, updated_at: 'x', updated_by_actor: 'machine', updated_by: null }])
     const el = await lista(await mount('owner'), LUZ)
     const huerfanos = el.querySelector('[data-testid="ajustes-huerfanos"]') as HTMLElement
     expect(huerfanos.textContent).toContain('lock.vieja')
@@ -564,9 +610,19 @@ describe('CasaView: ajuste por entidad y actividad, solo para admins (#464)', ()
     expect(toasts[0]!.title).toBe('Home Assistant no está disponible ahora.')
   })
 
-  it('«Actividad de la casa»: quién, qué y cómo acabó; «máquina» sin aparato', async () => {
+  it('«Actividad de la casa»: lo de un aparato borrado no se achaca a la máquina', async () => {
+    getActions.mockResolvedValue([accion(5, { device: null, user: null }), accion(4, { actor: 'machine', device: null })])
+    const el = await lista(await mount('owner'), LUZ)
+    const filas = [...el.querySelectorAll('[data-testid="actividad"] li')].map((li) => li.textContent)
+    expect(filas[0]).toContain('aparato borrado')
+    expect(filas[0]).not.toContain('máquina')
+    expect(filas[1]).toContain('máquina')
+    expect(filas[1]).not.toContain('aparato borrado')
+  })
+
+  it('«Actividad de la casa»: quién, qué y cómo acabó; «máquina» si fue la máquina', async () => {
     getActions.mockResolvedValue([
-      accion(3, { device: null, action: 'turn_off', outcome: 'ha_timeout' }),
+      accion(3, { actor: 'machine', device: null, action: 'turn_off', outcome: 'ha_timeout' }),
       accion(2, { entity_id: 'lock.vieja', action: 'unlock', outcome: 'denied', reason: 'delicate_requires_admin', user: { id: 'u1', name: 'Ana' } }),
     ])
     const el = await lista(await mount('owner'), LUZ)
