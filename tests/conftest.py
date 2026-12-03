@@ -6,6 +6,8 @@ import tempfile
 # Antes del primer import de fogar_gateway: Settings lee <base>/config.env al importarse, y la
 # suite no debe leer ni crear nada en el ~/.fogar-gateway real (M14c). Los subprocesos lo heredan.
 os.environ["FOGAR_GATEWAY_HOME"] = tempfile.mkdtemp(prefix="fogar-gw-tests-")
+# Ni la suite ni sus subprocesos anuncian nada en la LAN (#472); test_mdns.py lo prueba con fakes.
+os.environ["MDNS_ANNOUNCE"] = "off"
 
 import pytest
 from starlette.testclient import TestClient

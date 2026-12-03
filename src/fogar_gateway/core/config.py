@@ -71,6 +71,12 @@ class Settings(BaseSettings):
         parse_public_urls(v)
         return v
 
+    # Anuncio mDNS en la LAN (#472), para que Home Assistant descubra el gateway por zeroconf.
+    # auto: sí, salvo en Docker (la red del contenedor no suele ser la LAN); on: también en Docker
+    # (con network_mode: host); off: nunca (una VPS con red privada, o si no se quiere). Solo se
+    # anuncian IPv4 privadas de interfaces físicas: nunca loopback ni la tailnet.
+    MDNS_ANNOUNCE: Literal["auto", "on", "off"] = "auto"
+
     # Un solo proceso por base de datos (M6f, #218): flock sobre <dir de la BD>/gateway.lock.
     # Estado en memoria (sesiones, cachés, registro de bridges) no se comparte entre workers.
     SINGLE_PROCESS_LOCK: bool = True

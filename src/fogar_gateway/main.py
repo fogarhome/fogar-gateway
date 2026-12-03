@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import math
+import socket
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 
@@ -9,7 +10,8 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from fogar_gateway import paths
+from fogar_gateway import access, paths
+from fogar_gateway._version import __version__
 from fogar_gateway.api.auth_routes import router as auth_router
 from fogar_gateway.api.conversation_routes import router as conversation_router
 from fogar_gateway.api.dictation_routes import router as dictation_router
@@ -21,6 +23,7 @@ from fogar_gateway.api.ha_routes import router as ha_router
 from fogar_gateway.api.health_routes import router as health_router
 from fogar_gateway.api.home_routes import router as home_router
 from fogar_gateway.api.openai_routes import router as openai_router
+from fogar_gateway.api.pairing_routes import INSTANCE_ID
 from fogar_gateway.api.pairing_routes import admin_router as pairing_admin_router
 from fogar_gateway.api.pairing_routes import public_router as pairing_public_router
 from fogar_gateway.api.routes import router as stream_router
@@ -40,6 +43,7 @@ from fogar_gateway.core.startup_checks import (
 )
 from fogar_gateway.core.transport import TransportCaptureMiddleware
 from fogar_gateway.db.database import dispose_engine, require_database, run_migrations
+from fogar_gateway.models.schemas import PROTOCOL_VERSION
 from fogar_gateway.services.auth import LoginLimiter
 from fogar_gateway.services.channel import ChannelHub
 from fogar_gateway.services.conversations import ConversationService, TitleCache, note_turn_safely
@@ -47,6 +51,13 @@ from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.events import EventHub
 from fogar_gateway.services.ha.home import HomeAssistantHome
 from fogar_gateway.services.ha_link import HomeAssistantLink
+from fogar_gateway.services.mdns import (
+    Listen,
+    MdnsAnnouncer,
+    build_txt,
+    select_addresses,
+    uvicorn_listen,
+)
 from fogar_gateway.services.openclaw.client import OpenClawClient
 from fogar_gateway.services.openclaw.dispatcher import FrameDispatcher
 from fogar_gateway.services.openclaw.models import OrchestratorAccess
@@ -226,6 +237,10 @@ async def _lifespan_body(app: FastAPI):
     )
     app.state.pairing = PairingStore()  # códigos de emparejamiento, en memoria (#317)
     app.state.login_limiter = LoginLimiter()  # intentos de inicio de sesión, en memoria (M20)
+    # Anuncio mDNS para Home Assistant (#472): se registra en segundo plano y nunca para el
+    # arranque; un fallo queda como aviso y en /system/state.
+    app.state.mdns = _build_mdns()
+    app.state.mdns.start()
 
     try:
         yield
@@ -242,6 +257,8 @@ async def _lifespan_body(app: FastAPI):
         app.state.events.close_all()
         # Every step runs even if the lifespan is cancelled; failures go to DEBUG (#221).
         async with Teardown("apagado") as td:
+            # 1b. El anuncio mDNS se retira lo primero: el gateway ya no acepta conexiones.
+            await td.step(app.state.mdns.aclose(), "anuncio mDNS")
             # 2. Speech providers, then OpenClaw.
             for provider in (speech.stt, speech.tts):
                 await td.step(provider.aclose(), f"cierre del proveedor {provider.name}")
@@ -258,6 +275,32 @@ async def _lifespan_body(app: FastAPI):
                 await td.cancel(task, "aviso de estado")
             # 4. Dispose the DB engine last — nothing above touches the DB.
             dispose_engine()
+
+
+def _build_mdns() -> MdnsAnnouncer:
+    """El anuncio con el puerto y el TLS del uvicorn que sirve (o los de `fogar-gw serve`)."""
+    from fogar_gateway.cli.serve import PORT
+
+    listen = uvicorn_listen() or Listen(settings.GATEWAY_HOST or "0.0.0.0", PORT, False)
+
+    def addresses(bind: str) -> list[str]:
+        import ifaddr
+
+        return select_addresses(bind, ifaddr.get_adapters(), access.lan_ip())
+
+    return MdnsAnnouncer(
+        mode=settings.MDNS_ANNOUNCE,
+        in_docker=access.in_docker(),
+        listen=listen,
+        addresses=addresses,
+        txt=build_txt(
+            version=__version__,
+            instance_id=INSTANCE_ID,
+            protocol=PROTOCOL_VERSION,
+            https=listen.https,
+        ),
+        hostname=socket.gethostname(),
+    )
 
 
 app = FastAPI(
