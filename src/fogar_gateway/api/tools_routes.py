@@ -18,6 +18,7 @@ import asyncio
 import logging
 import re
 import time
+from asyncio import sleep as _sleep
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -175,4 +176,4 @@ async def prune_calls_loop() -> None:
         else:
             if removed:
                 logger.info("tools: registro de llamadas podado n=%d", removed)
-        await asyncio.sleep(CALLS_PRUNE_EVERY_S)
+        await _sleep(CALLS_PRUNE_EVERY_S)

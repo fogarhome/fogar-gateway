@@ -109,7 +109,7 @@ async def test_prune_loop_prunes_and_survives_a_failure(monkeypatch, caplog):
             raise asyncio.CancelledError
 
     monkeypatch.setattr(tools_routes.store, "prune", prune)
-    monkeypatch.setattr(tools_routes.asyncio, "sleep", sleep)
+    monkeypatch.setattr(tools_routes, "_sleep", sleep)
     with caplog.at_level("INFO", logger=tools_routes.logger.name), pytest.raises(
         asyncio.CancelledError
     ):
