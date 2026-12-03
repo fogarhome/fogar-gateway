@@ -335,12 +335,19 @@ async def get_access() -> dict:
     )
     from fogar_gateway.cli.serve import PORT
     from fogar_gateway.core.config import settings
+    from fogar_gateway.services.mdns import uvicorn_listen
 
     now = time.monotonic()
     if _access_cache and now - _access_cache[0] < _ACCESS_TTL_S:
         return _access_cache[1]
+    # El puerto con el que escucha ESTE proceso (`uvicorn --port N`); 8004 solo si no se sabe.
+    listen = uvicorn_listen()
     routes = await run_in_threadpool(
-        access.collect, settings.GATEWAY_HOST, PORT, access.configured_public_urls(), INSTANCE_ID
+        access.collect,
+        settings.GATEWAY_HOST,
+        listen.port if listen else PORT,
+        access.configured_public_urls(),
+        INSTANCE_ID,
     )
     body = {"docker": access.in_docker(), "routes": [r.as_dict() for r in routes]}
     _access_cache = (now, body)

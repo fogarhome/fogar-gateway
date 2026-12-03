@@ -4,6 +4,7 @@ import pytest
 
 from fogar_gateway import access as access_mod
 from fogar_gateway.api import pairing_routes, system_routes
+from fogar_gateway.services import mdns
 
 ROUTE = access_mod.Route("lan", "http://192.168.1.5:8004", False, "sin_verificar", "", True)
 
@@ -43,3 +44,15 @@ def test_admin_access_cached(client, admin_headers, calls):
 def test_admin_access_passes_instance_id(client, admin_headers, calls):
     client.get("/system/access", headers=admin_headers)
     assert calls[0][3] == pairing_routes.INSTANCE_ID
+
+
+def test_admin_access_uses_the_listening_port(client, admin_headers, calls, monkeypatch):
+    monkeypatch.setattr(mdns, "uvicorn_listen", lambda: mdns.Listen("0.0.0.0", 8024, False))
+    client.get("/system/access", headers=admin_headers)
+    assert calls[0][1] == 8024
+
+
+def test_admin_access_falls_back_to_8004(client, admin_headers, calls, monkeypatch):
+    monkeypatch.setattr(mdns, "uvicorn_listen", lambda: None)
+    client.get("/system/access", headers=admin_headers)
+    assert calls[0][1] == 8004
