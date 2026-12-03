@@ -45,6 +45,7 @@ from typing import Any, Literal
 from anyio import from_thread
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, status
 from pydantic import BaseModel
+from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
@@ -55,6 +56,7 @@ from fogar_gateway.db.database import get_db_session, get_engine
 from fogar_gateway.db.models import (
     DEFAULT_HOME_ID,
     ClientRecord,
+    DeviceProfileRecord,
     HomeRecord,
     MembershipRecord,
     UserRecord,
@@ -553,6 +555,10 @@ def retire_client(session: Session, rec: ClientRecord) -> None:
     a un valor que nadie conoce y deja de ser dispositivo de avisos donde estuviera elegido
     (#407). Sus sesiones vivas las corta `close_client_sessions`."""
     clear_notify_device(session, rec.id)
+    # Sus perfiles personales (#480) no sirven a un aparato retirado: fuera, no solo sin enlazar.
+    session.execute(delete(DeviceProfileRecord).where(
+        col(DeviceProfileRecord.client_id) == rec.id
+    ))
     rec.retired_at = datetime.now(UTC)
     rec.is_active = False
     rec.key_hash = hash_key(new_key())  # nadie conoce la clave: ya no vale

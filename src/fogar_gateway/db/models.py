@@ -198,6 +198,37 @@ class HomeActionRecord(SQLModel, table=True):
     reason: str | None = Field(default=None)
 
 
+class ToolCallRecord(SQLModel, table=True):
+    """Una llamada de un agente a una herramienta de un aparato (#480): quién, qué herramienta y
+    cómo acabó (`outcome`, siempre un código). Sin argumentos ni resultados. Sin FK: el registro
+    sobrevive a la conversación, al aparato y a la persona, y guarda sus ids tal cual."""
+
+    __tablename__ = "tool_calls"
+
+    id: int | None = Field(default=None, primary_key=True)
+    at: datetime = Field(default_factory=lambda: datetime.now(UTC), index=True)
+    conversation_id: str | None = Field(default=None)
+    user_id: str | None = Field(default=None)
+    provider_client_id: str | None = Field(default=None)
+    tool: str
+    outcome: str
+    ms: int | None = Field(default=None)
+
+
+class DeviceProfileRecord(SQLModel, table=True):
+    """Un perfil personal de un aparato (Netflix, más adelante Spotify…), enlazado como mucho a
+    una persona (#480). El aparato los publica; los que desaparecen se conservan (`seen_at` dice
+    cuándo se vieron por última vez). Borrar a la persona deja el perfil sin enlazar."""
+
+    __tablename__ = "device_profiles"
+
+    client_id: str = Field(foreign_key="clients.id", primary_key=True)
+    profile_id: str = Field(primary_key=True)
+    label: str
+    seen_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    user_id: str | None = Field(default=None, foreign_key="users.id", ondelete="SET NULL")
+
+
 class GatewayIdentityRecord(SQLModel, table=True):
     """La identidad fija del gateway (#472): `gateway_id`, un UUID que se genera una vez y no
     cambia al reiniciar ni si cambia la IP. Lo publican `/.well-known/fogar-gateway` y el TXT del

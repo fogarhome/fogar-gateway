@@ -1,0 +1,231 @@
+"""Lo que las herramientas de los aparatos guardan en la BD (#480): el registro de llamadas y
+los perfiles personales. Todo síncrono sobre `get_engine()`; las rutas lo llaman con
+`asyncio.to_thread`. El registro no lleva argumentos ni resultados; los `label` de los perfiles
+son de la casa y nunca van a un log a INFO o más."""
+
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from typing import Any, cast
+
+from sqlalchemy import CursorResult, delete, func
+from sqlmodel import Session, col, select
+
+from fogar_gateway.db.database import get_engine
+from fogar_gateway.db.models import (
+    DEFAULT_HOME_ID,
+    ClientRecord,
+    DeviceProfileRecord,
+    MembershipRecord,
+    ToolCallRecord,
+    UserRecord,
+)
+from fogar_gateway.services.tools.catalog import DeviceProfile
+
+# Retención del registro: lo que llegue antes.
+CALLS_KEEP_DAYS = 90
+CALLS_KEEP_ROWS = 10_000
+
+
+class ProfileNotFound(Exception):
+    """El aparato no tiene ese perfil."""
+
+
+class ProfileConflict(Exception):
+    """La persona ya tiene otro perfil de la misma familia en ese aparato."""
+
+
+class InvalidUser(Exception):
+    """La persona no existe, está de baja o no es del hogar del aparato."""
+
+
+def _aware(value: datetime) -> datetime:
+    """SQLite devuelve las fechas sin zona; se guardan en UTC."""
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def _who(record_id: str | None, name: str | None) -> dict[str, str] | None:
+    """`{id, name}` de un aparato o una persona; None = no lo hay o ya no existe."""
+    if record_id is None or name is None:
+        return None
+    return {"id": record_id, "name": name}
+
+
+def _family(profile_id: str) -> str:
+    """La familia de un perfil: el prefijo antes de `:` (todo el id si no lo tiene)."""
+    return profile_id.partition(":")[0]
+
+
+# --- registro de llamadas ---------------------------------------------------------------
+
+
+def record_call(
+    *,
+    conversation_id: str | None,
+    user_id: str | None,
+    provider_client_id: str | None,
+    tool: str,
+    outcome: str,
+    ms: int | None,
+) -> None:
+    with Session(get_engine()) as session:
+        session.add(ToolCallRecord(
+            conversation_id=conversation_id, user_id=user_id,
+            provider_client_id=provider_client_id, tool=tool, outcome=outcome, ms=ms,
+        ))
+        session.commit()
+
+
+def list_calls(before: int | None, limit: int) -> list[dict[str, Any]]:
+    """El registro, lo más reciente primero (`id` descendente); `before` = solo las de `id`
+    menor (la página siguiente). Con el nombre del aparato y de la persona si siguen ahí."""
+    query = (
+        select(ToolCallRecord, ClientRecord.name, UserRecord.display_name)
+        .join(
+            ClientRecord, col(ClientRecord.id) == col(ToolCallRecord.provider_client_id),
+            isouter=True,
+        )
+        .join(UserRecord, col(UserRecord.id) == col(ToolCallRecord.user_id), isouter=True)
+    )
+    if before is not None:
+        query = query.where(col(ToolCallRecord.id) < before)
+    with Session(get_engine()) as session:
+        rows = session.exec(query.order_by(col(ToolCallRecord.id).desc()).limit(limit)).all()
+        return [
+            {
+                "id": record.id,
+                "at": _aware(record.at),
+                "conversation_id": record.conversation_id,
+                "tool": record.tool,
+                "outcome": record.outcome,
+                "ms": record.ms,
+                "device": _who(record.provider_client_id, device),
+                "user": _who(record.user_id, user),
+            }
+            for record, device, user in rows
+        ]
+
+
+def _deleted(session: Session, condition: Any) -> int:
+    result = session.execute(delete(ToolCallRecord).where(condition))
+    return cast("CursorResult[Any]", result).rowcount
+
+
+def prune(now: datetime) -> int:
+    """Poda el registro: fuera lo de más de `CALLS_KEEP_DAYS` y, de lo que quede, lo que pase de
+    `CALLS_KEEP_ROWS` (los más viejos). Devuelve cuántas filas borró."""
+    cutoff = _aware(now).astimezone(UTC) - timedelta(days=CALLS_KEEP_DAYS)
+    with Session(get_engine()) as session:
+        removed = _deleted(session, col(ToolCallRecord.at) < cutoff)
+        overflow = session.execute(
+            select(col(ToolCallRecord.id))
+            .order_by(col(ToolCallRecord.id).desc())
+            .offset(CALLS_KEEP_ROWS)
+            .limit(1)
+        ).scalar()
+        if overflow is not None:
+            removed += _deleted(session, col(ToolCallRecord.id) <= overflow)
+        session.commit()
+    return removed
+
+
+# --- perfiles personales ----------------------------------------------------------------
+
+
+def sync_profiles(client_id: str, profiles: Sequence[DeviceProfile], now: datetime) -> None:
+    """Aplica los perfiles que declara el aparato: añade los nuevos sin enlazar, actualiza
+    `label` y `seen_at` de los que siguen y nunca borra (los que faltan pueden volver)."""
+    seen = _aware(now)
+    with Session(get_engine()) as session:
+        for profile in profiles:
+            record = session.get(DeviceProfileRecord, (client_id, profile.id))
+            if record is None:
+                record = DeviceProfileRecord(
+                    client_id=client_id, profile_id=profile.id, label=profile.label, seen_at=seen
+                )
+            record.label = profile.label
+            record.seen_at = seen
+            session.add(record)
+        session.commit()
+
+
+def list_profiles(client_id: str) -> list[dict[str, Any]]:
+    """Los perfiles del aparato con su persona enlazada. `present` = el último sync del aparato
+    los incluía (su `seen_at` es el más reciente de ese aparato)."""
+    with Session(get_engine()) as session:
+        latest = session.exec(
+            select(func.max(DeviceProfileRecord.seen_at)).where(
+                DeviceProfileRecord.client_id == client_id
+            )
+        ).one()
+        rows = session.exec(
+            select(DeviceProfileRecord, UserRecord.display_name)
+            .join(UserRecord, col(UserRecord.id) == col(DeviceProfileRecord.user_id), isouter=True)
+            .where(DeviceProfileRecord.client_id == client_id)
+            .order_by(col(DeviceProfileRecord.profile_id))
+        ).all()
+        return [
+            {
+                "id": record.profile_id,
+                "label": record.label,
+                "seen_at": _aware(record.seen_at),
+                "present": latest is not None and record.seen_at == latest,
+                "user": _who(record.user_id, name),
+            }
+            for record, name in rows
+        ]
+
+
+def link_profile(client_id: str, profile_id: str, user_id: str | None) -> None:
+    """Enlaza el perfil con una persona (`None` = lo deja sin enlazar). `ProfileNotFound` si el
+    aparato no lo tiene; `InvalidUser` si la persona no es del hogar del aparato o está de baja;
+    `ProfileConflict` si ya tiene otro perfil de la misma familia en ese aparato."""
+    with Session(get_engine()) as session:
+        record = session.get(DeviceProfileRecord, (client_id, profile_id))
+        if record is None:
+            raise ProfileNotFound(profile_id)
+        if user_id is not None:
+            client = session.get(ClientRecord, client_id)
+            home_id = client.home_id if client is not None else DEFAULT_HOME_ID
+            user = session.get(UserRecord, user_id)
+            if (
+                user is None
+                or not user.is_active
+                or session.get(MembershipRecord, (user_id, home_id)) is None
+            ):
+                raise InvalidUser(user_id)
+            others = session.exec(
+                select(DeviceProfileRecord.profile_id).where(
+                    DeviceProfileRecord.client_id == client_id,
+                    DeviceProfileRecord.user_id == user_id,
+                    DeviceProfileRecord.profile_id != profile_id,
+                )
+            ).all()
+            if any(_family(other) == _family(profile_id) for other in others):
+                raise ProfileConflict(profile_id)
+        record.user_id = user_id
+        session.add(record)
+        session.commit()
+
+
+def delete_profile(client_id: str, profile_id: str) -> bool:
+    """Borra el perfil. False si no estaba."""
+    with Session(get_engine()) as session:
+        record = session.get(DeviceProfileRecord, (client_id, profile_id))
+        if record is None:
+            return False
+        session.delete(record)
+        session.commit()
+        return True
+
+
+def profile_for(client_id: str, user_id: str) -> str | None:
+    """El primer perfil de ese aparato enlazado a esa persona, o None."""
+    with Session(get_engine()) as session:
+        return session.exec(
+            select(DeviceProfileRecord.profile_id)
+            .where(
+                DeviceProfileRecord.client_id == client_id,
+                DeviceProfileRecord.user_id == user_id,
+            )
+            .order_by(col(DeviceProfileRecord.profile_id))
+        ).first()
