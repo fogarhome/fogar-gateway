@@ -311,10 +311,18 @@ def test_household_control_light_ok_lock_denied(client, ready, tv, db_engine):
     assert {x.client_id for x in rows} == {"tele"} and {x.user_id for x in rows} == {None}
 
 
-def test_member_not_exposed(client, ready, member, owner):
-    r = _act(client, member, "light.taller", "turn_on")
-    assert r.status_code == 403 and _detail(r) == {"code": "action_not_allowed", "reason": "not_exposed"}
-    assert _calls(ready) == []
+def test_member_not_exposed_does_not_exist(client, ready, member, owner, db_engine):
+    # Lo no expuesto no existe para un `limited`: el mismo 404 que una entidad inventada, también
+    # con una acción o un cuerpo que valdrían 422 (no se sondea), y sin fila en el registro.
+    ghost = _act(client, member, "light.fantasma", "turn_on")
+    for r in (
+        _act(client, member, "light.taller", "turn_on"),
+        _act(client, member, "light.taller", "vuela"),
+        client.post("/home/ha/entities/light.taller/actions", content="x", headers=member),
+    ):
+        assert r.status_code == 404 and r.json() == ghost.json()
+        assert _detail(r) == {"code": "entity_not_found"}
+    assert _calls(ready) == [] and _rows(db_engine) == []
     assert _act(client, member, "light.salon", "turn_on").status_code == 200
     assert _act(client, owner, "light.taller", "turn_on").status_code == 200  # un admin no depende de eso
 
@@ -323,9 +331,9 @@ def test_member_denied_when_expose_unknown(client, house, member, tv, owner):
     house.fail("homeassistant/expose_entity/list", "unauthorized")
     house.open_ready()
     assert house.home.entity("light.salon")["exposed"] is None
-    for headers in (member, tv):
+    for headers in (member, tv):  # sin saber la exposición, para un `limited` no existe
         r = _act(client, headers, "light.salon", "turn_on")
-        assert r.status_code == 403 and _detail(r) == {"code": "action_not_allowed", "reason": "not_exposed"}
+        assert r.status_code == 404 and _detail(r) == {"code": "entity_not_found"}
     assert _calls(house) == []
     assert _act(client, owner, "light.salon", "turn_on").status_code == 200
 
@@ -663,9 +671,9 @@ def test_actions_are_pruned_every_n_records(client, ready, member, monkeypatch):
     monkeypatch.setattr(ha_control_routes, "ACTIONS_PRUNE_EVERY_ROWS", 2)
     monkeypatch.setattr(ha_control_routes, "_recorded_since_prune", 0)
     for _ in range(3):
-        assert _act(client, member, "light.taller", "turn_on").status_code == 403
+        assert _act(client, member, "lock.entrada", "unlock").status_code == 403
     assert len(calls) == 1  # la poda llega con el 2.º apunte, no antes
-    assert _act(client, member, "light.taller", "turn_on").status_code == 403
+    assert _act(client, member, "lock.entrada", "unlock").status_code == 403
     assert len(calls) == 2
 
 

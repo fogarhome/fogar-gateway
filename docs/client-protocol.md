@@ -1345,11 +1345,11 @@ Desde la I3 (#464) Fogar también **actúa** sobre Home Assistant: el panel (vis
 | Quién llama | Acción cotidiana | Acción delicada |
 |---|---|---|
 | La máquina, o un aparato con `home:admin` | `allow` | `confirm` |
-| Un aparato con `home:control` y sin `home:admin` (un miembro, un aparato del hogar, o el de un dueño que no pidió `home:admin`) | `allow` solo si la entidad está expuesta a Assist (`exposed: true`); si no, `deny` `not_exposed` | `deny` `delicate_requires_admin` (`not_exposed` si además no está expuesta) |
+| Un aparato con `home:control` y sin `home:admin` (un miembro, un aparato del hogar, o el de un dueño que no pidió `home:admin`) | `allow` solo si la entidad está expuesta a Assist (`exposed: true`); si no, para él no existe (404 en el `POST`; la política en sí diría `deny` `not_exposed`) | `deny` `delicate_requires_admin` |
 
 - **Admin lo decide el aparato, no la persona:** cuenta tener `home:admin` entre los permisos efectivos de ese aparato.
 - **Ajuste por entidad** (lo pone un admin, `/home/ha/policies`): `blocked` = nadie actúa sobre ella desde Fogar, tampoco un admin ni la máquina (`deny` `entity_blocked`; se sigue viendo); `all_delicate` = todas sus acciones cuentan como delicadas. Sin ajuste manda el catálogo.
-- **Falla cerrado:** `exposed` `false` o `null` (HA no dio la lista, o su relectura falló) es `not_exposed` para quien no es admin; un ajuste guardado con un modo que el gateway no conoce cuenta como `blocked`; cualquier fallo al decidir es `deny` `policy_error`.
+- **Falla cerrado:** `exposed` `false` o `null` (HA no dio la lista, o su relectura falló) es `not_exposed` para quien no es admin (en la política; en el `POST` ya es un 404, ver abajo); un ajuste guardado con un modo que el gateway no conoce cuenta como `blocked`; cualquier fallo al decidir es `deny` `policy_error`.
 - **Confirmación:** una acción `confirm` solo se manda a HA si el cuerpo trae `"confirm": true`. Es la confirmación de intención de la persona en pantalla (el cliente pregunta y repite la orden), no una segunda credencial. En una acción `allow`, `confirm` se ignora.
 
 **`POST /home/ha/entities/{entity_id}/actions`** (`home:control`)
@@ -1366,11 +1366,11 @@ Desde la I3 (#464) Fogar también **actúa** sobre Home Assistant: el panel (vis
 | Sin `home:control` | 403 `{"detail": "missing_scope"}` (`WWW-Authenticate` con `scope="home:control"`) |
 | `entity_id` que no tiene la forma `dominio.objeto` en minúsculas (`[a-z0-9_]+\.[a-z0-9_]+`) | 404 `entity_not_found`, sin mirar la copia, la BD ni HA |
 | La copia no está `ready` | 503 `ha_unavailable` + `status` |
-| La entidad no está en la copia | 404 `entity_not_found` |
+| La entidad no está en la copia, o quien llama no es admin (sin `home:admin`) y la entidad no está expuesta a Assist (`exposed` `false` o `null`): para él no existe, igual que `/home/ha/home`, el stream y `controls` | 404 `entity_not_found` (idéntico en ambos casos, antes de mirar el cuerpo, la acción o la política; sin fila en el registro) |
 | El cuerpo no es JSON, le falta `action`, trae una clave de más o un tipo equivocado (`"confirm": 1`) | 422 `invalid_params` + `field` (`action`, `params`, `confirm` o `body`) y `error` (`missing`, `unknown` o `type`) |
 | La acción no está en el catálogo para ese dominio, o la entidad no la soporta | 422 `unsupported_action` (gana a los parámetros) |
 | Parámetros inválidos | 422 `invalid_params` + `field` (el nombre del parámetro, o `params`) y `error` (`missing`, `unknown`, `type`, `range` o `choice`); nunca el valor |
-| La política deniega | 403 `action_not_allowed` + `reason` (`not_exposed`, `delicate_requires_admin`, `entity_blocked` o `policy_error`) |
+| La política deniega | 403 `action_not_allowed` + `reason` (`delicate_requires_admin`, `entity_blocked` o `policy_error`; `not_exposed` ya no sale en este `POST`: lo no expuesto es 404 para quien no es admin, y la política sigue denegándolo por si acaso) |
 | La política pide confirmación y no llega `confirm: true` | 409 `confirmation_required` (no se manda nada a HA) |
 | HA no contesta en `HA_WS_REQUEST_TIMEOUT_S` (10 s) | 504 `ha_timeout` |
 | El túnel se cerró, se reabrió o se resincronizó con la orden en vuelo (o la copia dejó de estar lista justo antes de mandarla) | 503 `ha_unavailable` + `status`, enseguida, sin esperar el plazo |

@@ -6,7 +6,8 @@ ha_control_routes.py
 - `POST /home/ha/entities/{entity_id}/actions` (`home:control`): una acción del catálogo
   (`services/ha/actions.py`) sobre una entidad de la copia, si la política
   (`services/ha/policy.py`) la deja. Las respuestas son la tabla de la spec, en este orden:
-  404 `entity_not_found` (también un `entity_id` con forma rara, sin tocar la BD ni HA),
+  404 `entity_not_found` (también un `entity_id` con forma rara, sin tocar la BD ni HA, y para
+  quien no es admin una entidad no expuesta a Assist: no existe para él),
   503 `ha_unavailable`, 422 `unsupported_action` / `invalid_params`, 403 `action_not_allowed`
   (+ `reason`), 409 `confirmation_required`, 504 `ha_timeout`, 502 `ha_action_failed`
   (+ `ha_code`), 200 `{"ok": true}`.
@@ -145,6 +146,16 @@ def _exposed(entity: dict) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
+def _visible_entity(home: HomeAssistantHome, entity_id: str, principal: Principal) -> dict:
+    """`_entity`, y para un `limited` lo no expuesto a Assist no existe (como en `/home/ha/home`,
+    el stream y `/controls`): el mismo 404, sin sondear con 422 vs 404 ni dejar fila en el registro.
+    El admin y la máquina siguen viendo los motivos de la política."""
+    entity = _entity(home, entity_id)
+    if actor_kind(principal) == "limited" and _exposed(entity) is not True:
+        raise _error(404, "entity_not_found")
+    return entity
+
+
 class _Order:
     """Una orden desde que se conocen su entidad y su acción: quién, sobre qué, y cómo acaba."""
 
@@ -226,8 +237,8 @@ async def post_action(
     # El cuerpo se lee ya (es el único `await` hasta el paso 4) pero se mira después de la
     # copia y la entidad: el orden de las respuestas es el de la tabla.
     raw = await request.body()
-    # 2 y 3. La copia lista y la entidad en ella.
-    entity = _entity(home, entity_id)
+    # 2 y 3. La copia lista y la entidad en ella (para un `limited`, solo si está expuesta).
+    entity = _visible_entity(home, entity_id, principal)
     body = _parse(ActionRequest, raw)
     order = _Order(principal, entity_id, body.action)
     # 4. El catálogo: la acción existe para esta entidad y sus parámetros valen.
@@ -235,7 +246,7 @@ async def post_action(
     # 5. La política. Leer el ajuste es un `await`: después se vuelve a mirar la copia, para
     # decidir y mandar con la entidad (y su exposición a Assist) de este mismo instante.
     overrides = await asyncio.to_thread(store.overrides, order.home_id)
-    entity = _entity(home, entity_id)
+    entity = _visible_entity(home, entity_id, principal)
     spec, data = await _resolve(order, entity, body)
     decision = safe_decide(
         actor_kind(principal),
