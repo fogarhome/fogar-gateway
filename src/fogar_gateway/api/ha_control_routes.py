@@ -89,12 +89,17 @@ class PolicyRequest(BaseModel):
     mode: str = Field(max_length=32)
 
 
-def _home_id(principal: Principal) -> str:
-    return principal.device.home_id if isinstance(principal, Caller) else DEFAULT_HOME_ID
-
-
 def _error(status_code: int, code: str, **extra: object) -> HTTPException:
     return HTTPException(status_code=status_code, detail={"code": code, **extra})
+
+
+def _home_id(principal: Principal) -> str:
+    """El hogar de quien llama. La copia de HA es una por gateway y la política y el registro
+    son del hogar único (`DEFAULT_HOME_ID`): un aparato de otro hogar no actúa sobre ella."""
+    home_id = principal.device.home_id if isinstance(principal, Caller) else DEFAULT_HOME_ID
+    if home_id != DEFAULT_HOME_ID:
+        raise _error(403, "ha_other_home")
+    return home_id
 
 
 def _unavailable(home: HomeAssistantHome) -> HTTPException:

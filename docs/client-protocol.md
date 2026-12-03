@@ -1376,6 +1376,7 @@ Desde la I3 (#464) Fogar también **actúa** sobre Home Assistant: el panel (vis
 | HA devuelve un error | 502 `ha_action_failed`, con `ha_code` solo si el código de HA tiene la forma `[a-z_]{1,64}`; el mensaje de HA nunca sale |
 | Hecho | 200 `{"ok": true}` |
 
+- **Un solo hogar:** la copia de HA es una por gateway y los ajustes y el registro son del hogar único. Un aparato de otro hogar recibe `403 {"detail": {"code": "ha_other_home"}}` en la acción, `controls`, `policies` y `actions`.
 - **Un 504 o un 503 con la orden ya enviada no dice que no se ejecutó:** HA pudo recibirla y hacerla. El cliente no debe repetirla a ciegas (un `toggle` repetido deshace el anterior); que mire el estado que le llega por el SSE.
 - La entidad se vuelve a mirar justo antes de decidir: si desaparece o deja de estar expuesta entre el `GET /home/ha/controls` y el `POST`, la respuesta es la de ese instante (404, 403), nunca un 500.
 - Una orden que falla solo afecta a esa orden: ni el puente ni la copia cambian por ella.

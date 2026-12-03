@@ -11,7 +11,7 @@ from sqlmodel import Session, select
 
 from fogar_gateway.api import ha_control_routes
 from fogar_gateway.core.config import settings
-from fogar_gateway.db.models import ClientRecord, HaEntityPolicyRecord, HomeActionRecord
+from fogar_gateway.db.models import ClientRecord, HaEntityPolicyRecord, HomeActionRecord, HomeRecord
 from fogar_gateway.services.auth import hash_key
 from fogar_gateway.services.stats import gateway_stats
 from tests.fakes.fake_ha import T0, FakeHa
@@ -481,6 +481,21 @@ def test_deleted_person_is_not_shown_as_the_machine(client, ready, member, owner
         ("machine", None, None), ("device", None, None)]
     [policy] = client.get("/home/ha/policies", headers=admin_headers).json()["policies"]
     assert policy["updated_by"] is None and policy["updated_by_actor"] == "device"
+
+
+def test_device_of_another_home_is_refused(client, ready, db_engine):
+    # La copia de HA es una por gateway: la política de “otro hogar” no se aplica a ella.
+    with Session(db_engine) as s:
+        s.add(HomeRecord(id="otra", name="Otra casa"))
+        s.commit()
+        s.add(ClientRecord(id="tele-otra", name="Tele", key_hash=hash_key("key-otra"), home_id="otra",
+                           scopes=json.dumps(CONTROL_SCOPES)))
+        s.commit()
+    other = {"authorization": "Bearer key-otra"}
+    r = _act(client, other, "light.salon", "turn_on")
+    assert r.status_code == 403 and _detail(r) == {"code": "ha_other_home"}
+    assert _calls(ready) == []
+    assert client.get("/home/ha/controls", headers=other).status_code == 403
 
 
 # --- GET /controls ---
