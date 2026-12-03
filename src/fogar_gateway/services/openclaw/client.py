@@ -784,14 +784,21 @@ class OpenClawClient:
         self._health_futures[req_id] = fut
         try:
             await self._ws.send(json.dumps(frames.request(method, req_id, params)))
-            res = await asyncio.wait_for(fut, timeout=timeout)
+            try:
+                res = await asyncio.wait_for(fut, timeout=timeout)
+            except TimeoutError:
+                # Solo esto es `timed_out`: venció la espera con la conexión viva (un
+                # `TimeoutError` de `send` cae en el `except Exception` de abajo).
+                logger.warning("OpenClaw %s failed (TimeoutError)", method)
+                raise OrchestratorRequestError(
+                    ORCHESTRATOR_UNAVAILABLE_ERROR, timed_out=True
+                ) from None
+        except OrchestratorRequestError:
+            raise
         except OrchestratorError:
             # La conexión cayó con la petición en vuelo (`_listen` la cierra): su código.
             logger.warning("OpenClaw %s failed (%s)", method, ORCHESTRATOR_DISCONNECTED_ERROR)
             raise OrchestratorRequestError(ORCHESTRATOR_DISCONNECTED_ERROR) from None
-        except TimeoutError:
-            logger.warning("OpenClaw %s failed (TimeoutError)", method)
-            raise OrchestratorRequestError(ORCHESTRATOR_UNAVAILABLE_ERROR, timed_out=True) from None
         except Exception as e:  # noqa: BLE001 — frontera: sin respuesta, un código estable
             logger.warning("OpenClaw %s failed (%s)", method, type(e).__name__)
             raise OrchestratorRequestError(ORCHESTRATOR_UNAVAILABLE_ERROR) from None

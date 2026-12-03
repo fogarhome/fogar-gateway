@@ -117,6 +117,22 @@ async def test_a_drop_ends_a_long_poll_at_once():
     assert exc.value.timed_out is False
 
 
+async def test_a_timeout_writing_the_frame_is_not_a_wait_timeout():
+    """`timed_out` es solo que venció la espera de la respuesta; un `TimeoutError` al escribir
+    la petición (conexión atascada) no lo es."""
+
+    class _StuckWs:
+        async def send(self, raw: str) -> None:
+            raise TimeoutError
+
+    client = _client()
+    client._ws = _StuckWs()  # type: ignore[assignment]
+    with pytest.raises(OrchestratorRequestError) as exc:
+        await client.request("fogar.nextCall", {"waitMs": 55000}, 60.0)
+    assert str(exc.value) == "orchestrator_unavailable"
+    assert exc.value.timed_out is False
+
+
 async def test_a_timeout_with_the_connection_alive_is_not_a_drop():
     """Sin respuesta a tiempo y la conexión viva: el mismo código hacia las rutas, pero
     `timed_out` para que el enlace del plugin no lo trate como una caída."""
