@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import urlsplit
 
 import click
 
@@ -109,7 +110,8 @@ def _local(settings: Any, instance_id: str | None) -> dict[str, Any]:
     """Lo que se sabe sin preguntar al gateway: servicio, vías de entrada y datos."""
     from fogar_gateway.cli import serve
 
-    routes = acc.collect(settings.GATEWAY_HOST, serve.PORT, acc.configured_public_urls(), instance_id)
+    routes = acc.collect(settings.GATEWAY_HOST, serve.PORT, acc.configured_public_urls(), instance_id,
+                         listening=instance_id is not None)  # responde: escucha
     db = paths.sqlite_file(settings.DATABASE_URL)
     return {
         "service": _service_line(),
@@ -147,6 +149,12 @@ def _hint(out: Out, local: dict[str, Any]) -> None:
         out.note("→ Sin HTTPS: fogar-gw access setup")
     if conflict := next((r for r in local["routes"] if r["status"] == "conflicto"), None):
         out.note(f"→ {conflict['detail']}: fogar-gw access setup lo explica y, si es nuestro, lo mueve")
+    from fogar_gateway.cli import serve
+
+    # serve propio en el puerto del gateway (5.2.1): bueno solo si su https llega a este gateway
+    if any(r["kind"] == "tailscale_https" and r["status"] != "ok" and urlsplit(r["url"]).port == serve.PORT
+           for r in local["routes"]):
+        out.note(f"→ `tailscale serve` del {serve.PORT} no responde por HTTPS: `fogar-gw access setup` lo mueve")
     if local["service"].startswith("no instalado"):
         out.note("→ Para que arranque solo: fogar-gw install")
 

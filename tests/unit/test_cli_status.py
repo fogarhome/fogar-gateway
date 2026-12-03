@@ -2,6 +2,7 @@
 
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
@@ -183,10 +184,24 @@ def test_status_warns_about_serve_on_the_gateway_port(use_api, _local):
     # #470: el serve antiguo en el 8004 impide arrancar al gateway tras un reinicio.
     _local["routes"] = [Route("tailscale_https", "https://casa.ts.net/", True, recommended=True),
                         Route("tailscale", "https://casa.ts.net:8004/", True, "conflicto",
-                              "`tailscale serve` ocupa el 8004 de la tailnet: tras un reinicio el gateway no arranca")]
+                              "`tailscale serve` ocupa el 8004 de la tailnet: puede impedir que el gateway arranque")]
     use_api(api_ok())
     r = run("status")
     assert "`tailscale serve` ocupa el 8004" in r.output and "fogar-gw access setup" in r.output
+
+
+def test_status_hints_a_serve_on_the_gateway_port_that_does_not_answer_https(use_api, _local):
+    _local["routes"] = [Route("tailscale_https", "https://casa.ts.net:8004/", True, "inalcanzable", "tls"),
+                        Route("lan", "http://192.168.1.5:8004/", False, recommended=True)]
+    use_api(api_ok())
+    r = run("status")
+    assert "`tailscale serve` del 8004 no responde por HTTPS: `fogar-gw access setup` lo mueve" in r.output
+
+
+def test_status_no_hint_when_the_serve_on_the_gateway_port_answers(use_api, _local):
+    _local["routes"] = [Route("tailscale_https", "https://casa.ts.net:8004/", True, "ok", recommended=True)]
+    use_api(api_ok())
+    assert "no responde por HTTPS" not in run("status").output
 
 
 def test_status_hint_when_no_https(use_api, _local):
@@ -376,3 +391,13 @@ def test_status_shows_mdns(use_api, block, text):
 def test_status_old_gateway_without_mdns_block_has_no_line(use_api):
     use_api(api_ok(STATE, USERS))
     assert not any(x.lstrip().startswith("mdns") for x in run("status").output.splitlines())
+
+
+@pytest.mark.parametrize("iid,listening", [("abc", True), (None, False)])
+def test_status_tells_collect_whether_the_gateway_listens(monkeypatch, iid, listening):
+    seen: list[bool] = []
+    monkeypatch.setattr(status_cmd.acc, "collect", lambda *a, **k: seen.append(k["listening"]) or [])
+    settings = SimpleNamespace(GATEWAY_HOST="0.0.0.0", DATABASE_URL="sqlite:///x.db")
+    status_cmd._local(settings, iid)
+    assert seen == [listening]
+
