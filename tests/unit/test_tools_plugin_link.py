@@ -4,6 +4,7 @@ resultados, contra un orquestador falso."""
 import asyncio
 import logging
 import time
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -136,8 +137,9 @@ def env():
     calls = FakeCalls()
     catalog = ToolCatalog()
     index = ConversationIndex()
-    index.add(Conversation("house", "panel", "main", "agent:main:fogar-house", "panel", None, "home", None))
-    index.add(Conversation("mine", "phone", "main", "agent:main:fogar-mine", "panel", None, "home", "u1"))
+    now = datetime.now(UTC)
+    index.add(Conversation("house", "panel", "main", "agent:main:fogar-house", "panel", None, "home", None, now))
+    index.add(Conversation("mine", "phone", "main", "agent:main:fogar-mine", "panel", None, "home", "u1", now))
     gate = Gate()
     link = PluginLink(orch, calls, catalog, index, sleep=gate, debounce_s=0.01)
     return orch, calls, catalog, index, gate, link
@@ -423,6 +425,31 @@ async def test_confirm_tools_not_sent(env):
     }
 
 
+def test_audiences_last_7_days_newest_first_at_most_200():
+    """Solo las conversaciones con actividad en los últimos 7 días, de la más reciente a la
+    más antigua, como mucho 200."""
+    now = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+
+    def conv(i: int, ago: timedelta | None) -> Conversation:
+        at = now - ago if ago is not None else None
+        return Conversation(f"c{i}", "tv", "main", f"agent:main:fogar-c{i}", "panel", None, "home", None, at)
+
+    index = ConversationIndex()
+    index.add(conv(0, timedelta(days=7, seconds=1)))  # fuera del corte
+    index.add(conv(1, None))  # sin actividad conocida: fuera
+    index.add(conv(2, timedelta(days=7)))  # justo en el corte: dentro
+    for i in range(3, 202):  # 199 más: con c2, justo 200
+        index.add(conv(i, timedelta(minutes=i)))
+    link = PluginLink(FakeOrchestrator(), FakeCalls(), ToolCatalog(), index, now=lambda: now)
+    audiences = link._catalog_payload()["audiences"]
+    assert link_mod.AUDIENCE_DAYS == 7 and link_mod.MAX_AUDIENCES == 200
+    assert list(audiences) == [f"agent:main:fogar-c{i}" for i in (*range(3, 202), 2)]
+    index.add(conv(500, timedelta(seconds=1)))  # la más reciente entra y echa a la más antigua
+    audiences = link._catalog_payload()["audiences"]
+    assert next(iter(audiences)) == "agent:main:fogar-c500"
+    assert len(audiences) == 200 and "agent:main:fogar-c2" not in audiences
+
+
 async def test_catalog_push_failure_is_logged_and_retried_on_next_change(env):
     orch, _, _, _, _, link = env
     orch.catalog_error = OrchestratorRequestError("orchestrator_error")
@@ -443,7 +470,9 @@ async def test_new_conversation_is_pushed(env):
     link.start()
     try:
         await until(lambda: len(orch.catalogs) == 1)
-        index.add(Conversation("n", "panel", "main", "agent:main:fogar-n", "panel", None, "home", None))
+        index.add(Conversation(
+            "n", "panel", "main", "agent:main:fogar-n", "panel", None, "home", None, datetime.now(UTC)
+        ))
         await until(lambda: len(orch.catalogs) == 2)
         assert "agent:main:fogar-n" in orch.catalogs[1]["audiences"]
     finally:

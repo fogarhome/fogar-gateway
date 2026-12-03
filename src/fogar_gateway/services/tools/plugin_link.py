@@ -6,8 +6,9 @@ cuatro métodos que el plugin registra en OpenClaw (`PLUGIN_METHODS`):
 - `fogar.hello` `{}` → `{"version", "families": {"tv": ["tv_activity", …]}}`: qué familias y
   herramientas conoce el plugin (`known()`, lo que acepta `parse_catalog`).
 - `fogar.catalog` `{"tools": [...], "audiences": {sessionKey: "household" | "person:<id>"}}`:
-  el catálogo vivo (sin las herramientas `confirm`) y el público de cada conversación indexada.
-  Coalescido: una ráfaga de cambios es un solo envío.
+  el catálogo vivo (sin las herramientas `confirm`) y el público de las conversaciones con
+  actividad en los últimos `AUDIENCE_DAYS` días, la más reciente primero, como mucho
+  `MAX_AUDIENCES`. Coalescido: una ráfaga de cambios es un solo envío.
 - `fogar.nextCall` `{"waitMs": 55000}` → `{"call": {...} | null}`: espera larga; hay siempre
   dos abiertas y cada llamada recibida se atiende en su propia tarea.
 - `fogar.result` `{"callId", "ok", "result"?, "error"?, "code"?}`: la respuesta de una llamada.
@@ -27,6 +28,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
 from fogar_gateway.services.conversations import Conversation
@@ -52,6 +54,8 @@ RETRY_S = 30.0  # sin conexión o con un hello fallido; la reconexión no espera
 POLL_ERROR_BACKOFF_S = 1.0  # una espera rechazada por otra causa: se reintenta sin martillear
 CLOSE_CALLS_S = 2.0  # lo que `aclose` deja a las llamadas en vuelo para registrarse
 MAX_UNKNOWN = 64
+AUDIENCE_DAYS = 7  # decisión de Sito: solo las conversaciones con actividad reciente
+MAX_AUDIENCES = 200
 
 OK = "ok"
 MISSING = "missing"
@@ -104,12 +108,14 @@ class PluginLink:
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         debounce_s: float = 0.2,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._orchestrator = orchestrator
         self._calls = calls
         self._catalog = catalog
         self._conversations = conversations
         self._clock = clock
+        self._now = now  # el reloj de pared, para el corte de las audiencias
         self._sleep = sleep  # solo para las pausas entre intentos (los tests la controlan)
         self._debounce_s = debounce_s
         self._status = UNKNOWN
@@ -377,7 +383,13 @@ class PluginLink:
             for provider, spec, online in self._catalog.snapshot(self._clock())
             if not spec.confirm
         ]
-        audiences = {c.session_key: audience_key(c) for c in self._conversations}
+        since = self._now() - timedelta(days=AUDIENCE_DAYS)
+        active = sorted(
+            (c for c in self._conversations if c.active_at is not None and c.active_at >= since),
+            key=lambda c: c.active_at or since,
+            reverse=True,
+        )
+        audiences = {c.session_key: audience_key(c) for c in active[:MAX_AUDIENCES]}
         return {"tools": tools, "audiences": audiences}
 
     async def _push_catalog(self) -> None:
