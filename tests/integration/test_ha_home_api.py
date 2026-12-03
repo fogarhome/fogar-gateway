@@ -190,9 +190,15 @@ async def test_exposed_only_listener_skips_unexposed_entities(home):
     fake.emit_state("light.lampara", state)
     assert [e["entity_id"] for e in _drain(limited)] == ["light.lampara"]
     assert [e["entity_id"] for e in _drain(full)] == ["sensor.temperatura", "light.lampara"]
+    # Un aparato cuyas entidades no se ven tampoco se ve (ni su nombre, fabricante o modelo).
+    home._copy.devices["dev2"] = {"id": "dev2", "name": "Secreto"}
+    home._copy.entities["sensor.temperatura"]["device_id"] = "dev2"
     home._emit_snapshot()
     [snap] = _drain(limited)
     assert {e["entity_id"] for e in snap["entities"]} == {"light.lampara"}
+    assert [d["id"] for d in snap["devices"]] == ["dev1"]
+    assert {d["id"] for d in home.snapshot()["devices"]} == {"dev1", "dev2"}
+    assert [d["id"] for d in home.snapshot(exposed_only=True)["devices"]] == ["dev1"]
 
 
 def _drain(listener) -> list[dict]:

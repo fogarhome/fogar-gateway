@@ -62,6 +62,14 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def _only_exposed(snap: dict) -> dict:
+    """Lo que ve quien solo ve lo expuesto a Assist: esas entidades y los aparatos de ellas (un aparato
+    cuyas entidades no se ven enseña el nombre, el fabricante y el modelo de algo que no existe para él)."""
+    ents = [e for e in snap["entities"] if e["exposed"] is True]
+    seen = {e["device_id"] for e in ents}
+    return {**snap, "entities": ents, "devices": [d for d in snap["devices"] if d["id"] in seen]}
+
+
 @dataclass
 class _Copy:
     floors: list[dict]
@@ -174,14 +182,15 @@ class HomeAssistantHome:
         c = self._copy
         if self.status != "ready" or c is None:
             return None
-        return {
+        snap = {
             "as_of": _now().isoformat(),
             "floors": list(c.floors),
             "areas": list(c.areas),
             "devices": list(c.devices.values()),
-            "entities": [e for e in c.entities.values() if not exposed_only or e["exposed"] is True],
+            "entities": list(c.entities.values()),
             "labels": list(c.labels),
         }
+        return _only_exposed(snap) if exposed_only else snap
 
     def entity(self, entity_id: str) -> dict | None:
         """La entidad pública (`model.build_entity`), solo con la copia lista."""
@@ -402,8 +411,7 @@ class HomeAssistantHome:
                 listener.put(event)
             elif event["type"] == "snapshot":
                 if restricted is None:
-                    ents = [e for e in event["entities"] if e["exposed"] is True]
-                    restricted = {**event, "entities": ents}
+                    restricted = _only_exposed(event)
                 listener.put(restricted)
             elif entity is None or entity["exposed"] is True:
                 listener.put(event)
