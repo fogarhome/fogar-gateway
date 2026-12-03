@@ -108,8 +108,10 @@ class _Copy:
 class HomeListener:
     """Un oyente de la copia: cola acotada; si se llena, queda `overflowed` y deja de recibir."""
 
-    def __init__(self, home: "HomeAssistantHome") -> None:
+    def __init__(self, home: "HomeAssistantHome", exposed_only: bool = False) -> None:
         self._home = home
+        # Quien no es admin solo ve las entidades expuestas a Assist (`exposed is True`).
+        self.exposed_only = exposed_only
         self.queue: asyncio.Queue[dict] = asyncio.Queue(maxsize=LISTENER_QUEUE_MAX)
         self.overflowed = False
 
@@ -168,7 +170,7 @@ class HomeAssistantHome:
             },
         }
 
-    def snapshot(self) -> dict | None:
+    def snapshot(self, exposed_only: bool = False) -> dict | None:
         c = self._copy
         if self.status != "ready" or c is None:
             return None
@@ -177,7 +179,7 @@ class HomeAssistantHome:
             "floors": list(c.floors),
             "areas": list(c.areas),
             "devices": list(c.devices.values()),
-            "entities": list(c.entities.values()),
+            "entities": [e for e in c.entities.values() if not exposed_only or e["exposed"] is True],
             "labels": list(c.labels),
         }
 
@@ -214,8 +216,8 @@ class HomeAssistantHome:
             }
         )
 
-    def listen(self) -> HomeListener:
-        listener = HomeListener(self)
+    def listen(self, exposed_only: bool = False) -> HomeListener:
+        listener = HomeListener(self, exposed_only)
         self._listeners.add(listener)
         return listener
 
@@ -394,9 +396,20 @@ class HomeAssistantHome:
             self._last_summary = summary
             self._emit({"type": "status", **summary})
 
-    def _emit(self, event: dict) -> None:
+    def _emit(self, event: dict, entity: dict | None = None) -> None:
+        """`entity`: la entidad de un evento `state`; si no está expuesta a Assist, no llega a quien
+        solo ve las expuestas. Un `snapshot` se recorta para ellos."""
+        restricted: dict | None = None
         for listener in list(self._listeners):
-            listener.put(event)
+            if not listener.exposed_only:
+                listener.put(event)
+            elif event["type"] == "snapshot":
+                if restricted is None:
+                    ents = [e for e in event["entities"] if e["exposed"] is True]
+                    restricted = {**event, "entities": ents}
+                listener.put(restricted)
+            elif entity is None or entity["exposed"] is True:
+                listener.put(event)
 
     async def _run(self, gen: int, client: HaClient, reset_first: bool, wait: float) -> None:
         delay = RETRY_BASE_S
@@ -589,8 +602,8 @@ class HomeAssistantHome:
         new = data.get("new_state")
         if not isinstance(new, dict):
             copy.states.pop(entity_id, None)
-            if copy.entities.pop(entity_id, None) is not None:
-                self._emit({"type": "state", "entity_id": entity_id, "removed": True})
+            if (gone := copy.entities.pop(entity_id, None)) is not None:
+                self._emit({"type": "state", "entity_id": entity_id, "removed": True}, gone)
             return
         copy.states[entity_id] = model.reduce_state(new)
         entity = copy.build(entity_id)
@@ -604,7 +617,8 @@ class HomeAssistantHome:
                 "state": entity["state"],
                 "last_changed": entity["last_changed"],
                 "attributes": entity["attributes"],
-            }
+            },
+            entity,
         )
 
     def _schedule_refetch(self, gen: int, client: HaClient) -> None:

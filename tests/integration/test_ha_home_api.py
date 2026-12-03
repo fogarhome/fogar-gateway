@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from fogar_gateway.api import ha_home_routes
+from fogar_gateway.api.deps import Machine
 from fogar_gateway.services import events as ev
 from fogar_gateway.services.ha.home import HomeAssistantHome
 from tests.fakes.fake_ha import FakeHa
@@ -90,6 +91,21 @@ def test_home_readable_with_control_only(client, admin_headers, ha_bearer_header
     assert r.status_code == 403 and "missing_scope" in json.dumps(r.json())
 
 
+def test_home_without_admin_only_shows_exposed_entities(client, admin_headers, portal_home):
+    home, run = portal_home
+
+    async def go():
+        await _open_ready(home)
+
+    run(go)
+    r = client.post("/home/devices", json={"name": "Panel", "scopes": ["conversations:write", "home:control"]},
+                    headers=admin_headers)
+    limited = {"authorization": f"Bearer {r.json()['client_key']}"}
+    everything = {e["entity_id"] for e in client.get("/home/ha/home", headers=admin_headers).json()["entities"]}
+    seen = {e["entity_id"] for e in client.get("/home/ha/home", headers=limited).json()["entities"]}
+    assert seen == {"light.lampara"} and everything > seen
+
+
 def test_prefix_is_not_swallowed_by_the_web(client):
     # Sin credencial: 401 del router, no un 404 ni el index del panel.
     assert client.get("/home/ha/nope").status_code in (401, 404)
@@ -122,7 +138,7 @@ async def home():
 async def test_stream_starts_with_status_and_snapshot(home, monkeypatch):
     monkeypatch.setattr(ev, "STREAM_MAX_S", 0.1)
     await _open_ready(home)
-    resp = await ha_home_routes.get_stream(_request(home))
+    resp = await ha_home_routes.get_stream(_request(home), Machine())
     assert resp.media_type == "text/event-stream"
     assert resp.headers["cache-control"] == "no-cache"
     chunks = [c async for c in resp.body_iterator]
@@ -136,7 +152,7 @@ async def test_stream_starts_with_status_and_snapshot(home, monkeypatch):
 
 async def test_stream_without_copy_sends_only_status(home, monkeypatch):
     monkeypatch.setattr(ev, "STREAM_MAX_S", 0.05)
-    resp = await ha_home_routes.get_stream(_request(home))
+    resp = await ha_home_routes.get_stream(_request(home), Machine())
     events = _events([c async for c in resp.body_iterator])
     assert [e["type"] for e in events] == ["status"]
     assert events[0]["status"] == "disconnected"
@@ -145,7 +161,7 @@ async def test_stream_without_copy_sends_only_status(home, monkeypatch):
 async def test_stream_forwards_state(home, monkeypatch):
     monkeypatch.setattr(ev, "STREAM_MAX_S", 0.5)
     fake = await _open_ready(home)
-    resp = await ha_home_routes.get_stream(_request(home))
+    resp = await ha_home_routes.get_stream(_request(home), Machine())
     stream = resp.body_iterator
     await anext(stream)  # retry
     await anext(stream)  # status
@@ -165,10 +181,31 @@ async def test_stream_forwards_state(home, monkeypatch):
     assert home._listeners == set()
 
 
+async def test_exposed_only_listener_skips_unexposed_entities(home):
+    fake = await _open_ready(home)
+    state = {"state": "off", "attributes": {}, "last_changed": "2026-11-30T12:00:00+00:00",
+             "last_updated": "2026-11-30T12:00:00+00:00"}
+    limited, full = home.listen(exposed_only=True), home.listen()
+    fake.emit_state("sensor.temperatura", state)  # no expuesta
+    fake.emit_state("light.lampara", state)
+    assert [e["entity_id"] for e in _drain(limited)] == ["light.lampara"]
+    assert [e["entity_id"] for e in _drain(full)] == ["sensor.temperatura", "light.lampara"]
+    home._emit_snapshot()
+    [snap] = _drain(limited)
+    assert {e["entity_id"] for e in snap["entities"]} == {"light.lampara"}
+
+
+def _drain(listener) -> list[dict]:
+    out = []
+    while not listener.queue.empty():
+        out.append(listener.queue.get_nowait())
+    return out
+
+
 async def test_stream_reports_disconnect(home, monkeypatch):
     monkeypatch.setattr(ev, "STREAM_MAX_S", 0.5)
     fake = await _open_ready(home)
-    resp = await ha_home_routes.get_stream(_request(home))
+    resp = await ha_home_routes.get_stream(_request(home), Machine())
     stream = resp.body_iterator
     for _ in range(3):
         await anext(stream)
@@ -180,7 +217,7 @@ async def test_stream_reports_disconnect(home, monkeypatch):
 
 async def test_stream_closes_when_the_listener_overflows(home, monkeypatch):
     monkeypatch.setattr(ev, "STREAM_MAX_S", 5.0)
-    resp = await ha_home_routes.get_stream(_request(home))
+    resp = await ha_home_routes.get_stream(_request(home), Machine())
     stream = resp.body_iterator
     await anext(stream)
     await anext(stream)

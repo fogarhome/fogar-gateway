@@ -17,8 +17,9 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from fogar_gateway.api.deps import require_any_scope
+from fogar_gateway.api.deps import Principal, current_principal, require_any_scope
 from fogar_gateway.services import events as ev
+from fogar_gateway.services.ha.policy import actor_kind
 from fogar_gateway.services.scopes import HOME_CONTROL, HOME_READ
 
 router = APIRouter(
@@ -33,10 +34,16 @@ async def get_summary(request: Request) -> dict:
     return request.app.state.ha_home.summary()
 
 
+def _exposed_only(principal: Principal) -> bool:
+    """Solo la máquina y un aparato con `home:admin` ven toda la casa; el resto, las entidades
+    expuestas a Assist (las demás, `person.*` y `device_tracker.*` incluidas, son presencia)."""
+    return actor_kind(principal) == "limited"
+
+
 @router.get("/home")
-async def get_home(request: Request) -> dict:
+async def get_home(request: Request, principal: Principal = Depends(current_principal)) -> dict:
     home = request.app.state.ha_home
-    snapshot = home.snapshot()
+    snapshot = home.snapshot(_exposed_only(principal))
     if snapshot is None:
         raise HTTPException(
             status_code=503, detail={"code": "ha_unavailable", "status": home.status}
@@ -45,18 +52,21 @@ async def get_home(request: Request) -> dict:
 
 
 @router.get("/stream")
-async def get_stream(request: Request) -> StreamingResponse:
+async def get_stream(
+    request: Request, principal: Principal = Depends(current_principal)
+) -> StreamingResponse:
     home = request.app.state.ha_home
+    exposed_only = _exposed_only(principal)
 
     async def stream():
         # Oyente registrado antes de leer el estado: nada se pierde entre la foto inicial y la
         # cola. Entre `listen()` y las lecturas hay un `yield`, así que un cambio de ese hueco
         # puede llegar en la foto y otra vez como evento: repetido e inofensivo.
-        listener = home.listen()
+        listener = home.listen(exposed_only)
         try:
             yield "retry: 1000\n\n"
             yield ev.sse({"type": "status", **home.summary()})
-            snapshot = home.snapshot()
+            snapshot = home.snapshot(exposed_only)
             if snapshot is not None:
                 yield ev.sse({"type": "snapshot", **snapshot})
             deadline = time.monotonic() + ev.STREAM_MAX_S
