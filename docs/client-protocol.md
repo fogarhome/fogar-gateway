@@ -96,6 +96,39 @@ Si ya estás emparejado, usa la dirección que guardaste junto a la clave: la cl
 
 No escanees redes ni rangos de IP.
 
+### Anuncio mDNS (zeroconf, 5.2)
+
+Desde la 5.2 (#472) el gateway se anuncia en la red local por mDNS/DNS-SD mientras está en marcha, y se retira al parar (despedida con TTL 0). Es lo que usa Home Assistant para ofrecer «Fogar» en «Descubiertos» sin escribir la dirección. Un cliente que sepa hablar mDNS puede buscarlo antes del paso 4, pero lo descubierto se comprueba igual con `/.well-known/fogar-gateway` (y su `instance_id` debe coincidir con el del TXT).
+
+| Campo | Valor |
+|---|---|
+| Tipo de servicio | `_fogar-gateway._tcp.local.` |
+| Nombre de la instancia | `Fogar Gateway (<equipo>)`; si el gateway no escucha en el 8004, `Fogar Gateway (<equipo>, <puerto>)`. Si otro gateway de la red ya lo usa, zeroconf lo renombra (`…-2`). Es para enseñarlo, no para identificar: usa `instance_id` |
+| Host (SRV) | `fogar-<equipo>.local.` (no el nombre del equipo: ese ya lo anuncia el sistema con otras direcciones) |
+| Direcciones (A) | Solo IPv4 privadas (10/8, 172.16/12, 192.168/16) de interfaces físicas; la de la ruta por defecto primero. Nunca loopback, enlace local, la tailnet (100.64.0.0/10) ni redes virtuales (Docker, libvirt, VPN). Si el gateway escucha en una IP concreta (`GATEWAY_HOST`), solo esa; si solo escucha en loopback o en la tailnet, no se anuncia |
+| Puerto (SRV) | El puerto en el que escucha de verdad (8004 con `fogar-gw serve`) |
+
+El TXT lleva cuatro claves, todas texto y ninguna secreta (tampoco el nombre del gateway, como en `/.well-known`):
+
+| Clave | Ejemplo | Qué es |
+|---|---|---|
+| `version` | `5.2.0` | Versión del gateway, la de `/.well-known` |
+| `instance_id` | `3f9a1c2e7b5d4a60` | La de `/.well-known`: cambia en cada arranque del proceso. Sirve para no ofrecer dos veces el mismo gateway (anunciado en dos interfaces, o visto por avahi y por otro navegador), **no** como identificador permanente: tras un reinicio es otro |
+| `protocol` | `5` | Versión del protocolo WebSocket (§«Versión del protocolo»): la que hay que declarar en el handshake de `/ws/stream` y `/ws/ha` |
+| `https` | `0` | `1` si la dirección y el puerto anunciados hablan TLS (`https://`, `wss://`); `0` si son en claro. En la LAN es `0`: el HTTPS de la tailnet (`fogar-gw access setup`) no está en esas direcciones |
+
+Un cliente ignora las claves del TXT que no conozca (el TXT puede crecer como el resto del protocolo). La dirección que se guarda es `http://<dirección>:<puerto>` (o `https://` con `https=1`).
+
+Cuándo se anuncia lo decide `MDNS_ANNOUNCE`: `auto` (por defecto) anuncia salvo en Docker, `on` también en Docker (con `network_mode: host`) y `off` nunca. Una VPS sin red privada no tiene direcciones que anunciar. Las direcciones se leen al arrancar: si cambia la IP de la LAN, el anuncio cambia al reiniciar el gateway. El estado está en `GET /system/state` (`mdns`: `state` = `announced`, `starting`, `off`, `docker`, `no_lan` o `failed`, con `name`, `addresses`, `port`, `https` y `error`, el tipo del fallo) y en `fogar-gw status`. Si zeroconf falla (sin multicast, sin interfaces), el gateway arranca igual: queda `failed` y un aviso en el log.
+
+**Home Assistant.** La integración lo declara en su `manifest.json`:
+
+```json
+"zeroconf": ["_fogar-gateway._tcp.local."]
+```
+
+y en `async_step_zeroconf` construye la URL con `host`, `port` y `properties["https"]`, comprueba `/.well-known/fogar-gateway` y usa `properties["instance_id"]` como `unique_id` del flujo de descubrimiento (para no ofrecer dos veces el mismo gateway), no de la entrada: cambia en cada arranque.
+
 ### Emparejarse
 
 El administrador abre un código en el gateway con `fogar-gw pair` (ver el [README](../README.md#emparejar-un-cliente)). El gateway lo enseña: 6 cifras, de un solo uso y válido 10 minutos. En la configuración del código el administrador ya ha fijado cómo se comportará tu cliente: agente, voz, avisos…

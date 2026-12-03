@@ -131,7 +131,7 @@ Las personas se gestionan desde la web (Personas) o con `fogar-gw users`. **Si e
 | `/home/pairing` | GET | Códigos abiertos (sin el código) |
 | `/home/pairing/{id}` | GET | Estado de un código: `open`, `used` (con `client_id` y `client_name`), `expired` o `cancelled` |
 | `/home/pairing/{id}` | DELETE | Anular un código abierto |
-| `/system/state` | GET | Instantánea viva: versión, uptime, flujos `/system/state/stream` abiertos (`gateway.dashboards`), estado de servicios (el de OpenClaw, con su acceso: `scopes`, `admin`, `auth_method`, `pairing`, `pairing_request_id`, `identity_error`, `device_id` y, para el panel, `approve_command` con el emparejamiento pendiente e `identity_error_text` con `identity_required`; nunca secretos), contadores y una fila por sesión |
+| `/system/state` | GET | Instantánea viva: versión, uptime, flujos `/system/state/stream` abiertos (`gateway.dashboards`), estado de servicios (el de OpenClaw, con su acceso: `scopes`, `admin`, `auth_method`, `pairing`, `pairing_request_id`, `identity_error`, `device_id` y, para el panel, `approve_command` con el emparejamiento pendiente e `identity_error_text` con `identity_required`; nunca secretos), contadores, una fila por sesión y el anuncio mDNS (`mdns`: `state`, `name`, `addresses`, `port`, `https`, `error`; #472) |
 | `/system/state/stream` | GET | La misma instantánea por SSE cada segundo; cada stream termina solo a los 25 s, el cliente debe reconectar (`EventSource` lo hace solo) |
 | `/conversations` | GET | Cualquier aparato con `conversations:read`: las que puede ver, las del hogar y las suyas; la máquina, todas (filtro `?client_id=`), la última en hablarse primero: `id`, `client_id`, `client_name`, `agent`, `kind` (`default`, `created`), `day`, `created_at`, `last_turn_at`, `turn_count`, `owner_user_id` (`null` = del hogar) y `title`, que se lee de OpenClaw (`sessions.list`, en caché 20 s, y un fallo, 5 s; `null` si no lo tiene o no responde; la lista nunca falla por eso). No salen las del día en las que nunca se habló (un cliente que conectó y calló) |
 | `/conversations/{id}/messages` | GET | Con `conversations:read`, de una que pueda ver (si no, 404). Lo dicho, de OpenClaw (`chat.history`), normalizado a `{role, text, timestamp}` (solo `user` y `assistant`); `?limit=` 1–1000 (200). `503 orchestrator_unavailable` con OpenClaw caído, `502 orchestrator_error` si lo rechaza |
@@ -321,6 +321,10 @@ Si lo cortas a medias, `config.env` queda como estaba más lo ya verificado, y v
 #### Emparejar Home Assistant
 
 La integración `fogar` se empareja con un código: `fogar-gw pair --type ha --name casa`. Para ese tipo el código propone `conversations:read`, `conversations:write`, `home:read` y `homeassistant:bridge` (el permiso del puente `/ws/ha`, solo para aparatos del hogar de tipo `ha`). Un aparato `ha` de la 5.1 no lo tiene y su `/ws/ha` cierra con 4011: `fogar-gw clients edit <ref> --set 'scopes:=["conversations:write","home:read","homeassistant:bridge"]'` se lo da. Con `fogar-gw status` o el panel ves si Home Assistant está conectado y si el túnel está sincronizado; la vista **Casa** (`/casa`, con `home:read` o `home:control`) muestra la casa por plantas y áreas con el estado de cada entidad en vivo (la integración debe reenviar la API de HA por el puente; el usuario «Fogar» de HA es administrador) y, con `home:control`, deja manejarla: encender, regular, abrir o cerrar según un catálogo cerrado de acciones. Las delicadas (abrir una cerradura o el garaje, desarmar la alarma) son solo de un dueño o administrador y piden confirmación; un miembro o un aparato del hogar solo actúa sobre lo expuesto a Assist. Para que un aparato del hogar pueda manejar la casa, dale el permiso: `fogar-gw pair --scope conversations:write --scope home:control`. Si la integración corta el túnel con su interruptor, `fogar-gw status` dice `cortado desde HA`.
+
+#### Descubrimiento por mDNS
+
+Desde la 5.2 el gateway se anuncia en la red local como `_fogar-gateway._tcp.local.` mientras está en marcha (#472), y Home Assistant lo ofrece en **Ajustes → Dispositivos y servicios → Descubiertos**: solo hay que escribir el código de `fogar-gw pair --type ha`. Se anuncia solo en las IPv4 privadas de la LAN, nunca en la tailnet ni en loopback; el TXT lleva `version`, `instance_id`, `protocol` y `https`, nada secreto. `fogar-gw status` dice si está anunciado (fila `mdns`), y `fogar-gw config set MDNS_ANNOUNCE off` + reinicio lo apaga. En Docker no se anuncia salvo con `MDNS_ANNOUNCE=on` (el `docker-compose.yml` de referencia usa la red del host, así que ahí funciona). Para comprobarlo desde otro equipo de la LAN: `avahi-browse -rt _fogar-gateway._tcp` (Linux) o `dns-sd -B _fogar-gateway._tcp` (macOS). El detalle, en [`docs/client-protocol.md`](docs/client-protocol.md) §0.
 
 #### Emparejar un cliente
 
@@ -514,6 +518,7 @@ Variables de entorno o, si no, de `<base>/config.env` (instalación nativa). En 
 | `GATEWAY_HOST` | `0.0.0.0` | Host de escucha de `fogar-gw serve` (`127.0.0.1` detrás de un proxy en el mismo host) |
 | `GATEWAY_NAME` | — | Nombre con el que se presenta a los clientes al emparejarse (`gateway.name` de `POST /pair`; no se publica en `/.well-known/fogar-gateway`). Vacío = nombre del equipo; en Docker conviene fijarlo |
 | `PUBLIC_URLS` | — | URLs `https://` propias por las que se llega al gateway (CSV, sin ruta, parámetros ni usuario), p. ej. `https://fogar.example.com`. Vacío = ninguna |
+| `MDNS_ANNOUNCE` | `auto` | Anuncio mDNS en la LAN (`_fogar-gateway._tcp.local.`) para que Home Assistant descubra el gateway (#472): `auto` sí salvo en Docker, `on` también en Docker (con `network_mode: host`), `off` nunca (p. ej. una VPS con red privada). Ver [Descubrimiento por mDNS](#descubrimiento-por-mdns) |
 | `TRANSCRIBER_WS_URL` | `localhost:9000` | fogar-transcriber |
 | `TTS_WS_URL` | `localhost:8005` | fogar-speaker |
 | `TTS_TOKEN` | — | Token de auth para fogar-speaker; vacío si el TTS no exige clave |
@@ -670,6 +675,7 @@ src/fogar_gateway/
     ├── turns.py             TurnController — la parte de una sesión en el canal: sus pares de turno, su TTS
     ├── conversations.py     conversaciones: reglas del día, tabla, índice
     ├── pairing.py           PairingStore — códigos de emparejamiento en memoria
+    ├── mdns.py              MdnsAnnouncer — anuncio _fogar-gateway._tcp en la LAN para Home Assistant (#472)
     ├── db_client.py         DbClient — lee ClientRecord de SQLite local (sin caché)
     ├── outbound.py          QueuedSender — salida serializada hacia cada cliente
     ├── pacing.py            AudioPacer — el audio TTS a 1× con un pequeño adelanto
