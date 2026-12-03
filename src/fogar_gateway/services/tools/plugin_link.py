@@ -159,6 +159,9 @@ class PluginLink:
         self._supervisor.add_done_callback(_log_task_failure)
 
     async def aclose(self) -> None:
+        """Para el supervisor, las esperas y el envío del catálogo, y cierra las llamadas en
+        vuelo con `fail_all`. Las que en `CLOSE_CALLS_S` (2 s) no han acabado se cancelan y
+        esas no quedan en `tool_calls`: aceptable en el apagado."""
         self._closed = True
         async with Teardown("tools: enlace con el plugin") as td:
             await td.cancel(self._supervisor, "supervisor", timeout=2.0)
