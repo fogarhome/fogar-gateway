@@ -43,7 +43,12 @@ from fogar_gateway.core.startup_checks import (
     warn_insecure_tokens,
 )
 from fogar_gateway.core.transport import TransportCaptureMiddleware
-from fogar_gateway.db.database import dispose_engine, require_database, run_migrations
+from fogar_gateway.db.database import (
+    dispose_engine,
+    get_engine,
+    require_database,
+    run_migrations,
+)
 from fogar_gateway.models.schemas import PROTOCOL_VERSION
 from fogar_gateway.services import device_feed
 from fogar_gateway.services.auth import LoginLimiter
@@ -51,6 +56,7 @@ from fogar_gateway.services.channel import ChannelHub
 from fogar_gateway.services.conversations import ConversationService, TitleCache, note_turn_safely
 from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.events import EventHub
+from fogar_gateway.services.gateway_identity import load_gateway_id
 from fogar_gateway.services.ha.home import HomeAssistantHome
 from fogar_gateway.services.ha_link import HomeAssistantLink
 from fogar_gateway.services.mdns import (
@@ -114,6 +120,8 @@ async def lifespan(app: FastAPI):
 async def _lifespan_body(app: FastAPI):
     run_migrations()
     logger.info("BD inicializada")
+    # Identificador fijo del gateway (#472): lo publican /.well-known y el anuncio mDNS.
+    app.state.gateway_id = load_gateway_id(get_engine())
     warn_if_open_proxy_config()
     warn_insecure_tokens(settings)
     # B-r4-2: `websockets` a DEBUG volcaría las tramas de OpenClaw (el connect lleva el token),
@@ -249,7 +257,7 @@ async def _lifespan_body(app: FastAPI):
     app.state.login_limiter = LoginLimiter()  # intentos de inicio de sesión, en memoria (M20)
     # Anuncio mDNS para Home Assistant (#472): se registra en segundo plano y nunca para el
     # arranque; un fallo queda como aviso y en /system/state.
-    app.state.mdns = _build_mdns()
+    app.state.mdns = _build_mdns(app.state.gateway_id)
     app.state.mdns.start()
 
     try:
@@ -289,7 +297,7 @@ async def _lifespan_body(app: FastAPI):
             dispose_engine()
 
 
-def _build_mdns() -> MdnsAnnouncer:
+def _build_mdns(gateway_id: str) -> MdnsAnnouncer:
     """El anuncio con el puerto y el TLS del uvicorn que sirve (o los de `fogar-gw serve`)."""
     from fogar_gateway.cli.serve import PORT
 
@@ -307,6 +315,7 @@ def _build_mdns() -> MdnsAnnouncer:
         addresses=addresses,
         txt=build_txt(
             version=__version__,
+            gateway_id=gateway_id,
             instance_id=INSTANCE_ID,
             protocol=PROTOCOL_VERSION,
             https=listen.https,

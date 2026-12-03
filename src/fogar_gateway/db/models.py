@@ -2,7 +2,15 @@ import json
 import uuid
 from datetime import UTC, date, datetime
 
-from sqlalchemy import DDL, ForeignKey, ForeignKeyConstraint, Index, UniqueConstraint, event
+from sqlalchemy import (
+    DDL,
+    CheckConstraint,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    UniqueConstraint,
+    event,
+)
 from sqlmodel import Field, SQLModel
 
 from fogar_gateway.services.scopes import DEFAULT_SCOPES, to_list
@@ -188,6 +196,21 @@ class HomeActionRecord(SQLModel, table=True):
     action: str
     outcome: str
     reason: str | None = Field(default=None)
+
+
+class GatewayIdentityRecord(SQLModel, table=True):
+    """La identidad fija del gateway (#472): `gateway_id`, un UUID que se genera una vez y no
+    cambia al reiniciar ni si cambia la IP. Lo publican `/.well-known/fogar-gateway` y el TXT del
+    anuncio mDNS, y Home Assistant lo usa de `unique_id`. Una sola fila (`id` = 1). Va en la BD
+    y no en un archivo aparte: es la BD la que hace que un gateway sea el mismo (sus aparatos y
+    sus claves), y una copia de seguridad o un traslado de gateway.db se lo lleva consigo."""
+
+    __tablename__ = "gateway_identity"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_gateway_identity_single_row"),)
+
+    id: int = Field(default=1, primary_key=True)
+    gateway_id: str = Field(default_factory=_gen_uuid)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
 # El hogar existe siempre: lo crea la migración inicial y, para `create_all` (tests), este DDL.

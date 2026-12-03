@@ -46,10 +46,13 @@ ADAPTERS = [
 
 
 def test_txt_has_well_known_fields_protocol_and_https():
-    txt = build_txt(version="5.2.0", instance_id="3f9a1c2e7b5d4a60", protocol=5, https=False)
-    assert txt == {"version": "5.2.0", "instance_id": "3f9a1c2e7b5d4a60", "protocol": "5",
-                   "https": "0"}
-    assert build_txt(version="5.2.0", instance_id="x", protocol=5, https=True)["https"] == "1"
+    txt = build_txt(version="5.2.0", gateway_id="0b6f3e52-1c4d-4f7a-9a2e-5d8c7b6a4f31",
+                    instance_id="3f9a1c2e7b5d4a60", protocol=5, https=False)
+    assert txt == {"version": "5.2.0", "gateway_id": "0b6f3e52-1c4d-4f7a-9a2e-5d8c7b6a4f31",
+                   "instance_id": "3f9a1c2e7b5d4a60", "protocol": "5", "https": "0"}
+    assert build_txt(
+        version="5.2.0", gateway_id="g", instance_id="x", protocol=5, https=True
+    )["https"] == "1"
 
 
 def test_txt_carries_nothing_secret_or_personal(monkeypatch):
@@ -57,8 +60,8 @@ def test_txt_carries_nothing_secret_or_personal(monkeypatch):
 
     monkeypatch.setattr(settings, "GATEWAY_NAME", "Casa de Sito")
     monkeypatch.setattr(settings, "ADMIN_TOKEN", "admin-secret-123")
-    txt = build_txt(version="5.2.0", instance_id="x", protocol=5, https=False)
-    assert set(txt) == {"version", "instance_id", "protocol", "https"}
+    txt = build_txt(version="5.2.0", gateway_id="g", instance_id="x", protocol=5, https=False)
+    assert set(txt) == {"version", "gateway_id", "instance_id", "protocol", "https"}
     assert not any("Sito" in v or "secret" in v for v in txt.values())
 
 
@@ -217,7 +220,9 @@ def make(mode="auto", *, in_docker=False, addresses=("192.168.1.5",), factory=No
     ann = MdnsAnnouncer(
         mode=mode, in_docker=in_docker, listen=listen,
         addresses=lambda bind: list(addresses),
-        txt=build_txt(version="5.2.0", instance_id="abc", protocol=5, https=listen.https),
+        txt=build_txt(
+            version="5.2.0", gateway_id="g", instance_id="abc", protocol=5, https=listen.https
+        ),
         hostname="green-house", zeroconf_factory=factory or default_factory,
     )
     return ann, made
@@ -243,8 +248,8 @@ async def test_announces_with_type_port_txt_and_only_lan_interfaces():
     assert info.server == "fogar-green-house.local."
     assert info.port == 8004
     assert info.parsed_addresses() == ["192.168.1.5"]
-    assert info.decoded_properties == {"version": "5.2.0", "instance_id": "abc", "protocol": "5",
-                                       "https": "0"}
+    assert info.decoded_properties == {"version": "5.2.0", "gateway_id": "g", "instance_id": "abc",
+                                       "protocol": "5", "https": "0"}
     snap = ann.snapshot()
     assert snap == {"state": "announced", "service_type": SERVICE_TYPE,
                     "name": "Fogar Gateway (green-house)", "addresses": ["192.168.1.5"],

@@ -484,3 +484,49 @@ def test_migration_adds_ha_control_tables(tmp_path, monkeypatch):
             assert new <= set(inspect(c).get_table_names())
     finally:
         database.dispose_engine()
+
+
+def test_migration_adds_a_fixed_gateway_id(tmp_path, monkeypatch):
+    """#472: subir crea `gateway_identity` con un solo UUID, que ya no cambia al volver a
+    arrancar; no admite una segunda fila; bajar de versión quita la tabla."""
+    import uuid
+
+    from alembic import command
+    from sqlalchemy import text
+    from sqlalchemy.exc import IntegrityError
+
+    from fogar_gateway.services.gateway_identity import load_gateway_id
+
+    _point_at(monkeypatch, tmp_path / "gwid.db")
+    cfg = database._alembic_config()
+    command.upgrade(cfg, "50a0e1f00006")
+    engine = database.get_engine()
+    with engine.connect() as c:
+        assert "gateway_identity" not in inspect(c).get_table_names()
+    database.run_migrations()
+    with engine.connect() as c:
+        rows = c.execute(text("SELECT id, gateway_id FROM gateway_identity")).all()
+    ((row_id, gateway_id),) = rows
+    assert row_id == 1 and str(uuid.UUID(gateway_id)) == gateway_id
+    database.run_migrations()  # un segundo arranque no lo cambia
+    assert load_gateway_id(engine) == gateway_id
+    with pytest.raises(IntegrityError), engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO gateway_identity (id, gateway_id, created_at) "
+            "VALUES (2, 'otro', '2026-12-03')"
+        ))
+    command.downgrade(cfg, "50a0e1f00006")
+    with engine.connect() as c:
+        assert "gateway_identity" not in inspect(c).get_table_names()
+
+
+def test_load_gateway_id_creates_the_row_if_missing(tmp_path):
+    """Una BD creada con `create_all` (los tests) no trae la fila: se crea al leerla."""
+    from sqlmodel import SQLModel
+
+    from fogar_gateway.services.gateway_identity import load_gateway_id
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'ca.db'}")
+    SQLModel.metadata.create_all(engine)
+    first = load_gateway_id(engine)
+    assert load_gateway_id(engine) == first
