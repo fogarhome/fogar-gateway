@@ -6,7 +6,7 @@ Guía completa para implementar clientes que se conecten a fogar-gateway: cómo 
 
 **Una credencial por aparato.** Un aparato se da de alta emparejándose con un código (del hogar: la tele, un altavoz, Home Assistant) o iniciando sesión con la cuenta de una persona (personal: la web, una app). Recibe un **`token`** una sola vez y lo usa siempre igual: como `token` en el handshake de un WebSocket y como `Authorization: Bearer` en HTTP (§0).
 
-**Permisos (scopes).** El aparato los pide al darse de alta y se le concede lo pedido ∩ su tope (§0, «Permisos»): `conversations:read`, `conversations:write`, `home:read`, `home:control`, `home:admin` (y, solo para un aparato del hogar de tipo `ha`, `homeassistant:bridge`, el puente de §17, y `home:announce`, hablar por un aparato, §18). La visibilidad no cambia con ellos: un aparato del hogar ve las conversaciones del hogar; uno personal, además las de su persona.
+**Permisos (scopes).** El aparato los pide al darse de alta y se le concede lo pedido ∩ su tope (§0, «Permisos»): `conversations:read`, `conversations:write`, `home:read`, `home:control`, `home:admin`, `tools:provide` (ofrecer herramientas al agente, §19) y, solo para un aparato del hogar de tipo `ha`, `homeassistant:bridge` (el puente de §17) y `home:announce` (hablar por un aparato, §18). La visibilidad no cambia con ellos: un aparato del hogar ve las conversaciones del hogar; uno personal, además las de su persona.
 
 **Tres puertas, un canal, un vocabulario.** Las tres son suscriptores del mismo canal de cada conversación (§14) y hablan el mismo JSON (`message`, `turn_start`, `token`, `tool_call`, `turn_progress`, `error`, `turn_end`):
 
@@ -63,6 +63,7 @@ Reglas para que el protocolo crezca sin romper a nadie:
 16. [Chat por HTTP: `/events` y mensajes (5.0)](#16-chat-por-http-events-y-mensajes-50)
 17. [Puente de Home Assistant (`/ws/ha`)](#17-puente-de-home-assistant-wsha)
 18. [Aparatos: quién está conectado y hablar por ellos](#18-aparatos-quién-está-conectado-y-hablar-por-ellos-471-473)
+19. [Herramientas para el agente](#19-herramientas-para-el-agente-480)
 
 ---
 
@@ -202,9 +203,10 @@ Cada aparato tiene **una sola credencial**, su `token`: el mismo en el handshake
 | `home:admin` | administrar personas, aparatos, emparejamientos y ajustes. Incluye `home:read` y `home:control` |
 | `homeassistant:bridge` | abrir el puente `/ws/ha` (§17). No incluye ni lo incluye ningún otro; solo lo puede tener un aparato del hogar de tipo `ha` |
 | `home:announce` | hablar por un aparato del hogar sin pasar por el agente (`POST /home/devices/{id}/say`, §18). No incluye ni lo incluye ningún otro; solo lo puede tener un aparato del hogar de tipo `ha` |
+| `tools:provide` | ofrecer herramientas al agente: `PUT /tools/catalog` y `POST /tools/calls/{call_id}` (§19). No incluye ni lo incluye ningún otro; lo puede tener un aparato del hogar o uno personal |
 
 - **Los pide el aparato** en `POST /auth/login` y `POST /pair` (`scopes`); se le concede lo pedido ∩ su tope. Sin la lista, el login concede `conversations:write` y `/pair`, lo que aprobó el administrador.
-- **Tope:** un aparato personal, el rol de su persona (dueño y administrador, todos menos `homeassistant:bridge` y `home:announce`; miembro, `conversations:*` y `home:control`); uno del hogar, lo que aprobó el administrador, como mucho `conversations:*`, `home:read` y `home:control` (`home:admin` exige una persona detrás), más `homeassistant:bridge` y `home:announce` si es de tipo `ha` (§17, §18). Nadie gana un permiso solo porque su tope suba: vale lo guardado ∩ el tope, así que `home:control` hay que pedirlo (login) o concederlo (código de emparejamiento, edición del aparato). El tope se aplica en cada petición: si a una persona le bajan el rol, sus aparatos pierden al momento lo que ya no le toca (una sesión de `/ws/stream`, en la siguiente revalidación).
+- **Tope:** un aparato personal, el rol de su persona (dueño y administrador, todos menos `homeassistant:bridge` y `home:announce`; miembro, `conversations:*`, `home:control` y `tools:provide`); uno del hogar, lo que aprobó el administrador, como mucho `conversations:*`, `home:read`, `home:control` y `tools:provide` (`home:admin` exige una persona detrás), más `homeassistant:bridge` y `home:announce` si es de tipo `ha` (§17, §18). Nadie gana un permiso solo porque su tope suba: vale lo guardado ∩ el tope, así que `home:control` hay que pedirlo (login) o concederlo (código de emparejamiento, edición del aparato). El tope se aplica en cada petición: si a una persona le bajan el rol, sus aparatos pierden al momento lo que ya no le toca (una sesión de `/ws/stream`, en la siguiente revalidación).
 - **Pedir más:** un aparato personal inicia sesión otra vez; a uno del hogar se los cambia un administrador.
 - **Sin el permiso:** HTTP `403 {"detail": "missing_scope"}` con `WWW-Authenticate: Bearer error="insufficient_scope", scope="<el que falta>"`; `/ws/stream` cierra con **4011** (§13), y `/ws/ha` también (§17). Los permisos no cambian qué conversaciones ves: una privada de otra persona nunca, ni siquiera con `home:admin`.
 
@@ -1527,3 +1529,152 @@ POST /home/devices/c3f1…/say
 - El 202 dice que el aviso quedó en la cola de esa sesión, no que ya sonó: puede esperar detrás del turno que tenga abierto.
 - `device_offline` y `device_no_audio` no se reintentan solos: el aparato tiene que conectarse (los eventos `device_connected` lo avisan).
 - El texto nunca va a los logs del gateway (solo su longitud); `gateway_stats.announcements` cuenta los resultados por código.
+
+---
+
+## 19. Herramientas para el agente (#480)
+
+Un aparato puede ofrecer herramientas al agente de OpenClaw (la tele, las `tv_*`). El aparato las declara al gateway; el plugin «Fogar» de OpenClaw (su lado, en [`openclaw-protocol.md`](openclaw-protocol.md)) se las enseña al agente; cada llamada vuelve por el gateway, que comprueba los permisos y la registra, y llega al aparato por su `/events`:
+
+```text
+agente → plugin Fogar → gateway ── /events: tool_call ──▶ aparato
+                        ◀── POST /tools/calls/{call_id} ──
+```
+
+Solo se ofrecen en conversaciones de Fogar (las que el gateway tiene indexadas): un `sessionKey` de otro canal (cron, WhatsApp…) no recibe herramientas Fogar.
+
+### Permiso: `tools:provide`
+
+`PUT /tools/catalog` y `POST /tools/calls/{call_id}` lo piden, y **solo los puede llamar un aparato** (la máquina, `X-Admin-Token`, recibe `403 {"detail": {"code": "device_required"}}`). No incluye ni lo incluye ningún otro; entra en el tope de los aparatos del hogar y en el de todos los roles (§0, «Permisos»).
+
+- **Al emparejar:** el aparato lo pide en `scopes` de `POST /pair` y se le concede si el administrador lo aprobó al abrir el código. En el panel, la casilla «Ofrece herramientas al agente» de ese código viene **desmarcada**; con `fogar-gw pair`, `--scope tools:provide`. Si el código no lleva `scopes` y es de tipo `screen`, **propone** `conversations:read`, `conversations:write` y `tools:provide`; cualquier otro tipo, solo `conversations:*`. Un aparato dado de alta a mano no lo trae.
+- **A un aparato que ya existe:** un administrador lo añade editando el aparato (en el panel, elegir el tipo «Pantalla» marca la casilla) o con `fogar-gw clients edit`.
+- Sin él: `403 {"detail": "missing_scope"}` con su `WWW-Authenticate` (§0).
+
+### Declarar el catálogo: `PUT /tools/catalog`
+
+El aparato lo manda **al abrir su `/events` y cada vez que cambie**; cada `PUT` reemplaza el catálogo entero del aparato.
+
+```json
+PUT /tools/catalog
+{
+  "family": "tv",
+  "tools": [
+    {"name": "tv_netflix", "description": "…", "input_schema": {"type": "object", "properties": {}}, "confirm": false, "timeout_s": 20}
+  ],
+  "profiles": [{"id": "netflix:carmen", "label": "Netflix · Carmen"}]
+}
+```
+
+| Campo | Requerido | Regla |
+|---|---|---|
+| `family` | ✓ | Una familia que el plugin instalado conoce (hoy `tv`). Los nombres de cada familia van con el plugin: el gateway solo acepta de un aparato nombres de la lista de su familia |
+| `tools[].name` | ✓ | Uno de los de la familia; sin repetidos |
+| `tools[].description` | ✓ | Texto de hasta 2 KiB (UTF-8) |
+| `tools[].input_schema` | ✓ | JSON Schema (2020-12) de tipo `object`, de hasta 16 KiB; sin `$ref` ni `$dynamicRef` que no sean locales (`#…`) |
+| `tools[].confirm` | — | `false` por defecto. Una herramienta `confirm: true` queda en el catálogo pero **nunca se ofrece al agente**; si una llamada llegase, el gateway responde `not_allowed` |
+| `tools[].timeout_s` | — | Entero de 1 a 60; 20 por defecto. Es lo que espera el gateway al aparato |
+| `profiles` | — | Hasta 32 perfiles personales del aparato (Netflix…), `id` con la forma `[a-z0-9:_-]{1,64}` y `label` de 1 a 64 caracteres; sin `id` repetidos. Ver «Visibilidad y perfiles» |
+
+Hasta 64 herramientas por catálogo (`MAX_TOOLS`). Un campo que no se conoce se ignora.
+
+| Respuesta | Qué significa |
+|---|---|
+| `200 {"warnings": []}` | Aceptado. `warnings` lleva `"family_taken_over"` si otro aparato tenía esa familia (ver abajo) |
+| `401 {"detail": "not_authenticated"}` | Retirado o desactivado entre la autenticación y la petición; la clave ya no vale (§0, «Cuando la clave deja de valer») |
+| `403` `missing_scope` / `device_required` | Sin `tools:provide` / no es un aparato |
+| `422 {"detail": {"code": "invalid_body"}}` | El cuerpo no es un objeto JSON |
+| `422 {"detail": {"code": "invalid_catalog", "field", "error"}}` | `field` es la ruta (`family`, `tools[2].input_schema`, `profiles[0].id`…) y `error`, uno de `unknown_tool` (nombre o familia que el plugin no conoce, **también con el plugin sin instalar**: entonces toda familia lo es), `invalid`, `out_of_range`, `too_large`, `too_many`, `not_object`, `invalid_schema`, `remote_ref` o `duplicate`. Nunca el valor |
+| `409 {"detail": {"code": "events_not_open"}}` | El aparato no tiene un `/events` abierto: nadie recibiría las llamadas. Ábrelo (espera su `ready`, §16) y vuelve a declarar |
+| `503 {"detail": {"code": "tools_unavailable"}}` | El gateway arrancó sin el registro de herramientas |
+
+**Disponibilidad.** Las herramientas de un aparato valen **mientras su `/events` está abierto**. Al cerrarse el último stream siguen en el catálogo, marcadas como desconectadas, **5 s** (el hueco de la reconexión de cada ~25 s): una llamada en ese hueco espera hasta 3 s a que el aparato vuelva; pasados los 5 s se pierde el catálogo y hay que volver a hacer el `PUT`. Un aparato retirado, desactivado o con la clave rotada lo pierde al momento, sin gracia; otro cambio de su configuración le corta el `/events` (§16) y cuenta como una desconexión normal.
+
+**Una familia por aparato.** Para cada familia vale **el último aparato que la declaró**: su `PUT` quita la familia al anterior, que no recibe aviso (su catálogo desaparece hasta que vuelva a declararlo, y entonces la quita al otro). Quien la toma recibe `warnings: ["family_taken_over"]` y el gateway lo apunta como aviso (solo la familia y los ids de aparato). Con dos teles, la última en abrir `/events` gana.
+
+### Una llamada: `tool_call` y `POST /tools/calls/{call_id}`
+
+Cuando el agente usa una herramienta del aparato, le llega por su `/events` (§16) un evento **en vivo, sin `id` y sin búfer**: como el audio, nunca se repite al reconectar. Si el aparato no estaba conectado, esa llamada ya falló.
+
+```json
+{"type": "tool_call", "call_id": "9f3c…", "tool": "tv_netflix", "args": {"action": "watching"}, "audience": {"kind": "person", "user_id": "u1", "profile": "netflix:carmen"}, "conversation": "c1", "deadline_ms": 1796312345678}
+```
+
+| Campo | Qué es |
+|---|---|
+| `call_id` | Id de esta llamada (el del gateway); con él se contesta |
+| `tool`, `args` | La herramienta y sus argumentos: un objeto que ya cumple su `input_schema` (el gateway lo valida antes de mandarlo, hasta 64 KiB) |
+| `audience` | Para quién es: `{"kind": "household"}` en una conversación del hogar, o `{"kind": "person", "user_id", "profile"}` en una privada, con el `id` del perfil del aparato enlazado a esa persona o `null` |
+| `conversation` | La conversación de Fogar |
+| `deadline_ms` | Hora límite (epoch en milisegundos): `timeout_s` de la herramienta desde que salió |
+
+> **No es el `tool_call` de §5.** Aquel (opt-in, `tool_calls_enabled`) cuenta lo que hace el agente en un turno y lleva `turn_id` y `phase`; este lleva `call_id` y no lleva `phase`. Un cliente que solo pinta turnos puede ignorarlo; uno que ofrece herramientas distingue por `call_id`.
+
+El aparato contesta con `POST /tools/calls/{call_id}` (`tools:provide`, y solo el aparato al que se mandó):
+
+```json
+{"ok": true, "result": {"…": "cualquier JSON"}}
+{"ok": false, "error": "personal_data"}
+```
+
+| Respuesta | Qué significa |
+|---|---|
+| `204` | Recogida |
+| `404 {"detail": {"code": "call_not_found"}}` | La llamada no existe, ya está cerrada (pasó `deadline_ms`, o se cayó OpenClaw), ya se contestó o es de otro aparato. Nunca se resuelve dos veces |
+| `422 invalid_body`, `403 missing_scope`/`device_required` | Como arriba |
+
+Un resultado de más de **64 KiB** se rechaza: el agente recibe `device_error` con `code: "result_too_large"` y el POST sigue siendo `204`. En `error`, solo cuenta un código con la forma `[a-z_]{1,64}`; con otra forma, el agente recibe `device_error` sin `code`.
+
+### Visibilidad y perfiles
+
+Una herramienta hereda la visibilidad del aparato que la publica, y el gateway lo comprueba en **cada llamada** (el plugin solo filtra por comodidad):
+
+- Las de un **aparato del hogar** (la tele) valen en cualquier conversación de ese hogar, la del hogar o la privada de una persona.
+- Las de un **aparato personal**, solo en las conversaciones privadas de su dueño; nunca en las del hogar.
+
+Para los datos personales dentro de una herramienta del hogar (`watching`, `history`… de Netflix), el `audience` de `tool_call` dice de quién se piden. El aparato debe **rechazarlos con un error (`personal_data`) si `profile` es `null`**, y usar **ese** perfil, no el de por defecto, cuando viene.
+
+Los **perfiles** son del aparato (`profiles` del catálogo); el gateway añade los nuevos **sin enlazar**, actualiza `label` y `seen_at` de los que siguen y no borra los que faltan (pueden volver). Un administrador los enlaza con personas; una persona tiene como mucho un perfil por aparato y familia de perfil (el prefijo de `id` antes de `:`). Rutas **solo de administrador** (`home:admin`; el aparato personal de un dueño, solo un dueño o la máquina, `403 owner_only`), todas con errores `{"detail": {"code"}}`:
+
+| Petición | Respuesta |
+|---|---|
+| `GET /home/devices/{id}/profiles` | `[{"id", "label", "seen_at", "present", "user": {"id", "name"} \| null}]`; `present` = el último catálogo del aparato lo incluía |
+| `PUT /home/devices/{id}/profiles/{profile_id}` `{"user_id": "…" \| null}` | `204` (`null` lo deja sin enlazar); `404 profile_not_found`, `422 invalid_user` (la persona no existe, está de baja o no es del hogar), `409 profile_conflict` (ya tiene otro perfil de esa familia en el aparato) |
+| `DELETE /home/devices/{id}/profiles/{profile_id}` | `204`; `404 profile_not_found` |
+
+Si la persona se borra, su perfil queda sin enlazar; si el aparato se retira, se borran sus perfiles. En ambos casos el `audience` pasa a `profile: null`. `GET /home/devices/{id}` (`home:read`) trae además `tools`: `{"family", "tools": [{"name", "confirm"}], "online"}`, o `null` si el aparato no declaró nada o caducó; `online` es si tiene un `/events` abierto.
+
+### Qué recibe el agente
+
+El plugin devuelve al agente, como texto JSON, `{"ok": true, "result": …}` o `{"ok": false, "error": "<código>", "code"?: "…"}`. Los códigos son estables (nunca texto de una excepción):
+
+| `error` | Cuándo |
+|---|---|
+| `not_allowed` | Los permisos no lo dejan: conversación desconocida, herramienta `confirm`, otro hogar o aparato personal de otra persona |
+| `device_offline` | Ningún aparato conectado la ofrece (o no volvió en los 3 s de la gracia) |
+| `invalid_args` | Los argumentos no cumplen el `input_schema` (o no son un objeto, o pasan de 64 KiB) |
+| `device_busy` | El aparato ya tiene 8 llamadas en vuelo |
+| `timeout` | El aparato no contestó en `timeout_s` |
+| `device_error` | El aparato contestó `ok: false`, con su `code` si cumple `[a-z_]{1,64}` (o `result_too_large`) |
+| `fogar_unavailable` | Lo genera el plugin: no tiene al gateway |
+
+En el registro (abajo) cada llamada acaba con `ok` o uno de estos códigos; solo ahí aparece además `orchestrator_disconnected`: se cayó la conexión del gateway con OpenClaw con la llamada en vuelo (no se reintenta ni se le contesta al plugin, que la da por vencida a `timeout_s` + 5 s).
+
+### Límites
+
+| Límite | Valor |
+|---|---|
+| Herramientas por catálogo (`MAX_TOOLS`) | 64 |
+| `description` / `input_schema` | 2 KiB / 16 KiB |
+| Perfiles; su `label` | 32; 64 caracteres |
+| `timeout_s` | 1–60 s (20) |
+| `args` de una llamada; resultado | 64 KiB cada uno |
+| Llamadas en vuelo por aparato | 8 |
+| Gracia de reconexión; espera de una llamada en ella | 5 s; 3 s |
+| Cuerpo de cualquier petición HTTP | 1 MiB (`413`) |
+
+### Registro y estado
+
+- `GET /home/tools/calls?before=&limit=` (`home:admin`): el registro, lo más reciente primero (`limit` 1–200, 50 por defecto; `before` = solo los `id` menores). Cada fila: `id`, `at`, `conversation_id`, `tool`, `outcome`, `ms`, `device` y `user` (`{"id", "name"}` o `null`). **Sin argumentos ni resultados.** Se guarda 90 días o 10 000 filas.
+- `/system/state` trae el bloque `tools`: `status` (`ok`, `missing` = plugin no instalado, `unknown` = OpenClaw sin conexión, `error`), `version`, `families`, `unknown_tools` (lo que un aparato declaró y el plugin no conoce) y `devices`; `gateway_stats` cuenta las llamadas por `outcome` (`tools.calls`). `fogar-gw status` y `fogar-gw doctor` lo dicen en una frase.
+- Los argumentos, los resultados y las etiquetas de perfil **nunca van a un log** del gateway (a DEBUG, solo longitudes).
