@@ -110,11 +110,11 @@ async def get_events(
                 yield item[1]
         finally:
             device.unlisten(listener)
+            if presence is not None:
+                presence.disconnect(client.id, listener, grace=EVENTS_GRACE_S)
             if not device.connected:
                 # #480: sin `/events` abierto sus herramientas pasan a la gracia de reconexión.
                 tools_routes.mark_disconnected(request.app, client.id)
-            if presence is not None:
-                presence.disconnect(client.id, listener, grace=EVENTS_GRACE_S)
 
     return StreamingResponse(
         stream(),

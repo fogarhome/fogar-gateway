@@ -4,7 +4,7 @@ tools_routes.py
 Las herramientas que un aparato ofrece al agente (#480).
 
 - `PUT /tools/catalog` (`tools:provide`, solo un aparato): el catálogo y los perfiles del
-  aparato. 422 `invalid_catalog` (+ `field`, `error`), 409 `events_not_open` (sin `/events`
+  aparato. 422 `invalid_body` (no es un objeto JSON), 422 `invalid_catalog` (+ `field`, `error`), 409 `events_not_open` (sin `/events`
   abierto nadie recibiría las llamadas), 200 `{"warnings": [...]}`.
 - `POST /tools/calls/{call_id}` (`tools:provide`, solo un aparato): su resultado. 204, o 404
   `call_not_found`.
@@ -86,9 +86,9 @@ async def _json_object(request: Request) -> dict[str, Any]:
     try:
         body = await request.json()
     except ValueError:
-        raise _error(422, "invalid_catalog", field="body", error="invalid") from None
+        raise _error(422, "invalid_body") from None
     if not isinstance(body, dict):
-        raise _error(422, "invalid_catalog", field="body", error="invalid")
+        raise _error(422, "invalid_body")
     return body
 
 
@@ -113,6 +113,10 @@ async def put_catalog(
         raise _error(409, "events_not_open")
     # Sus herramientas son las suyas de hoy: `client` lleva sus scopes efectivos de ahora.
     await asyncio.to_thread(store.sync_profiles, client.id, catalog.profiles, datetime.now(UTC))
+    # Otra vez, sin await hasta `put`: si su `/events` se cerró durante el await, su
+    # `mark_disconnected` no encontró entrada y esta quedaría en línea para siempre.
+    if not events_open(request.app, client.id):
+        raise _error(409, "events_not_open")
     warnings = registry.put(client, catalog, time.monotonic())
     return {"warnings": warnings}
 

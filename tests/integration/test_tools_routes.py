@@ -324,3 +324,42 @@ def test_events_close_marks_offline(client, tv):
             return
         time.sleep(0.05)
     raise AssertionError("el catálogo debería estar en la gracia")
+
+
+# ---------------------------------------------------------------- revisión
+
+def test_events_closed_during_sync_is_409_and_not_registered(client, tv, monkeypatch):
+    from fogar_gateway.services.tools import store
+
+    real = store.sync_profiles
+
+    def closing(*args, **kwargs):
+        real(*args, **kwargs)
+        device = client.app.state.events.device(CLIENT_ID)
+        for lst in list(device._listeners):
+            device._listeners.discard(lst)  # el último /events se cierra durante el await
+
+    monkeypatch.setattr(store, "sync_profiles", closing)
+    r = _with_events(client, lambda: _put(client))
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "events_not_open"
+    assert client.app.state.tool_catalog.catalog_of(CLIENT_ID) is None
+
+
+def test_call_result_bad_body_is_invalid_body(client, tv):
+    r = client.post("/tools/calls/c1", json=[1], headers=BEARER)
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "invalid_body"
+
+
+def test_admin_cannot_touch_owner_personal_device_profiles(client, wired, db_engine, owner):
+    key = "key-admin"
+    with Session(db_engine) as s:
+        s.add(ClientRecord(id="admin-dev", name="Admin", key_hash=hash_key(key),
+                           user_id=_add_user(db_engine, "root", "admin"),
+                           scopes=json.dumps(ADMIN_SCOPES)))
+        s.commit()
+    admin = {"authorization": f"Bearer {key}"}
+    base = "/home/devices/owner-dev/profiles"
+    assert client.get(base, headers=admin).status_code == 403
+    assert client.put(f"{base}/tv:ana", json={"user_id": None}, headers=admin).status_code == 403
+    assert client.delete(f"{base}/tv:ana", headers=admin).status_code == 403
+    assert client.get(base, headers=owner).status_code == 200

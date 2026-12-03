@@ -51,7 +51,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
 from fogar_gateway.api import dictation_routes, tools_routes
-from fogar_gateway.api.deps import Caller, Principal, require_admin, require_scope
+from fogar_gateway.api.deps import (
+    Caller,
+    Principal,
+    current_principal,
+    require_admin,
+    require_scope,
+)
 from fogar_gateway.core.config import settings
 from fogar_gateway.db.database import get_db_session, get_engine
 from fogar_gateway.db.models import (
@@ -518,11 +524,13 @@ def _tools_of(app: FastAPI, client_id: str) -> DeviceTools | None:
 
 @router.get("/devices/{client_id}/profiles")
 def list_device_profiles(
-    client_id: str, session: Session = Depends(get_db_session)
+    client_id: str,
+    session: Session = Depends(get_db_session),
+    principal: Principal = Depends(current_principal),
 ) -> list[dict[str, Any]]:
     """Los perfiles personales que el aparato declaró (#480) y a qué persona está enlazado cada
     uno."""
-    _get_or_404(session, client_id)
+    _get_device_for(session, client_id, principal)
     return tools_store.list_profiles(client_id)
 
 
@@ -533,9 +541,13 @@ class ProfileLink(BaseModel):
 @router.put("/devices/{client_id}/profiles/{profile_id}", status_code=status.HTTP_204_NO_CONTENT,
             dependencies=[Depends(require_admin)])
 def link_device_profile(
-    client_id: str, profile_id: str, body: ProfileLink, session: Session = Depends(get_db_session)
+    client_id: str,
+    profile_id: str,
+    body: ProfileLink,
+    session: Session = Depends(get_db_session),
+    principal: Principal = Depends(require_admin),
 ) -> None:
-    _get_or_404(session, client_id)
+    _get_device_for(session, client_id, principal)
     try:
         tools_store.link_profile(client_id, profile_id, body.user_id)
     except tools_store.ProfileNotFound:
@@ -549,9 +561,12 @@ def link_device_profile(
 @router.delete("/devices/{client_id}/profiles/{profile_id}", status_code=status.HTTP_204_NO_CONTENT,
                dependencies=[Depends(require_admin)])
 def delete_device_profile(
-    client_id: str, profile_id: str, session: Session = Depends(get_db_session)
+    client_id: str,
+    profile_id: str,
+    session: Session = Depends(get_db_session),
+    principal: Principal = Depends(require_admin),
 ) -> None:
-    _get_or_404(session, client_id)
+    _get_device_for(session, client_id, principal)
     if not tools_store.delete_profile(client_id, profile_id):
         raise HTTPException(status_code=404, detail={"code": "profile_not_found"})
 
