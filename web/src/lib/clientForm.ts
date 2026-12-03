@@ -21,6 +21,7 @@ export interface ClientForm {
 }
 
 const HOME_CONTROL = 'home:control'
+const HA_ONLY = ['homeassistant:bridge', 'home:announce'] // solo para un aparato de tipo `ha`
 
 const num = (n: number) => String(n).replace('.', ',')
 
@@ -94,8 +95,10 @@ export function diff(c: ClientResponse, f: ClientForm): ClientInput {
     if (JSON.stringify(antes ?? null) !== JSON.stringify(v ?? null)) out[k] = v
   }
   // Los scopes van enteros en el PATCH: los que tenía, con o sin `home:control`.
-  const scopes = c.scopes ?? []
-  if (f.home_control !== scopes.includes(HOME_CONTROL))
+  // Si el aparato deja de ser `ha` (o no lo es), el puente y `home:announce` no van: el gateway
+  // los rechaza (422) para cualquier otro tipo y, al cambiar de tipo, los suelta él solo.
+  const scopes = (c.scopes ?? []).filter((s) => f.client_type === 'ha' || !HA_ONLY.includes(s))
+  if (f.home_control !== (c.scopes ?? []).includes(HOME_CONTROL))
     out.scopes = f.home_control ? [...scopes, HOME_CONTROL] : scopes.filter((s) => s !== HOME_CONTROL)
   return out as ClientInput
 }
