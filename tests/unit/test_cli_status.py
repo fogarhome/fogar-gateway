@@ -28,7 +28,7 @@ STATE = {
 
 DEVICES = [{"id": "a", "is_active": True}, {"id": "b", "is_active": True},
            {"id": "c", "is_active": False}]
-HTTPS = [Route("tailscale_https", "https://casa.ts.net:8004/", True, "ok", recommended=True),
+HTTPS = [Route("tailscale_https", "https://casa.ts.net/", True, "ok", recommended=True),
          Route("lan", "http://192.168.1.5:8004/", False)]
 LAN_ONLY = [Route("lan", "http://192.168.1.5:8004/", False, recommended=True)]
 
@@ -165,18 +165,26 @@ def test_status_disconnected_hides_access(use_api):
     assert "RECONNECTING" in row and "admin" not in row and "token" not in row
 
 
-# --- cómo entrar, quién y dónde (HTTPS 8004) ---
+# --- cómo entrar, quién y dónde (HTTPS 443/8443) ---
 
 
 def test_status_shows_routes_people_devices_and_paths(use_api):
     use_api(api_ok())
     r = run("status")
     assert r.exit_code == 0, r.output
-    for text in ("https://casa.ts.net:8004/", "http://192.168.1.5:8004/", "sito (dueño)",
+    for text in ("https://casa.ts.net/", "http://192.168.1.5:8004/", "sito (dueño)",
                  os.environ["FOGAR_GATEWAY_HOME"], "no instalado"):
         assert text in r.output
     assert any(ln.startswith("dispositivos") and " 2 " in ln for ln in r.output.splitlines())
     assert "fogar-gw access setup" not in r.output
+
+
+def test_status_warns_about_serve_on_the_gateway_port(use_api, _local):
+    # #470: el serve antiguo en el 8004 impide arrancar al gateway tras un reinicio.
+    _local["routes"] = [Route("tailscale_https", "https://casa.ts.net:8004/", True, "ok", recommended=True)]
+    use_api(api_ok())
+    r = run("status")
+    assert "`tailscale serve` está en el 8004" in r.output and "fogar-gw access setup" in r.output
 
 
 def test_status_hint_when_no_https(use_api, _local):

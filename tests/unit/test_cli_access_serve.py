@@ -2,7 +2,7 @@
 
 import pytest
 
-from fogar_gateway.cli.access import enable_serve
+from fogar_gateway.cli.access import disable_serve, enable_serve
 
 
 @pytest.fixture
@@ -69,3 +69,17 @@ def test_enable_serve_timeout_without_link(tmp_path):
     script.write_text("#!/bin/sh\nexec sleep 5\n")
     script.chmod(0o755)
     assert enable_serve(443, 8004, str(script), timeout=0.3) == ("error", "TimeoutExpired")
+
+
+def test_disable_serve_args_and_ok(make_ts, tmp_path):
+    assert disable_serve(8004, make_ts(record=True)) == ("ok", "")
+    assert (tmp_path / "argv").read_text().split() == ["serve", "--https=8004", "off"]
+
+
+def test_disable_serve_errors_never_raise(make_ts, tmp_path):
+    assert disable_serve(8004, make_ts(stderr="serve config denied", code=1)) == ("error", "serve config denied")
+    assert disable_serve(8004, "no-such-tailscale-xyz") == ("error", "FileNotFoundError")
+    script = tmp_path / "slow"
+    script.write_text("#!/bin/sh\nexec sleep 5\n")
+    script.chmod(0o755)
+    assert disable_serve(8004, str(script), timeout=0.3) == ("error", "TimeoutExpired")

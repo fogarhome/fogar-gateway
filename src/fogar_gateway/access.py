@@ -168,13 +168,15 @@ def serve_status(exe: str = "tailscale") -> dict[str, Any] | None:
 
 
 def serve_https_port(serve: dict[str, Any] | None, port: int) -> int | None:
-    """Puerto HTTPS de `tailscale serve` cuyo handler «/» hace proxy a este gateway."""
+    """Puerto HTTPS de `tailscale serve` cuyo handler «/» hace proxy a este gateway. Si hay varios,
+    gana uno distinto del puerto del gateway (el serve en el 8004 es el antiguo de #470)."""
     if not isinstance(serve, dict):
         return None
     targets = (f"http://127.0.0.1:{port}", f"http://localhost:{port}")
     tcp, web = serve.get("TCP"), serve.get("Web")
     if not isinstance(tcp, dict) or not isinstance(web, dict):
         return None
+    found = []
     for hostport, cfg in web.items():
         handlers = cfg.get("Handlers") if isinstance(cfg, dict) else None
         root = handlers.get("/") if isinstance(handlers, dict) else None
@@ -183,8 +185,8 @@ def serve_https_port(serve: dict[str, Any] | None, port: int) -> int | None:
         p = str(hostport).rpartition(":")[2]
         listener = tcp.get(p)
         if p.isdigit() and isinstance(listener, dict) and listener.get("HTTPS"):
-            return int(p)
-    return None
+            found.append(int(p))
+    return next((p for p in found if p != port), found[0] if found else None)
 
 
 def serve_port_owner(serve: dict[str, Any] | None, port: int) -> str | None:
@@ -226,7 +228,7 @@ def tailscale_routes(bind: str, port: int, exe: str = "tailscale") -> list[Route
     https_port = serve_https_port(serve_status(exe), port)
     if https_port:
         suffix = "" if https_port == 443 else f":{https_port}"
-        if https_port == port:  # nuestro propio serve: por la tailnet ese puerto ya habla TLS
+        if https_port == port:  # serve antiguo (#470) en el puerto del gateway: ese puerto habla TLS, sin HTTP
             routes.append(Route("tailscale_https", f"https://{dns}{suffix}/", True, "ok", "tailscale serve"))
             return routes
         routes.append(Route("tailscale_https", f"https://{dns}{suffix}/", True))

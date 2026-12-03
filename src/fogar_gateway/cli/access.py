@@ -18,6 +18,10 @@ ACCESS_OPTIONS = [
     ("Casa y mi dominio (HTTPS con tu proxy)", "domain"),
     ("Casa, Tailscale y mi dominio", "tailscale+domain"),
 ]
+# `tailscale serve` nunca en el puerto del gateway (#470): tailscaled escucha en la IP de la tailnet y
+# el gateway en 0.0.0.0, así que si serve llega antes el gateway no arranca (EADDRINUSE).
+HTTPS_PORT, HTTPS_ALT_PORT = 443, 8443
+SERVE_PORTS = (HTTPS_PORT, HTTPS_ALT_PORT)
 HTTPS_HINT = ("Para hablar con Fogar desde el navegador hace falta HTTPS: activa Tailscale o tu "
               "dominio con `fogar-gw access setup`")
 
@@ -60,6 +64,22 @@ def enable_serve(port: int, gw_port: int, exe: str = "tailscale",
     return "error", first[:160] or f"exit {r.returncode}"
 
 
+def disable_serve(port: int, exe: str = "tailscale", timeout: float = 15) -> tuple[str, str]:
+    """`tailscale serve --https=<port> off`: ("ok"|"error", detalle). No lanza."""
+    path = shutil.which(exe)
+    if path is None:
+        return "error", "FileNotFoundError"
+    try:
+        r = subprocess.run([path, "serve", f"--https={port}", "off"], timeout=timeout, capture_output=True,
+                           text=True, stdin=subprocess.DEVNULL, check=False)
+    except (OSError, subprocess.SubprocessError) as e:  # nunca cuelga ni lanza
+        return "error", type(e).__name__
+    if r.returncode == 0:
+        return "ok", ""
+    first = next((ln.strip() for ln in f"{r.stdout}\n{r.stderr}".splitlines() if ln.strip()), "")
+    return "error", first[:160] or f"exit {r.returncode}"
+
+
 def _status_text(r: Any) -> str:
     return {
         "ok": "verificada",
@@ -83,13 +103,14 @@ def show_routes(out: Out, routes: list[Any], label: str = "Recomendada") -> None
 def _tailscale_url(status: dict[str, Any], port: int) -> str:
     me = status.get("Self")
     dns = str(me.get("DNSName", "")).rstrip(".") if isinstance(me, dict) else ""
-    return f"https://{dns or '<tu equipo en la tailnet>'}{'' if port == 443 else f':{port}'}/"
+    return f"https://{dns or '<tu equipo en la tailnet>'}{'' if port == HTTPS_PORT else f':{port}'}/"
 
 
 def _tailscale(out: Out, interactive: bool, gw_port: int) -> bool:
-    """Activa `tailscale serve` hacia el gateway. Sin terminal (`--answers`) no pregunta: lo
-    que pida al usuario (instalar, permiso, HTTPS) solo se explica y se sigue. Nunca pisa un
-    handler existente ni ejecuta sudo sin que se elija. True si `tailscale serve` queda sirviendo."""
+    """Activa `tailscale serve` hacia el gateway, en el 443 o, si está ocupado, en el 8443. Sin
+    terminal (`--answers`) no pregunta: lo que pida al usuario (instalar, permiso, HTTPS, migrar un
+    serve antiguo) solo se explica y se sigue. Nunca pisa un handler existente ni ejecuta sudo sin
+    que se elija. True si `tailscale serve` queda sirviendo."""
     from fogar_gateway import access as acc
     from fogar_gateway.cli.onboard import _ask, _choose
 
@@ -104,24 +125,37 @@ def _tailscale(out: Out, interactive: bool, gw_port: int) -> bool:
     if serve is None:
         out.message("No puedo leer `tailscale serve status`: no lo toco.")
         return False
-    if (current := acc.serve_https_port(serve, gw_port)) is not None:
+    current = acc.serve_https_port(serve, gw_port)
+    legacy = current == gw_port  # el de antes de #470: serve en el mismo puerto que el gateway
+    if current is not None and not legacy:
         out.message(f"Ya está: {_tailscale_url(status, current)}")
         return True
-    if (owner := acc.serve_port_owner(serve, gw_port)) is not None:
-        out.message(f"El {gw_port} de la tailnet ya sirve {owner}: no lo toco.")
-        return False
-    port = gw_port
-    dns = _tailscale_url(status, port).removeprefix("https://").rstrip("/")
-    out.message(f"Con HTTPS, http://{dns} dejará de responder por la tailnet: cambia a "
-                f"{_tailscale_url(status, port)} los clientes que la usen. Los que descubren o se "
-                "emparejan por la tailnet con HTTP necesitan una versión que pruebe HTTPS.")
-    if interactive and not _ask("confirm", "¿Activo HTTPS con `tailscale serve`?", default=True):
-        return False
+    if legacy:
+        out.message(f"Tu `tailscale serve` está en el {gw_port}, el mismo puerto que el gateway: tras un "
+                    "restart o un reinicio de la máquina el gateway no arrancará («address already in use»).")
+        if not interactive:
+            out.message("Ejecuta `fogar-gw access setup` en una terminal para moverlo; aquí no lo toco.")
+            return True
+    free = [p for p in SERVE_PORTS if acc.serve_port_owner(serve, p) is None]
+    if not free:
+        for p in SERVE_PORTS:
+            out.message(f"El {p} de la tailnet ya sirve {acc.serve_port_owner(serve, p)}: no lo toco.")
+        return legacy
+    port = free[0]
+    out.message(f"{'Lo muevo' if legacy else 'Activo HTTPS'} a {_tailscale_url(status, port)}; el gateway "
+                f"sigue en el {gw_port} (HTTP). Los clientes que usen HTTPS por la tailnet necesitan esa dirección.")
+    question = f"¿Lo muevo al {port}?" if legacy else "¿Activo HTTPS con `tailscale serve`?"
+    if interactive and not _ask("confirm", question, default=True):
+        return legacy
     sudo_done = False
     while True:
         result, detail = enable_serve(port, gw_port)
         if result == "ok":
             out.message(f"Listo: {_tailscale_url(status, port)}")
+            if legacy:  # primero el nuevo y luego quitar el viejo: si algo falla, queda alguno
+                off, why = disable_serve(gw_port)
+                if off != "ok":
+                    out.error(f"No he podido apagar el del {gw_port} ({why}): `tailscale serve --https={gw_port} off`")
             return True
         if result == "permiso":
             out.message("Tailscale necesita permiso para que tu usuario lo configure: "
@@ -244,7 +278,7 @@ def access(ctx: click.Context) -> None:
 @access.command()
 @click.pass_context
 def setup(ctx: click.Context) -> None:
-    """Activa HTTPS: Tailscale (en el puerto 8004 del gateway) o tu dominio."""
+    """Activa HTTPS: Tailscale (en el 443 o el 8443) o tu dominio."""
     from fogar_gateway.cli import api, output
     from fogar_gateway.cli import config as cfg
 

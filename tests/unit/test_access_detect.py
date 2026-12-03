@@ -49,7 +49,10 @@ def test_tailscale_running_with_serve(make_ts):
 
 def test_tailscale_serve_other_port(make_ts):
     routes = tailscale_routes("0.0.0.0", 8004, make_ts(serve=_serve("8443", "http://localhost:8004")))
-    assert routes[0].url == "https://gh.tail1.ts.net:8443/"
+    assert [(r.kind, r.url) for r in routes] == [
+        ("tailscale_https", "https://gh.tail1.ts.net:8443/"),
+        ("tailscale", "http://gh.tail1.ts.net:8004/"),  # #470: el HTTP del 8004 sigue por la tailnet
+    ]
 
 
 def test_tailscale_serve_points_elsewhere(make_ts):
@@ -145,6 +148,13 @@ def test_port_owner_sees_foreground_listener():
 
 def test_port_owner_unknown_when_unreadable():
     assert serve_port_owner(None, 8004) == "desconocido"
+
+
+def test_serve_https_port_prefers_a_port_other_than_the_gateways():
+    old, new = _serve("8004"), _serve("443")
+    both = {"TCP": {**old["TCP"], **new["TCP"]}, "Web": {**old["Web"], **new["Web"]}}
+    assert serve_https_port(both, 8004) == 443
+    assert serve_https_port(old, 8004) == 8004
 
 
 def test_https_route_on_gateway_port_is_trusted_and_hides_http(make_ts):

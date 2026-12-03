@@ -1,7 +1,7 @@
 """`fogar-gw access setup`: el paso «¿Cómo vas a entrar a Fogar?».
 
-Nunca toca Tailscale ni sudo de verdad: `tailscale_status`, `serve_status`, `enable_serve` y
-`subprocess.run` van parcheados; las preguntas de questionary salen de una cola.
+Nunca toca Tailscale ni sudo de verdad: `tailscale_status`, `serve_status`, `enable_serve`,
+`disable_serve` y `subprocess.run` van parcheados; las preguntas de questionary salen de una cola.
 """
 
 import json
@@ -20,8 +20,20 @@ from fogar_gateway.cli import app, output
 ADMIN = "admin-token-largo-0123456789"
 DNS = "casa.tail1234.ts.net"
 RUNNING = {"BackendState": "Running", "Self": {"DNSName": f"{DNS}."}}
-OURS = {"TCP": {"443": {"HTTPS": True}},
-        "Web": {f"{DNS}:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8004"}}}}}
+
+
+def _serve(port: int, proxy: str = "http://127.0.0.1:8004") -> dict:
+    return {"TCP": {str(port): {"HTTPS": True}},
+            "Web": {f"{DNS}:{port}": {"Handlers": {"/": {"Proxy": proxy}}}}}
+
+
+def _both(a: dict, b: dict) -> dict:
+    return {"TCP": {**a["TCP"], **b["TCP"]}, "Web": {**a["Web"], **b["Web"]}}
+
+
+OURS = _serve(443)
+OLD = _serve(8004)  # el de antes de #470: serve en el mismo puerto que el gateway
+OTHER = "http://127.0.0.1:9999"
 
 
 @pytest.fixture()
@@ -33,7 +45,7 @@ def st(monkeypatch, tmp_path):
     env = tmp_path / "config.env"
     env.write_text(f"ADMIN_TOKEN={ADMIN}\n")
     s = SimpleNamespace(env=env, queue=[], asked=[], status=RUNNING, serve={},
-                        enable=[("ok", "")], enabled=[], sudo=[])
+                        enable=[("ok", "")], enabled=[], disable=[("ok", "")], disabled=[], sudo=[])
     monkeypatch.setattr(output, "_stdin_isatty", lambda: True)
     monkeypatch.setattr(access_mod, "tailscale_status", lambda exe="tailscale": s.status)
     monkeypatch.setattr(access_mod, "serve_status", lambda exe="tailscale": s.serve)
@@ -42,7 +54,12 @@ def st(monkeypatch, tmp_path):
         s.enabled.append((port, gw_port))
         return s.enable.pop(0)
 
+    def disable(port, exe="tailscale", timeout=15):
+        s.disabled.append(port)
+        return s.disable.pop(0)
+
     monkeypatch.setattr(cli_access, "enable_serve", enable)
+    monkeypatch.setattr(cli_access, "disable_serve", disable)
     monkeypatch.setattr(cli_access.subprocess, "run", lambda cmd, **kw: s.sudo.append(cmd))
     monkeypatch.setattr(cli_access, "gateway_instance_id", lambda url: "abc")
     monkeypatch.setattr(access_mod, "collect", lambda *a, **k: [])
@@ -145,30 +162,95 @@ def _mi_servidor() -> dict:
     return json.loads((Path(__file__).parent.parent / "fixtures" / "tailscale_serve_mi_servidor.json").read_text())
 
 
-def test_setup_serves_on_gateway_port_even_with_openclaw_on_443(st):
-    st.serve = _mi_servidor()
+def test_setup_serves_on_443_when_free(st):
     st.queue = ["tailscale", True]
     r = setup()
     assert r.exit_code == 0, r.output
-    assert st.enabled == [(8004, 8004)]
-    assert f"https://{DNS}:8004/" in r.output
+    assert st.enabled == [(443, 8004)] and st.disabled == []
+    assert f"Listo: https://{DNS}/" in r.output
+    # El gateway sigue en el 8004: ya no se avisa de que su HTTP deja de responder.
+    assert "dejará de responder" not in r.output and "sigue en el 8004" in r.output
 
 
-def test_setup_warns_http_tailnet_url_stops(st):
-    st.queue = ["tailscale", True]
-    r = setup()
-    assert f"http://{DNS}:8004" in r.output and "dejará de responder" in r.output
-
-
-def test_setup_never_touches_busy_gateway_port(st):
-    st.serve = {"TCP": {"8004": {"HTTPS": True}},
-                "Web": {f"{DNS}:8004": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:9999"}}}}}
+def test_setup_serves_on_8443_when_443_is_busy(st):
+    st.serve = _serve(443, OTHER)
     st.queue = ["tailscale", True]
     r = setup()
     assert r.exit_code == 0, r.output
-    assert st.enabled == []
-    assert "http://127.0.0.1:9999" in r.output
-    assert "dejará de responder" not in r.output
+    assert st.enabled == [(8443, 8004)]
+    assert f"Listo: https://{DNS}:8443/" in r.output
+
+
+def test_setup_ignores_who_has_the_gateway_port(st):
+    st.serve = _serve(8004, OTHER)  # otro servicio en el 8004 de la tailnet: no importa, serve no va ahí
+    st.queue = ["tailscale", True]
+    r = setup()
+    assert r.exit_code == 0, r.output
+    assert st.enabled == [(443, 8004)]
+
+
+def test_setup_touches_nothing_when_443_and_8443_are_busy(st):
+    st.serve = _mi_servidor()  # OpenClaw en primer plano en el 443 y en el 8443
+    st.queue = ["tailscale", True]
+    r = setup()
+    assert r.exit_code == 0, r.output
+    assert st.enabled == [] and st.disabled == []
+    assert "El 443 de la tailnet ya sirve" in r.output and "El 8443 de la tailnet ya sirve" in r.output
+    assert "Tailscale queda sin activar" in r.output
+
+
+def test_setup_migrates_the_old_serve_on_the_gateway_port(st):
+    st.serve = OLD
+    st.queue = ["tailscale", True]
+    r = setup()
+    assert r.exit_code == 0, r.output
+    assert "el gateway no arrancará" in r.output
+    assert st.enabled == [(443, 8004)] and st.disabled == [8004]
+    assert f"Listo: https://{DNS}/" in r.output
+    assert "Acceso: desde casa y con Tailscale." in r.output
+
+
+def test_setup_migration_goes_to_8443_when_443_is_busy(st):
+    st.serve = _both(OLD, _serve(443, OTHER))
+    st.queue = ["tailscale", True]
+    r = setup()
+    assert r.exit_code == 0, r.output
+    assert st.enabled == [(8443, 8004)] and st.disabled == [8004]
+
+
+def test_setup_migration_declined_leaves_the_old_serve(st):
+    st.serve = OLD
+    st.queue = ["tailscale", False]
+    r = setup()
+    assert r.exit_code == 0, r.output
+    assert st.enabled == [] and st.disabled == []
+    assert "Acceso: desde casa y con Tailscale." in r.output  # sigue sirviendo, aunque mal
+
+
+def test_setup_migration_without_free_port_leaves_the_old_serve(st):
+    st.serve = _both(_both(OLD, _serve(443, OTHER)), _serve(8443, OTHER))
+    st.queue = ["tailscale"]
+    r = setup()
+    assert r.exit_code == 0, r.output
+    assert st.enabled == [] and st.disabled == []
+
+
+def test_setup_migration_reports_when_the_old_one_cannot_be_turned_off(st):
+    st.serve = OLD
+    st.disable = [("error", "denied")]
+    st.queue = ["tailscale", True]
+    r = setup()
+    assert r.exit_code == 0, r.output
+    assert st.enabled == [(443, 8004)]
+    assert "tailscale serve --https=8004 off" in r.output and "denied" in r.output
+
+
+def test_migration_without_terminal_only_explains(st, capsys):
+    st.serve = OLD
+    assert cli_access._tailscale(output.Out(False), False, 8004) is True
+    shown = capsys.readouterr().out
+    assert "el gateway no arrancará" in shown and "no lo toco" in shown
+    assert st.enabled == [] and st.disabled == [] and st.asked == []
 
 
 def test_setup_existing_443_to_gateway_is_kept(st):
@@ -194,7 +276,7 @@ def test_setup_permission_offers_sudo_and_retries(st, monkeypatch):
     assert r.exit_code == 0, r.output
     assert "sudo tailscale set --operator=$USER" in r.output
     assert st.sudo == [["sudo", "tailscale", "set", "--operator=sito"]]
-    assert st.enabled == [(8004, 8004), (8004, 8004)]  # un reintento
+    assert st.enabled == [(443, 8004), (443, 8004)]  # un reintento
 
 
 def test_setup_permission_retries_only_once(st):
