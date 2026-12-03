@@ -116,6 +116,9 @@ async def ha_websocket(websocket: WebSocket) -> None:
             logger.info(f"ha: client_id={client.id} {fp} Sin `ready`: {describe_error(e)}")
             return
         connected = True
+        presence = getattr(websocket.scope["app"].state, "presence", None)
+        if presence is not None:
+            presence.connect(client.id, conn)  # #473: el puente cuenta como conexión del aparato
         logger.info(
             f"ha: client_id={client.id} {fp} Puente de Home Assistant conectado "
             f"(ha_version={handshake.ha_version}, integration_version={handshake.integration_version})."
@@ -139,6 +142,9 @@ async def ha_websocket(websocket: WebSocket) -> None:
         # await), el puente sale igual de `ha_link` y del log.
         ha_link.detach(conn)
         ha_home.bridge_detached(conn)  # solo si el túnel era de este puente
+        presence = getattr(websocket.scope["app"].state, "presence", None)
+        if presence is not None:
+            presence.disconnect(client.id, conn)  # idempotente: nada si no llegó a conectar
         if connected:
             logger.info(f"ha: client_id={client.id} {fp} Puente de Home Assistant desconectado.")
         for task in tasks:

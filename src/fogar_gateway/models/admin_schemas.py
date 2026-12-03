@@ -138,6 +138,10 @@ class ClientResponse(BaseModel):
     silence_timeout_s: float
     push_enabled: bool
     tool_calls_enabled: bool
+    # #473: si tiene ahora alguna conexión viva (`/ws/stream`, `/ws/ha` o `/events`) y desde
+    # cuándo; de la memoria del gateway (`services/presence.py`), nunca de la BD.
+    connected: bool = False
+    connected_since: datetime | None = None
 
     @classmethod
     def from_record(cls, r: ClientRecord) -> "ClientResponse":
