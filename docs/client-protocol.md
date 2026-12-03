@@ -1510,7 +1510,7 @@ POST /home/devices/c3f1…/say
 | El aparato no existe, está retirado o es de otro hogar | 404 `device_not_found` |
 | Es el aparato personal de una persona | 403 `device_not_allowed` |
 | Tiene los avisos apagados (`push_enabled: false`) | 409 `push_disabled` |
-| El TTS del gateway está apagado (`TTS_PROVIDER=off`) o caído | 503 `tts_unavailable` |
+| El TTS del gateway está apagado (`TTS_PROVIDER=off`) o caído (si no está conectado, el gateway lo sondea antes, hasta 5 s, y solo responde esto si la sonda falla) | 503 `tts_unavailable` |
 | No tiene ninguna conexión viva (`connected: false`) | 409 `device_offline` |
 | Está conectado, pero ninguna sesión suya puede sonar (solo `/events`, o su `/ws/stream` no pide `audio`) | 409 `device_no_audio` |
 | Aceptado | 202 `{"ok": true}` |

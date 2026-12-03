@@ -209,11 +209,38 @@ def test_push_disabled(voice, db_engine):
 
 @pytest.mark.parametrize(
     "tts",
-    [VoiceTts(name="off"), VoiceTts(state=ConnectionState.DEGRADED),
-     VoiceTts(state=ConnectionState.RECONNECTING)],
+    [VoiceTts(name="off"), VoiceTts(up=False, state=ConnectionState.DEGRADED),
+     VoiceTts(up=False, state=ConnectionState.RECONNECTING)],
 )
 def test_tts_off_or_down(voice, tts):
     voice.client.app.state.speech = SimpleNamespace(stt=None, tts=tts)
+    r = voice.client.post(SAY, json={"text": TEXT}, headers=HA)
+    assert r.status_code == 503 and _code(r) == "tts_unavailable"
+
+
+def test_a_reconnecting_tts_that_answers_its_probe_is_tried(voice, monkeypatch):
+    """Fuera de CONNECTED se sondea: los proveedores solo salen de RECONNECTING al conectar, así
+    que rechazar por el estado lo dejaría así para siempre en una casa callada."""
+    voice.tts.state = ConnectionState.RECONNECTING
+    with voice.client.websocket_connect("/ws/stream") as ws:
+        ws.send_json(_handshake(["text", "audio"]))
+        _ready(ws)
+        assert voice.client.post(SAY, json={"text": TEXT}, headers=HA).status_code == 202
+        messages, frames = _until_turn_end(ws)
+    assert messages[-1]["reason"] == "done" and frames
+
+    class Hangs(VoiceTts):
+        async def probe(self):
+            import asyncio
+
+            await asyncio.sleep(10)
+
+    from fogar_gateway.api import announce_routes
+
+    monkeypatch.setattr(announce_routes, "PROBE_S", 0.1)
+    voice.client.app.state.speech = SimpleNamespace(
+        stt=None, tts=Hangs(state=ConnectionState.RECONNECTING)
+    )
     r = voice.client.post(SAY, json={"text": TEXT}, headers=HA)
     assert r.status_code == 503 and _code(r) == "tts_unavailable"
 

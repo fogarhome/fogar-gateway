@@ -15,7 +15,8 @@ el agente. Es la acción `notify` de la integración de Home Assistant («la lav
   voz del aparato. No pasa por OpenClaw ni queda en ninguna conversación.
 - **Respuestas** (en este orden; `{"detail": {"code": …}}`, salvo `missing_scope`):
   422 `invalid_params` (+ `field`, `error`), 404 `device_not_found`, 403 `device_not_allowed`,
-  409 `push_disabled`, 503 `tts_unavailable`, 409 `device_offline`, 409 `device_no_audio`,
+  409 `push_disabled`, 503 `tts_unavailable` (apagado, o fuera de `CONNECTED` y su sonda
+  falla), 409 `device_offline`, 409 `device_no_audio`,
   202 `{"ok": true}` en cuanto queda en la cola de la sesión (suena detrás del turno que tenga
   abierto). Si el TTS se cae a mitad, ese aviso queda solo en texto.
 
@@ -33,13 +34,14 @@ from sqlmodel import Session
 from fogar_gateway.api.deps import Caller, Principal, require_scope
 from fogar_gateway.db.database import get_engine
 from fogar_gateway.db.models import DEFAULT_HOME_ID, ClientRecord
-from fogar_gateway.services.reconnection import ConnectionState
+from fogar_gateway.services.reconnection import ConnectionState, describe_error
 from fogar_gateway.services.scopes import HOME_ANNOUNCE
 from fogar_gateway.services.stats import AnnounceOutcome, gateway_stats
 
 logger = logging.getLogger(__name__)
 
 TEXT_MAX = 1000  # caracteres: un aviso, no un audiolibro
+PROBE_S = 5.0  # la sonda del TTS cuando no está CONNECTED
 _DEVICE_ID_MAX = 64
 
 router = APIRouter(prefix="/home/devices", tags=["home"])
@@ -91,10 +93,22 @@ def _push_enabled(device_id: str) -> bool:
         return rec is not None and rec.push_enabled
 
 
-def _tts_ready(request: Request) -> bool:
-    """El TTS del gateway puede hablar ahora: ni apagado (`TTS_PROVIDER=off`) ni caído."""
+async def _tts_ready(request: Request) -> bool:
+    """El TTS del gateway puede hablar ahora: ni apagado (`TTS_PROVIDER=off`) ni caído.
+
+    Fuera de `CONNECTED` se sondea (`probe`, acotado a `PROBE_S`) en vez de rechazar sin más: los
+    proveedores solo salen de `RECONNECTING` al volver a conectar, y en una casa sin otro uso de
+    la voz un aviso rechazado por el estado no lo sacaría nunca. Un fallo de la sonda es 503."""
     tts = request.app.state.speech.tts
-    return tts.name != "off" and tts.state == ConnectionState.CONNECTED
+    if tts.name == "off":
+        return False
+    if tts.state == ConnectionState.CONNECTED:
+        return True
+    try:
+        return bool(await asyncio.wait_for(tts.probe(), timeout=PROBE_S))
+    except Exception as e:  # noqa: BLE001 — frontera: una sonda que falla es «TTS no disponible»
+        logger.info(f"say: sonda del TTS fallida ({describe_error(e)})")
+        return False
 
 
 def _session_for(request: Request, device_id: str) -> Any:
@@ -135,7 +149,7 @@ async def say(
             raise _Refused(403, "device_not_allowed")
         if not await asyncio.to_thread(_push_enabled, device_id):
             raise _Refused(409, "push_disabled")
-        if not _tts_ready(request):
+        if not await _tts_ready(request):
             raise _Refused(503, "tts_unavailable")
         bridge = _session_for(request, device_id)
         # Sin await desde `_session_for`: la sesión elegida no se ha cerrado entre medias.
