@@ -177,6 +177,17 @@ def test_pair_ha_skips_a_conflict_for_the_next_usable_route(use_api):
     assert "Dirección en Home Assistant: http://192.168.1.5:8004\n" in r.output and "ts.net" not in r.output
 
 
+@pytest.mark.parametrize("routes, shown", [
+    ([CONFLICT, LAN], "192.168"), ([CONFLICT], "Sin dirección recomendable"),
+    ([TS, CONFLICT], "casa.tail1234.ts.net\n")], ids=["with-lan", "alone", "with-new-serve"])
+def test_pair_ha_tells_to_move_the_old_serve(use_api, routes, shown):
+    # #470: solo queda el serve antiguo en el puerto del gateway: ahora o tras reiniciar no arranca
+    use_api(PollingApi([], responses={ACCESS: {"routes": routes}, STATE: {"mdns": {"state": "off"}}}))
+    r = run("pair", "--no-wait", "--type", "ha")
+    assert shown in r.output
+    assert ("fogar-gw access setup" in r.output) is (TS not in routes)
+
+
 @pytest.mark.parametrize("routes", [[], [{**CONFLICT, "recommended": True}]],
                          ids=["none", "conflict-marked-recommended"])
 def test_pair_ha_never_shows_a_route_in_conflict(use_api, routes):
@@ -250,10 +261,12 @@ def test_pair_type_ha_proposes_the_bridge_scopes(use_api):
     assert fake.calls[0][2] == {"client_type": "ha", "scopes": [
         "conversations:read", "conversations:write", "home:read", "homeassistant:bridge",
         "home:announce"]}
-    # con --scope explícito manda lo pedido; otro tipo no lo propone
+    # con --scope se suma a los del puente (sin él, /ws/ha cierra con 4011); otro tipo no los propone
     fake = use_api(PollingApi([], responses={ACCESS: {"routes": []}}))
-    run("pair", "--no-wait", "--type", "ha", "--scope", "conversations:write")
-    assert fake.calls[0][2]["scopes"] == ["conversations:write"]
+    run("pair", "--no-wait", "--type", "ha", "--scope", "conversations:write", "--scope", "home:control")
+    assert fake.calls[0][2]["scopes"] == [
+        "conversations:read", "conversations:write", "home:read", "homeassistant:bridge",
+        "home:announce", "home:control"]
     fake = use_api(PollingApi([]))
     run("pair", "--no-wait", "--type", "screen")
     assert "scopes" not in fake.calls[0][2]
