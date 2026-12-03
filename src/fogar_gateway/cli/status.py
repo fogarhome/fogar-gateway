@@ -109,7 +109,8 @@ def _local(settings: Any, instance_id: str | None) -> dict[str, Any]:
     """Lo que se sabe sin preguntar al gateway: servicio, vías de entrada y datos."""
     from fogar_gateway.cli import serve
 
-    routes = acc.collect(settings.GATEWAY_HOST, serve.PORT, acc.configured_public_urls(), instance_id)
+    routes = acc.collect(settings.GATEWAY_HOST, serve.PORT, acc.configured_public_urls(), instance_id,
+                         listening=instance_id is not None)  # responde: escucha
     db = paths.sqlite_file(settings.DATABASE_URL)
     return {
         "service": _service_line(),

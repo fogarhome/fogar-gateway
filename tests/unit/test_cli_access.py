@@ -67,3 +67,12 @@ def test_status_words(base, monkeypatch, status, detail, words):
     rt = access_mod.Route("lan", "http://h:1", False, status, detail)
     monkeypatch.setattr(access_mod, "collect", lambda *a, **k: [rt])
     assert words in run("access").output
+
+
+def test_access_tells_collect_whether_the_gateway_listens(base, monkeypatch):
+    seen: list[bool] = []
+    monkeypatch.setattr(access_mod, "collect", lambda *a, **k: seen.append(k["listening"]) or ROUTES)
+    run("access")  # el gateway responde
+    monkeypatch.setattr(cli_access, "gateway_instance_id", lambda url: None)
+    run("access")
+    assert seen == [True, False]

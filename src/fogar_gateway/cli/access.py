@@ -18,10 +18,9 @@ ACCESS_OPTIONS = [
     ("Casa y mi dominio (HTTPS con tu proxy)", "domain"),
     ("Casa, Tailscale y mi dominio", "tailscale+domain"),
 ]
-# `tailscale serve` nunca en el puerto del gateway (#470): tailscaled escucha en la IP de la tailnet y
-# el gateway en 0.0.0.0, así que si serve llega antes el gateway no arranca (EADDRINUSE).
-HTTPS_PORT, HTTPS_ALT_PORT = 443, 8443
-SERVE_PORTS = (HTTPS_PORT, HTTPS_ALT_PORT)
+# Puertos HTTPS de la tailnet para un `tailscale serve` nuevo, el primero libre. Nunca el 443 (OpenClaw)
+# ni el 8443 (el mando de la TV), ni el del gateway (#470).
+SERVE_PORTS = (8444, 8445, 9443, 10443, 18443)
 HTTPS_HINT = ("Para hablar con Fogar desde el navegador hace falta HTTPS: activa Tailscale o tu "
               "dominio con `fogar-gw access setup`")
 
@@ -107,7 +106,7 @@ def show_routes(out: Out, routes: list[Any], label: str = "Recomendada") -> None
 def _tailscale_url(status: dict[str, Any], port: int) -> str:
     me = status.get("Self")
     dns = str(me.get("DNSName", "")).rstrip(".") if isinstance(me, dict) else ""
-    return f"https://{dns or '<tu equipo en la tailnet>'}{'' if port == HTTPS_PORT else f':{port}'}/"
+    return f"https://{dns or '<tu equipo en la tailnet>'}{'' if port == 443 else f':{port}'}/"
 
 
 def _disable_old(out: Out, gw_port: int) -> None:
@@ -118,8 +117,15 @@ def _disable_old(out: Out, gw_port: int) -> None:
         out.error(f"No he podido apagar el del {gw_port} ({why}): `tailscale serve --https={gw_port} off`")
 
 
+def _gateway_listening(gw_port: int) -> bool:
+    """¿Responde el gateway? Con `--url` el de la CLI; si no, el del puerto dado en este equipo."""
+    ctx = click.get_current_context(silent=True)
+    obj = ctx.find_root().obj if ctx else None
+    return gateway_instance_id(obj["url"] if obj else f"http://127.0.0.1:{gw_port}") is not None
+
+
 def _tailscale(out: Out, interactive: bool, gw_port: int) -> bool:
-    """Activa `tailscale serve` hacia el gateway, en el 443 o, si está ocupado, en el 8443. Sin
+    """Activa `tailscale serve` hacia el gateway en el primer puerto libre de SERVE_PORTS. Sin
     terminal (`--answers`) no pregunta: lo que pida al usuario (instalar, permiso, HTTPS, migrar un
     serve antiguo) solo se explica y se sigue. Nunca pisa un handler existente ni ejecuta sudo sin
     que se elija. True si `tailscale serve` queda sirviendo."""
@@ -138,24 +144,27 @@ def _tailscale(out: Out, interactive: bool, gw_port: int) -> bool:
         out.message("No puedo leer `tailscale serve status`: no lo toco.")
         return False
     current = acc.serve_https_port(serve, gw_port)
-    legacy = current == gw_port  # el de antes de #470: serve en el mismo puerto que el gateway
-    conflict = acc.serve_port_conflict(serve, gw_port)  # cualquier serve en el puerto del gateway
+    # Conflicto real (5.2.1): uno ajeno en el puerto del gateway, o el nuestro sin poder comprobar que el
+    # gateway escucha (con el gateway vivo, tailscaled solo ocupa la IP de la tailnet y arranca bien).
+    conflict = acc.serve_port_conflict(serve, gw_port, _gateway_listening(gw_port))
+    legacy = current == gw_port and conflict is not None  # el de antes de #470, sin poder comprobarlo
     if conflict and not conflict[1]:
-        out.message(f"El {gw_port} de la tailnet ya sirve {conflict[0]}: el gateway no arrancará tras un "
-                    "restart o un reinicio de la máquina. No lo toco: libéralo tú.")
+        out.message(f"El {gw_port} de la tailnet ya sirve {conflict[0]}: puede impedir que el gateway "
+                    "arranque tras un restart o un reinicio de la máquina. No lo toco: libéralo tú.")
     if current is not None and not legacy:
         out.message(f"Ya está: {_tailscale_url(status, current)}")
         if conflict and conflict[1]:  # migración a medias: el nuevo activo y el viejo sin apagar
-            out.message(f"Queda otro `tailscale serve` en el {gw_port}, el mismo puerto que el gateway: tras un "
-                        "restart o un reinicio de la máquina el gateway no arrancará.")
+            out.message(f"Queda otro `tailscale serve` en el {gw_port}, el mismo puerto que el gateway, y no "
+                        "puedo comprobar que el gateway esté en marcha: tras un reinicio puede no arrancar.")
             if not interactive:
                 out.message("Ejecuta `fogar-gw access setup` en una terminal para apagarlo; aquí no lo toco.")
             elif _ask("confirm", f"¿Apago el del {gw_port}?", default=True):
                 _disable_old(out, gw_port)
         return True
     if legacy:
-        out.message(f"Tu `tailscale serve` está en el {gw_port}, el mismo puerto que el gateway: tras un "
-                    "restart o un reinicio de la máquina el gateway no arrancará («address already in use»).")
+        out.message(f"Tu `tailscale serve` está en el {gw_port}, el mismo puerto que el gateway, y no puedo "
+                    "comprobar que el gateway esté en marcha: tras un reinicio puede no arrancar "
+                    "(«address already in use»).")
         if not interactive:
             out.message("Ejecuta `fogar-gw access setup` en una terminal para moverlo; aquí no lo toco.")
             return True
@@ -276,7 +285,8 @@ def _list(ctx: click.Context, out: Out, settings: Any) -> None:
     iid = gateway_instance_id(ctx.find_root().obj["url"])
     if iid is None:
         out.error("El gateway no responde: no puedo comprobar las vías")
-    routes = acc.collect(settings.GATEWAY_HOST, serve.PORT, acc.configured_public_urls(), iid)
+    routes = acc.collect(settings.GATEWAY_HOST, serve.PORT, acc.configured_public_urls(), iid,
+                         listening=iid is not None)  # responde: escucha
     if out.as_json:
         out.json({"docker": acc.in_docker(), "routes": [r.as_dict() for r in routes]})
     else:
@@ -299,7 +309,7 @@ def access(ctx: click.Context) -> None:
 @access.command()
 @click.pass_context
 def setup(ctx: click.Context) -> None:
-    """Activa HTTPS: Tailscale (en el 443 o el 8443) o tu dominio."""
+    """Activa HTTPS: Tailscale (en un puerto libre, desde el 8444) o tu dominio."""
     from fogar_gateway.cli import api, output
     from fogar_gateway.cli import config as cfg
 

@@ -452,8 +452,8 @@ def _dashboard(ctx: click.Context, out: Out, answers: Any, settings: Any,
 
     port = urlsplit(ctx.find_root().obj["url"]).port or serve.PORT  # --no-service: el de --url
     bind = settings.GATEWAY_HOST
-    routes = collect(bind, port, configured_public_urls(),
-                     gateway_instance_id(ctx.find_root().obj["url"]))
+    iid = gateway_instance_id(ctx.find_root().obj["url"])
+    routes = collect(bind, port, configured_public_urls(), iid, listening=iid is not None)
     rec = next((r for r in routes if r.recommended), None)
     url = rec.url if rec else None
     lan = next((r for r in routes if r.kind == "lan"), None)

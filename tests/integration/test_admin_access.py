@@ -56,3 +56,13 @@ def test_admin_access_falls_back_to_8004(client, admin_headers, calls, monkeypat
     monkeypatch.setattr(mdns, "uvicorn_listen", lambda: None)
     client.get("/system/access", headers=admin_headers)
     assert calls[0][1] == 8004
+
+
+def test_admin_access_says_the_gateway_is_listening(client, admin_headers, monkeypatch):
+    # quien responde es este proceso: un serve nuestro en su puerto no es conflicto (5.2.1)
+    system_routes._access_cache = None
+    got: dict = {}
+    monkeypatch.setattr(access_mod, "collect", lambda *a, **k: got.update(k) or [ROUTE])
+    client.get("/system/access", headers=admin_headers)
+    system_routes._access_cache = None
+    assert got["listening"] is True

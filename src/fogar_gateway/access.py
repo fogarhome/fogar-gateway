@@ -224,14 +224,21 @@ def serve_port_owner(serve: dict[str, Any] | None, port: int) -> str | None:
     return None
 
 
-def serve_port_conflict(serve: dict[str, Any] | None, port: int) -> tuple[str, bool] | None:
-    """Si `tailscale serve` ocupa el puerto del gateway: (quién, ¿es proxy a este gateway?). Sea
-    nuestro o ajeno, tailscaled escucha en la IP de la tailnet y el gateway no arranca (#470)."""
+def serve_port_conflict(serve: dict[str, Any] | None, port: int,
+                        listening: bool = False) -> tuple[str, bool] | None:
+    """Si `tailscale serve` ocupa el puerto del gateway de modo que pueda impedirle arrancar (#470):
+    (quién, ¿es proxy a este gateway?). tailscaled solo ocupa ese puerto en la IP de la tailnet y el
+    gateway escucha en 0.0.0.0, así que un serve nuestro con el gateway ya escuchando no es conflicto
+    (5.2.1). Lo es uno ajeno, o uno nuestro si no se sabe que el gateway escucha."""
     owner = serve_port_owner(serve, port) if isinstance(serve, dict) else None
-    return None if owner is None else (owner, owner.rstrip("/") in _gateway_targets(port))
+    if owner is None:
+        return None
+    ours = owner.rstrip("/") in _gateway_targets(port)
+    return None if ours and listening else (owner, ours)
 
 
-def tailscale_routes(bind: str, port: int, exe: str = "tailscale") -> list[Route]:
+def tailscale_routes(bind: str, port: int, exe: str = "tailscale", listening: bool = False) -> list[Route]:
+    """`listening`: ¿se sabe que el gateway escucha en `port`? (API: es este proceso; CLI: responde)."""
     status = tailscale_status(exe)
     if not status or status.get("BackendState") != "Running":
         return []
@@ -242,14 +249,14 @@ def tailscale_routes(bind: str, port: int, exe: str = "tailscale") -> list[Route
     routes: list[Route] = []
     serve = serve_status(exe)
     https_port = serve_https_port(serve, port)
-    if https_port and https_port != port:
+    if https_port and (https_port != port or listening):  # el nuestro en el 8004 con el gateway vivo: normal
         routes.append(Route("tailscale_https", f"https://{dns}{'' if https_port == 443 else f':{https_port}'}/", True))
-    if conflict := serve_port_conflict(serve, port):
+    if conflict := serve_port_conflict(serve, port, listening):
         # ese puerto de la tailnet habla TLS o es de otro: no se anuncia el http, y se marca el conflicto
         who = "`tailscale serve`" if conflict[1] else conflict[0]
         routes.append(Route("tailscale", f"https://{dns}:{port}/", True, "conflicto",
-                            f"{who} ocupa el {port} de la tailnet: tras un reinicio el gateway no arranca"))
-    elif bind in _ALL_INTERFACES:  # solo si escucha en la tailnet: también por HTTP directo
+                            f"{who} ocupa el {port} de la tailnet: puede impedir que el gateway arranque"))
+    elif https_port != port and bind in _ALL_INTERFACES:  # solo si escucha en la tailnet: también por HTTP directo
         routes.append(Route("tailscale", f"http://{dns}:{port}/", False))
     return routes
 
@@ -317,12 +324,13 @@ def collect(
     instance_id: str | None,
     docker: bool | None = None,
     exe: str = "tailscale",
+    listening: bool = False,
 ) -> list[Route]:
     """Todas las vías, verificadas en paralelo (la LAN no) y ordenadas por `recommend`."""
     routes = [Route("public", u, True) for u in public_urls]
     lan: Route | None = None
     if not (in_docker() if docker is None else docker):
-        routes += tailscale_routes(bind, port, exe)
+        routes += tailscale_routes(bind, port, exe, listening)
         lan = lan_route(bind, port)
     for r in routes:
         if instance_id is None and r.status == "ok":  # sin identidad no hay con qué confiar

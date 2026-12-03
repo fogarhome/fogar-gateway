@@ -348,6 +348,7 @@ async def get_access() -> dict:
         listen.port if listen else PORT,
         access.configured_public_urls(),
         INSTANCE_ID,
+        listening=True,  # quien responde es este proceso: el gateway escucha
     )
     body = {"docker": access.in_docker(), "routes": [r.as_dict() for r in routes]}
     _access_cache = (now, body)
