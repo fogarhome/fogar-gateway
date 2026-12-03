@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 
 from fogar_gateway import access, paths
 from fogar_gateway._version import __version__
+from fogar_gateway.api.announce_routes import router as announce_router
 from fogar_gateway.api.auth_routes import router as auth_router
 from fogar_gateway.api.conversation_routes import router as conversation_router
 from fogar_gateway.api.dictation_routes import router as dictation_router
@@ -363,6 +364,7 @@ app.include_router(health_router)  # HTTP /healthz, /ready
 app.include_router(auth_router)  # HTTP /auth/* (M20)
 app.include_router(system_router)  # HTTP /system/* (5.0)
 app.include_router(home_router)  # HTTP /home, /home/users, /home/devices (5.0)
+app.include_router(announce_router)  # HTTP /home/devices/{id}/say (#471)
 app.include_router(ha_home_router)  # HTTP /home/ha (#462, copia de la casa de HA)
 app.include_router(ha_control_router)  # HTTP /home/ha (#464, control, ajustes y registro)
 app.include_router(conversation_router)  # HTTP /conversations
