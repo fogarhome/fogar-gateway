@@ -15,25 +15,43 @@ from fogar_gateway.cli.clients import HA_SCOPES, HOUSEHOLD_SCOPES, set_values
 from fogar_gateway.cli.output import ACCENT, MUTED, Out
 
 POLL_S = 1.0
+# `/system/access` con la caché vacía sondea cada vía (el panel le da 20 s); los 5 s de la CLI no bastan.
+ACCESS_TIMEOUT_S = 20.0
 
 
 def _sleep(seconds: float) -> None:
     time.sleep(seconds)  # aparte para que los tests no esperen
 
 
+def _usable_for_ha(r: dict[str, Any]) -> bool:
+    """Una vía por la que llega la integración de HA (#481): como `access._rank`, pero sin «protegida»
+    (un Cloudflare Access delante no lo atraviesa la integración)."""
+    if r.get("kind") == "public":
+        return r.get("status") == "ok"
+    return r.get("status") not in ("inalcanzable", "otro_gateway", "conflicto")
+
+
 def _ha_address(client: api.Api) -> tuple[str | None, bool]:
-    """(dirección que se escribe en Home Assistant, ¿también está en «Descubiertos»?) (#481). Es la vía
-    recomendada de `/system/access`, nunca una en conflicto. Solo lee; si no se puede leer, (None, False)."""
+    """(dirección que se escribe en Home Assistant, ¿también está en «Descubiertos»?) (#481). Es la primera
+    vía utilizable en el orden de `/system/access`. Solo lee; si no se puede leer, (None, False)."""
+    timeout, client.timeout = client.timeout, ACCESS_TIMEOUT_S
     try:
         routes = client.request("GET", "/system/access")["routes"]
-        rec = next((r for r in routes if r.get("recommended") and r.get("status") != "conflicto"), None)
+        rec = next((r for r in routes if _usable_for_ha(r)), None)
         if rec is None:
             return None, False
-        # El mDNS no cruza la tailnet: «Descubiertos» solo vale si la vía recomendada es la LAN.
-        mdns = rec["kind"] == "lan" and client.request("GET", "/system/state").get("mdns", {}).get("state")
-        return str(rec["url"]).rstrip("/"), mdns == "announced"
+        address = str(rec["url"]).rstrip("/")
+        if rec["kind"] != "lan":  # el mDNS no cruza la tailnet: «Descubiertos» solo vale en la LAN
+            return address, False
     except (api.ApiError, KeyError, TypeError, AttributeError):  # otra versión del gateway: sin dirección
         return None, False
+    finally:
+        client.timeout = timeout
+    try:
+        mdns = client.request("GET", "/system/state").get("mdns", {}).get("state")
+    except (api.ApiError, AttributeError):  # solo se omite «o búscalo en Descubiertos»
+        return address, False
+    return address, mdns == "announced"
 
 
 @click.command()
@@ -82,14 +100,15 @@ def pair(
     code = item["code"]
     expires = datetime.fromisoformat(item["expires_at"]).astimezone().strftime("%H:%M")
     granted = item.get("template", {}).get("scopes") or ["conversations:write"]
-    address, discover = _ha_address(client) if client_type == "ha" else (None, False)
     if out.as_json:
+        address = _ha_address(client)[0] if client_type == "ha" else None
         out.json({"id": item["id"], "code": code, "expires_at": item["expires_at"],
                   "scopes": granted, **({"address": address} if client_type == "ha" else {})})
         return
-    out.message(f"{code[:3]} {code[3:]}", ACCENT)
+    out.message(f"{code[:3]} {code[3:]}", ACCENT)  # el código antes de consultar la dirección, que puede tardar
     out.message(f"Permisos que concede: {', '.join(granted)}.", MUTED)
     if client_type == "ha":
+        address, discover = _ha_address(client)
         if address:
             out.message(f"Dirección en Home Assistant: {address}"
                         f"{' o búscalo en Descubiertos' if discover else ''}", ACCENT)

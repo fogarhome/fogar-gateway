@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { cancelPairing, getAccess, getPairing, listPairings, openPairing } from '@/api/admin'
 import { ApiError } from '@/api/http'
-import type { PairingOpened, PairingState } from '@/api/types'
+import type { AccessRoute, PairingOpened, PairingState } from '@/api/types'
 import { copyText } from '@/lib/clipboard'
 import { toast } from '@/lib/toasts'
 import { useClientsStore } from '@/stores/clients'
@@ -33,9 +33,15 @@ const puenteHa = ref(false)
 const controlarCasa = ref(false)
 const clients = useClientsStore()
 const live = useLiveStore()
-// #481: la dirección que se escribe en Home Assistant (no puede descubrir el gateway por la tailnet): la vía
-// recomendada de /system/access, nunca una en conflicto. `null` = sin vía recomendable; sin valor, no se sabe.
-const direccionHa = ref<{ url: string | null; descubiertos: boolean } | undefined>()
+// #481: la dirección que se escribe en Home Assistant (no puede descubrir el gateway por la tailnet): la primera
+// vía utilizable de /system/access. `url: null` = sin vía recomendable (o no se pudo leer); sin valor, aún no se sabe.
+const direccionHa = ref<{ url: string | null; lan: boolean } | undefined>()
+// El mDNS no cruza la tailnet: «Descubiertos» solo vale en la LAN, y mientras el gateway se anuncie (en vivo).
+const descubiertos = computed(() => direccionHa.value?.lan === true && live.state?.mdns?.state === 'announced')
+
+// Como `access._rank` del gateway, pero sin «protegida»: un Cloudflare Access delante no lo atraviesa la integración.
+const utilParaHa = (r: AccessRoute): boolean =>
+  r.kind === 'public' ? r.status === 'ok' : !['inalcanzable', 'otro_gateway', 'conflicto'].includes(r.status)
 const ahora = ref(performance.now())
 let recibido = 0
 let fuera = false // el panel ya se cerró o se desmontó
@@ -92,15 +98,12 @@ async function siYaSeUso(p: PairingOpened, e: unknown): Promise<void> {
   void clients.refresh()
 }
 
-/** Solo lee. El mDNS no cruza la tailnet: «Descubiertos» solo vale si la vía recomendada es la LAN. */
+/** Solo lee. Si no se puede leer, sale el mismo aviso de «sin dirección» que en la CLI. */
 async function cargarDireccionHa(mio: number): Promise<void> {
   const a = await getAccess().catch(() => undefined)
-  if (!a || fuera || mio !== intento || !puenteHa.value) return
-  const r = a.routes.find((x) => x.recommended && x.status !== 'conflicto')
-  direccionHa.value = {
-    url: r ? r.url.replace(/\/$/, '') : null,
-    descubiertos: r?.kind === 'lan' && live.state?.mdns?.state === 'announced',
-  }
+  if (fuera || mio !== intento || !puenteHa.value) return
+  const r = a?.routes.find(utilParaHa)
+  direccionHa.value = { url: r ? r.url.replace(/\/$/, '') : null, lan: r?.kind === 'lan' }
 }
 
 async function abrir(): Promise<void> {
@@ -228,7 +231,7 @@ onBeforeUnmount(() => {
       </label>
       <p v-if="puenteHa && direccionHa" class="fg-meta" data-test="direccion-ha">
         <template v-if="direccionHa.url">
-          Dirección en Home Assistant: <strong>{{ direccionHa.url }}</strong><template v-if="direccionHa.descubiertos"> o búscalo en Descubiertos</template>.
+          Dirección en Home Assistant: <strong>{{ direccionHa.url }}</strong><template v-if="descubiertos"> o búscalo en Descubiertos</template>.
         </template>
         <template v-else>Sin dirección recomendable para Home Assistant: mira `fogar-gw access` en el servidor.</template>
       </p>

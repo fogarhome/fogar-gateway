@@ -2,6 +2,8 @@
 
 
 class FakeApi:
+    timeout = 5.0  # como `Api.timeout`: la CLI lo sube para llamadas lentas
+
     def __init__(self, responses=None, error=None):
         self.responses, self.error, self.calls = responses or {}, error, []
 

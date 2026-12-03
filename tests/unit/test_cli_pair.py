@@ -171,14 +171,59 @@ def test_pair_ha_falls_back_to_the_lan_and_mentions_mdns(use_api):
     assert "http://192.168.1.5:8004\n" in r.output and "Descubiertos" not in r.output
 
 
-@pytest.mark.parametrize("routes", [[], [CONFLICT, LAN], [{**CONFLICT, "recommended": True}]],
-                         ids=["none", "only-conflict-and-lan", "conflict-marked-recommended"])
+def test_pair_ha_skips_a_conflict_for_the_next_usable_route(use_api):
+    use_api(PollingApi([], responses={ACCESS: {"routes": [CONFLICT, LAN]}, STATE: {"mdns": {"state": "off"}}}))
+    r = run("pair", "--no-wait", "--type", "ha")
+    assert "Dirección en Home Assistant: http://192.168.1.5:8004\n" in r.output and "ts.net" not in r.output
+
+
+@pytest.mark.parametrize("routes", [[], [{**CONFLICT, "recommended": True}]],
+                         ids=["none", "conflict-marked-recommended"])
 def test_pair_ha_never_shows_a_route_in_conflict(use_api, routes):
     use_api(PollingApi([], responses={ACCESS: {"routes": routes}}))
     r = run("pair", "--no-wait", "--type", "ha")
     assert r.exit_code == 0, r.output
     assert "482 913" in r.output and "Sin dirección recomendable" in r.output
     assert "ts.net" not in r.output and "192.168" not in r.output
+
+
+def test_pair_ha_gives_the_slow_access_probe_more_than_the_default_timeout(use_api):
+    # /system/access con la caché vacía sondea cada vía: con los 5 s de la CLI no salía dirección
+    class Timed(PollingApi):
+        def __init__(self, *args, **kw):
+            super().__init__(*args, **kw)
+            self.seen: dict[str, float] = {}
+
+        def request(self, method, path, body=None, accept=()):
+            self.seen[path] = self.timeout
+            return super().request(method, path, body, accept)
+
+    fake = use_api(Timed([], responses={ACCESS: {"routes": [{**LAN, "recommended": True}]},
+                                        STATE: {"mdns": {"state": "off"}}}))
+    assert run("pair", "--no-wait", "--type", "ha").exit_code == 0
+    assert fake.seen["/system/access"] == pair_mod.ACCESS_TIMEOUT_S > 5.0
+    assert fake.seen["/system/state"] == fake.timeout == 5.0  # y lo restaura
+
+
+def test_pair_ha_keeps_the_address_when_the_state_read_fails(use_api):
+    lan = {**LAN, "recommended": True}
+    use_api(PollingApi([], responses={ACCESS: {"routes": [lan]}, STATE: pair_mod.api.ApiError("no")}))
+    r = run("pair", "--no-wait", "--type", "ha")
+    assert r.exit_code == 0, r.output
+    assert "Dirección en Home Assistant: http://192.168.1.5:8004\n" in r.output
+    assert "Descubiertos" not in r.output
+
+
+def test_pair_ha_skips_a_public_url_behind_cloudflare_access(use_api):
+    # la integración de HA no atraviesa un Access: se salta la «protegida» aunque sea la recomendada
+    public = route("public", "https://casa.example.com/", status="protegida", recommended=True)
+    use_api(PollingApi([], responses={ACCESS: {"routes": [public, {**TS, "recommended": False}, LAN]}}))
+    r = run("pair", "--no-wait", "--type", "ha")
+    assert "Dirección en Home Assistant: https://casa.tail1234.ts.net\n" in r.output
+    assert "example.com" not in r.output
+    use_api(PollingApi([], responses={ACCESS: {"routes": [public]}}))
+    r = run("pair", "--no-wait", "--type", "ha")
+    assert "Sin dirección recomendable" in r.output and "example.com" not in r.output
 
 
 def test_pair_ha_without_readable_routes_still_shows_the_code(use_api):

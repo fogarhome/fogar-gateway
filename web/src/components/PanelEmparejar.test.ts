@@ -219,8 +219,24 @@ describe('PanelEmparejar: ningún código queda abierto sin verse', () => {
       casilla.checked = true
       casilla.dispatchEvent(new Event('change'))
       await flush()
-      expect(texto()).toBeUndefined()
+      expect(texto()).toContain('Sin dirección recomendable') // mismo aviso que la CLI cuando no se puede leer
       expect(el.querySelector('.codigo')!.textContent).toBe('123456')
+    })
+
+    it('salta una URL pública protegida (Cloudflare Access) aunque sea la recomendada', async () => {
+      const { texto } = await conPuente([
+        via('public', 'https://casa.example.com/', { status: 'protegida', recommended: true }),
+        via('tailscale_https', 'https://casa.tail1234.ts.net/', { status: 'ok' }),
+      ])
+      expect(texto()).toBe('Dirección en Home Assistant: https://casa.tail1234.ts.net.')
+    })
+
+    it('«Descubiertos» sigue al anuncio mDNS en vivo, no a su valor al abrir', async () => {
+      const { texto, pinia } = await conPuente([via('lan', 'http://192.168.1.5:8004/', { recommended: true })], 'off')
+      expect(texto()).toBe('Dirección en Home Assistant: http://192.168.1.5:8004.')
+      useLiveStore(pinia).state = { mdns: { state: 'announced' } } as GatewayState
+      await flush()
+      expect(texto()).toBe('Dirección en Home Assistant: http://192.168.1.5:8004 o búscalo en Descubiertos.')
     })
   })
 
