@@ -117,11 +117,11 @@ def _disable_old(out: Out, gw_port: int) -> None:
         out.error(f"No he podido apagar el del {gw_port} ({why}): `tailscale serve --https={gw_port} off`")
 
 
-def _gateway_listening(gw_port: int) -> bool:
-    """¿Responde el gateway? Con `--url` el de la CLI; si no, el del puerto dado en este equipo."""
+def _gateway_id(gw_port: int) -> str | None:
+    """Identidad del gateway si responde. Con `--url` el de la CLI; si no, el del puerto dado en este equipo."""
     ctx = click.get_current_context(silent=True)
     obj = ctx.find_root().obj if ctx else None
-    return gateway_instance_id(obj["url"] if obj else f"http://127.0.0.1:{gw_port}") is not None
+    return gateway_instance_id(obj["url"] if obj else f"http://127.0.0.1:{gw_port}")
 
 
 def _tailscale(out: Out, interactive: bool, gw_port: int) -> bool:
@@ -144,27 +144,32 @@ def _tailscale(out: Out, interactive: bool, gw_port: int) -> bool:
         out.message("No puedo leer `tailscale serve status`: no lo toco.")
         return False
     current = acc.serve_https_port(serve, gw_port)
-    # Conflicto real (5.2.1): uno ajeno en el puerto del gateway, o el nuestro sin poder comprobar que el
-    # gateway escucha (con el gateway vivo, tailscaled solo ocupa la IP de la tailnet y arranca bien).
-    conflict = acc.serve_port_conflict(serve, gw_port, _gateway_listening(gw_port))
-    legacy = current == gw_port and conflict is not None  # el de antes de #470, sin poder comprobarlo
+    # Conflicto real (5.2.1): uno ajeno en el puerto del gateway, o el nuestro si no se comprueba que
+    # funciona. Con el gateway vivo, tailscaled solo ocupa la IP de la tailnet y arranca bien, pero solo
+    # es bueno si su https llega a este gateway (si tailscaled no coge el puerto por IPv4: error TLS).
+    iid = _gateway_id(gw_port)
+    conflict = acc.serve_port_conflict(serve, gw_port)
+    healthy = bool(iid and conflict and conflict[1]
+                   and acc.verify(_tailscale_url(status, gw_port), iid)[0] == "ok")
+    conflict = acc.serve_port_conflict(serve, gw_port, healthy)
+    legacy = current == gw_port and conflict is not None  # el de antes de #470 o uno que no responde
+    reason = "y no responde por HTTPS" if iid else "y no puedo comprobar que el gateway esté en marcha"
     if conflict and not conflict[1]:
         out.message(f"El {gw_port} de la tailnet ya sirve {conflict[0]}: puede impedir que el gateway "
                     "arranque tras un restart o un reinicio de la máquina. No lo toco: libéralo tú.")
     if current is not None and not legacy:
         out.message(f"Ya está: {_tailscale_url(status, current)}")
         if conflict and conflict[1]:  # migración a medias: el nuevo activo y el viejo sin apagar
-            out.message(f"Queda otro `tailscale serve` en el {gw_port}, el mismo puerto que el gateway, y no "
-                        "puedo comprobar que el gateway esté en marcha: tras un reinicio puede no arrancar.")
+            out.message(f"Queda otro `tailscale serve` en el {gw_port}, el mismo puerto que el gateway, "
+                        f"{reason}: tras un reinicio puede no arrancar.")
             if not interactive:
                 out.message("Ejecuta `fogar-gw access setup` en una terminal para apagarlo; aquí no lo toco.")
             elif _ask("confirm", f"¿Apago el del {gw_port}?", default=True):
                 _disable_old(out, gw_port)
         return True
     if legacy:
-        out.message(f"Tu `tailscale serve` está en el {gw_port}, el mismo puerto que el gateway, y no puedo "
-                    "comprobar que el gateway esté en marcha: tras un reinicio puede no arrancar "
-                    "(«address already in use»).")
+        out.message(f"Tu `tailscale serve` está en el {gw_port}, el mismo puerto que el gateway, {reason}: "
+                    "tras un reinicio puede no arrancar («address already in use»).")
         if not interactive:
             out.message("Ejecuta `fogar-gw access setup` en una terminal para moverlo; aquí no lo toco.")
             return True

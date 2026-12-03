@@ -48,7 +48,8 @@ def st(monkeypatch, tmp_path):
     env = tmp_path / "config.env"
     env.write_text(f"ADMIN_TOKEN={ADMIN}\n")
     s = SimpleNamespace(env=env, queue=[], asked=[], status=RUNNING, serve={},
-                        enable=[("ok", "")], enabled=[], disable=[("ok", "")], disabled=[], sudo=[], listening=True)
+                        enable=[("ok", "")], enabled=[], disable=[("ok", "")], disabled=[], sudo=[], listening=True,
+                        verify=("ok", ""))
     monkeypatch.setattr(output, "_stdin_isatty", lambda: True)
     monkeypatch.setattr(access_mod, "tailscale_status", lambda exe="tailscale": s.status)
     monkeypatch.setattr(access_mod, "serve_status", lambda exe="tailscale": s.serve)
@@ -66,6 +67,7 @@ def st(monkeypatch, tmp_path):
     monkeypatch.setattr(cli_access.subprocess, "run", lambda cmd, **kw: s.sudo.append(cmd))
     monkeypatch.setattr(cli_access, "gateway_instance_id", lambda url: "abc" if s.listening else None)
     monkeypatch.setattr(access_mod, "collect", lambda *a, **k: [])
+    monkeypatch.setattr(access_mod, "verify", lambda url, iid, timeout=4.0: s.verify)  # https del serve
 
     def question(kind):
         class _Q:
@@ -191,6 +193,25 @@ def test_setup_serve_on_8004_of_ours_with_the_gateway_listening_is_fine(st):
     assert r.exit_code == 0, r.output
     assert st.enabled == [] and st.disabled == [] and not [a for a in st.asked if a[0] == "confirm"]
     assert f"Ya está: https://{DNS}:8004/" in r.output and "arrancar" not in r.output
+
+
+def test_setup_serve_on_8004_that_does_not_answer_https_is_moved(st):
+    st.serve = OLD  # el gateway escucha, pero tailscaled solo coge el 8004 por IPv6: error TLS por IPv4
+    st.verify = ("inalcanzable", "tls")
+    st.queue = ["tailscale", True]
+    r = setup()
+    assert r.exit_code == 0, r.output
+    assert "Ya está" not in r.output and "y no responde por HTTPS" in r.output
+    assert st.enabled == [(8444, 8004)] and st.disabled == [8004]
+    assert f"Listo: https://{DNS}:8444/" in r.output
+
+
+def test_setup_serve_on_8004_that_does_not_answer_https_without_terminal_only_explains(st, capsys):
+    st.serve = OLD
+    st.verify = ("inalcanzable", "tls")
+    assert cli_access._tailscale(output.Out(False), False, 8004) is True
+    assert "no responde por HTTPS" in capsys.readouterr().out
+    assert st.enabled == [] and st.disabled == [] and st.asked == []
 
 
 def test_setup_warns_but_never_touches_a_foreign_serve_on_the_gateway_port(st):

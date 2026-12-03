@@ -190,6 +190,20 @@ def test_status_warns_about_serve_on_the_gateway_port(use_api, _local):
     assert "`tailscale serve` ocupa el 8004" in r.output and "fogar-gw access setup" in r.output
 
 
+def test_status_hints_a_serve_on_the_gateway_port_that_does_not_answer_https(use_api, _local):
+    _local["routes"] = [Route("tailscale_https", "https://casa.ts.net:8004/", True, "inalcanzable", "tls"),
+                        Route("lan", "http://192.168.1.5:8004/", False, recommended=True)]
+    use_api(api_ok())
+    r = run("status")
+    assert "`tailscale serve` del 8004 no responde por HTTPS: `fogar-gw access setup` lo mueve" in r.output
+
+
+def test_status_no_hint_when_the_serve_on_the_gateway_port_answers(use_api, _local):
+    _local["routes"] = [Route("tailscale_https", "https://casa.ts.net:8004/", True, "ok", recommended=True)]
+    use_api(api_ok())
+    assert "no responde por HTTPS" not in run("status").output
+
+
 def test_status_hint_when_no_https(use_api, _local):
     _local["routes"] = LAN_ONLY
     use_api(api_ok())
