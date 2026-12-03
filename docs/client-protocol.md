@@ -1541,14 +1541,14 @@ agente → plugin Fogar → gateway ── /events: tool_call ──▶ aparato
                         ◀── POST /tools/calls/{call_id} ──
 ```
 
-Solo se ofrecen en conversaciones de Fogar (las que el gateway tiene indexadas): un `sessionKey` de otro canal (cron, WhatsApp…) no recibe herramientas Fogar.
+Solo se ofrecen en conversaciones de Fogar (las que el gateway tiene indexadas): un `sessionKey` de otro canal (cron, WhatsApp…) no recibe herramientas Fogar. Y solo en las que tuvieron actividad en los últimos 7 días (como mucho 200; ver [`openclaw-protocol.md`](openclaw-protocol.md)).
 
 ### Permiso: `tools:provide`
 
 `PUT /tools/catalog` y `POST /tools/calls/{call_id}` lo piden, y **solo los puede llamar un aparato** (la máquina, `X-Admin-Token`, recibe `403 {"detail": {"code": "device_required"}}`). No incluye ni lo incluye ningún otro; entra en el tope de los aparatos del hogar y en el de todos los roles (§0, «Permisos»).
 
 - **Al emparejar:** el aparato lo pide en `scopes` de `POST /pair` y se le concede si el administrador lo aprobó al abrir el código. En el panel, la casilla «Ofrece herramientas al agente» de ese código viene **desmarcada**; con `fogar-gw pair`, `--scope tools:provide`. Si el código no lleva `scopes` y es de tipo `screen`, **propone** `conversations:read`, `conversations:write` y `tools:provide`; cualquier otro tipo, solo `conversations:*`. Un aparato dado de alta a mano no lo trae.
-- **A un aparato que ya existe:** un administrador lo añade editando el aparato (en el panel, elegir el tipo «Pantalla» marca la casilla) o con `fogar-gw clients edit`.
+- **A un aparato que ya existe:** un administrador lo añade editando el aparato (en el panel, elegir el tipo «Pantalla» marca la casilla) o con `fogar-gw clients edit <ref> --set 'scopes:=["conversations:write","tools:provide"]'` (la lista **reemplaza** la guardada: incluye también los scopes que ya tenía).
 - Sin él: `403 {"detail": "missing_scope"}` con su `WWW-Authenticate` (§0).
 
 ### Declarar el catálogo: `PUT /tools/catalog`
@@ -1634,7 +1634,7 @@ Una herramienta hereda la visibilidad del aparato que la publica, y el gateway l
 
 Para los datos personales dentro de una herramienta del hogar (`watching`, `history`… de Netflix), el `audience` de `tool_call` dice de quién se piden. El aparato debe **rechazarlos con un error (`personal_data`) si `profile` es `null`**, y usar **ese** perfil, no el de por defecto, cuando viene.
 
-Los **perfiles** son del aparato (`profiles` del catálogo); el gateway añade los nuevos **sin enlazar**, actualiza `label` y `seen_at` de los que siguen y no borra los que faltan (pueden volver). Un administrador los enlaza con personas; una persona tiene como mucho un perfil por aparato y familia de perfil (el prefijo de `id` antes de `:`). Rutas **solo de administrador** (`home:admin`; el aparato personal de un dueño, solo un dueño o la máquina, `403 owner_only`), todas con errores `{"detail": {"code"}}`:
+Los **perfiles** son del aparato (`profiles` del catálogo); el gateway añade los nuevos **sin enlazar**, actualiza `label` y `seen_at` de los que siguen y no borra los que faltan (pueden volver). Un administrador los enlaza con personas; una persona tiene como mucho un perfil por aparato y familia de perfil (el prefijo de `id` antes de `:`). Rutas **solo de administrador** (`home:admin`; el aparato personal de un dueño, solo un dueño o la máquina, `403 owner_only`), con errores de perfil (`profile_not_found`, `profile_conflict`, `invalid_user`) como `{"detail": {"code"}}`, mientras que `403 owner_only` y el `404` de un aparato inexistente o retirado (`detail` `"Client not found"`) llevan un string:
 
 | Petición | Respuesta |
 |---|---|
