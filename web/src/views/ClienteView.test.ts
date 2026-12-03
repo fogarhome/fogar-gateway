@@ -390,4 +390,14 @@ describe('ClienteView: herramientas para el agente (#480)', () => {
     getProfiles.mockResolvedValue([{ id: 'netflix:sito', label: 'Sito', seen_at: '2026-12-03T10:00:00Z', present: true, user: null }])
     expect((await mount('admin')).el.textContent).toContain('Perfiles personales')
   })
+
+  it('un dueño ve a las personas en el selector de perfiles, como un admin', async () => {
+    listUsers.mockResolvedValue([
+      { id: 'u-luis', username: 'luis', display_name: 'Luis', role: 'member', agent: null, is_active: true, created_at: '2026-11-17T10:00:00Z', effective_agent: null, agent_shared: null },
+    ])
+    getProfiles.mockResolvedValue([{ id: 'netflix:sito', label: 'Sito', seen_at: '2026-12-03T10:00:00Z', present: true, user: null }])
+    const { el } = await mount('owner')
+    expect(listUsers).toHaveBeenCalled()
+    expect([...el.querySelectorAll('.perfiles option')].map((o) => o.textContent)).toContain('Luis')
+  })
 })

@@ -53,7 +53,8 @@ const conTools = (r: ClientResponse): ClientResponse => ({ ...r, tools: cliente.
 // owner_only). Sin la lista de personas no se oculta nada y lo dice el 403.
 const session = useSessionStore()
 const personas = shallowRef<UserRow[]>([])
-if (session.user?.role === 'admin') {
+if (session.isAdmin) {
+  // Owner y admin: los perfiles personales necesitan las personas para el selector.
   listUsers()
     .then((u) => (personas.value = u))
     .catch(() => undefined)
