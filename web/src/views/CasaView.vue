@@ -208,8 +208,19 @@ const como = (f: HaActionRow) => (f.outcome === 'denied' ? `${resultadoLegible(f
 // Ajustes de entidades que ya no están en HA (pueden volver): se listan aparte para quitarlos.
 const huerfanos = computed(() => (snapshot.value ? [...ajustes.value.values()].filter((p) => !nombres.value.has(p.entity_id)) : []))
 
+const dialogo = ref<HTMLElement | null>(null)
 function alTeclear(e: KeyboardEvent): void {
-  if (e.key === 'Escape' && pendiente.value) cerrarDialogo()
+  if (!pendiente.value) return
+  if (e.key === 'Escape') return cerrarDialogo()
+  // El Tab no sale del diálogo (aria-modal no lo impide solo): da la vuelta entre sus botones.
+  if (e.key !== 'Tab' || !dialogo.value) return
+  const botones = [...dialogo.value.querySelectorAll<HTMLElement>('button:not([disabled])')]
+  if (!botones.length) return
+  const i = botones.indexOf(document.activeElement as HTMLElement)
+  if (e.shiftKey ? i <= 0 : i === -1 || i === botones.length - 1) {
+    e.preventDefault()
+    botones[e.shiftKey ? botones.length - 1 : 0]!.focus()
+  }
 }
 
 // «sincronizado hace …» se mueve solo con el reloj.
@@ -352,7 +363,7 @@ const hayEntidades = computed(() => plantas.value.length > 0)
     </section>
 
     <div v-if="pendiente" class="telon" @click.self="cerrarDialogo">
-      <div class="dialogo" role="alertdialog" aria-modal="true" aria-labelledby="h-confirmar" aria-describedby="p-confirmar">
+      <div ref="dialogo" class="dialogo" role="alertdialog" aria-modal="true" aria-labelledby="h-confirmar" aria-describedby="p-confirmar">
         <h2 id="h-confirmar" class="fg-h2">¿{{ accionLegible(pendiente.entity.domain, pendiente.order.action) }} {{ pendiente.entity.name || pendiente.entity.entity_id }}?</h2>
         <p id="p-confirmar" class="fg-suave">Es una acción delicada: Fogar la hace solo si la confirmas.</p>
         <div class="dialogo-botones">

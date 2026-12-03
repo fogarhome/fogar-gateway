@@ -344,6 +344,31 @@ describe('CasaView: controles (#464)', () => {
     expect(postAction).toHaveBeenCalledWith('lock.entrada', { action: 'lock' })
   })
 
+  it('en el diálogo el Tab no sale: da la vuelta entre Cancelar y Confirmar', async () => {
+    getControls.mockResolvedValue({ 'lock.entrada': [ctl('lock'), ctl('unlock', 'confirm')] })
+    const el = await lista(await mount('owner'), CERRADURA)
+    boton(fila(el, 'lock.entrada'), 'Abrir').click()
+    await tick()
+    const dialogo = el.querySelector('[role="alertdialog"]')!
+    const cancelar = boton(dialogo, 'Cancelar')!
+    const confirmar = boton(dialogo, 'Confirmar')!
+    const tab = (shiftKey = false) => {
+      const ev = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
+      document.dispatchEvent(ev)
+      return ev.defaultPrevented
+    }
+    expect(document.activeElement).toBe(cancelar)
+    expect(tab()).toBe(false) // del primero al último lo hace el navegador
+    confirmar.focus()
+    expect(tab()).toBe(true)
+    expect(document.activeElement).toBe(cancelar)
+    expect(tab(true)).toBe(true)
+    expect(document.activeElement).toBe(confirmar)
+    ;(document.activeElement as HTMLElement).blur() // el foco se escapó fuera: vuelve dentro
+    expect(tab()).toBe(true)
+    expect(document.activeElement).toBe(cancelar)
+  })
+
   it('un 409 inesperado (los controles iban atrasados) pregunta y repite con confirm', async () => {
     getControls.mockResolvedValue({ 'light.salon': ON_OFF })
     postAction.mockRejectedValueOnce(fallo(409, 'confirmation_required'))
