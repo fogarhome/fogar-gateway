@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.2.0](https://github.com/fogarhome/fogar-gateway/compare/v5.1.2...v5.2.0) (2026-12-03)
+
+### Features
+
+* **ha:** puente de Home Assistant — ver, controlar y hablar por Fogar desde la casa, con anuncio mDNS ([#474](https://github.com/fogarhome/fogar-gateway/issues/474)) ([8baf199](https://github.com/fogarhome/fogar-gateway/commit/8baf1992bed6fdff52f8548f5f5fe15827bb4c43)), closes [#457](https://github.com/fogarhome/fogar-gateway/issues/457) [#462](https://github.com/fogarhome/fogar-gateway/issues/462) [#464](https://github.com/fogarhome/fogar-gateway/issues/464) [#470](https://github.com/fogarhome/fogar-gateway/issues/470) [#471](https://github.com/fogarhome/fogar-gateway/issues/471) [#472](https://github.com/fogarhome/fogar-gateway/issues/472) [#473](https://github.com/fogarhome/fogar-gateway/issues/473) [#481](https://github.com/fogarhome/fogar-gateway/issues/481), references [#457](https://github.com/fogarhome/fogar-gateway/issues/457) [#462](https://github.com/fogarhome/fogar-gateway/issues/462) [#464](https://github.com/fogarhome/fogar-gateway/issues/464) [#471](https://github.com/fogarhome/fogar-gateway/issues/471) [#473](https://github.com/fogarhome/fogar-gateway/issues/473) [#472](https://github.com/fogarhome/fogar-gateway/issues/472) [#472](https://github.com/fogarhome/fogar-gateway/issues/472) [#477](https://github.com/fogarhome/fogar-gateway/issues/477) [#470](https://github.com/fogarhome/fogar-gateway/issues/470) [#481](https://github.com/fogarhome/fogar-gateway/issues/481) [#472](https://github.com/fogarhome/fogar-gateway/issues/472) [#475](https://github.com/fogarhome/fogar-gateway/issues/475) [#476](https://github.com/fogarhome/fogar-gateway/issues/476) [470/#481](https://github.com/fogarhome/fogar-gateway/issues/481) [#470](https://github.com/fogarhome/fogar-gateway/issues/470) [#481](https://github.com/fogarhome/fogar-gateway/issues/481) [#8](https://github.com/fogarhome/fogar-gateway/issues/8) [#9](https://github.com/fogarhome/fogar-gateway/issues/9)
+
 ## [5.1.2](https://github.com/fogarhome/fogar-gateway/compare/v5.1.1...v5.1.2) (2026-12-01)
 
 ### Bug Fixes
