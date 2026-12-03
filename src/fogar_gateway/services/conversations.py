@@ -74,16 +74,19 @@ class Conversation:
     # M20: el hogar y el dueño salen del dispositivo al guardarla (`_stamp`). Sin dueño, del hogar.
     home_id: str = DEFAULT_HOME_ID
     owner_user_id: str | None = None
-    # #480: el último turno (o la creación), en UTC; `note_turn` lo tiene al día en el índice.
+    # #480: el último turno (o la creación, salvo en las del día), en UTC; `note_turn` lo tiene
+    # al día en el índice.
     # No cuenta para la igualdad: una conversación igual no vuelve a avisar al índice.
     active_at: datetime | None = dataclasses.field(default=None, compare=False)
 
     @classmethod
     def from_record(cls, r: ConversationRecord) -> "Conversation":
         # Filas de antes de C-1 pueden tener el agente en mayúsculas; OpenClaw usa minúsculas.
+        # La del día que crea el handshake y en la que nadie habló no es actividad (None).
+        last = r.last_turn_at or (None if r.kind == "default" else r.created_at)
         return cls(
             r.id, r.client_id, r.agent.lower(), r.session_key.lower(), r.kind, r.day,  # type: ignore[arg-type]
-            r.home_id, r.owner_user_id, _utc(r.last_turn_at or r.created_at),
+            r.home_id, r.owner_user_id, _utc(last) if last is not None else None,
         )
 
     def visible_to(self, home_id: str, user_id: str | None) -> bool:

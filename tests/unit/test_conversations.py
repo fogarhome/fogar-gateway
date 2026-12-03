@@ -172,6 +172,21 @@ async def test_the_index_knows_the_last_activity(service, engine):
     assert loaded.active_at == row.record.last_turn_at.replace(tzinfo=UTC)
 
 
+async def test_a_default_conversation_nobody_spoke_in_has_no_activity(service):
+    """#480: la del día que crea el handshake no cuenta como actividad (si no desplazaría a las
+    reales del top de audiencias); la primera palabra la mete en el índice y avisa."""
+    conv = await service.default_for("web", "main")
+    assert conv.active_at is None
+    assert service.index.get(conv.session_key).active_at is None
+    fired: list[int] = []
+    service.index.on_change = lambda: fired.append(1)
+    await service.note_turn(conv.id)
+    assert service.index.get(conv.session_key).active_at is not None and fired == [1]
+    fresh = ConversationService(service._engine)
+    await fresh.load()
+    assert fresh.index.get(conv.session_key).active_at is not None  # ya tiene `last_turn_at`
+
+
 async def test_list_puts_the_last_spoken_first(service):
     old, new = await service.create("web", "main"), await service.create("tv", "main")
     await service.note_turn(old.id)
