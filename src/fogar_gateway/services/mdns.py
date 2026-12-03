@@ -7,7 +7,8 @@ por zeroconf y solo pida el código de emparejamiento.
   `protocol` y `https`: lo mismo que `/.well-known/fogar-gateway` más la versión del protocolo y
   si el puerto anunciado habla TLS. `gateway_id` es fijo (el `unique_id` de HA); `instance_id`
   cambia en cada arranque. Nada secreto, ni el nombre del gateway (`GATEWAY_NAME`, como en
-  `/.well-known`).
+  `/.well-known`); sí lleva el nombre del equipo (hostname), en el nombre de la instancia y en
+  `fogar-<equipo>.local.`, como cualquier anuncio mDNS de la LAN.
 - Solo IPv4 privadas (RFC 1918) de interfaces físicas: nunca loopback, enlace local, la tailnet
   (100.64.0.0/10 y sus interfaces) ni redes virtuales (Docker, libvirt, VPN). El zeroconf solo
   escucha y responde en esas interfaces, así que la tailnet ni oye el anuncio.
