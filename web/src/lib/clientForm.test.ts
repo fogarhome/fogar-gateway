@@ -64,4 +64,20 @@ describe('clientForm', () => {
     expect(toForm(cliente).home_control).toBe(false)
     expect(diff(cliente, toForm(cliente))).toEqual({})
   })
+  it('«Ofrece herramientas al agente» añade o quita tools:provide sin tocar los demás scopes (#480)', () => {
+    const conControl = { ...cliente, scopes: ['conversations:write', 'home:control'] }
+    expect(toForm(conControl).tools_provide).toBe(false)
+    expect(diff(conControl, { ...toForm(conControl), tools_provide: true })).toEqual({
+      scopes: ['conversations:write', 'home:control', 'tools:provide'],
+    })
+    const conHerramientas = { ...cliente, scopes: ['conversations:write', 'tools:provide', 'home:control'] }
+    expect(toForm(conHerramientas).tools_provide).toBe(true)
+    expect(diff(conHerramientas, { ...toForm(conHerramientas), tools_provide: false })).toEqual({
+      scopes: ['conversations:write', 'home:control'],
+    })
+    // Los dos a la vez: los scopes salen una sola vez.
+    expect(diff(conControl, { ...toForm(conControl), home_control: false, tools_provide: true })).toEqual({
+      scopes: ['conversations:write', 'tools:provide'],
+    })
+  })
 })

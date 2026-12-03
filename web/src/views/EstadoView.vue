@@ -8,6 +8,7 @@ import FgEstado from '@/components/FgEstado.vue'
 import LienzoServicios from '@/components/LienzoServicios.vue'
 import { formatDateTime, formatDuration, formatModes, formatSeconds } from '@/lib/format'
 import { finding, headline, serviceTone } from '@/lib/health'
+import { pluginStatus } from '@/lib/tools'
 import { CLOSE_REASON, HANDSHAKE_REJECTED, label, PROVIDER, TURN_ERROR } from '@/lib/labels'
 import { toast } from '@/lib/toasts'
 import { useLiveStore } from '@/stores/live'
@@ -129,6 +130,9 @@ const puente = computed(() => {
   return `conectado desde ${formatDateTime(b.since)}${version}`
 })
 
+// El plugin Fogar (#480): un gateway anterior no manda el bloque y no se pinta nada.
+const plugin = computed(() => (live.state?.tools ? pluginStatus(live.state.tools) : null))
+
 const conectados = computed(() =>
   (live.state?.sessions ?? []).map((row) => ({
     id: row.session_id,
@@ -176,6 +180,7 @@ const totales = computed(() => {
         <p v-if="hallazgo" class="fg-sub">{{ hallazgo }}</p>
         <p class="fg-meta">{{ frescura }}</p>
         <p v-if="live.state" class="fg-meta" data-testid="puente-ha">Home Assistant: {{ puente }}</p>
+        <p v-if="plugin" class="fg-meta" data-testid="plugin-fogar"><FgEstado :tono="plugin.tono" :texto="plugin.texto" /></p>
       </div>
       <FgBoton v-if="caidoOpenclaw" variante="principal" :ocupado="reconectando" @click="reconectar">Reconectar OpenClaw</FgBoton>
       <FgBoton :ocupado="comprobando" @click="comprobar">Comprobar servicios</FgBoton>

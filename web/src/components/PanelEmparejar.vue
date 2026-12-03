@@ -31,6 +31,9 @@ const verHogar = ref(false)
 const puenteHa = ref(false)
 // #464: actuar sobre la casa de Home Assistant (`home:control`). Un código no lo propone por sí solo.
 const controlarCasa = ref(false)
+// #480: ofrecer herramientas al agente (`tools:provide`). Marcada por defecto: lo normal de un aparato
+// con pantalla es declarar las suyas, y el aparato solo la recibe si la pide. El puente de HA no ofrece.
+const ofrecerHerramientas = ref(true)
 const clients = useClientsStore()
 const live = useLiveStore()
 // #481: la dirección que se escribe en Home Assistant (no puede descubrir el gateway por la tailnet): la primera
@@ -124,6 +127,7 @@ async function abrir(): Promise<void> {
         ? ['conversations:write', 'home:read']
         : ['conversations:write']
     if (controlarCasa.value) scopes.push('home:control')
+    if (ofrecerHerramientas.value && !puenteHa.value) scopes.push('tools:provide')
     const p = await openPairing(puenteHa.value ? { client_type: 'ha', scopes } : { scopes })
     if (fuera || mio !== intento) {
       void cancelPairing(p.id).catch(() => undefined)
@@ -229,6 +233,10 @@ onBeforeUnmount(() => {
       <label class="permiso fg-meta">
         <input v-model="controlarCasa" type="checkbox" :disabled="estado === 'abriendo'" @change="cambiarPermiso" />
         Controlar la casa: que pueda encender, apagar y ajustar lo que Home Assistant expone a Assist. Lo delicado (abrir una cerradura, desarmar la alarma) sigue siendo cosa de admins.
+      </label>
+      <label class="permiso fg-meta">
+        <input v-model="ofrecerHerramientas" type="checkbox" :disabled="estado === 'abriendo' || puenteHa" @change="cambiarPermiso" />
+        Ofrece herramientas al agente: que pueda declarar lo que sabe hacer (poner Netflix en la tele) para que el agente lo use.
       </label>
       <label class="permiso fg-meta">
         <input v-model="puenteHa" type="checkbox" :disabled="estado === 'abriendo'" @change="cambiarPermiso" />
