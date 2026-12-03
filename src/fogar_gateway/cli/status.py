@@ -12,6 +12,7 @@ import click
 from fogar_gateway import access as acc
 from fogar_gateway import paths
 from fogar_gateway.cli import api, openclaw_access
+from fogar_gateway.cli import tools as tools_text
 from fogar_gateway.cli.access import gateway_instance_id
 from fogar_gateway.cli.output import Out
 
@@ -207,6 +208,7 @@ def status(ctx: click.Context) -> None:
             ("voz", f"STT {_service(services.get('stt', {}))} · TTS {_service(services.get('tts', {}))}"),
             ("home assistant", _home_assistant(state.get("home_assistant"))),
             *([("mdns", m)] if (m := _mdns(state.get("mdns"))) else []),
+            *([("herramientas", t[1])] if (t := tools_text.describe(state.get("tools"))) else []),
             ("personas", who),
             ("dispositivos", f"{active_devices} · {sessions} sesiones abiertas"),
             local_rows[-1],

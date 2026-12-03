@@ -114,6 +114,17 @@ def test_grace_window():
     assert t.provider_of("tv_netflix", 16.0)[2] is True
 
 
+def test_device_count_ignores_expired_entries():
+    t = ToolCatalog()
+    assert t.device_count(0.0) == 0
+    t.put(mk("a"), cat(), 0.0)
+    t.put(mk("b"), DeviceCatalog("other", (), ()), 0.0)  # sin herramientas: sigue siendo un aparato
+    assert t.device_count(0.0) == 2
+    t.disconnected("a", 10.0)
+    assert t.device_count(14.9) == 2  # en la gracia
+    assert t.device_count(15.1) == 1
+
+
 def test_on_change_called():
     t = ToolCatalog()
     n = []

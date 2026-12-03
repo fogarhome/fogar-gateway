@@ -255,6 +255,10 @@ class ToolCatalog:
             return None
         return e.catalog
 
+    def device_count(self, now: float) -> int:
+        """Aparatos con catálogo (conectados o en la gracia)."""
+        return sum(1 for e in self._entries.values() if self._live(e, now) is not None)
+
     def snapshot(self, now: float) -> list[tuple[Client, ToolSpec, bool]]:
         out: list[tuple[Client, ToolSpec, bool]] = []
         for e in self._entries.values():

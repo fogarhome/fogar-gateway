@@ -388,6 +388,39 @@ def test_status_shows_mdns(use_api, block, text):
     assert text in _mdns_line(r.output)
 
 
+def _tools(**block):
+    return {**STATE, "tools": {"status": "ok", "version": "0.1.0", "families": {"tv": ["tv_open"]},
+                               "unknown_tools": [], "devices": 1, **block}}
+
+
+def _tools_line(out: str) -> str:
+    return next(x for x in out.splitlines() if x.lstrip().startswith("herramientas"))
+
+
+@pytest.mark.parametrize(
+    ("block", "text"),
+    [
+        ({}, "plugin Fogar v0.1.0 (tv) · 1 aparato"),
+        ({"devices": 2}, "plugin Fogar v0.1.0 (tv) · 2 aparatos"),
+        ({"devices": 0}, "plugin Fogar v0.1.0 (tv) · 0 aparatos"),
+        ({"status": "missing", "version": None, "families": {}}, "plugin no instalado"),
+        ({"status": "unknown"}, "sin comprobar"),
+        ({"status": "error"}, "el plugin Fogar no responde bien"),
+        ({"unknown_tools": ["tv_x"]}, "no conoce (tv_x)"),
+    ],
+)
+def test_status_shows_tools_line(use_api, block, text):
+    use_api(api_ok(_tools(**block), USERS))
+    r = run("status")
+    assert r.exit_code == 0, r.output
+    assert text in _tools_line(r.output)
+
+
+def test_status_old_gateway_without_tools_block_has_no_line(use_api):
+    use_api(api_ok(STATE, USERS))
+    assert not any(x.lstrip().startswith("herramientas") for x in run("status").output.splitlines())
+
+
 def test_status_old_gateway_without_mdns_block_has_no_line(use_api):
     use_api(api_ok(STATE, USERS))
     assert not any(x.lstrip().startswith("mdns") for x in run("status").output.splitlines())

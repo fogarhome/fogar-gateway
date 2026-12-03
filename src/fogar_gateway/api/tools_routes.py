@@ -15,6 +15,8 @@ Ni argumentos, ni resultados, ni etiquetas de perfil llegan a un log.
 """
 
 import asyncio
+import logging
+import re
 import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
@@ -25,15 +27,20 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, 
 from fogar_gateway.api.deps import Caller, Principal, require_admin, require_scope
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
 from fogar_gateway.services.db_client import db_client
+from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import TOOLS_PROVIDE
 from fogar_gateway.services.tools import store
 from fogar_gateway.services.tools.calls import ToolCalls
 from fogar_gateway.services.tools.catalog import CatalogInvalid, ToolCatalog, parse_catalog
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["tools"])
 
 CALLS_LIMIT_DEFAULT = 50
 CALLS_LIMIT_MAX = 200
+CALLS_PRUNE_EVERY_S = 86_400
+# Un nombre que un aparato declaró puede llegar a `status` y `doctor`: solo con forma de herramienta.
+_TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 
 
 def tool_catalog(app: FastAPI) -> ToolCatalog | None:
@@ -50,6 +57,19 @@ def known_families(app: FastAPI) -> Mapping[str, frozenset[str]]:
         app.state, "tools_known", None
     )
     return provider() if provider is not None else {}
+
+
+def _note_unknown(app: FastAPI, body: dict[str, Any], known: Mapping[str, frozenset[str]]) -> None:
+    """Las herramientas que el aparato declara y el plugin no conoce, para `status` y `doctor`."""
+    link = getattr(app.state, "tool_link", None)
+    names, raw = known.get(str(body.get("family"))), body.get("tools")
+    if link is None or names is None or not isinstance(raw, list):
+        return
+    link.note_unknown(
+        n for t in raw
+        if isinstance(t, dict) and isinstance(n := t.get("name"), str)
+        and _TOOL_NAME.fullmatch(n) and n not in names
+    )
 
 
 def mark_disconnected(app: FastAPI, client_id: str) -> None:
@@ -102,9 +122,12 @@ async def put_catalog(
     except (ClientNotFound, ClientInactive):  # retirado o desactivado entre medias
         raise HTTPException(status_code=401, detail="not_authenticated") from None
     body = await _json_object(request)
+    known = known_families(request.app)
     try:
-        catalog = parse_catalog(body, known_families(request.app))
+        catalog = parse_catalog(body, known)
     except CatalogInvalid as e:
+        if e.error == "unknown_tool":
+            _note_unknown(request.app, body, known)
         raise _error(422, "invalid_catalog", field=e.field, error=e.error) from None
     registry = tool_catalog(request.app)
     if registry is None:
@@ -139,3 +162,17 @@ def list_calls(
     limit: int = Query(default=CALLS_LIMIT_DEFAULT, ge=1, le=CALLS_LIMIT_MAX),
 ) -> list[dict[str, Any]]:
     return store.list_calls(before, limit)
+
+
+async def prune_calls_loop() -> None:
+    """La poda del registro de llamadas: una al arrancar y otra cada `CALLS_PRUNE_EVERY_S`. La
+    arranca el lifespan y la cancela su `Teardown`."""
+    while True:
+        try:
+            removed = await asyncio.to_thread(store.prune, datetime.now(UTC))
+        except Exception as e:  # noqa: BLE001 — frontera: tarea de fondo; un fallo de la poda no para el gateway y se reintenta en la siguiente
+            logger.warning("tools: la poda del registro de llamadas falló (%s)", describe_error(e))
+        else:
+            if removed:
+                logger.info("tools: registro de llamadas podado n=%d", removed)
+        await asyncio.sleep(CALLS_PRUNE_EVERY_S)

@@ -153,6 +153,19 @@ def test_catalog_unknown_tool_422(client, tv):
     assert r.status_code == 422 and r.json()["detail"]["field"] == "tools[0].name"
 
 
+def test_catalog_unknown_tools_are_noted_for_status_and_doctor(client, tv):
+    from types import SimpleNamespace
+
+    noted: list[str] = []
+    client.app.state.tool_link = SimpleNamespace(note_unknown=noted.extend)
+    r = _put(client, _body(tools=[_tool("tv_open"), _tool("ghost"), _tool("raro!"), _tool("tv_x")]))
+    assert r.status_code == 422
+    assert noted == ["ghost", "tv_x"]  # solo nombres con forma de herramienta, y no los conocidos
+    noted.clear()
+    _put(client, _body(family="nope"))  # una familia que no existe no apunta nada
+    assert noted == []
+
+
 def test_catalog_not_an_object_422(client, tv):
     r = client.put("/tools/catalog", json=[1], headers=BEARER)
     assert r.status_code == 422
