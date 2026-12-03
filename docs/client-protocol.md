@@ -81,10 +81,13 @@ GET http://<host>:8004/.well-known/fogar-gateway
 ```
 
 ```json
-{"service": "fogar-gateway", "version": "1.29.0", "instance_id": "3f9a1c2e7b5d4a60"}
+{"service": "fogar-gateway", "version": "5.2.0", "gateway_id": "0b6f3e52-1c4d-4f7a-9a2e-5d8c7b6a4f31", "instance_id": "3f9a1c2e7b5d4a60"}
 ```
 
-Es un Fogar si responde 200 con `"service": "fogar-gateway"`. No basta con `/healthz`: su `{"status": "ok"}` lo devolvería cualquier servicio. El endpoint no dice el nombre del gateway (privacidad): ese nombre llega al canjear un código en `/pair`, en `gateway.name`, y es el que enseñar al usuario. `instance_id` cambia en cada arranque del proceso y sirve para comprobar que una dirección llega a este gateway; no es un secreto.
+Es un Fogar si responde 200 con `"service": "fogar-gateway"`. No basta con `/healthz`: su `{"status": "ok"}` lo devolvería cualquier servicio. El endpoint no dice el nombre del gateway (privacidad): ese nombre llega al canjear un código en `/pair`, en `gateway.name`, y es el que enseñar al usuario. Ninguno de los dos identificadores es secreto:
+
+- `gateway_id` (5.2, #472) es **fijo**: un UUID que el gateway genera una vez y guarda en su base de datos. No cambia al reiniciar ni si cambia la IP; solo es otro en una instalación nueva (otra BD). Es el identificador permanente del gateway: el que guardar junto a la dirección y el que Home Assistant usa de `unique_id`. Trátalo como texto opaco. Un gateway anterior a la 5.2 no lo trae.
+- `instance_id` cambia en cada arranque del proceso («este arranque») y sirve para comprobar que una dirección llega a este gateway en marcha (`fogar-gw access`, el TXT del anuncio mDNS).
 
 Una dirección es `host` o `host:puerto` (puerto 8004 por defecto), sin protocolo. En la LAN se habla en claro (`http://`, `ws://`); detrás de un proxy con TLS, `https://` y `wss://`. En la tailnet, un gateway puede servirse por HTTPS en el 8004 (cuando su dueño ha ejecutado `fogar-gw access setup`; desde 2026-11-29): si está activo, el `http://` plano de la tailnet no responde (400). Prueba `https://` primero y, si no hay respuesta, `http://`; con HTTPS usa `wss://` para el WebSocket. Es TLS normal, con un certificado válido de Tailscale para `*.ts.net`.
 
@@ -99,22 +102,23 @@ No escanees redes ni rangos de IP.
 
 ### Anuncio mDNS (zeroconf, 5.2)
 
-Desde la 5.2 (#472) el gateway se anuncia en la red local por mDNS/DNS-SD mientras está en marcha, y se retira al parar (despedida con TTL 0). Es lo que usa Home Assistant para ofrecer «Fogar» en «Descubiertos» sin escribir la dirección. Un cliente que sepa hablar mDNS puede buscarlo antes del paso 4, pero lo descubierto se comprueba igual con `/.well-known/fogar-gateway` (y su `instance_id` debe coincidir con el del TXT).
+Desde la 5.2 (#472) el gateway se anuncia en la red local por mDNS/DNS-SD mientras está en marcha, y se retira al parar (despedida con TTL 0). Es lo que usa Home Assistant para ofrecer «Fogar» en «Descubiertos» sin escribir la dirección. Un cliente que sepa hablar mDNS puede buscarlo antes del paso 4, pero lo descubierto se comprueba igual con `/.well-known/fogar-gateway` (su `gateway_id` y su `instance_id` deben coincidir con los del TXT).
 
 | Campo | Valor |
 |---|---|
 | Tipo de servicio | `_fogar-gateway._tcp.local.` |
-| Nombre de la instancia | `Fogar Gateway (<equipo>)`; si el gateway no escucha en el 8004, `Fogar Gateway (<equipo>, <puerto>)`. Si otro gateway de la red ya lo usa, zeroconf lo renombra (`…-2`). Es para enseñarlo, no para identificar: usa `instance_id` |
+| Nombre de la instancia | `Fogar Gateway (<equipo>)`; si el gateway no escucha en el 8004, `Fogar Gateway (<equipo>, <puerto>)`. Si otro gateway de la red ya lo usa, zeroconf lo renombra (`…-2`). Es para enseñarlo, no para identificar: usa `gateway_id` |
 | Host (SRV) | `fogar-<equipo>.local.` (no el nombre del equipo: ese ya lo anuncia el sistema con otras direcciones) |
 | Direcciones (A) | Solo IPv4 privadas (10/8, 172.16/12, 192.168/16) de interfaces físicas; la de la ruta por defecto primero. Nunca loopback, enlace local, la tailnet (100.64.0.0/10) ni redes virtuales (Docker, libvirt, VPN). Si el gateway escucha en una IP concreta (`GATEWAY_HOST`), solo esa; si solo escucha en loopback o en la tailnet, no se anuncia |
 | Puerto (SRV) | El puerto en el que escucha de verdad (8004 con `fogar-gw serve`) |
 
-El TXT lleva cuatro claves, todas texto y ninguna secreta (tampoco el nombre del gateway, como en `/.well-known`):
+El TXT lleva cinco claves, todas texto y ninguna secreta (tampoco el nombre del gateway, como en `/.well-known`):
 
 | Clave | Ejemplo | Qué es |
 |---|---|---|
 | `version` | `5.2.0` | Versión del gateway, la de `/.well-known` |
-| `instance_id` | `3f9a1c2e7b5d4a60` | La de `/.well-known`: cambia en cada arranque del proceso. Sirve para no ofrecer dos veces el mismo gateway (anunciado en dos interfaces, o visto por avahi y por otro navegador), **no** como identificador permanente: tras un reinicio es otro |
+| `gateway_id` | `0b6f3e52-1c4d-4f7a-9a2e-5d8c7b6a4f31` | El de `/.well-known` (desde la 5.2): **fijo**, el mismo tras reiniciar o cambiar de IP. Es el identificador permanente del gateway: el `unique_id` de la entrada en Home Assistant |
+| `instance_id` | `3f9a1c2e7b5d4a60` | La de `/.well-known`: cambia en cada arranque del proceso («este arranque»). Sirve para comprobar que la dirección anunciada llega a este proceso, **no** como identificador: tras un reinicio es otro |
 | `protocol` | `5` | Versión del protocolo WebSocket (§«Versión del protocolo»): la que hay que declarar en el handshake de `/ws/stream` y `/ws/ha` |
 | `https` | `0` | `1` si la dirección y el puerto anunciados hablan TLS (`https://`, `wss://`); `0` si son en claro. En la LAN es `0`: el HTTPS de la tailnet (`fogar-gw access setup`) no está en esas direcciones |
 
@@ -128,7 +132,7 @@ Cuándo se anuncia lo decide `MDNS_ANNOUNCE`: `auto` (por defecto) anuncia salvo
 "zeroconf": ["_fogar-gateway._tcp.local."]
 ```
 
-y en `async_step_zeroconf` construye la URL con `host`, `port` y `properties["https"]`, comprueba `/.well-known/fogar-gateway` y usa `properties["instance_id"]` como `unique_id` del flujo de descubrimiento (para no ofrecer dos veces el mismo gateway), no de la entrada: cambia en cada arranque.
+y en `async_step_zeroconf` construye la URL con `host`, `port` y `properties["https"]`, comprueba `/.well-known/fogar-gateway` (su `gateway_id` debe ser el del TXT) y usa `properties["gateway_id"]` como `unique_id`: `await self.async_set_unique_id(gateway_id)` y `self._abort_if_unique_id_configured(updates={CONF_URL: url})`. Así, tras reiniciar el gateway no vuelve a ofrecerlo, conserva el «Ignorar» del usuario y, si cambió la IP, corrige la URL de la entrada que ya tenía. El flujo manual (URL escrita a mano) toma el mismo `unique_id` de `/.well-known`, así que un gateway añadido a mano tampoco se ofrece después por descubrimiento. Si el TXT no trae `gateway_id` (un gateway anterior a la 5.2), no hay identificador fijo: no se ofrece por descubrimiento.
 
 ### Emparejarse
 
