@@ -94,6 +94,20 @@ async def test_revoke_only_closes_that_client():
     assert a.websocket.closes == [(4200, "credential revoked")]  # type: ignore[attr-defined]
 
 
+async def test_revoke_frees_the_slot_before_the_old_socket_closes():
+    link = HomeAssistantLink()
+    old, new = conn("a", FakeWs(slow=0.05)), conn("b")
+    await link.attach(old)
+    revoking = asyncio.create_task(link.revoke("a"))
+    await asyncio.sleep(0)  # el viejo aún está cerrando
+    assert await link.attach(new) is True  # sin 4201 para el nuevo
+    assert new.websocket.closes == []  # type: ignore[attr-defined]
+    await revoking
+    link.detach(old)  # el `detach` tardío del viejo no toca al nuevo
+    assert link.current is new
+    assert old.websocket.closes == [(4200, "credential revoked")]  # type: ignore[attr-defined]
+
+
 async def test_snapshot_without_and_with_connection():
     link = HomeAssistantLink()
     assert link.snapshot() == {"connected": False}

@@ -70,6 +70,9 @@ class HomeAssistantLink:
         conn = self.current
         if conn is None or conn.client_id != client_id:
             return
+        # El sitio se libera antes del await: el HA nuevo que entra mientras el retirado aún cierra
+        # no recibe 4201. El `detach`/`bridge_detached` tardío del viejo ya no toca al nuevo (`is current`).
+        self.current = None
         try:
             await send_close(conn.websocket, Close.REVOKED)
         except Exception as e:  # noqa: BLE001 — frontera: el socket puede estar ya muerto
