@@ -146,9 +146,16 @@ async def test_note_turn_counts_and_stamps(service, engine):
     assert row.client_name == "WEB"
 
 
-async def test_the_index_knows_the_last_activity(service, engine):
+async def test_the_index_knows_the_last_activity(service, engine, monkeypatch):
     """#480: `active_at` (último turno o creación) está al día en el índice sin leer la BD;
     un turno avisa al índice solo si cambia el día de la actividad."""
+
+    class _Midday(datetime):  # `note_turn` usa `datetime.now(UTC)`: sin cruzar la medianoche
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 3, 12, 0, tzinfo=tz)
+
+    monkeypatch.setattr(conv_mod, "datetime", _Midday)
     conv = await service.create("web", "main")
     assert conv.active_at is not None and conv.active_at.tzinfo is not None
     fired: list[int] = []
