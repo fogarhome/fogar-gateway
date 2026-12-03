@@ -126,6 +126,9 @@ class ToolCalls:
         self._pending: dict[str, _Pending] = {}
         self._in_flight: dict[str, int] = {}
         self._changed = asyncio.Event()
+        # `fail_all` la sube: una llamada aún sin mandar que la ve cambiar se cierra igual.
+        self._generation = 0
+        self._fail_outcome = ORCHESTRATOR_DISCONNECTED
 
     # --- avisos --------------------------------------------------------------------------
 
@@ -155,6 +158,7 @@ class ToolCalls:
     async def _run(
         self, call: PluginCall, conversation: Conversation | None
     ) -> tuple[CallResult, Client | None]:
+        generation = self._generation
         if conversation is None:
             return CallResult(False, error=NOT_ALLOWED), None
         found = self._catalog.provider_of(call.tool, self._clock())
@@ -169,15 +173,13 @@ class ToolCalls:
         found = await self._wait_connected(call.tool)
         if found is None:
             return CallResult(False, error=DEVICE_OFFLINE), provider
-        if found[0].id != provider.id:
-            # Otro aparato tomó la familia en la gracia: se vuelve a comprobar con él.
-            provider, tool, _ = found
-            if not may_use(conversation, provider, tool):
-                return CallResult(False, error=NOT_ALLOWED), provider
-            if not validate_args(tool.input_schema, call.args):
-                return CallResult(False, error=INVALID_ARGS), provider
-        else:
-            tool = found[1]
+        # Tras la espera se vuelve a comprobar siempre: el aparato que vuelve (el mismo u otro
+        # que tomó la familia) puede traer otro catálogo.
+        provider, tool, _ = found
+        if not may_use(conversation, provider, tool):
+            return CallResult(False, error=NOT_ALLOWED), provider
+        if not validate_args(tool.input_schema, call.args):
+            return CallResult(False, error=INVALID_ARGS), provider
 
         profile = None
         if conversation.owner_user_id is not None:
@@ -188,6 +190,9 @@ class ToolCalls:
         if device is None:
             return CallResult(False, error=DEVICE_OFFLINE), provider
         # Sin await desde aquí hasta publicar: el tope y el registro de la pendiente son atómicos.
+        if self._generation != generation:
+            # `fail_all` pasó mientras esperaba (gracia o perfil): se cierra igual, sin mandarla.
+            return CallResult(False, error=self._fail_outcome), provider
         if self._in_flight.get(provider.id, 0) >= MAX_IN_FLIGHT:
             return CallResult(False, error=DEVICE_BUSY), provider
         call_id = uuid.uuid4().hex
@@ -205,10 +210,11 @@ class ToolCalls:
                 "conversation": conversation.id,
                 "deadline_ms": deadline_ms,
             })
-            logger.debug(
-                "tools: tool_call enviado tool=%s provider=%s args_len=%d",
-                call.tool, provider.id, _result_size(call.args),
-            )
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug(
+                    "tools: tool_call enviado tool=%s provider=%s args_len=%d",
+                    call.tool, provider.id, _result_size(call.args),
+                )
             try:
                 result = await asyncio.wait_for(future, tool.timeout_s)
             except TimeoutError:
@@ -302,7 +308,10 @@ class ToolCalls:
 
     def fail_all(self, outcome: str) -> None:
         """Cierra todas las pendientes con `outcome` (caída de OpenClaw). Su `handle` devuelve
-        `CallResult(ok=False, error=outcome)`, que el enlace no manda, y la registra una vez."""
+        `CallResult(ok=False, error=outcome)`, que el enlace no manda, y la registra una vez.
+        Las aún sin mandar (en la gracia o buscando el perfil) acaban igual antes de publicar."""
+        self._generation += 1
+        self._fail_outcome = outcome
         for pending in list(self._pending.values()):
             if not pending.future.done():
                 pending.future.set_result(CallResult(False, error=outcome))

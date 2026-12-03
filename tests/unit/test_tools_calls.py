@@ -404,3 +404,101 @@ async def test_no_args_or_results_in_logs(monkeypatch, caplog):
     for secret in ("argumento-secreto", "resultado-secreto", "perfil-secreto"):
         assert secret not in text
 
+
+
+async def test_same_device_back_in_grace_is_rechecked(monkeypatch):
+    env = Env(monkeypatch)
+    dev = env.provide(client())
+    env.catalog.disconnected("tv1", time.monotonic())
+    task = asyncio.create_task(env.calls.handle(call()))
+    await asyncio.sleep(0.02)
+    env.provide(client(), spec(confirm=True))
+    env.calls.catalog_changed()
+    res = await asyncio.wait_for(task, 1)
+    assert res.error == "not_allowed"
+    assert dev.published == []
+    assert env.records[0]["outcome"] == "not_allowed"
+
+
+async def test_same_device_back_with_new_schema_rechecks_args(monkeypatch):
+    env = Env(monkeypatch)
+    dev = env.provide(client())
+    env.catalog.disconnected("tv1", time.monotonic())
+    task = asyncio.create_task(env.calls.handle(call()))
+    await asyncio.sleep(0.02)
+    strict = ToolSpec("tv_netflix", "d", {**SCHEMA, "required": ["action", "title"]}, False, 20)
+    env.provide(client(), strict)
+    env.calls.catalog_changed()
+    res = await asyncio.wait_for(task, 1)
+    assert res.error == "invalid_args"
+    assert dev.published == []
+
+
+async def test_other_device_takes_over_in_grace(monkeypatch):
+    env = Env(monkeypatch)
+    old = env.provide(client("tv1"))
+    env.catalog.disconnected("tv1", time.monotonic())
+    task = asyncio.create_task(env.calls.handle(call()))
+    await asyncio.sleep(0.02)
+    new = env.provide(client("tv2"))
+    env.calls.catalog_changed()
+    ev = await until_published(new)
+    assert old.published == []
+    assert env.calls.resolve("tv1", ev["call_id"], {"ok": True}) is False
+    assert env.calls.resolve("tv2", ev["call_id"], {"ok": True, "result": 2})
+    assert (await task).result == 2
+    assert env.records[0]["provider_client_id"] == "tv2"
+
+
+async def test_other_private_device_takes_over_in_grace_not_allowed(monkeypatch):
+    env = Env(monkeypatch)
+    env.provide(client("tv1"))
+    env.catalog.disconnected("tv1", time.monotonic())
+    task = asyncio.create_task(env.calls.handle(call(sk=HOUSE_SK)))
+    await asyncio.sleep(0.02)
+    phone = env.provide(client("phone", user="u1"))
+    env.calls.catalog_changed()
+    res = await asyncio.wait_for(task, 1)
+    assert res.error == "not_allowed"
+    assert phone.published == []
+
+
+async def test_fail_all_closes_call_waiting_in_grace(monkeypatch):
+    env = Env(monkeypatch)
+    dev = env.provide(client())
+    env.catalog.disconnected("tv1", time.monotonic())
+    task = asyncio.create_task(env.calls.handle(call()))
+    await asyncio.sleep(0.02)
+    env.calls.fail_all("orchestrator_disconnected")
+    env.provide(client())
+    env.calls.catalog_changed()
+    res = await asyncio.wait_for(task, 1)
+    assert res.error == "orchestrator_disconnected"
+    assert dev.published == []
+    assert [r["outcome"] for r in env.records] == ["orchestrator_disconnected"]
+    # las siguientes, normales
+    t2 = asyncio.create_task(env.calls.handle(call()))
+    ev = await until_published(dev)
+    env.calls.resolve("tv1", ev["call_id"], {"ok": True})
+    assert (await t2).ok
+
+
+async def test_fail_all_closes_call_in_profile_lookup(monkeypatch):
+    env = Env(monkeypatch)
+    dev = env.provide(client())
+    gate = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    async def slow_profile(cid, uid):
+        await gate.wait()
+        return None
+
+    monkeypatch.setattr(env.calls, "_profile", slow_profile)
+    task = asyncio.create_task(env.calls.handle(call(sk=MINE_SK)))
+    await asyncio.sleep(0.02)
+    env.calls.fail_all("orchestrator_disconnected")
+    loop.call_soon(gate.set)
+    res = await asyncio.wait_for(task, 1)
+    assert res.error == "orchestrator_disconnected"
+    assert dev.published == []
+    assert len(env.records) == 1
