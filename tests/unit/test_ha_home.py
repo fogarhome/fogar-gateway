@@ -10,10 +10,11 @@ from fogar_gateway.services.ha import model
 from fogar_gateway.services.ha.client import HaError
 from fogar_gateway.services.ha.home import HomeAssistantHome
 from fogar_gateway.services.stats import gateway_stats
-from tests.fakes.fake_ha import FakeHa
+from tests.fakes.fake_ha import T0, FakeHa
 
 T1 = "2026-11-30T11:00:00+00:00"
 T_OLD = "2026-11-30T09:00:00+00:00"
+T2 = "2026-11-30T12:00:00+00:00"
 
 
 def _ha() -> dict:
@@ -199,6 +200,18 @@ async def test_state_changed_updates_and_notifies(home):
     ]
     assert _entities(home)["light.lampara"]["state"] == "off"
     listener.close()
+
+
+async def test_state_change_that_leaves_the_entity_equal_is_not_emitted(home):
+    fake = await _ready(home)
+    listener = home.listen()
+    same = {"state": "on", "attributes": {"friendly_name": "Lámpara amigable", "brightness": 200,
+            "color_mode": "brightness", "nuevo": 1},
+            "last_changed": T0, "last_updated": T1}  # solo cambia lo que no se guarda
+    fake.emit_state("light.lampara", same)
+    fake.emit_state("light.lampara", {**same, "state": "off", "last_updated": T2})
+    await _until(lambda: not listener.queue.empty())
+    assert [e["state"] for e in _drain(listener)] == ["off"]
 
 
 async def test_state_removed(home):

@@ -607,8 +607,8 @@ class HomeAssistantHome:
             return
         copy.states[entity_id] = model.reduce_state(new)
         entity = copy.build(entity_id)
-        if entity is None:
-            return
+        if entity is None or copy.entities.get(entity_id) == entity:
+            return  # nada cambió de lo que ven los clientes (p. ej. un atributo que no se guarda)
         copy.entities[entity_id] = entity
         self._emit(
             {
