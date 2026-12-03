@@ -313,6 +313,70 @@ async def test_disconnect_fails_pending(env):
         await link.aclose()
 
 
+async def test_poll_timeout_with_connection_alive_reopens_at_once(env):
+    """Una espera que agota su plazo con la conexión viva no es una caída: se reabre en el
+    acto, sin `fail_all`, sin cerrar la otra espera y sin la pausa de 30 s."""
+    orch, calls, _, _, gate, link = env
+    calls.gates["slow"] = asyncio.Event()
+    link.start()
+    try:
+        await until(lambda: orch.open_polls == 2)
+        orch.polls.put_nowait(wire_call("slow"))
+        await until(lambda: len(calls.handled) == 1 and orch.open_polls == 2)
+        orch.polls.put_nowait(
+            OrchestratorRequestError("orchestrator_unavailable", timed_out=True)
+        )
+        await until(lambda: len(orch.methods("fogar.nextCall")) == 4 and orch.open_polls == 2)
+        assert calls.failed == []
+        assert gate.asked == []
+        assert link.state()["status"] == "ok"
+        assert not calls.gates["slow"].is_set()
+    finally:
+        calls.gates["slow"].set()
+        await link.aclose()
+
+
+async def test_hello_timeout_is_error_not_drop(env):
+    orch, calls, _, _, gate, link = env
+    orch.hello = OrchestratorRequestError("orchestrator_unavailable", timed_out=True)
+    link.start()
+    try:
+        await until(lambda: len(gate.asked) == 1)
+        assert gate.asked == [30.0]
+        assert link.state()["status"] == "error"
+        assert calls.failed == []
+    finally:
+        await link.aclose()
+
+
+async def test_known_survives_a_drop_and_an_error(env):
+    """Tras una caída o un hello fallido se conserva el último `known` bueno; solo un
+    plugin que falta lo vacía."""
+    orch, _, _, _, gate, link = env
+    known = {"tv": frozenset({"tv_activity", "tv_netflix", "tv_off"})}
+    link.start()
+    try:
+        await until(lambda: orch.open_polls == 2)
+        orch.hello = OrchestratorRequestError("orchestrator_unavailable")
+        for _ in range(2):
+            orch.polls.put_nowait(OrchestratorRequestError("orchestrator_disconnected"))
+        await until(lambda: orch.open_polls == 0 and len(gate.asked) == 1)
+        assert link.state()["status"] == "unknown"
+        assert link.known() == known
+        orch.hello = OrchestratorRequestError("orchestrator_error", upstream_code="BOOM")
+        gate.release()
+        await until(lambda: len(gate.asked) == 2)
+        assert link.state()["status"] == "error"
+        assert link.known() == known
+        orch.hello = OrchestratorRequestError("orchestrator_error", upstream_code="INVALID_REQUEST")
+        gate.release()
+        await until(lambda: len(gate.asked) == 3)
+        assert link.state()["status"] == "missing"
+        assert link.known() == {}
+    finally:
+        await link.aclose()
+
+
 async def test_catalog_coalesced(env):
     orch, _, catalog, _, _, link = env
     link.start()

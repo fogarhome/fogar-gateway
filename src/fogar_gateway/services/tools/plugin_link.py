@@ -15,7 +15,10 @@ cuatro métodos que el plugin registra en OpenClaw (`PLUGIN_METHODS`):
 Sin plugin (OpenClaw contesta `INVALID_REQUEST` al `fogar.hello`) el estado es `missing`: se
 dice una vez y se reintenta cada `MISSING_RETRY_S` y tras cada reconexión. Si cae la conexión
 con OpenClaw, las llamadas en vuelo se cierran con `ToolCalls.fail_all` (una vez por caída) y
-las esperas paran hasta `on_reconnected()` (o `RETRY_S` de respaldo).
+las esperas paran hasta `on_reconnected()` (o `RETRY_S` de respaldo). Una petición sin
+respuesta a tiempo con la conexión viva (`timed_out`) no es una caída: una espera se reabre
+en el acto y un `fogar.hello` queda en `error` hasta el reintento. `known()` guarda el último
+hello bueno en una caída o un error; solo se vacía si el plugin falta.
 
 Nunca va a un log un argumento ni un resultado: solo tipos, códigos y nombres de herramienta.
 """
@@ -135,7 +138,8 @@ class PluginLink:
         }
 
     def known(self) -> Mapping[str, frozenset[str]]:
-        """Familias y herramientas que conoce el plugin; `{}` hasta un `fogar.hello` bueno."""
+        """Familias y herramientas que conoce el plugin: las del último `fogar.hello` bueno
+        (también tras una caída o un error); `{}` antes del primero o si el plugin falta."""
         return self._known
 
     def note_unknown(self, names: Iterable[str]) -> None:
@@ -221,16 +225,14 @@ class PluginLink:
         except OrchestratorRequestError as e:
             if e.upstream_code == _UNKNOWN_METHOD:
                 self._went_missing()
-            elif str(e) in _DROP_CODES:
+            elif str(e) in _DROP_CODES and not e.timed_out:
                 self._note_drop()
             else:
-                self._known = {}
                 self._set_status(ERROR)
             return False
         parsed = _parse_families(payload)
         if parsed is None:
             logger.warning("tools: fogar.hello con una respuesta mal formada")
-            self._known = {}
             self._set_status(ERROR)
             return False
         self._version, self._known = parsed
@@ -256,7 +258,6 @@ class PluginLink:
     def _note_drop(self) -> None:
         """La conexión con OpenClaw cayó: una vez por caída se cierran las llamadas en vuelo
         (sin cancelar sus tareas: `handle` las registra y no vuelven al plugin)."""
-        self._known = {}
         self._set_status(UNKNOWN)
         if not self._dropped:
             self._dropped = True
@@ -286,6 +287,8 @@ class PluginLink:
                     "fogar.nextCall", {"waitMs": POLL_WAIT_MS}, POLL_TIMEOUT_S
                 )
             except OrchestratorRequestError as e:
+                if e.timed_out:
+                    continue  # sin respuesta a tiempo con la conexión viva: otra espera
                 if str(e) in _DROP_CODES:
                     self._note_drop()
                     return

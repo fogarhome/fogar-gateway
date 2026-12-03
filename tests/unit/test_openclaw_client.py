@@ -114,3 +114,15 @@ async def test_a_drop_ends_a_long_poll_at_once():
         await asyncio.wait_for(poll, 2.0)
     await listener
     assert str(exc.value) == "orchestrator_disconnected"
+    assert exc.value.timed_out is False
+
+
+async def test_a_timeout_with_the_connection_alive_is_not_a_drop():
+    """Sin respuesta a tiempo y la conexión viva: el mismo código hacia las rutas, pero
+    `timed_out` para que el enlace del plugin no lo trate como una caída."""
+    client = _client()
+    client._ws = _DroppingWs()  # type: ignore[assignment]
+    with pytest.raises(OrchestratorRequestError) as exc:
+        await client.request("fogar.nextCall", {"waitMs": 55000}, 0.01)
+    assert str(exc.value) == "orchestrator_unavailable"
+    assert exc.value.timed_out is True

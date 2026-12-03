@@ -76,11 +76,15 @@ class OrchestratorRequestError(RuntimeError):
     `orchestrator_disconnected` (la conexión cayó esperando la respuesta) u
     `orchestrator_error` (OpenClaw la rechazó). En este último caso `upstream_code` lleva el
     `code` de OpenClaw saneado (`_safe_error_code`: un identificador o `unspecified`), nunca
-    su mensaje."""
+    su mensaje. `timed_out` dice que no hubo respuesta a tiempo con la conexión viva (el
+    código sigue siendo `orchestrator_unavailable`): no es una caída."""
 
-    def __init__(self, code: str, upstream_code: str | None = None) -> None:
+    def __init__(
+        self, code: str, upstream_code: str | None = None, *, timed_out: bool = False
+    ) -> None:
         super().__init__(code)
         self.upstream_code = upstream_code
+        self.timed_out = timed_out
 
 
 class OrchestratorHandshakeError(RuntimeError):
@@ -785,6 +789,9 @@ class OpenClawClient:
             # La conexión cayó con la petición en vuelo (`_listen` la cierra): su código.
             logger.warning("OpenClaw %s failed (%s)", method, ORCHESTRATOR_DISCONNECTED_ERROR)
             raise OrchestratorRequestError(ORCHESTRATOR_DISCONNECTED_ERROR) from None
+        except TimeoutError:
+            logger.warning("OpenClaw %s failed (TimeoutError)", method)
+            raise OrchestratorRequestError(ORCHESTRATOR_UNAVAILABLE_ERROR, timed_out=True) from None
         except Exception as e:  # noqa: BLE001 — frontera: sin respuesta, un código estable
             logger.warning("OpenClaw %s failed (%s)", method, type(e).__name__)
             raise OrchestratorRequestError(ORCHESTRATOR_UNAVAILABLE_ERROR) from None
