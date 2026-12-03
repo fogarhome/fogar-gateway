@@ -152,3 +152,7 @@ Reglas de contraste:
 - No se da una issue o PR por cerrada del todo mientras Obsidian siga mostrando otro estado. Si Obsidian está cerrado o el MCP falla, **no reintentes en bucle**: dilo al usuario y deja constancia explícita en la PR o en la respuesta de que Obsidian queda sin sincronizar.
 - Nada de claves, tokens ni transcripts en Obsidian (aplican las reglas de higiene de logs de «Hard invariants»).
 
+<!-- BEGIN:fogar-skills -->
+Shared agent skills and when to use them:
+@AGENTS.md
+<!-- END:fogar-skills -->
