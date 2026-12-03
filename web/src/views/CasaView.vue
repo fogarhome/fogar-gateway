@@ -21,6 +21,9 @@ import { useSessionStore } from '@/stores/session'
 const live = useLiveStore()
 const session = useSessionStore()
 const router = useRouter()
+// Lo de admin de la casa lo decide el permiso de ESTE aparato (`home:admin`), no el rol de la
+// persona: un aparato con menos scopes que su dueño no debe enseñar lo que el gateway le negará.
+const esAdmin = computed(() => session.scopes.includes('home:admin'))
 
 const resumen = shallowRef<HaSummary | null>(null)
 const snapshot = shallowRef<HaSnapshot | null>(null)
@@ -124,7 +127,7 @@ async function mandar(entity: HaEntity, order: HaOrder, confirm: boolean): Promi
     const resto = new Set(enVuelo.value)
     resto.delete(id)
     enVuelo.value = resto
-    if (session.isAdmin && session.token) void cargarActividad()
+    if (esAdmin.value && session.token) void cargarActividad()
   }
 }
 
@@ -227,7 +230,7 @@ onMounted(() => {
     onForbidden: () => (prohibido.value = true),
   })
   void cargarControles()
-  if (session.isAdmin) {
+  if (esAdmin.value) {
     void cargarAjustes()
     void cargarActividad()
   }
@@ -287,10 +290,10 @@ const hayEntidades = computed(() => plantas.value.length > 0)
               </span>
               <code class="fg-meta id">{{ e.entity_id }}</code>
               <span class="estado" :class="{ tenue: e.state === null || e.state === 'unavailable' || e.state === 'unknown' }">{{ estadoLegible(e) }}</span>
-              <div v-if="controlsFor(e.entity_id, controles).length || (session.isAdmin && ajustes.has(e.entity_id))" class="mandos">
+              <div v-if="controlsFor(e.entity_id, controles).length || (esAdmin && ajustes.has(e.entity_id))" class="mandos">
                 <ControlEntidad :entity="e" :controls="controlsFor(e.entity_id, controles)" :ocupado="enVuelo.has(e.entity_id)" @act="actuar(e, $event)" />
                 <FgBoton
-                  v-if="session.isAdmin"
+                  v-if="esAdmin"
                   class="ajustes-boton"
                   tam="sm"
                   :aria-expanded="abierta === e.entity_id"
@@ -298,7 +301,7 @@ const hayEntidades = computed(() => plantas.value.length > 0)
                   @click="abierta = abierta === e.entity_id ? null : e.entity_id"
                 >Ajustes</FgBoton>
               </div>
-              <div v-if="session.isAdmin && abierta === e.entity_id" class="ajuste" data-testid="ajuste">
+              <div v-if="esAdmin && abierta === e.entity_id" class="ajuste" data-testid="ajuste">
                 <label :for="`ajuste-${e.entity_id}`">Desde Fogar</label>
                 <select :id="`ajuste-${e.entity_id}`" :value="modoDe(e.entity_id)" :disabled="guardandoAjuste !== null" @change="alCambiarAjuste(e.entity_id, $event)">
                   <option value="">Según el catálogo</option>
@@ -322,7 +325,7 @@ const hayEntidades = computed(() => plantas.value.length > 0)
     <p v-else-if="resumen?.status === 'disabled'" class="fg-meta">El interruptor de Fogar está apagado en Home Assistant. La casa vuelve cuando se encienda allí.</p>
     <p v-else-if="!prohibido" class="fg-meta">Aquí aparece la casa en cuanto Home Assistant se sincronice con Fogar.</p>
 
-    <section v-if="session.isAdmin && huerfanos.length" class="huerfanos" data-testid="ajustes-huerfanos" aria-labelledby="h-huerfanos">
+    <section v-if="esAdmin && huerfanos.length" class="huerfanos" data-testid="ajustes-huerfanos" aria-labelledby="h-huerfanos">
       <h2 id="h-huerfanos" class="fg-h2">Ajustes de entidades que ya no están</h2>
       <p class="fg-meta">Home Assistant ya no las tiene. Si vuelven, su ajuste sigue valiendo; si no, quítalo.</p>
       <ul class="entidades">
@@ -334,7 +337,7 @@ const hayEntidades = computed(() => plantas.value.length > 0)
       </ul>
     </section>
 
-    <section v-if="session.isAdmin && !prohibido" class="actividad" data-testid="actividad" aria-labelledby="h-actividad">
+    <section v-if="esAdmin && !prohibido" class="actividad" data-testid="actividad" aria-labelledby="h-actividad">
       <h2 id="h-actividad" class="fg-h2">Actividad de la casa</h2>
       <ul v-if="actividad.length" class="entidades">
         <li v-for="f in actividad" :key="f.id" class="hecho">

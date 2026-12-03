@@ -54,7 +54,8 @@ const snapshot: HaStreamEvent = {
 }
 
 const apps: { unmount: () => void }[] = []
-async function mount(role?: 'owner' | 'admin' | 'member') {
+// Los scopes del aparato mandan en lo de admin: por defecto, los que tendría con ese rol.
+async function mount(role?: 'owner' | 'admin' | 'member', scopes?: string[]) {
   const pinia = createPinia()
   const el = document.createElement('div')
   document.body.appendChild(el)
@@ -62,6 +63,7 @@ async function mount(role?: 'owner' | 'admin' | 'member') {
   const app = createApp(CasaView).use(pinia).use(router)
   useSessionStore(pinia).token = 'tok'
   if (role) useSessionStore(pinia).user = { id: 'yo', username: 'yo', display_name: 'Yo', role }
+  useSessionStore(pinia).scopes = scopes ?? (role === 'member' || !role ? ['home:read', 'home:control'] : ['home:read', 'home:control', 'home:admin'])
   app.mount(el)
   await nextTick()
   apps.push(app)
@@ -551,6 +553,22 @@ describe('CasaView: ajuste por entidad y actividad, solo para admins (#464)', ()
     expect(boton(fila(el, 'light.salon'), 'Ajustes')).toBeUndefined()
     expect(getPolicies).not.toHaveBeenCalled()
     expect(getActions).not.toHaveBeenCalled()
+  })
+
+  it('lo de admin sigue al permiso home:admin del aparato, no al rol de la persona', async () => {
+    getControls.mockResolvedValue({ 'light.salon': ON_OFF })
+    // Dueño, pero este aparato no tiene home:admin: no ve ni pide lo de admins.
+    let el = await lista(await mount('owner', ['home:read', 'home:control']), LUZ)
+    expect(el.textContent).not.toContain('Actividad de la casa')
+    expect(boton(fila(el, 'light.salon'), 'Ajustes')).toBeUndefined()
+    expect(getPolicies).not.toHaveBeenCalled()
+    expect(getActions).not.toHaveBeenCalled()
+    // Miembro con un aparato que sí tiene home:admin: lo ve.
+    apps.splice(0).forEach((a) => a.unmount())
+    document.body.innerHTML = ''
+    el = await lista(await mount('member', ['home:read', 'home:admin']), LUZ)
+    expect(el.textContent).toContain('Actividad de la casa')
+    expect(getActions).toHaveBeenCalled()
   })
 
   it('un admin elige «todo delicado» o «no se toca», y «según el catálogo» quita el ajuste', async () => {
