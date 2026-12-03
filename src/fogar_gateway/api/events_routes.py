@@ -15,6 +15,7 @@ pasa en las conversaciones que puede ver. Ver `services/events.py`.
 """
 
 import asyncio
+import logging
 import time
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
@@ -25,9 +26,20 @@ from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
 from fogar_gateway.models.schemas import PROTOCOL_VERSION
 from fogar_gateway.services import events as ev
 from fogar_gateway.services.db_client import db_client
+from fogar_gateway.services.presence import EVENTS_GRACE_S, DevicePresence
+from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import CONVERSATIONS_READ
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
+
+async def _touch(client_id: str) -> None:
+    """`last_seen_at` del aparato; un fallo de la BD nunca corta el stream."""
+    try:
+        await db_client.touch(client_id, None)
+    except Exception as e:  # noqa: BLE001 — frontera: la hora de la última conexión es cosmética
+        logger.warning(f"[{client_id}] /events: last_seen_at sin guardar ({describe_error(e)}).")
 
 
 def _last_id(value: str | None) -> int | None:
@@ -64,6 +76,9 @@ async def get_events(
         device = hub.open(client, config, audio=audio)
         replay = device.replay(resume) if resume is not None else None
         listener = device.listen()
+        # #473: un stream abierto cuenta como conexión; al cerrarse, con margen para reconectar.
+        presence: DevicePresence | None = getattr(request.app.state, "presence", None)
+        fresh = presence.connect(client.id, listener) if presence is not None else False
         head = ["retry: 1000\n\n"]
         if resume is not None and replay is not None:
             head.append(ev.sse(ready))  # sin id: el cliente ya sabe desde dónde va
@@ -74,6 +89,10 @@ async def get_events(
             if resume is not None:
                 head.append(ev.sse({"type": "resync"}, now))
         try:
+            if fresh:
+                # Una racha nueva (no cada reconexión de 25 s): `last_seen_at`, como al abrir
+                # /ws/stream o /ws/ha (#473, opción 3).
+                await _touch(client.id)
             for line in head:
                 yield line
             deadline = time.monotonic() + ev.STREAM_MAX_S
@@ -90,6 +109,8 @@ async def get_events(
                 yield item[1]
         finally:
             device.unlisten(listener)
+            if presence is not None:
+                presence.disconnect(client.id, listener, grace=EVENTS_GRACE_S)
 
     return StreamingResponse(
         stream(),

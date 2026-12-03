@@ -2,7 +2,15 @@ import json
 import uuid
 from datetime import UTC, date, datetime
 
-from sqlalchemy import DDL, ForeignKey, ForeignKeyConstraint, Index, UniqueConstraint, event
+from sqlalchemy import (
+    DDL,
+    CheckConstraint,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    UniqueConstraint,
+    event,
+)
 from sqlmodel import Field, SQLModel
 
 from fogar_gateway.services.scopes import DEFAULT_SCOPES, to_list
@@ -146,6 +154,63 @@ class ConversationRecord(SQLModel, table=True):
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     last_turn_at: datetime | None = Field(default=None)
     turn_count: int = Field(default=0)
+
+
+class HaEntityPolicyRecord(SQLModel, table=True):
+    """El ajuste de una entidad de Home Assistant (I3, #464), que pone un admin: `mode` es
+    `all_delicate` (todas sus acciones cuentan como delicadas) o `blocked` (nadie actúa desde
+    Fogar). Sin fila = el catálogo. Es configuración, no la copia de la casa: el `entity_id` se
+    guarda a propósito, y la fila de una entidad que ya no está en HA se conserva.
+    `updated_by_actor` dice quién lo puso (`machine` o `device`) y no se pierde nunca;
+    `updated_by_client_id` es NULL para la máquina y para un aparato ya borrado."""
+
+    __tablename__ = "ha_entity_policies"
+
+    home_id: str = Field(default=DEFAULT_HOME_ID, foreign_key="homes.id", primary_key=True)
+    entity_id: str = Field(primary_key=True)
+    mode: str
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    updated_by_actor: str
+    updated_by_client_id: str | None = Field(
+        default=None, foreign_key="clients.id", ondelete="SET NULL"
+    )
+
+
+class HomeActionRecord(SQLModel, table=True):
+    """Una orden a la casa que llegó a la política (I3, #464): quién, sobre qué entidad, qué
+    acción y cómo acabó (`outcome`, y `reason` si lo hay: siempre códigos, nunca texto de HA).
+    Sin parámetros. `actor` (`machine` o `device`) dice quién fue y no se pierde nunca.
+    `client_id` y `user_id` son NULL para la máquina; un aparato retirado sigue ahí, así que su
+    fila conserva quién fue, y solo borrar a la persona (que se lleva sus aparatos personales)
+    los pone a NULL: por eso «fue la máquina» se lee de `actor`, nunca de esos dos."""
+
+    __tablename__ = "home_actions"
+
+    id: int | None = Field(default=None, primary_key=True)
+    home_id: str = Field(default=DEFAULT_HOME_ID, foreign_key="homes.id")
+    at: datetime = Field(default_factory=lambda: datetime.now(UTC), index=True)
+    actor: str
+    client_id: str | None = Field(default=None, foreign_key="clients.id", ondelete="SET NULL")
+    user_id: str | None = Field(default=None, foreign_key="users.id", ondelete="SET NULL")
+    entity_id: str
+    action: str
+    outcome: str
+    reason: str | None = Field(default=None)
+
+
+class GatewayIdentityRecord(SQLModel, table=True):
+    """La identidad fija del gateway (#472): `gateway_id`, un UUID que se genera una vez y no
+    cambia al reiniciar ni si cambia la IP. Lo publican `/.well-known/fogar-gateway` y el TXT del
+    anuncio mDNS, y Home Assistant lo usa de `unique_id`. Una sola fila (`id` = 1). Va en la BD
+    y no en un archivo aparte: es la BD la que hace que un gateway sea el mismo (sus aparatos y
+    sus claves), y una copia de seguridad o un traslado de gateway.db se lo lleva consigo."""
+
+    __tablename__ = "gateway_identity"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_gateway_identity_single_row"),)
+
+    id: int = Field(default=1, primary_key=True)
+    gateway_id: str = Field(default_factory=_gen_uuid)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
 # El hogar existe siempre: lo crea la migración inicial y, para `create_all` (tests), este DDL.

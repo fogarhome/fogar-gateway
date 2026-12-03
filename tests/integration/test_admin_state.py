@@ -55,7 +55,12 @@ def test_state_shape_with_active_session(client, admin_headers):
 
     assert r.status_code == 200
     body = r.json()
-    assert set(body) == {"gateway", "services", "totals", "sessions"}
+    assert set(body) == {"gateway", "services", "totals", "sessions", "home_assistant", "mdns"}
+    assert body["home_assistant"] == {"connected": False}
+    # La suite corre con MDNS_ANNOUNCE=off (tests/conftest.py): nada en la LAN (#472).
+    assert body["mdns"]["state"] == "off"
+    assert body["mdns"]["service_type"] == "_fogar-gateway._tcp.local."
+    assert body["mdns"]["addresses"] == []
     assert set(body["gateway"]) == {"started_at", "uptime_s", "version", "dashboards"}
     assert body["gateway"]["dashboards"] == 0
     from fogar_gateway._version import __version__
@@ -254,3 +259,17 @@ async def test_state_reflects_a_real_pairing_flow(tmp_path, monkeypatch):
         orch = system_routes._build_state(app)["services"]["orchestrator"]
         assert orch["pairing"] == "unknown" and orch["admin"] is False
         assert orch["device_id"] is not None
+
+
+def test_state_home_assistant_tunnel_only_when_connected(client, admin_headers, db_engine):
+    """#462: con el puente conectado, `home_assistant` lleva el estado del túnel; sin él, no."""
+    from tests.integration.test_ws_ha import BRIDGE_SCOPES, HA_ID, HA_KEY, _add
+
+    _add(db_engine, HA_ID, HA_KEY, "ha", BRIDGE_SCOPES)
+    assert "tunnel" not in client.get("/system/state", headers=admin_headers).json()["home_assistant"]
+    with client.websocket_connect("/ws/ha") as ws:
+        ws.send_json({"protocol": 5, "token": HA_KEY})
+        assert ws.receive_json()["type"] == "ready"
+        ha = client.get("/system/state", headers=admin_headers).json()["home_assistant"]
+        assert ha["connected"] is True
+        assert ha["tunnel"] == {"status": "disconnected", "synced_at": None, "entities": 0}

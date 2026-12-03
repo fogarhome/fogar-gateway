@@ -11,7 +11,7 @@ from fogar_gateway.services.scopes import (
 
 def test_write_and_admin_include_their_read():
     assert normalize_scopes(["conversations:write"]) == DEFAULT_SCOPES
-    assert normalize_scopes(["home:admin"]) == {"home:admin", "home:read"}
+    assert normalize_scopes(["home:admin"]) == {"home:admin", "home:read", "home:control"}
 
 
 def test_unknown_scopes_are_dropped():
@@ -21,6 +21,48 @@ def test_unknown_scopes_are_dropped():
 def test_caps():
     assert scope_cap(None, None) == HOUSEHOLD_CAP  # del hogar: nunca home:admin
     assert "home:admin" not in HOUSEHOLD_CAP
-    assert scope_cap("u", "owner") == scope_cap("u", "admin") == ALL_SCOPES
-    assert scope_cap("u", "member") == DEFAULT_SCOPES
+    assert scope_cap("u", "owner") == scope_cap("u", "admin") == ALL_SCOPES - {
+        "homeassistant:bridge", "home:announce"}
+    assert scope_cap("u", "member") == DEFAULT_SCOPES | {"home:control"}
     assert scope_cap("u", None) == frozenset()  # sin membresía, nada
+
+
+def test_ha_bridge_only_for_household_ha_devices():
+    from fogar_gateway.services.scopes import HA_BRIDGE, household_cap
+
+    assert normalize_scopes(["homeassistant:bridge"]) == {HA_BRIDGE}  # sin implicaciones
+    assert HA_BRIDGE in ALL_SCOPES
+    assert scope_cap(None, None, "ha") == HOUSEHOLD_CAP | {HA_BRIDGE, "home:announce"}
+    assert scope_cap(None, None, "screen") == HOUSEHOLD_CAP
+    assert scope_cap(None, None) == HOUSEHOLD_CAP
+    assert household_cap("ha") == HOUSEHOLD_CAP | {HA_BRIDGE, "home:announce"}
+    assert household_cap(None) == HOUSEHOLD_CAP
+    # una persona nunca, ni siquiera owner
+    assert HA_BRIDGE not in scope_cap("u1", "owner", "ha")
+    assert HA_BRIDGE not in scope_cap("u1", "admin", "ha")
+
+
+def test_announce_only_for_household_ha_devices():
+    # #471: hablar por un aparato, como el puente: solo un aparato del hogar de tipo `ha`
+    from fogar_gateway.services.scopes import HOME_ANNOUNCE
+
+    assert HOME_ANNOUNCE == "home:announce" and HOME_ANNOUNCE in ALL_SCOPES
+    assert normalize_scopes([HOME_ANNOUNCE]) == {HOME_ANNOUNCE}  # sin implicaciones
+    assert HOME_ANNOUNCE not in normalize_scopes(["home:admin"])  # admin no lo incluye
+    assert HOME_ANNOUNCE in scope_cap(None, None, "ha")
+    for client_type in (None, "screen", "voice", "tv"):
+        assert HOME_ANNOUNCE not in scope_cap(None, None, client_type)
+    for role in ("owner", "admin", "member"):
+        assert HOME_ANNOUNCE not in scope_cap("u1", role, "ha")
+
+
+def test_admin_implies_control():
+    assert normalize_scopes({"home:admin"}) == {"home:admin", "home:read", "home:control"}
+    assert normalize_scopes({"home:control"}) == {"home:control"}  # nada más lo implica
+
+
+def test_caps_include_control():
+    assert "home:control" in scope_cap(None, None, "tv")
+    assert "home:control" in scope_cap("u", "member")
+    assert "home:control" in scope_cap("u", "owner")
+    assert "home:read" not in scope_cap("u", "member")

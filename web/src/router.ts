@@ -7,6 +7,7 @@ export const router = createRouter({
     { path: '/', name: 'estado', component: () => import('./views/EstadoView.vue'), meta: { admin: true } },
     { path: '/conversaciones', name: 'conversaciones', component: () => import('./views/ConversacionesView.vue') },
     { path: '/conversaciones/:id', name: 'conversacion', component: () => import('./views/ConversacionView.vue') },
+    { path: '/casa', name: 'casa', component: () => import('./views/CasaView.vue'), meta: { casa: true } },
     { path: '/sesiones/:id?', name: 'sesiones', component: () => import('./views/SesionesView.vue'), meta: { admin: true } },
     { path: '/clientes', name: 'clientes', component: () => import('./views/ClientesView.vue'), meta: { admin: true } },
     { path: '/clientes/:id', name: 'cliente', component: () => import('./views/ClienteView.vue'), meta: { admin: true } },
@@ -24,11 +25,14 @@ export const router = createRouter({
 
 // Sin sesión no hay nada que enseñar: todo pasa por Conectar. Lo del hogar entero (estado,
 // sesiones, clientes, personas) es de dueños y administradores; un miembro va a Conversaciones.
+// (El gateway es quien manda: esto solo evita enseñar pantallas que darían 403.)
 router.beforeEach((to) => {
   const session = useSessionStore()
   const inicio = session.isAdmin ? { name: 'estado' } : { name: 'conversaciones' }
   if (!to.meta.public && !session.token) return { name: 'conectar' }
   if (to.name === 'conectar' && session.token) return inicio
   if (to.meta.admin && !session.isAdmin) return { name: 'conversaciones' }
+  // La casa (#464): también un miembro cuyo aparato tiene `home:read` o `home:control`.
+  if (to.meta.casa && !session.canSeeCasa) return { name: 'conversaciones' }
   return true
 })

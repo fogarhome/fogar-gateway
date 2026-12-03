@@ -47,6 +47,7 @@ from fogar_gateway.services.channel import (
 from fogar_gateway.services.pacing import AudioPacer
 from fogar_gateway.services.pipeline_tracker import PipelineTracker
 from fogar_gateway.services.reconnection import describe_error
+from fogar_gateway.services.scopes import HOME_READ
 from fogar_gateway.services.speech.ports import TextToSpeechProvider, TtsStream
 from fogar_gateway.services.turns import EndReason, _tool_call_message
 
@@ -573,6 +574,17 @@ class EventHub:
         """Un canal nuevo: se adjuntan los aparatos con `/events` que pueden verlo. Síncrono."""
         for device in list(self._devices.values()):
             device.attach(channel)
+
+    def publish_home(self, data: dict) -> None:
+        """Un evento del hogar (#473: los `device_*`) a cada aparato con `/events` que puede leer
+        `/home/devices` (`home:read` entre sus scopes efectivos, que `home:admin` incluye). Con id
+        y en su búfer, como los demás: se reenvía al reanudar. Síncrono, en el event loop.
+
+        Los scopes son los de la última vez que abrió su stream (como mucho `STREAM_MAX_S`
+        atrás); un cambio del aparato en `/home/devices` le corta el stream al momento."""
+        for device in list(self._devices.values()):
+            if not device.closed and HOME_READ in device.client.scopes:
+                device.publish(data)
 
     def close_device(self, client_id: str) -> None:
         device = self._devices.pop(client_id, None)

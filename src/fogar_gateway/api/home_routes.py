@@ -14,9 +14,11 @@ máquina o el aparato personal de un dueño o administrador que lo pidió).
   PUT    /home/users/{id}/password    — contraseña nueva (la recuperación de la CLI)
   DELETE /home/users/{id}             — borra a la persona, sus aparatos y sus conversaciones
   GET    /home/devices[/{id}]         — aparatos (sin la clave: su huella `key_fp`), con sus scopes
+                                        y si están conectados ahora (`connected`, #473)
   POST   /home/devices                — alta (la respuesta trae su `client_key`, la única vez)
-  PATCH  /home/devices/{id}           — campos, scopes (uno del hogar hasta `home:read`; a uno
-                                        personal solo se le quitan)
+  PATCH  /home/devices/{id}           — campos, scopes (uno del hogar hasta `home:read` y
+                                        `home:control`, más `homeassistant:bridge` si es de
+                                        tipo `ha`; a uno personal solo se le quitan)
   DELETE /home/devices/{id}           — lo retira (no lo borra) y corta sus sesiones (4200)
   POST   /home/devices/{id}/rotate-key — clave nueva
 
@@ -38,7 +40,7 @@ Reglas:
 import asyncio
 import json
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from anyio import from_thread
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, status
@@ -67,6 +69,7 @@ from fogar_gateway.models.admin_schemas import (
     UserCreate,
     UserUpdate,
 )
+from fogar_gateway.services import device_feed
 from fogar_gateway.services.auth import hash_key, hash_password, new_key
 from fogar_gateway.services.notify_device import (
     INVALID_NOTIFY_DEVICE,
@@ -75,9 +78,10 @@ from fogar_gateway.services.notify_device import (
 )
 from fogar_gateway.services.scopes import (
     DEFAULT_SCOPES,
+    HA_ONLY,
     HOME_READ,
-    HOUSEHOLD_CAP,
     SCOPE_NOT_ALLOWED,
+    household_cap,
     normalize_scopes,
     to_list,
 )
@@ -206,7 +210,11 @@ def create_user(body: UserCreate, principal: Principal = Depends(require_admin))
         return _view(user, membership)
 
 
-def _update(user_id: str, body: UserUpdate, principal: Principal) -> tuple[UserResponse, list[str]]:
+def _update(
+    user_id: str, body: UserUpdate, principal: Principal
+) -> tuple[UserResponse, list[str], bool]:
+    """La vista y los aparatos a cortar: todo lo vivo si se desactiva a la persona; solo `/events`
+    y `/home/ha/stream` (que se rehacen con los permisos de ahora) si cambia su rol."""
     patch = body.model_dump(exclude_unset=True)
     if any(v is None for k, v in patch.items() if k != "agent"):
         raise HTTPException(status_code=422, detail="null_not_allowed")
@@ -221,6 +229,7 @@ def _update(user_id: str, body: UserUpdate, principal: Principal) -> tuple[UserR
             user.display_name = patch["display_name"]
         if "is_active" in patch:
             user.is_active = patch["is_active"]
+        role_changed = "role" in patch and patch["role"] != m.role
         if "role" in patch:
             m.role = patch["role"]
         if "agent" in patch:
@@ -230,17 +239,18 @@ def _update(user_id: str, body: UserUpdate, principal: Principal) -> tuple[UserR
         session.commit()
         session.refresh(user)
         session.refresh(m)
-        cut = _device_ids(session, user_id) if patch.get("is_active") is False else []
-        return _view(user, m), cut
+        deactivated = patch.get("is_active") is False
+        cut = _device_ids(session, user_id) if deactivated or role_changed else []
+        return _view(user, m), cut, deactivated
 
 
 @router.patch("/users/{user_id}", response_model=UserResponse)
 async def update_user(
     user_id: str, body: UserUpdate, request: Request, principal: Principal = Depends(require_admin)
 ) -> UserResponse:
-    view, cut = await asyncio.to_thread(_update, user_id, body, principal)
+    view, cut, deactivated = await asyncio.to_thread(_update, user_id, body, principal)
     for device_id in cut:
-        close_client_sessions(request.app, device_id)
+        (close_client_sessions if deactivated else close_client_events)(request.app, device_id)
     return view
 
 
@@ -259,28 +269,37 @@ def set_password(
         session.commit()
 
 
-def _delete(user_id: str, principal: Principal) -> list[str]:
+def _delete(user_id: str, principal: Principal) -> tuple[list[str], list[str]]:
+    """Borra a la persona; devuelve (todos sus aparatos, los que no estaban retirados)."""
     with Session(get_engine()) as session:
         user, m = _get(session, user_id)
         if m.role == "owner":
             _require_owner_level(principal)
         _keep_an_owner(session, user, m)
         devices = _device_ids(session, user_id)
+        live = list(session.exec(
+            select(ClientRecord.id).where(
+                ClientRecord.user_id == user_id,
+                ClientRecord.retired_at.is_(None),  # type: ignore[union-attr]
+            )
+        ).all())
         for device_id in devices:  # la FK ya lo pondría a NULL; así no depende del PRAGMA
             clear_notify_device(session, device_id)
         # ON DELETE CASCADE: sus conversaciones privadas, su pertenencia y sus dispositivos.
         session.delete(user)
         session.commit()
-        return devices
+        return devices, live
 
 
 @router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_user(
     user_id: str, request: Request, principal: Principal = Depends(require_admin)
 ) -> None:
-    devices = await asyncio.to_thread(_delete, user_id, principal)
+    devices, live = await asyncio.to_thread(_delete, user_id, principal)
     for device_id in devices:
         close_client_sessions(request.app, device_id)
+    for device_id in live:  # borrados con su persona; los ya retirados ya se anunciaron
+        device_feed.publish(request.app, device_feed.removed_event(device_id))
     conversations = getattr(request.app.state, "conversations", None)
     if conversations is not None:
         await conversations.load()  # el índice de push ya no debe ver las que se fueron
@@ -368,9 +387,10 @@ def _check_agent_consistency(default_agent: str | None, allowed_agents: list[str
         )
 
 
-def check_household_scopes(scopes: frozenset[str]) -> None:
-    """Un aparato del hogar llega como mucho a `home:read` (#410): 422 si piden más."""
-    if not scopes <= HOUSEHOLD_CAP:
+def check_household_scopes(scopes: frozenset[str], client_type: str | None) -> None:
+    """Un aparato del hogar llega como mucho a `home:read` (#410) y `home:control` (#464), más
+    `homeassistant:bridge` si es de tipo `ha` (#457): 422 si piden más."""
+    if not scopes <= household_cap(client_type):
         raise HTTPException(status_code=422, detail=SCOPE_NOT_ALLOWED)
 
 
@@ -388,9 +408,30 @@ def _lists_to_json(data: dict[str, Any]) -> dict[str, Any]:
 
 
 @router.get("/devices", response_model=list[ClientResponse])
-def list_clients(session: Session = Depends(get_db_session)) -> list[ClientResponse]:
+def list_clients(request: Request, session: Session = Depends(get_db_session)) -> list[ClientResponse]:
     records = session.exec(select(ClientRecord).where(ClientRecord.retired_at.is_(None))).all()  # type: ignore[union-attr]
-    return [ClientResponse.from_record(r) for r in records]
+    # #473: quién está conectado ahora, leído en el event loop (la presencia vive allí).
+    live = from_thread.run_sync(device_feed.presence_snapshot, request.app)
+    return [device_feed.with_presence(ClientResponse.from_record(r), live.get(r.id)) for r in records]
+
+
+def device_view(app: FastAPI, rec: ClientRecord) -> ClientResponse:
+    """`GET /home/devices/{id}` de este aparato, con su conexión de ahora (#473). Desde una ruta
+    síncrona (lee la presencia en el event loop)."""
+    since = from_thread.run_sync(device_feed.presence_of, app, rec.id)
+    return device_feed.with_presence(ClientResponse.from_record(rec), since)
+
+
+def publish_device(app: FastAPI, kind: Literal["device_added", "device_updated"], view: ClientResponse) -> None:
+    """El `device_added`/`device_updated` de `/events` (#473). Desde una ruta síncrona."""
+    from_thread.run_sync(device_feed.publish, app, device_feed.device_event(kind, view))
+
+
+def device_retired(app: FastAPI, client_id: str) -> None:
+    """Un aparato retirado (o borrado con su persona): fuera sus sesiones vivas (4200) y
+    `device_removed` por `/events` (#473). En el event loop."""
+    close_client_sessions(app, client_id)
+    device_feed.publish(app, device_feed.removed_event(client_id))
 
 
 def create_client_record(
@@ -408,7 +449,7 @@ def create_client_record(
     _check_agent_consistency(body.default_agent, body.allowed_agents)
     scopes = normalize_scopes(body.scopes) if body.scopes is not None else DEFAULT_SCOPES
     if user_id is None:
-        check_household_scopes(scopes)
+        check_household_scopes(scopes, body.client_type)
     data = _lists_to_json(body.model_dump())
     data["scopes"] = json.dumps(to_list(scopes))
     data["key_hash"] = hash_key(data.pop("client_key") or new_key())
@@ -435,19 +476,23 @@ def create_client_record(
 @router.post("/devices", response_model=ClientWithKey, status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_admin)])
 def create_client(
     body: ClientCreate,
+    request: Request,
     session: Session = Depends(get_db_session),
 ) -> ClientWithKey:
     key = body.client_key or new_key()
     record = create_client_record(session, body.model_copy(update={"client_key": key}))
-    return ClientWithKey.from_record(record, key)
+    view = device_view(request.app, record)
+    publish_device(request.app, "device_added", view)
+    return ClientWithKey(**view.model_dump(), client_key=key)
 
 
 @router.get("/devices/{client_id}", response_model=ClientResponse)
 def get_client(
     client_id: str,
+    request: Request,
     session: Session = Depends(get_db_session),
 ) -> ClientResponse:
-    return ClientResponse.from_record(_get_or_404(session, client_id))
+    return device_view(request.app, _get_or_404(session, client_id))
 
 
 @router.patch("/devices/{client_id}", response_model=ClientResponse)
@@ -473,12 +518,22 @@ def update_client(
         scopes = normalize_scopes(patch["scopes"])
         # Uno del hogar, hasta su tope; uno personal solo puede perder lo que pidió (para pedir
         # más, su persona inicia sesión otra vez).
-        limit = HOUSEHOLD_CAP if rec.user_id is None else normalize_scopes(
+        limit = household_cap(patch.get("client_type", rec.client_type)) if rec.user_id is None else normalize_scopes(
             ClientResponse.from_record(rec).scopes
         )
         if not scopes <= limit:
             raise HTTPException(status_code=422, detail=SCOPE_NOT_ALLOWED)
         patch["scopes"] = json.dumps(to_list(scopes))
+    elif (
+        rec.user_id is None
+        and rec.client_type == "ha"
+        and "client_type" in patch
+        and patch["client_type"] != "ha"
+    ):
+        # Un aparato del hogar que deja de ser `ha` pierde el puente (#457) y `home:announce`
+        # (#471) también guardados: volver a `ha` no se los devuelve en silencio. Sigue siendo 200.
+        stored = [s for s in ClientResponse.from_record(rec).scopes if s not in HA_ONLY]
+        patch["scopes"] = json.dumps(to_list(stored))
     for field, value in _lists_to_json(patch).items():
         setattr(rec, field, value)
     session.add(rec)
@@ -488,7 +543,9 @@ def update_client(
     # reconectar (con `resync`): sus adaptadores no se recalculan en caliente.
     cut = close_client_sessions if patch.get("is_active") is False else close_client_events
     from_thread.run_sync(cut, request.app, client_id)  # ruta síncrona: el corte, en el loop
-    return ClientResponse.from_record(rec)
+    view = device_view(request.app, rec)
+    publish_device(request.app, "device_updated", view)
+    return view
 
 
 def retire_client(session: Session, rec: ClientRecord) -> None:
@@ -510,13 +567,27 @@ def close_client_sessions(app: FastAPI, client_id: str) -> None:
         bridge.revoke()
     dictation_routes.revoke(client_id)
     close_client_events(app, client_id)
+    ha_link = getattr(app.state, "ha_link", None)
+    if ha_link is not None:
+        # El puente de Home Assistant (#457), si es suyo: 4200 sin esperar a la revalidación.
+        task = asyncio.get_running_loop().create_task(ha_link.revoke(client_id))
+        _ha_revocations.add(task)
+        task.add_done_callback(_ha_revocations.discard)
+
+
+# Las revocaciones del puente en vuelo: una referencia para que el GC no las corte a medias.
+_ha_revocations: set[asyncio.Task] = set()
 
 
 def close_client_events(app: FastAPI, client_id: str) -> None:
-    """Corta su `/events` ya: al reconectar se rehace con su configuración de ahora."""
+    """Corta su `/events` y su `/home/ha/stream` ya: al reconectar se rehacen con su configuración
+    y sus permisos de ahora."""
     events = getattr(app.state, "events", None)
     if events is not None:
         events.close_device(client_id)
+    ha_home = getattr(app.state, "ha_home", None)
+    if ha_home is not None:
+        ha_home.close_client(client_id)
 
 
 def _retire_client_record(client_id: str, principal: Principal) -> None:
@@ -529,7 +600,7 @@ async def delete_client(
     client_id: str, request: Request, principal: Principal = Depends(require_admin)
 ) -> None:
     await asyncio.to_thread(_retire_client_record, client_id, principal)
-    close_client_sessions(request.app, client_id)
+    device_retired(request.app, client_id)
 
 
 @router.post("/devices/{client_id}/rotate-key", response_model=ClientWithKey)
@@ -557,4 +628,4 @@ def rotate_client_key(
         ) from None
     session.refresh(rec)
     from_thread.run_sync(close_client_sessions, request.app, client_id)  # la clave vieja ya no vale
-    return ClientWithKey.from_record(rec, key)
+    return ClientWithKey(**device_view(request.app, rec).model_dump(), client_key=key)

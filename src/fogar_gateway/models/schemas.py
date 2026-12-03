@@ -1,6 +1,7 @@
+import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
 from fogar_gateway.core.session_key import AGENT_ID_PATTERN
 
@@ -96,6 +97,33 @@ class Handshake(BaseModel):
     # Lo que el aparato sabe hacer (pantalla, micrófono…; M20): se guarda y se enseña, aún no
     # decide nada. Sin el campo, se conservan las que ya tenía.
     capabilities: Capabilities | None = None
+
+    model_config = ConfigDict(extra="allow")
+
+
+_HA_VERSION_RE = re.compile(r"[\w.+-]{1,32}")
+
+
+def ha_version_or_none(value: object) -> str | None:
+    """Una versión de HA o de su integración, solo si parece una versión (`^[\\w.+-]{1,32}$`).
+
+    Es cosmética y acaba en logs y en `fogar-gw status`: lo demás (saltos de línea, secuencias
+    ANSI, otro tipo…) queda en None. La usan `HaHandshake` y el túnel `ha_ws_opened` (#462)."""
+    return value if isinstance(value, str) and _HA_VERSION_RE.fullmatch(value) else None
+
+
+class HaHandshake(BaseModel):
+    """Primer mensaje de `/ws/ha` (#457), el puente de Home Assistant. Misma credencial y mismos
+    límites que `Handshake`; abrirlo exige `homeassistant:bridge` (si no, cierre 4011). Los campos
+    que no conoce se ignoran."""
+
+    token: Annotated[str, StringConstraints(max_length=CREDENTIAL_MAX_LEN)]
+    # La versión la comprueba `read_handshake` sobre el JSON crudo (cierre 4003) antes de validar.
+    protocol: int | None = None
+    # Cosméticas (logs y `fogar-gw status`): lo que no parece una versión (larga, otro tipo, saltos
+    # de línea, ANSI…) queda en None sin rechazar el handshake; por eso `before`, antes del tipo.
+    ha_version: Annotated[str | None, BeforeValidator(ha_version_or_none)] = None
+    integration_version: Annotated[str | None, BeforeValidator(ha_version_or_none)] = None
 
     model_config = ConfigDict(extra="allow")
 

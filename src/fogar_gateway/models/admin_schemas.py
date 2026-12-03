@@ -76,7 +76,8 @@ class ClientCreate(BaseModel):
     push_enabled: bool = True
     tool_calls_enabled: bool = False
     # 5.0 (#410): los permisos que se le conceden; sin ellos, `conversations:write`. Un aparato
-    # del hogar llega como mucho a `home:read` (422 `scope_not_allowed`).
+    # del hogar llega como mucho a `home:read` y `home:control`, más `homeassistant:bridge` si es
+    # de tipo `ha` (422 `scope_not_allowed`).
     scopes: Scopes | None = None
 
 
@@ -137,6 +138,10 @@ class ClientResponse(BaseModel):
     silence_timeout_s: float
     push_enabled: bool
     tool_calls_enabled: bool
+    # #473: si tiene ahora alguna conexión viva (`/ws/stream`, `/ws/ha` o `/events`) y desde
+    # cuándo; de la memoria del gateway (`services/presence.py`), nunca de la BD.
+    connected: bool = False
+    connected_since: datetime | None = None
 
     @classmethod
     def from_record(cls, r: ClientRecord) -> "ClientResponse":

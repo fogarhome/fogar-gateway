@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
-import { cancelPairing, getPairing, listPairings, openPairing } from '@/api/admin'
+import { cancelPairing, getAccess, getPairing, listPairings, openPairing } from '@/api/admin'
 import { ApiError } from '@/api/http'
-import type { PairingOpened, PairingState } from '@/api/types'
+import type { AccessRoute, PairingOpened, PairingState } from '@/api/types'
 import { copyText } from '@/lib/clipboard'
 import { toast } from '@/lib/toasts'
 import { useClientsStore } from '@/stores/clients'
+import { useLiveStore } from '@/stores/live'
 import FgBoton from './FgBoton.vue'
 
 // Emparejar un aparato: abre un código de 6 cifras (10 min, un solo uso) y espera a que el aparato lo
@@ -24,7 +25,27 @@ const lleno = ref(false) // 409: ya hay 5 códigos abiertos
 // 5.0: lo que concede el código. Siempre conversar; ver el hogar y su estado, si se marca (una tablet
 // en la pared). Nunca administrar: un aparato del hogar no tiene persona detrás.
 const verHogar = ref(false)
+// #457: el puente de Home Assistant es un aparato del hogar de tipo `ha` con su propio permiso
+// (`homeassistant:bridge`). El tipo lo fija el código, así que la casilla lo declara aquí. Con él,
+// hablar por los aparatos (`home:announce`, #471: el `notify` de Home Assistant).
+const puenteHa = ref(false)
+// #464: actuar sobre la casa de Home Assistant (`home:control`). Un código no lo propone por sí solo.
+const controlarCasa = ref(false)
 const clients = useClientsStore()
+const live = useLiveStore()
+// #481: la dirección que se escribe en Home Assistant (no puede descubrir el gateway por la tailnet): la primera
+// vía utilizable de /system/access. `url: null` = sin vía recomendable (o no se pudo leer); sin valor, aún no se sabe.
+const direccionHa = ref<{ url: string | null; lan: boolean } | undefined>()
+// El mDNS no cruza la tailnet: «Descubiertos» solo vale en la LAN, y mientras el gateway se anuncie (en vivo).
+const descubiertos = computed(() => direccionHa.value?.lan === true && live.state?.mdns?.state === 'announced')
+
+// Como `access._rank` del gateway, pero sin «protegida»: un Cloudflare Access delante no lo atraviesa la integración.
+const utilParaHa = (r: AccessRoute): boolean =>
+  r.kind === 'public' ? r.status === 'ok' : !['inalcanzable', 'otro_gateway', 'conflicto'].includes(r.status)
+// Emparejar un `ha` sustituye al anterior (solo hay un puente vivo): el aviso nombra el que hay ahora.
+const haEmparejados = computed(() =>
+  clients.items.filter((c) => c.client_type === 'ha' && !c.user_id && c.scopes?.includes('homeassistant:bridge')).map((c) => c.name).join(', '),
+)
 const ahora = ref(performance.now())
 let recibido = 0
 let fuera = false // el panel ya se cerró o se desmontó
@@ -81,14 +102,29 @@ async function siYaSeUso(p: PairingOpened, e: unknown): Promise<void> {
   void clients.refresh()
 }
 
+/** Solo lee. Si no se puede leer, sale el mismo aviso de «sin dirección» que en la CLI. */
+async function cargarDireccionHa(mio: number): Promise<void> {
+  const a = await getAccess().catch(() => undefined)
+  if (fuera || mio !== intento || !puenteHa.value) return
+  const r = a?.routes.find(utilParaHa)
+  direccionHa.value = { url: r ? r.url.replace(/\/$/, '') : null, lan: r?.kind === 'lan' }
+}
+
 async function abrir(): Promise<void> {
   anular() // «Otro código» no deja el anterior abierto
+  direccionHa.value = undefined
   estado.value = 'abriendo'
   const mio = ++intento
   try {
-    const p = await openPairing({
-      scopes: verHogar.value ? ['conversations:write', 'home:read'] : ['conversations:write'],
-    })
+    // Como `fogar-gw pair --type ha`: el puente siempre con conversaciones y lectura del hogar,
+    // marque o no «ver el hogar».
+    const scopes = puenteHa.value
+      ? ['conversations:write', 'home:read', 'homeassistant:bridge', 'home:announce']
+      : verHogar.value
+        ? ['conversations:write', 'home:read']
+        : ['conversations:write']
+    if (controlarCasa.value) scopes.push('home:control')
+    const p = await openPairing(puenteHa.value ? { client_type: 'ha', scopes } : { scopes })
     if (fuera || mio !== intento) {
       void cancelPairing(p.id).catch(() => undefined)
       return
@@ -97,6 +133,7 @@ async function abrir(): Promise<void> {
     recibido = performance.now()
     ahora.value = recibido
     estado.value = 'open'
+    if (puenteHa.value) void cargarDireccionHa(mio)
   } catch (e) {
     if (fuera || mio !== intento) return
     estado.value = 'error'
@@ -152,6 +189,7 @@ onMounted(() => {
   window.addEventListener('pagehide', alSalirDeLaPagina)
   window.addEventListener('pageshow', alVolverALaPagina)
   void abrir()
+  void clients.refresh() // el aviso de «sustituye al Home Assistant» necesita la lista al día
   sondeo = setInterval(() => void comprobar(), 2000)
   reloj = setInterval(() => {
     ahora.value = performance.now()
@@ -188,6 +226,23 @@ onBeforeUnmount(() => {
         <input v-model="verHogar" type="checkbox" :disabled="estado === 'abriendo'" @change="cambiarPermiso" />
         Que también pueda ver el hogar y su estado (personas, aparatos, servicios). Nunca administrarlo.
       </label>
+      <label class="permiso fg-meta">
+        <input v-model="controlarCasa" type="checkbox" :disabled="estado === 'abriendo'" @change="cambiarPermiso" />
+        Controlar la casa: que pueda encender, apagar y ajustar lo que Home Assistant expone a Assist. Lo delicado (abrir una cerradura, desarmar la alarma) sigue siendo cosa de admins.
+      </label>
+      <label class="permiso fg-meta">
+        <input v-model="puenteHa" type="checkbox" :disabled="estado === 'abriendo'" @change="cambiarPermiso" />
+        Puente de Home Assistant: este código es para la integración de Home Assistant, que habla con Fogar por su propio canal.
+      </label>
+      <p v-if="puenteHa && haEmparejados" class="fg-meta" data-test="sustituye-ha">
+        Sustituye al Home Assistant emparejado ahora ({{ haEmparejados }}): dejará de conectar.
+      </p>
+      <p v-if="puenteHa && direccionHa" class="fg-meta" data-test="direccion-ha">
+        <template v-if="direccionHa.url">
+          Dirección en Home Assistant: <strong>{{ direccionHa.url }}</strong><template v-if="descubiertos"> o búscalo en Descubiertos</template>.
+        </template>
+        <template v-else>Sin dirección recomendable para Home Assistant: mira `fogar-gw access` en el servidor.</template>
+      </p>
       <p class="fg-meta nota">El aparato pondrá su nombre y su tipo; después puedes cambiarlos. Un código vale una sola vez.</p>
     </template>
     <template v-else-if="estado === 'expired' || estado === 'cancelled'">

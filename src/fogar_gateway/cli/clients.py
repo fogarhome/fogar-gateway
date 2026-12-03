@@ -21,7 +21,23 @@ COLUMNS = [
 
 
 # Lo que un administrador puede conceder a un aparato del hogar (5.0, #410): nunca home:admin.
-HOUSEHOLD_SCOPES = ("conversations:read", "conversations:write", "home:read")
+HOUSEHOLD_SCOPES = (
+    "conversations:read",
+    "conversations:write",
+    "home:read",
+    "home:control",
+    "homeassistant:bridge",
+    "home:announce",
+)
+# Lo que propone `pair --type ha` sin `--scope` (#457): con el puente, hablar por los aparatos
+# (#471, el `notify` de Home Assistant). Lo aprueba el administrador al abrir el código.
+HA_SCOPES = (
+    "conversations:read",
+    "conversations:write",
+    "home:read",
+    "homeassistant:bridge",
+    "home:announce",
+)
 
 
 def _out(ctx: click.Context) -> Out:
@@ -45,7 +61,17 @@ def _show_key(out: Out, data: dict[str, Any]) -> None:
 
 
 # Campos que devuelve el gateway pero no se editan.
-READ_ONLY = {"id", "key_fp", "created_at", "client_key", "user_id", "capabilities", "last_seen_at"}
+READ_ONLY = {
+    "id",
+    "key_fp",
+    "created_at",
+    "client_key",
+    "user_id",
+    "capabilities",
+    "last_seen_at",
+    "connected",  # #473: de la memoria del gateway
+    "connected_since",
+}
 
 
 def set_values(pairs: tuple[str, ...], fields: Iterable[str]) -> dict[str, Any]:
@@ -122,7 +148,8 @@ def show(ctx: click.Context, ref: str) -> None:
 @click.option("--agent", help="Agente por defecto.")
 @click.option("--allowed-agent", "allowed", multiple=True, help="Agente permitido (repetible).")
 @click.option("--scope", "scopes", multiple=True, type=click.Choice(HOUSEHOLD_SCOPES),
-              help="Permiso que se le concede (repetible). Sin ninguno, conversations:write.")
+              help="Permiso que se le concede (repetible; home:control deja actuar sobre la "
+                   "casa). Sin ninguno, conversations:write.")
 @click.option("--import-key", is_flag=True, help="Importar una clave existente desde stdin.")
 @click.pass_context
 def add(

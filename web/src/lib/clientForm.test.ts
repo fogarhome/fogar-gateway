@@ -41,4 +41,27 @@ describe('clientForm', () => {
     expect(validate(f).default_agent).toBeDefined()
     expect(validate({ ...f, allowed_agents: 'main, casa' }).default_agent).toBeUndefined()
   })
+  it('el PATCH solo lleva el puente y home:announce si el tipo es ha', () => {
+    const ha = { ...cliente, client_type: 'ha' as const, scopes: ['conversations:write', 'homeassistant:bridge', 'home:announce'] }
+    expect(diff(ha, { ...toForm(ha), home_control: true })).toEqual({ scopes: [...ha.scopes, 'home:control'] })
+    // Cambia a otro tipo en el mismo formulario: el gateway rechazaría el puente en un screen.
+    expect(diff(ha, { ...toForm(ha), client_type: 'screen', home_control: true })).toEqual({
+      client_type: 'screen',
+      scopes: ['conversations:write', 'home:control'],
+    })
+  })
+  it('«Controlar la casa» añade o quita home:control de los scopes, sin tocar los demás (#464)', () => {
+    const conScopes = { ...cliente, scopes: ['conversations:read', 'conversations:write', 'home:read'] }
+    expect(toForm(conScopes).home_control).toBe(false)
+    expect(diff(conScopes, toForm(conScopes))).toEqual({})
+    expect(diff(conScopes, { ...toForm(conScopes), home_control: true })).toEqual({
+      scopes: ['conversations:read', 'conversations:write', 'home:read', 'home:control'],
+    })
+    const conControl = { ...cliente, scopes: ['conversations:write', 'home:control'] }
+    expect(toForm(conControl).home_control).toBe(true)
+    expect(diff(conControl, { ...toForm(conControl), home_control: false })).toEqual({ scopes: ['conversations:write'] })
+    // Un gateway que no manda scopes: sin la casilla marcada no se manda nada.
+    expect(toForm(cliente).home_control).toBe(false)
+    expect(diff(cliente, toForm(cliente))).toEqual({})
+  })
 })

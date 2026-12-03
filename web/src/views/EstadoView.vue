@@ -6,7 +6,7 @@ import AccesoOpenClaw from '@/components/AccesoOpenClaw.vue'
 import FgBoton from '@/components/FgBoton.vue'
 import FgEstado from '@/components/FgEstado.vue'
 import LienzoServicios from '@/components/LienzoServicios.vue'
-import { formatDuration, formatModes, formatSeconds } from '@/lib/format'
+import { formatDateTime, formatDuration, formatModes, formatSeconds } from '@/lib/format'
 import { finding, headline, serviceTone } from '@/lib/health'
 import { CLOSE_REASON, HANDSHAKE_REJECTED, label, PROVIDER, TURN_ERROR } from '@/lib/labels'
 import { toast } from '@/lib/toasts'
@@ -121,6 +121,14 @@ const peor = computed(() => {
   }
 })
 
+// El puente de Home Assistant: un gateway anterior no manda el bloque y cuenta como sin conectar.
+const puente = computed(() => {
+  const b = live.state?.home_assistant
+  if (!b?.connected) return 'sin conectar'
+  const version = b.ha_version ? ` (HA ${b.ha_version})` : ''
+  return `conectado desde ${formatDateTime(b.since)}${version}`
+})
+
 const conectados = computed(() =>
   (live.state?.sessions ?? []).map((row) => ({
     id: row.session_id,
@@ -167,6 +175,7 @@ const totales = computed(() => {
         <h1 class="fg-h1" aria-live="polite">{{ titulo }}</h1>
         <p v-if="hallazgo" class="fg-sub">{{ hallazgo }}</p>
         <p class="fg-meta">{{ frescura }}</p>
+        <p v-if="live.state" class="fg-meta" data-testid="puente-ha">Home Assistant: {{ puente }}</p>
       </div>
       <FgBoton v-if="caidoOpenclaw" variante="principal" :ocupado="reconectando" @click="reconectar">Reconectar OpenClaw</FgBoton>
       <FgBoton :ocupado="comprobando" @click="comprobar">Comprobar servicios</FgBoton>

@@ -3,7 +3,8 @@
 Descubrimiento y emparejamiento de clientes (#317).
 
 Público, sin autenticación:
-  GET    /.well-known/fogar-gateway  — «soy un Fogar»: servicio, versión e instance_id (sin nombre)
+  GET    /.well-known/fogar-gateway  — «soy un Fogar»: servicio, versión, gateway_id (fijo) e
+                                        instance_id (de este arranque), sin nombre
   POST   /pair                      — el cliente canjea un código (y pide sus scopes) y recibe su
                                        token (una sola vez) y los scopes concedidos
 
@@ -26,8 +27,9 @@ import secrets
 import socket
 from typing import Any
 
+from anyio import from_thread
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from fogar_gateway._version import __version__
 from fogar_gateway.api.deps import require_admin
@@ -35,6 +37,10 @@ from fogar_gateway.api.home_routes import (
     _check_agent_consistency,
     check_household_scopes,
     create_client_record,
+    device_retired,
+    device_view,
+    publish_device,
+    retire_client,
 )
 from fogar_gateway.core.config import settings
 from fogar_gateway.core.logging import fingerprint_key
@@ -44,7 +50,7 @@ from fogar_gateway.db.models import ClientRecord
 from fogar_gateway.models.admin_schemas import ClientCreate, PairingCreate, PairRequest
 from fogar_gateway.services.auth import new_key
 from fogar_gateway.services.pairing import InvalidCode, Pairing, PairingFull, PairingStore
-from fogar_gateway.services.scopes import DEFAULT_SCOPES, normalize_scopes, to_list
+from fogar_gateway.services.scopes import DEFAULT_SCOPES, HA_BRIDGE, normalize_scopes, to_list
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +65,28 @@ def gateway_name() -> str:
     return settings.GATEWAY_NAME or socket.gethostname()
 
 
+def _retire_previous_ha(session: Session, new: ClientRecord) -> list[str]:
+    """Emparejar un `ha` sustituye al anterior (solo hay un puente vivo, y /ws/ha rechaza con 4201
+    a otro aparato): retira los `ha` del hogar anteriores a `new`, como `DELETE /home/devices/{id}`.
+    Solo los puentes de verdad (con `homeassistant:bridge` guardado): un `ha` sin él es, p. ej., el
+    token del agente de conversación de HA (`/v1`, 5.1) y no estorba al puente.
+    Devuelve sus ids; quien llama corta sus sesiones (`device_retired`) en el event loop."""
+    old = session.exec(
+        select(ClientRecord).where(
+            ClientRecord.home_id == new.home_id,
+            ClientRecord.client_type == "ha",
+            ClientRecord.user_id.is_(None),  # type: ignore[union-attr]
+            ClientRecord.retired_at.is_(None),  # type: ignore[union-attr]
+            ClientRecord.id != new.id,
+            # Los scopes se guardan como lista JSON: el nombre entre comillas es exacto.
+            ClientRecord.scopes.contains(f'"{HA_BRIDGE}"'),  # type: ignore[attr-defined]
+        )
+    ).all()
+    for rec in old:
+        retire_client(session, rec)
+    return [rec.id for rec in old]
+
+
 def _store(request: Request) -> PairingStore:
     store: PairingStore = request.app.state.pairing
     return store
@@ -70,10 +98,12 @@ def _store(request: Request) -> PairingStore:
 
 
 @public_router.get("/.well-known/fogar-gateway")
-def well_known() -> dict[str, Any]:
+def well_known(request: Request) -> dict[str, Any]:
     return {
         "service": "fogar-gateway",
         "version": __version__,
+        # Fijo (#472): el mismo tras reiniciar o cambiar de IP. Lo carga el lifespan de la BD.
+        "gateway_id": request.app.state.gateway_id,
         "instance_id": INSTANCE_ID,
     }
 
@@ -86,6 +116,7 @@ def pair(
 ) -> dict[str, Any]:
     offered = body.model_dump(include={"name", "client_type", "output_mode"}, exclude_none=True)
     granted: frozenset[str] = frozenset()
+    replaced: list[str] = []
 
     key = new_key()  # se guarda solo su hash: esta es la única vez que existe en claro
 
@@ -98,7 +129,12 @@ def pair(
         granted = approved & normalize_scopes(body.scopes) if body.scopes is not None else approved
         fields["scopes"] = to_list(granted)
         fields.setdefault("name", f"{fields.get('client_type') or 'cliente'}-{secrets.token_hex(2)}")
-        return create_client_record(session, ClientCreate(**{**fields, "client_key": key}))
+        record = create_client_record(session, ClientCreate(**{**fields, "client_key": key}))
+        # Solo si el tipo `ha` lo fijó el administrador y el aparato nuevo recibe de verdad el
+        # puente: quien canjea un código sin tipo, o pide scopes sin él, no echa al HA vivo.
+        if template.get("client_type") == "ha" and HA_BRIDGE in granted:
+            replaced.extend(_retire_previous_ha(session, record))
+        return record
 
     try:
         record = _store(request).redeem(body.code, create)
@@ -112,6 +148,10 @@ def pair(
     logger.info(
         "Emparejamiento: cliente %s creado (fp=%s)", record.id, fingerprint_key(key)
     )
+    for old_id in replaced:  # el puente viejo se cierra con 4200 y el nuevo entra
+        logger.info("Emparejamiento: Home Assistant %s sustituido por %s", old_id, record.id)
+        from_thread.run_sync(device_retired, request.app, old_id)
+    publish_device(request.app, "device_added", device_view(request.app, record))  # #473
     return {
         "client_id": record.id,
         "name": record.name,
@@ -142,7 +182,7 @@ def open_pairing(body: PairingCreate, request: Request) -> dict[str, Any]:
     # Se valida aquí y no al canjear: un error tiene que salir en la CLI, no en la tele.
     _check_agent_consistency(body.default_agent, body.allowed_agents)
     if body.scopes is not None:
-        check_household_scopes(normalize_scopes(body.scopes))
+        check_household_scopes(normalize_scopes(body.scopes), body.client_type)
     try:
         # Sin los null: no deben pisar lo que proponga el cliente (ni dejarlo sin nombre).
         template = body.model_dump(exclude_unset=True, exclude_none=True)

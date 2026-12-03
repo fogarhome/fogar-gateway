@@ -1,0 +1,138 @@
+"""Política de control de Home Assistant (#464, I3): la tabla entera, quién es admin y que
+falla cerrado."""
+
+import inspect
+import logging
+from itertools import product
+
+import pytest
+
+from fogar_gateway.api.deps import Caller, Machine
+from fogar_gateway.db.models import MembershipRecord, UserRecord
+from fogar_gateway.models.schemas import Client
+from fogar_gateway.services.ha import policy
+from fogar_gateway.services.ha.policy import Decision, actor_kind, decide, safe_decide
+from fogar_gateway.services.stats import gateway_stats
+
+ACTORS = ("machine", "admin", "limited")
+LEVELS = ("everyday", "delicate")
+EXPOSED = (True, False, None)
+OVERRIDES = (None, "all_delicate", "blocked")
+
+
+def _expected(actor, level, exposed, override) -> Decision:
+    """El orden de la spec, escrito aparte de la implementación."""
+    if override == "blocked":
+        return Decision("deny", "entity_blocked")
+    delicate = level == "delicate" or override == "all_delicate"
+    if actor in ("machine", "admin"):
+        return Decision("confirm") if delicate else Decision("allow")
+    if exposed is not True:
+        return Decision("deny", "not_exposed")
+    if delicate:
+        return Decision("deny", "delicate_requires_admin")
+    return Decision("allow")
+
+
+@pytest.mark.parametrize(
+    ("actor", "level", "exposed", "override"), list(product(ACTORS, LEVELS, EXPOSED, OVERRIDES))
+)
+def test_decision_table(actor, level, exposed, override):
+    assert decide(actor, level, exposed, override) == _expected(actor, level, exposed, override)
+
+
+def test_decision_table_covers_every_combination():
+    assert len(list(product(ACTORS, LEVELS, EXPOSED, OVERRIDES))) == 54
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        # La tabla de la spec, fila a fila y a mano.
+        (("machine", "everyday", None, None), Decision("allow")),
+        (("machine", "delicate", False, None), Decision("confirm")),
+        (("admin", "everyday", False, None), Decision("allow")),
+        (("admin", "delicate", None, None), Decision("confirm")),
+        (("limited", "everyday", True, None), Decision("allow")),
+        (("limited", "everyday", False, None), Decision("deny", "not_exposed")),
+        (("limited", "everyday", None, None), Decision("deny", "not_exposed")),
+        (("limited", "delicate", True, None), Decision("deny", "delicate_requires_admin")),
+        # La exposición va antes que el nivel.
+        (("limited", "delicate", False, None), Decision("deny", "not_exposed")),
+        # Encima de la tabla.
+        (("machine", "everyday", True, "blocked"), Decision("deny", "entity_blocked")),
+        (("admin", "everyday", True, "blocked"), Decision("deny", "entity_blocked")),
+        (("limited", "everyday", True, "blocked"), Decision("deny", "entity_blocked")),
+        (("admin", "everyday", True, "all_delicate"), Decision("confirm")),
+        (("machine", "everyday", None, "all_delicate"), Decision("confirm")),
+        (
+            ("limited", "everyday", True, "all_delicate"),
+            Decision("deny", "delicate_requires_admin"),
+        ),
+    ],
+)
+def test_decision_spec_rows(args, expected):
+    assert decide(*args) == expected
+
+
+def test_reason_only_on_deny():
+    for combo in product(ACTORS, LEVELS, EXPOSED, OVERRIDES):
+        decision = decide(*combo)
+        assert (decision.reason is not None) == (decision.kind == "deny")
+
+
+def test_decide_is_pure_sync():
+    assert not inspect.iscoroutinefunction(decide)
+    assert not inspect.iscoroutinefunction(safe_decide)
+
+
+def _caller(scopes: set[str], *, role: str | None = None) -> Caller:
+    device = Client(
+        id="c1",
+        key_hash="h",
+        is_active=True,
+        user_id="u1" if role else None,
+        scopes=frozenset(scopes),
+    )
+    if role is None:
+        return Caller(device=device)
+    return Caller(
+        device=device,
+        user=UserRecord(id="u1", username="ana", display_name="Ana", password_hash="x"),
+        membership=MembershipRecord(user_id="u1", home_id="home", role=role),
+    )
+
+
+def test_actor_kind():
+    assert actor_kind(Machine()) == "machine"
+    assert actor_kind(_caller({"home:admin", "home:read", "home:control"}, role="owner")) == "admin"
+    # Manda el aparato, no la persona: el móvil de una dueña que solo pidió home:control.
+    assert actor_kind(_caller({"home:control"}, role="owner")) == "limited"
+    assert actor_kind(_caller({"home:control", "home:read"})) == "limited"
+    assert actor_kind(_caller(set())) == "limited"
+
+
+def test_safe_decide_matches_decide():
+    for combo in product(ACTORS, LEVELS, EXPOSED, OVERRIDES):
+        assert safe_decide(*combo) == decide(*combo)
+    assert gateway_stats.snapshot()["home_assistant"]["policy_errors"] == 0
+
+
+def test_safe_decide_fails_closed(monkeypatch, caplog):
+    def boom(*_args):
+        raise RuntimeError("texto que no debe salir")
+
+    monkeypatch.setattr(policy, "decide", boom)
+    with caplog.at_level(logging.DEBUG, logger=policy.__name__):
+        assert safe_decide("machine", "everyday", True, None) == Decision("deny", "policy_error")
+    assert gateway_stats.snapshot()["home_assistant"]["policy_errors"] == 1
+    assert "RuntimeError" in caplog.text
+    assert "texto que no debe salir" not in caplog.text
+
+
+def test_unknown_values_fail_closed():
+    # Un valor fuera de los literales nunca acaba en allow.
+    assert safe_decide("otro", "everyday", True, None).kind == "deny"  # type: ignore[arg-type]
+    assert safe_decide("limited", "raro", True, None).kind == "deny"  # type: ignore[arg-type]
+    assert safe_decide("admin", "raro", True, None).kind != "allow"  # type: ignore[arg-type]
+    assert safe_decide("admin", "everyday", True, "raro").kind != "allow"  # type: ignore[arg-type]

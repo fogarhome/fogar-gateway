@@ -16,6 +16,8 @@ export class ApiError extends Error {
     readonly kind: ApiErrorKind,
     readonly status: number,
     message: string,
+    /** El cuerpo `{detail: {code, …}}` de un error con código estable (#464); `message` es su `code`. */
+    readonly detail?: Record<string, unknown>,
   ) {
     super(message)
     this.name = 'ApiError'
@@ -66,13 +68,18 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
 
   if (!response.ok && !okStatuses.includes(response.status)) {
     let detail = response.statusText
+    let extra: Record<string, unknown> | undefined
     try {
       const body = (await response.json()) as { detail?: unknown }
       if (typeof body.detail === 'string') detail = body.detail
+      else if (body.detail && typeof body.detail === 'object' && typeof (body.detail as { code?: unknown }).code === 'string') {
+        extra = body.detail as Record<string, unknown>
+        detail = extra.code as string
+      }
     } catch {
       // cuerpo sin JSON
     }
-    throw new ApiError(kindFor(response.status), response.status, detail)
+    throw new ApiError(kindFor(response.status), response.status, detail, extra)
   }
 
   if (response.status === 204) return undefined as T

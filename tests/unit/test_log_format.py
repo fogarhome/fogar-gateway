@@ -5,7 +5,12 @@ from datetime import datetime
 
 import pytest
 
-from fogar_gateway.core.logging import HealthzAccessFilter, JsonFormatter, configure_logging
+from fogar_gateway.core.logging import (
+    HaEntityAccessFilter,
+    HealthzAccessFilter,
+    JsonFormatter,
+    configure_logging,
+)
 
 _NAMES = ("", "uvicorn", "uvicorn.error", "uvicorn.access")
 
@@ -83,3 +88,68 @@ def test_configure_logging_text_keeps_current_format():
     configure_logging("text")
     fmt = logging.getLogger().handlers[0].formatter
     assert fmt._fmt == "%(asctime)s | %(name)s | %(levelname)s | %(message)s"
+
+
+def _access(path, status=200, method="POST"):
+    return logging.LogRecord(
+        "uvicorn.access", logging.INFO, __file__, 1,
+        '%s - "%s %s HTTP/%s" %d', ("127.0.0.1:1", method, path, "1.1", status), None,
+    )
+
+
+@pytest.mark.parametrize("path, masked", [
+    ("/home/ha/entities/light.salon/actions", "/home/ha/entities/-/actions"),
+    ("/home/ha/entities/light.salon/actions?x=light.salon", "/home/ha/entities/-/actions"),
+    ("/home/ha/entities/light.x%2F..%2Fy/actions", "/home/ha/entities/-/actions"),
+    ("/home/ha/entities/light.x/../y/actions", "/home/ha/entities/-/actions"),
+    ("/home/ha/entities/lock.entrada", "/home/ha/entities/-/actions"),
+    ("/home/ha/entities/", "/home/ha/entities/-/actions"),
+    ("/home/ha/policies/lock.entrada", "/home/ha/policies/-"),
+    ("/home/ha/policies/lock.entrada?a=lock.entrada", "/home/ha/policies/-"),
+    ("/home/ha/policies/a/b", "/home/ha/policies/-"),
+])
+@pytest.mark.parametrize("status", [200, 403, 404, 405, 422, 500])
+@pytest.mark.parametrize("fmt", ["text", "json"])
+def test_ha_entity_filter_masks_the_entity_id(path, masked, status, fmt):
+    record = _access(path, status)
+    assert HaEntityAccessFilter().filter(record) is True
+    assert record.args == ("127.0.0.1:1", "POST", masked, "1.1", status)
+    formatter = JsonFormatter() if fmt == "json" else logging.Formatter("%(name)s | %(message)s")
+    line = formatter.format(record)
+    assert masked in line and str(status) in line
+    for secret in ("salon", "entrada", "light.", "lock.", "%2F", "/../"):
+        assert secret not in line
+
+
+@pytest.mark.parametrize("path", [
+    "/home/ha", "/home/ha/home", "/home/ha/controls", "/home/ha/policies", "/home/ha/policies?x=1",
+    "/home/ha/actions?limit=2", "/home/devices/abc", "/ready",
+])
+def test_ha_entity_filter_leaves_other_paths(path):
+    record = _access(path, method="GET")
+    assert HaEntityAccessFilter().filter(record) is True
+    assert record.args == ("127.0.0.1:1", "GET", path, "1.1", 200)
+
+
+def test_ha_entity_filter_ignores_other_shapes():
+    f = HaEntityAccessFilter()
+    for args in (None, ("x",), {"a": 1}, ("a", "GET", 7, "1.1", 200)):
+        r = logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, "m", None, None)
+        r.args = args
+        assert f.filter(r) is True and r.args == args
+
+
+@pytest.mark.parametrize("fmt", ["text", "json"])
+def test_configure_logging_masks_entities_and_still_drops_healthz(fmt, capsys):
+    access = logging.getLogger("uvicorn.access")
+    access.addHandler(logging.StreamHandler())
+    configure_logging(fmt)
+    assert any(isinstance(f, HaEntityAccessFilter) for f in access.filters)
+    assert any(isinstance(f, HealthzAccessFilter) for f in access.filters)
+    assert access.filter(_access("/healthz", method="GET")) is False
+    access.handle(_access("/healthz", method="GET"))
+    access.handle(_access("/home/ha/entities/light.salon/actions"))
+    access.handle(_access("/home/ha/policies/lock.entrada", method="PUT"))
+    err = capsys.readouterr().err
+    assert "/home/ha/entities/-/actions" in err and "/home/ha/policies/-" in err
+    assert "salon" not in err and "entrada" not in err and "healthz" not in err

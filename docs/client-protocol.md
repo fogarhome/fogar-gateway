@@ -6,7 +6,7 @@ Guía completa para implementar clientes que se conecten a fogar-gateway: cómo 
 
 **Una credencial por aparato.** Un aparato se da de alta emparejándose con un código (del hogar: la tele, un altavoz, Home Assistant) o iniciando sesión con la cuenta de una persona (personal: la web, una app). Recibe un **`token`** una sola vez y lo usa siempre igual: como `token` en el handshake de un WebSocket y como `Authorization: Bearer` en HTTP (§0).
 
-**Permisos (scopes).** El aparato los pide al darse de alta y se le concede lo pedido ∩ su tope (§0, «Permisos»): `conversations:read`, `conversations:write`, `home:read`, `home:admin`. La visibilidad no cambia con ellos: un aparato del hogar ve las conversaciones del hogar; uno personal, además las de su persona.
+**Permisos (scopes).** El aparato los pide al darse de alta y se le concede lo pedido ∩ su tope (§0, «Permisos»): `conversations:read`, `conversations:write`, `home:read`, `home:control`, `home:admin` (y, solo para un aparato del hogar de tipo `ha`, `homeassistant:bridge`, el puente de §17, y `home:announce`, hablar por un aparato, §18). La visibilidad no cambia con ellos: un aparato del hogar ve las conversaciones del hogar; uno personal, además las de su persona.
 
 **Tres puertas, un canal, un vocabulario.** Las tres son suscriptores del mismo canal de cada conversación (§14) y hablan el mismo JSON (`message`, `turn_start`, `token`, `tool_call`, `turn_progress`, `error`, `turn_end`):
 
@@ -61,6 +61,8 @@ Reglas para que el protocolo crezca sin romper a nadie:
 14. [Conversaciones](#14-conversaciones)
 15. [Diagnóstico del pipeline (`pipeline_event`)](#15-diagnóstico-del-pipeline-pipeline_event)
 16. [Chat por HTTP: `/events` y mensajes (5.0)](#16-chat-por-http-events-y-mensajes-50)
+17. [Puente de Home Assistant (`/ws/ha`)](#17-puente-de-home-assistant-wsha)
+18. [Aparatos: quién está conectado y hablar por ellos](#18-aparatos-quién-está-conectado-y-hablar-por-ellos-471-473)
 
 ---
 
@@ -79,21 +81,58 @@ GET http://<host>:8004/.well-known/fogar-gateway
 ```
 
 ```json
-{"service": "fogar-gateway", "version": "1.29.0", "instance_id": "3f9a1c2e7b5d4a60"}
+{"service": "fogar-gateway", "version": "5.2.0", "gateway_id": "0b6f3e52-1c4d-4f7a-9a2e-5d8c7b6a4f31", "instance_id": "3f9a1c2e7b5d4a60"}
 ```
 
-Es un Fogar si responde 200 con `"service": "fogar-gateway"`. No basta con `/healthz`: su `{"status": "ok"}` lo devolvería cualquier servicio. El endpoint no dice el nombre del gateway (privacidad): ese nombre llega al canjear un código en `/pair`, en `gateway.name`, y es el que enseñar al usuario. `instance_id` cambia en cada arranque del proceso y sirve para comprobar que una dirección llega a este gateway; no es un secreto.
+Es un Fogar si responde 200 con `"service": "fogar-gateway"`. No basta con `/healthz`: su `{"status": "ok"}` lo devolvería cualquier servicio. El endpoint no dice el nombre del gateway (privacidad): ese nombre llega al canjear un código en `/pair`, en `gateway.name`, y es el que enseñar al usuario. Ninguno de los dos identificadores es secreto:
 
-Una dirección es `host` o `host:puerto` (puerto 8004 por defecto), sin protocolo. En la LAN se habla en claro (`http://`, `ws://`); detrás de un proxy con TLS, `https://` y `wss://`. En la tailnet, un gateway puede servirse por HTTPS en el 8004 (cuando su dueño ha ejecutado `fogar-gw access setup`; desde 2026-11-29): si está activo, el `http://` plano de la tailnet no responde (400). Prueba `https://` primero y, si no hay respuesta, `http://`; con HTTPS usa `wss://` para el WebSocket. Es TLS normal, con un certificado válido de Tailscale para `*.ts.net`.
+- `gateway_id` (5.2, #472) es **fijo**: un UUID que el gateway genera una vez y guarda en su base de datos. No cambia al reiniciar ni si cambia la IP; solo es otro en una instalación nueva (otra BD). Es el identificador permanente del gateway: el que guardar junto a la dirección y el que Home Assistant usa de `unique_id`. Trátalo como texto opaco. Un gateway anterior a la 5.2 no lo trae.
+- `instance_id` cambia en cada arranque del proceso («este arranque») y sirve para comprobar que una dirección llega a este gateway en marcha (`fogar-gw access`, el TXT del anuncio mDNS).
+
+Una dirección es `host` o `host:puerto` (puerto 8004 por defecto), sin protocolo. En la LAN se habla en claro (`http://`, `ws://`); detrás de un proxy con TLS, `https://` y `wss://`. En la tailnet, un gateway puede servirse por HTTPS (cuando su dueño ha ejecutado `fogar-gw access setup`) en el puerto que diga la dirección: el 443 por defecto (sin puerto, `https://<equipo>.ts.net/`) o el 8443 si el 443 estaba ocupado. Desde la 5.2 ya no va en el 8004 (#470: ahí chocaba con el propio gateway) y el `http://` del 8004 sigue respondiendo por la tailnet (si el gateway escucha en todas las interfaces). Un gateway de la 5.1 con `access setup` servía HTTPS en el 8004, y entonces su `http://` plano no respondía (400): sigue siendo posible hasta que su dueño lo mueva. Prueba `https://` primero y, si no hay respuesta, `http://`; con HTTPS usa `wss://` para el WebSocket. Es TLS normal, con un certificado válido de Tailscale para `*.ts.net`.
 
 Si ya estás emparejado, usa la dirección que guardaste junto a la clave: la clave solo vale en el gateway que la emitió. Si no, busca en este orden y quédate con el primero que responda, con un plazo corto por intento (1–2 s):
 
 1. **La dirección configurada**, si el usuario puso una.
 2. **El mismo equipo:** `127.0.0.1:8004`. Vale igual para el gateway nativo y para Docker con el puerto publicado. Si tu cliente admite otro puerto por configuración, úsalo; no barras puertos. Un gateway que escucha solo en una IP de la LAN (`GATEWAY_HOST`) no responde aquí: ese caso cae en el paso 4.
-3. **La tailnet, si hay Tailscale:** `tailscale status --json` lista los equipos (`Peer[*]`, con `Online`, `DNSName` y `TailscaleIPs`). Pregunta en `:8004` a cada equipo en línea, por su `DNSName` sin el punto final, probando `https://<DNSName>:8004/.well-known/fogar-gateway` primero y `http://` después, en paralelo y con un plazo total de unos 3 s. Si `tailscale` no está o no tiene sesión, salta este paso. Si responde más de uno, deja elegir al usuario por su `DNSName` (o la IP), que es lo que el discovery devuelve: el endpoint no trae nombre (ver arriba).
+3. **La tailnet, si hay Tailscale:** `tailscale status --json` lista los equipos (`Peer[*]`, con `Online`, `DNSName` y `TailscaleIPs`). Pregunta a cada equipo en línea, por su `DNSName` sin el punto final, probando `https://<DNSName>/.well-known/fogar-gateway` (443), `https://<DNSName>:8443/…`, `https://<DNSName>:8004/…` (gateways de la 5.1) y `http://<DNSName>:8004/…`, en paralelo y con un plazo total de unos 3 s. Si `tailscale` no está o no tiene sesión, salta este paso. Si responde más de uno, deja elegir al usuario por su `DNSName` (o la IP), que es lo que el discovery devuelve: el endpoint no trae nombre (ver arriba).
 4. **Si no aparece ninguno,** pide la dirección a mano y compruébala igual, con `/.well-known/fogar-gateway`.
 
 No escanees redes ni rangos de IP.
+
+### Anuncio mDNS (zeroconf, 5.2)
+
+Desde la 5.2 (#472) el gateway se anuncia en la red local por mDNS/DNS-SD mientras está en marcha, y se retira al parar (despedida con TTL 0). Es lo que usa Home Assistant para ofrecer «Fogar» en «Descubiertos» sin escribir la dirección. Un cliente que sepa hablar mDNS puede buscarlo antes del paso 4, pero lo descubierto se comprueba igual con `/.well-known/fogar-gateway` (su `gateway_id` y su `instance_id` deben coincidir con los del TXT).
+
+| Campo | Valor |
+|---|---|
+| Tipo de servicio | `_fogar-gateway._tcp.local.` |
+| Nombre de la instancia | `Fogar Gateway (<equipo>)`; si el gateway no escucha en el 8004, `Fogar Gateway (<equipo>, <puerto>)`. Si otro gateway de la red ya lo usa, zeroconf lo renombra (`…-2`). Es para enseñarlo, no para identificar: usa `gateway_id` |
+| Host (SRV) | `fogar-<equipo>.local.` (no el nombre del equipo: ese ya lo anuncia el sistema con otras direcciones) |
+| Direcciones (A) | Solo IPv4 privadas (10/8, 172.16/12, 192.168/16) de interfaces físicas; la de la ruta por defecto primero. Nunca loopback, enlace local, la tailnet (100.64.0.0/10) ni redes virtuales (Docker, libvirt, VPN). Si el gateway escucha en una IP concreta (`GATEWAY_HOST`), solo esa; si solo escucha en loopback o en la tailnet, no se anuncia |
+| Puerto (SRV) | El puerto en el que escucha de verdad (8004 con `fogar-gw serve`) |
+
+El TXT lleva cinco claves, todas texto y ninguna secreta (tampoco el nombre del gateway, como en `/.well-known`):
+
+| Clave | Ejemplo | Qué es |
+|---|---|---|
+| `version` | `5.2.0` | Versión del gateway, la de `/.well-known` |
+| `gateway_id` | `0b6f3e52-1c4d-4f7a-9a2e-5d8c7b6a4f31` | El de `/.well-known` (desde la 5.2): **fijo**, el mismo tras reiniciar o cambiar de IP. Es el identificador permanente del gateway: el `unique_id` de la entrada en Home Assistant |
+| `instance_id` | `3f9a1c2e7b5d4a60` | La de `/.well-known`: cambia en cada arranque del proceso («este arranque»). Sirve para comprobar que la dirección anunciada llega a este proceso, **no** como identificador: tras un reinicio es otro |
+| `protocol` | `5` | Versión del protocolo WebSocket (§«Versión del protocolo»): la que hay que declarar en el handshake de `/ws/stream` y `/ws/ha` |
+| `https` | `0` | `1` si la dirección y el puerto anunciados hablan TLS (`https://`, `wss://`); `0` si son en claro. En la LAN es `0`: el HTTPS de la tailnet (`fogar-gw access setup`) no está en esas direcciones |
+
+Un cliente ignora las claves del TXT que no conozca (el TXT puede crecer como el resto del protocolo). La dirección que se guarda es `http://<dirección>:<puerto>` (o `https://` con `https=1`).
+
+Cuándo se anuncia lo decide `MDNS_ANNOUNCE`: `auto` (por defecto) anuncia salvo en Docker, `on` también en Docker (con `network_mode: host`) y `off` nunca. Una VPS sin red privada no tiene direcciones que anunciar. Las direcciones se leen al arrancar: si cambia la IP de la LAN, el anuncio cambia al reiniciar el gateway. El estado está en `GET /system/state` (`mdns`: `state` = `announced`, `starting`, `off`, `docker`, `no_lan` o `failed`, con `name`, `addresses`, `port`, `https` y `error`, el tipo del fallo) y en `fogar-gw status`. Si zeroconf falla (sin multicast, sin interfaces), el gateway arranca igual: queda `failed` y un aviso en el log.
+
+**Home Assistant.** La integración lo declara en su `manifest.json`:
+
+```json
+"zeroconf": ["_fogar-gateway._tcp.local."]
+```
+
+y en `async_step_zeroconf` construye la URL con `host`, `port` y `properties["https"]`, comprueba `/.well-known/fogar-gateway` (su `gateway_id` debe ser el del TXT) y usa `properties["gateway_id"]` como `unique_id`: `await self.async_set_unique_id(gateway_id)` y `self._abort_if_unique_id_configured(updates={CONF_URL: url})`. Así, tras reiniciar el gateway no vuelve a ofrecerlo, conserva el «Ignorar» del usuario y, si cambió la IP, corrige la URL de la entrada que ya tenía. El flujo manual (URL escrita a mano) toma el mismo `unique_id` de `/.well-known`, así que un gateway añadido a mano tampoco se ofrece después por descubrimiento. Si el TXT no trae `gateway_id` (un gateway anterior a la 5.2), no hay identificador fijo: no se ofrece por descubrimiento.
 
 ### Emparejarse
 
@@ -159,12 +198,15 @@ Cada aparato tiene **una sola credencial**, su `token`: el mismo en el handshake
 | `conversations:read` | listar las conversaciones que el aparato puede ver y leer su historial |
 | `conversations:write` | crear conversaciones, escribir, parar, quitar un pendiente, la sesión de `/ws/stream` y `/v1`. Incluye `conversations:read` |
 | `home:read` | ver el hogar, sus personas y aparatos y el estado del sistema |
-| `home:admin` | administrar personas, aparatos, emparejamientos y ajustes. Incluye `home:read` |
+| `home:control` | actuar sobre la casa de Home Assistant (§17, «Control de la casa») y verla (`GET /home/ha*`). No incluye ningún otro; solo `home:admin` lo incluye |
+| `home:admin` | administrar personas, aparatos, emparejamientos y ajustes. Incluye `home:read` y `home:control` |
+| `homeassistant:bridge` | abrir el puente `/ws/ha` (§17). No incluye ni lo incluye ningún otro; solo lo puede tener un aparato del hogar de tipo `ha` |
+| `home:announce` | hablar por un aparato del hogar sin pasar por el agente (`POST /home/devices/{id}/say`, §18). No incluye ni lo incluye ningún otro; solo lo puede tener un aparato del hogar de tipo `ha` |
 
 - **Los pide el aparato** en `POST /auth/login` y `POST /pair` (`scopes`); se le concede lo pedido ∩ su tope. Sin la lista, el login concede `conversations:write` y `/pair`, lo que aprobó el administrador.
-- **Tope:** un aparato personal, el rol de su persona (dueño y administrador, los cuatro; miembro, `conversations:*`); uno del hogar, lo que aprobó el administrador, como mucho `home:read` (`home:admin` exige una persona detrás). El tope se aplica en cada petición: si a una persona le bajan el rol, sus aparatos pierden al momento lo que ya no le toca (una sesión de `/ws/stream`, en la siguiente revalidación).
+- **Tope:** un aparato personal, el rol de su persona (dueño y administrador, todos menos `homeassistant:bridge` y `home:announce`; miembro, `conversations:*` y `home:control`); uno del hogar, lo que aprobó el administrador, como mucho `conversations:*`, `home:read` y `home:control` (`home:admin` exige una persona detrás), más `homeassistant:bridge` y `home:announce` si es de tipo `ha` (§17, §18). Nadie gana un permiso solo porque su tope suba: vale lo guardado ∩ el tope, así que `home:control` hay que pedirlo (login) o concederlo (código de emparejamiento, edición del aparato). El tope se aplica en cada petición: si a una persona le bajan el rol, sus aparatos pierden al momento lo que ya no le toca (una sesión de `/ws/stream`, en la siguiente revalidación).
 - **Pedir más:** un aparato personal inicia sesión otra vez; a uno del hogar se los cambia un administrador.
-- **Sin el permiso:** HTTP `403 {"detail": "missing_scope"}` con `WWW-Authenticate: Bearer error="insufficient_scope", scope="<el que falta>"`; `/ws/stream` cierra con **4011** (§13). Los permisos no cambian qué conversaciones ves: una privada de otra persona nunca, ni siquiera con `home:admin`.
+- **Sin el permiso:** HTTP `403 {"detail": "missing_scope"}` con `WWW-Authenticate: Bearer error="insufficient_scope", scope="<el que falta>"`; `/ws/stream` cierra con **4011** (§13), y `/ws/ha` también (§17). Los permisos no cambian qué conversaciones ves: una privada de otra persona nunca, ni siquiera con `home:admin`.
 
 ### Cuando la clave deja de valer
 
@@ -1000,13 +1042,14 @@ Los códigos estándar se quedan donde el significado es de transporte y el est�
 | 4002 | `handshake too large` | El handshake supera `HANDSHAKE_MAX_BYTES` | No, hay que arreglar algo (bug del cliente) |
 | 4003 | `protocol version not supported` | El handshake no trae `protocol: 5` | No, hay que arreglar algo: actualiza el cliente a la versión 5 |
 | 4010 | `invalid or inactive credential` | `token` no válido, o el cliente está desactivado o retirado | No, hay que arreglar algo: vuelve a emparejar (§0) |
-| 4011 | `missing scope` | La credencial vale pero el aparato no tiene `conversations:write` (§0, «Permisos»): en el handshake o, con la sesión abierta, porque se lo quitaron o bajaron el rol a su persona (`SESSION_REVALIDATE_INTERVAL_S`; antes recibes el `turn_end` (`closed`) del turno abierto). La clave sigue valiendo | No, hay que arreglar algo: que el administrador le dé el permiso, o iniciar sesión otra vez pidiéndolo |
+| 4011 | `missing scope` | La credencial vale pero el aparato no tiene `conversations:write` o, en `/ws/ha`, `homeassistant:bridge` (§17) (§0, «Permisos»): en el handshake o, con la sesión abierta, porque se lo quitaron o bajaron el rol a su persona (`SESSION_REVALIDATE_INTERVAL_S`; antes recibes el `turn_end` (`closed`) del turno abierto). La clave sigue valiendo | No, hay que arreglar algo: que el administrador le dé el permiso, o iniciar sesión otra vez pidiéndolo |
 | 4020 | `agent not permitted` | El agente no está en `allowed_agents` del cliente, en el handshake o, con la sesión abierta, porque el administrador lo quitó (`SESSION_REVALIDATE_INTERVAL_S`; antes recibes el `turn_end` (`closed`) del turno abierto). La clave sigue valiendo | No, hay que arreglar algo: otro agente, o que el administrador lo permita |
 | 4021 | `agent not available` | El agente pedido no existe en OpenClaw | No, hay que arreglar algo: otro agente |
 | 4100 | `conversation not found` | La conversación pedida no existe o no es tuya | No, hay que arreglar algo: olvida ese id; sin `conversation` o con `"new"` |
 | 4101 | `conversation agent mismatch` | `agent` distinto del de la conversación pedida | No, hay que arreglar algo: no mandes `agent` al retomar |
 | 4102 | — | **4102 — retirado en la 5.0, no se reutiliza** (era `conversation opened elsewhere`: desde la 5.0 una conversación puede estar abierta en varias sesiones, §14) | — |
 | 4200 | `credential revoked` | Con la sesión abierta, tu cliente se borró, se desactivó o se rotó su clave (`SESSION_REVALIDATE_INTERVAL_S`; al momento si fue desde el panel o la CLI, también un dictado de `/speech/dictation`, §16); antes recibes el `turn_end` (`closed`) del turno abierto | No, hay que arreglar algo: vuelve a emparejar (§0) |
+| 4201 | `ha bridge replaced or already taken` | Solo `/ws/ha` (§17): otra conexión del mismo aparato la sustituyó, o hay ya un puente vivo de otro aparato y esta se rechaza; no reconectes solo | No, hay que arreglar algo: deja la conexión que sobra (una sola instancia de la integración) |
 | 4900 | `handshake timeout` | No mandas el handshake en `HANDSHAKE_TIMEOUT_S` (una red lenta, un cliente que se atascó al conectar) | Con espera |
 | 4901 | `speech unavailable` | Solo `/speech/dictation` (§16): el STT está `off`, no cerró con su final una frase a medias tras `end`, o el mismo aparato abrió otro dictado | Con espera |
 
@@ -1135,6 +1178,7 @@ data: {"type":"turn_start","turn_id":"9f3c…","conversation":"c1","origin":"use
 - Un lector demasiado lento se corta y reanuda igual. Cada ~15 s sin eventos llega un comentario `: ping`.
 - **Cambios del aparato.** Si el administrador cambia la configuración del aparato (agentes permitidos, avisos…), el stream se corta al momento y, al reconectar, llega `resync` con la configuración nueva. Retirarlo, desactivarlo o rotar su clave lo corta igual, y al reconectar recibe `401`.
 - **Cortar la conexión no para ningún turno** (§14). Para parar, `POST /conversations/{id}/cancel`.
+- **Eventos de aparatos** (`device_added`, `device_updated`, `device_removed`, `device_connected`, `device_disconnected`): solo si el aparato tiene `home:read`; ver §18.
 - Los avisos siguen las reglas de §10 (`push_enabled`, agentes permitidos, privadas solo a su dueña). Un `/events` abierto recibe el texto del aviso, pero no cuenta como «alguien lo ve»: el dispositivo de avisos lo sigue recibiendo igual.
 
 ### Entrar en una conversación
@@ -1184,3 +1228,302 @@ Sin audio 10 s, o pasados 120 s, la toma termina como con `end`. Con el STT apag
 
 **Escuchar una respuesta ya terminada: `POST /conversations/{id}/messages/{message_id}/speech`**, con el `id` de esa respuesta en el historial: el `message_id` de su `turn_end` (§5, #465) si lo trae, o si no el de `GET …/messages`. El `message_id` de un `POST …/messages` (y el `id` de su `message` por `/events`) es el de tu mensaje, no el de la respuesta, y aquí da 404. Devuelve en streaming el audio como cuerpo de la respuesta (`audio/L16;rate=24000;channels=1`, el mismo PCM). No pasa por `/events`. El TTS solo se paga cuando alguien pulsa «escuchar». `404 message_not_found` si no es una respuesta del agente que puedas ver; `503 tts_unavailable` con el TTS `off` o caído. Si el TTS deja de dar audio 30 s (`PUSH_TTS_DRAIN_TIMEOUT_S`), el cuerpo termina ahí.
 
+---
+
+## 17. Puente de Home Assistant (`/ws/ha`)
+
+Lo usa la integración `fogar` de Home Assistant (una sola instancia por gateway). No es una sesión de conversación: no hay agente, canal, voz ni turnos, y no depende de OpenClaw (con OpenClaw caído el puente se abre igual). La conexión la abre siempre la integración hacia el gateway. Se identifica, queda conectada y, desde la I2 (#462), abre por el mismo socket un túnel hacia la API WebSocket de Home Assistant (ver «Túnel de la API de Home Assistant» más abajo).
+
+### Permiso y cómo se concede
+
+`/ws/ha` pide el scope **`homeassistant:bridge`**. Solo puede tenerlo un aparato **del hogar** de tipo **`ha`**: una persona no, ni siquiera el dueño, y otro tipo de aparato tampoco. Se concede al abrir el código, que aprueba un administrador: `fogar-gw pair --type ha` propone por defecto `conversations:read`, `conversations:write`, `home:read`, `homeassistant:bridge` y `home:announce` (§18) (en el panel, la casilla «Puente de Home Assistant» marca el código como de tipo `ha` y le añade el permiso; con otro tipo, 422 `scope_not_allowed`). Un aparato `ha` que ya existía (p. ej. el de la 5.1) no lo gana solo y su `/ws/ha` cerrará con 4011: dale el permiso con `fogar-gw clients edit <ref> --set 'scopes:=["conversations:write","home:read","homeassistant:bridge","home:announce"]'` (con `home:announce`, el de §18) o empareja uno nuevo. Si cambias el tipo de un aparato `ha` a otro, pierde también el permiso guardado. El permiso efectivo es el guardado ∩ el tope de hoy, así que cambiar el tipo del aparato o quitarle el scope corta el puente en la siguiente revalidación.
+
+### Handshake
+
+Primer mensaje, JSON de texto, con los mismos límites que `/ws/stream` (`HANDSHAKE_MAX_BYTES`, `HANDSHAKE_TIMEOUT_S`):
+
+```json
+{"protocol": 5, "token": "fgr_…", "ha_version": "2026.11.2", "integration_version": "0.3.0"}
+```
+
+- `protocol` debe ser 5; otro valor cierra con 4003 antes de validar nada.
+- `token`: la credencial del aparato (la de `POST /pair`).
+- `ha_version` e `integration_version`: opcionales, hasta 32 caracteres (`[\w.+-]`); se enseñan en el estado del gateway. Un valor más largo, con otros caracteres o de otro tipo (un número, una lista…) se guarda como `null` y no rechaza el handshake. Los campos desconocidos se ignoran.
+
+### `ready`
+
+```json
+{"type": "ready", "gateway": "mi-servidor", "version": "5.2.0", "protocol": 5}
+```
+
+### Tras el `ready`
+
+- El gateway no manda nada hasta que la integración abre el túnel (`ha_ws_opened`); entonces le manda órdenes de HA. El keepalive es el ping/pong de la librería WebSocket; **no hay cierre por inactividad**.
+- Lo que mande el cliente y no sea del túnel se ignora sin cerrar: `pong`, tipos desconocidos, frames binarios y JSON inválido. Los mensajes del túnel mal formados también se ignoran (ver más abajo).
+- **Revalidación:** cada `SESSION_REVALIDATE_INTERVAL_S` el gateway vuelve a comprobar la credencial: borrada, desactivada o con la clave rotada, cierre 4200; sin `homeassistant:bridge`, 4011. Retirar, desactivar o rotar la clave desde el panel o la CLI lo cierra al momento con 4200.
+- **Una sola conexión por gateway:** si conecta otra **del mismo aparato**, la anterior se cierra con **4201** y la nueva entra. Si conecta una **de otro aparato** mientras hay un puente vivo, se rechaza **la que entra**: cierre **4201** antes del `ready` (el vivo no se toca; el gateway lo anota con un WARNING y lo cuenta en `handshake_rejected.bridge_busy`). No reconectes solo ante 4201: hay una instancia de más. **Para cambiar de instancia de Home Assistant** basta con emparejar la nueva: al canjearse un código que crea un aparato `ha` del hogar, el gateway **retira los puentes `ha` anteriores** de ese hogar, los `ha` con `homeassistant:bridge` guardado (como `DELETE /home/devices/{id}`: clave inservible y `device_removed` por `/events`), y su puente, si estaba vivo, se cierra con **4200**; el gateway lo libera antes de cerrar su socket, así que el nuevo entra sin 4201 aunque el viejo aún no haya terminado de cerrar. Un `ha` sin ese permiso (p. ej. la clave que la 5.1 usaba como token del agente OpenAI de HA, `/v1`) no se toca. Solo afecta al tipo `ha`; emparejar otro tipo no toca nada, y la regla del 4201 sigue protegiendo de un token robado (un `ha` creado de otra forma, por `POST /home/devices`, no revoca el anterior). `fogar-gw pair --type ha` y el panel avisan antes («Sustituye al Home Assistant emparejado ahora (<nombre>)»). Un puente cuyo socket ya murió pero que el gateway aún no ha dado por caído también cuenta como vivo hasta que se detecta.
+- Si el gateway se reinicia o se para, cierra con 1012: reconecta con espera.
+
+### Túnel de la API de Home Assistant (I2)
+
+Tras el `ready`, la integración abre una conexión WebSocket con HA **dedicada al túnel** y reenvía por `/ws/ha` los mensajes de la API de HA en los dos sentidos. El gateway es el cliente de esa API: con ella mantiene una copia viva de la casa (plantas, áreas, dispositivos, entidades con su estado, etiquetas) y la sirve en `/home/ha` (solo lectura). Ningún token de HA pasa por el gateway: la integración nunca reenvía `auth_required`, `auth` ni `auth_ok`.
+
+| Sentido | Mensaje | Qué es |
+|---|---|---|
+| integración → gateway | `{"type": "ha_ws_opened", "ha_version": "2026.11.2"}` | La integración abrió la API de HA y se autenticó (`auth_ok`). Desde aquí el gateway manda órdenes; los `id` empiezan en 1. `ha_version` opcional, hasta 32 caracteres (otro valor es `null`). Cada `ha_ws_opened` reinicia el túnel y la sincronización |
+| integración → gateway | `{"type": "ha_ws_closed", "reason": "auth_invalid" \| "disabled" \| "unavailable"}` | La conexión interna con HA se cayó, se rechazó o se cortó a propósito: las órdenes pendientes fallan y la copia se borra. `auth_invalid` (HA rechazó al usuario «Fogar») deja la copia `auth_invalid` y es lo único que hay que arreglar en HA; `disabled` (I3, #464: el interruptor de la integración) la deja `disabled`; cualquier otro `reason` (o ninguno) cuenta como `unavailable` y la deja `disconnected` |
+| los dos sentidos | `{"type": "ha_ws", "payload": {…}}` | Un mensaje de la API de HA tal cual (`result`, `event`; las órdenes del gateway: `subscribe_events`, `config/…/list`, `get_states`…). `payload` es un objeto |
+| integración → gateway | `{"type": "ha_ws_part", "data": "…", "last": false}` | Un trozo de un `ha_ws` que serializado pasaría de 1 MiB |
+
+**Reglas**
+
+- **Conexión dedicada, `id` del gateway.** La integración no manda nada propio por esa conexión (ni `ping`, ni suscripciones, ni `supported_features`: sin `coalesce_messages`) y reenvía los `id` sin tocarlos. Si necesita la API para otras cosas, abre otra conexión.
+- **Trozos.** La integración serializa el mensaje completo (`{"type":"ha_ws","payload":…}`) y lo parte por **caracteres Unicode** (nunca por bytes) en trozos de como mucho **200 000** caracteres, para que cada frame quede bajo el tope de 1 MiB en UTF-8. El gateway concatena los `data` hasta `last: true` y procesa el resultado como un `ha_ws`. Tope de un mensaje reunido: `HA_WS_MAX_MESSAGE_BYTES` (32 MiB); las órdenes del gateway son pequeñas y nunca se parten.
+- **El usuario «Fogar» de HA es administrador**: `homeassistant/expose_entity/list` lo exige. Si HA rechaza esa orden, la sincronización sigue y las entidades llevan `exposed: null`.
+- **La exposición a Assist se relee** (I3, #464): HA no avisa cuando cambia, así que con la copia `ready` el gateway vuelve a pedir `homeassistant/expose_entity/list` cada **30 s** y también tras cada `entity_registry_updated` (con la relectura de esa lista). Un cambio de exposición hecho en HA tarda, por tanto, hasta unos 30 s en llegar a Fogar. Si una relectura falla, **todas** las entidades pasan a `exposed: null` hasta la siguiente lectura buena, y mientras tanto los miembros y los aparatos del hogar no pueden actuar (ver «Control de la casa»). Si la exposición cambia, el SSE manda un `snapshot` nuevo.
+- **Sincronización** en cada `ha_ws_opened`: suscripción a `state_changed` y a los cinco `*_registry_updated`, luego las listas (`floor`, `area`, `device`, `entity`, `label`), `get_states` y `expose_entity/list`; la copia se cambia de golpe, nunca se sirve a medias. Un `*_registry_updated` vuelve a pedir esa lista (ráfagas agrupadas en 1 s). Si un paso falla, la copia queda `unavailable` y se reintenta con espera (1 s hasta 60 s) mientras el túnel siga abierto. Cada orden espera su `result` `HA_WS_REQUEST_TIMEOUT_S` (10 s); de un error de HA el gateway solo conserva su `code`.
+- **La integración solo deja pasar estas órdenes** (lista blanca, fogarhome/fogar-home-assistant#22): `get_states`, `unsubscribe_events`, `config/{floor,area,device,entity,label}_registry/list`, `homeassistant/expose_entity/list`, `subscribe_events` solo con `state_changed` o un `*_registry_updated` de esos cinco, y `call_service` solo con los pares dominio/servicio del catálogo de acciones (I3). Cualquier otra no llega a HA: vuelve un `result` con `success: false` y `code: not_allowed`. **Ampliar lo que el gateway pide por el túnel o el catálogo obliga a ampliar esa lista en la integración.**
+- **La copia solo guarda atributos de una lista permitida** de 25: los 11 de la I2 (`unit_of_measurement`, `device_class`, `state_class`, `icon`, `brightness`, `color_mode`, `current_temperature`, `temperature`, `hvac_action`, `current_position`, `percentage`) y los 14 que la I3 (#464) necesita para validar una acción y pintar su control (`supported_features`, `supported_color_modes`, `min_color_temp_kelvin`, `max_color_temp_kelvin`, `color_temp_kelvin`, `rgb_color`, `hvac_modes`, `min_temp`, `max_temp`, `target_temp_step`, `volume_level`, `is_volume_muted`, `code_format`, `code_arm_required`). Nunca `entity_picture`, tokens de cámaras, los `media_*` de contenido (título, artista, imagen) ni otro atributo. Tampoco guarda las entidades deshabilitadas. Vive solo en memoria, nunca en la BD.
+- **Reintento de la integración.** Tras `ha_ws_closed`, la integración reintenta sola con espera y manda otro `ha_ws_opened` al volver. Una integración que no manda `ha_ws_opened` sigue conectada; la copia queda `disconnected`.
+
+**Qué ignora y cuenta el gateway (el puente no se cierra)**
+
+- Mensajes del túnel de un puente sustituido (`frames_ignored.stale`) y mensajes mal formados (`ha_ws` sin `payload` objeto, `ha_ws_part` sin `data` texto y `last` booleano: `frames_ignored.invalid`).
+- Un `ha_ws` o `ha_ws_part` antes de `ha_ws_opened` (`dropped.before_open`) o con un `id` desconocido (`dropped.unknown_id`). No cuentan como desconocidos los `result` de las bajas (`unsubscribe_events`) que manda el gateway al resincronizar, ni el `result` tardío o los `event` de una suscripción cuyo `result` no llegó a tiempo: esa suscripción también se da de baja en la siguiente resincronización.
+- Un mensaje reunido que supera el tope (`dropped.too_large`), o un `ha_ws` que llega con un mensaje partido a medias o un reensamblado que no es un `ha_ws` (`dropped.interrupted`): se descarta y se resincroniza. Si pasa durante una sincronización, esa sincronización falla (`unavailable`, `syncs.failed`) y se reintenta con la misma espera; con la copia lista, la primera resincronización es inmediata y otra antes de 60 s espera el doble que la anterior (1 s hasta 60 s), así que un mensaje que siempre llega demasiado grande nunca provoca un bucle.
+- Contadores en `gateway_stats` (`home_assistant`): túneles abiertos y cerrados, sincronizaciones `ok`/`failed`, órdenes con plazo vencido, trozos recibidos.
+
+**Estado y API de lectura.** La copia está `disconnected` (sin puente o sin túnel), `syncing`, `ready`, `unavailable` (falló, reintentando), `auth_invalid` o `disabled` (cortado desde Home Assistant con el interruptor de la integración; I3). `auth_invalid` y `disabled` duran hasta el siguiente `ha_ws_opened`; si entretanto el puente se desconecta, la copia pasa a `disconnected` (una integración que reconecta con el interruptor apagado vuelve a mandar `ha_ws_closed` `disabled`). `/system/state` `home_assistant.tunnel` da `{status, synced_at, entities}`; `fogar-gw status` lo resume como `N entidades`, `sincronizando`, `sin túnel` (`disconnected`), `HA no responde` (`unavailable`), `HA rechazó al usuario Fogar` (`auth_invalid`) o `cortado desde HA` (`disabled`). Fuera de `ready` no hay copia: el panel deja de enseñar la casa anterior y, lista, dice cuándo se sincronizó. Con `home:read` **o** `home:control` (quien controla la casa tiene que verla; sin ninguno, `403 missing_scope` con `scope="home:read"`):
+
+- `GET /home/ha`: `{status, ha_version, synced_at, counts: {floors, areas, devices, entities}}`, siempre 200.
+- **Quién ve qué:** la máquina y un aparato con `home:admin` ven la copia entera; cualquier otro (`home:read` o `home:control` sin `home:admin`) solo ve las entidades con `exposed: true` (expuestas a Assist), tanto en `GET /home/ha/home` y en los `snapshot` del stream como en sus eventos `state`; de `devices` solo le llegan los aparatos de esas entidades. Las no expuestas (y con ellas la presencia: `person.*`, `device_tracker.*`) no le llegan nunca; con `exposed: null` (HA no dijo) tampoco. `counts.entities` de `GET /home/ha` sigue siendo el total.
+- `GET /home/ha/home`: la copia (`as_of`, `floors`, `areas`, `devices`, `entities`, `labels`; cada entidad con `state`, `last_changed`, `attributes` permitidos, `area_id` efectivo, `exposed`, `hidden`…). Si no está `ready`: `503 {"detail": {"code": "ha_unavailable", "status": "…"}}`; el mensaje de HA nunca sale.
+- `GET /home/ha/stream` (SSE, `retry: 1000`): primero `status` y, si está `ready`, `snapshot`; luego `state` (`{entity_id, state, last_changed, attributes}` o `removed: true`; no se manda si la entidad que ve el cliente queda igual, p. ej. cambia solo un atributo que no se guarda), un `snapshot` nuevo tras cada cambio de listas o resincronización y `status` al cambiar. Cada stream dura como mucho `STREAM_MAX_S` (como `/events`); un lector lento se corta y al reconectar recibe otra foto.
+
+### Control de la casa (I3)
+
+Desde la I3 (#464) Fogar también **actúa** sobre Home Assistant: el panel (vista «Casa») y cualquier cliente con la API. No es una pasarela de servicios de HA: solo existe un catálogo cerrado de acciones, cada orden toca **una** entidad y una política decide quién puede qué. El gateway nunca recibe ni manda un `code` de alarma o cerradura.
+
+**Permiso.** Actuar pide **`home:control`** (§0, «Permisos»):
+
+- lo incluye `home:admin` (dueños y administradores que iniciaron sesión pidiéndolo) y nada más lo incluye; la máquina (`X-Admin-Token`) puede siempre;
+- un **miembro** puede tenerlo (su tope es `conversations:*` + `home:control`) y un **aparato del hogar** de cualquier tipo también (tope: `conversations:*`, `home:read`, `home:control`);
+- nadie lo gana solo: un login lo pide en `scopes`; a un aparato del hogar se lo da un administrador al abrir el código (`fogar-gw pair --scope home:control`, o la casilla «Controlar la casa» del panel) o editándolo. Un código de emparejamiento no lo propone por defecto, tampoco `pair --type ha`.
+
+**Catálogo (v1).** Cada acción es el servicio de HA del mismo nombre en el dominio de la entidad. Lo que no está aquí no existe para Fogar (ni otro servicio, ni otro parámetro):
+
+| Dominio | Acción | Parámetros | Nivel |
+|---|---|---|---|
+| `light` | `turn_on` | opcionales: `brightness_pct` entero 0–100 (si la luz regula), `color_temp_kelvin` entero en el rango de la entidad (si tiene el modo `color_temp`; sin rango publicado, 2000–6535), `rgb_color` `[r, g, b]` enteros 0–255 (si tiene un modo de color) | cotidiana |
+| `light` | `turn_off`, `toggle` | — | cotidiana |
+| `switch`, `input_boolean`, `fan` | `turn_on`, `turn_off`, `toggle` | — | cotidiana |
+| `fan` | `set_percentage` | `percentage` entero 0–100 | cotidiana |
+| `cover` | `open_cover`, `close_cover`, `stop_cover`, `set_cover_position` | `position` entero 0–100 (solo `set_cover_position`) | cotidiana; con `device_class` `garage`, `gate` o `door`, `open_cover` y `set_cover_position` son **delicadas** |
+| `climate` | `set_temperature` | `temperature` número entre `min_temp` y `max_temp` de la entidad (sin ellos, 5–35) | cotidiana |
+| `climate` | `set_hvac_mode` | `hvac_mode`, uno de los `hvac_modes` de la entidad | cotidiana |
+| `climate` | `turn_on`, `turn_off` | — | cotidiana |
+| `media_player` | `media_play`, `media_pause`, `media_stop`, `media_next_track`, `media_previous_track`, `turn_on`, `turn_off` | — | cotidiana |
+| `media_player` | `volume_set` | `volume_level` número 0–1 | cotidiana |
+| `media_player` | `volume_mute` | `is_volume_muted` booleano | cotidiana |
+| `scene`, `script` | `turn_on` | — | cotidiana |
+| `button`, `input_button` | `press` | — | cotidiana |
+| `lock` | `lock` | — | cotidiana |
+| `lock` | `unlock`, `open` | — | **delicada** |
+| `alarm_control_panel` | `alarm_arm_home`, `alarm_arm_away`, `alarm_arm_night` | — | cotidiana |
+| `alarm_control_panel` | `alarm_disarm` | — | **delicada** |
+| `valve` | `close_valve` | — | cotidiana |
+| `valve` | `open_valve`, `set_valve_position` | `position` entero 0–100 (solo `set_valve_position`) | **delicada** |
+| `siren` | `turn_off` | — | cotidiana |
+| `siren` | `turn_on` | — | **delicada** |
+
+- **Lo que la entidad soporta lo decide el gateway, no HA:** una acción que pide un bit de `supported_features` que la entidad no tiene (posición de una persiana, volumen de un reproductor, `lock.open`…) no existe para esa entidad. Sin `code`: armar una alarma con `code_arm_required: true` o desarmar una con `code_format` tampoco existe. Una cerradura que pide código no se sabe de antemano: HA la rechaza y sale `ha_action_failed`.
+- **Parámetros:** salvo en `light.turn_on`, el parámetro de una acción es obligatorio. Los tipos son estrictos: un entero es un entero JSON (`40`, no `"40"` ni `40.0` ni `true`); un número, entero o decimal finito. Uno desconocido, de más, fuera de rango o que la entidad no admite es `invalid_params`; a HA solo llegan los parámetros validados.
+- Ampliar el catálogo es un cambio deliberado del gateway.
+
+**Política.** Cada acción es cotidiana o delicada (el riesgo está en la acción: cerrar una cerradura es cotidiano, abrirla es delicado). La decisión es `allow`, `confirm` o `deny` con su motivo:
+
+| Quién llama | Acción cotidiana | Acción delicada |
+|---|---|---|
+| La máquina, o un aparato con `home:admin` | `allow` | `confirm` |
+| Un aparato con `home:control` y sin `home:admin` (un miembro, un aparato del hogar, o el de un dueño que no pidió `home:admin`) | `allow` solo si la entidad está expuesta a Assist (`exposed: true`); si no, para él no existe (404 en el `POST`; la política en sí diría `deny` `not_exposed`) | `deny` `delicate_requires_admin` |
+
+- **Admin lo decide el aparato, no la persona:** cuenta tener `home:admin` entre los permisos efectivos de ese aparato.
+- **Ajuste por entidad** (lo pone un admin, `/home/ha/policies`): `blocked` = nadie actúa sobre ella desde Fogar, tampoco un admin ni la máquina (`deny` `entity_blocked`; se sigue viendo); `all_delicate` = todas sus acciones cuentan como delicadas. Sin ajuste manda el catálogo.
+- **Falla cerrado:** `exposed` `false` o `null` (HA no dio la lista, o su relectura falló) es `not_exposed` para quien no es admin (en la política; en el `POST` ya es un 404, ver abajo); un ajuste guardado con un modo que el gateway no conoce cuenta como `blocked`; cualquier fallo al decidir es `deny` `policy_error`.
+- **Confirmación:** una acción `confirm` solo se manda a HA si el cuerpo trae `"confirm": true`. Es la confirmación de intención de la persona en pantalla (el cliente pregunta y repite la orden), no una segunda credencial. En una acción `allow`, `confirm` se ignora.
+
+**`POST /home/ha/entities/{entity_id}/actions`** (`home:control`)
+
+```json
+{"action": "turn_on", "params": {"brightness_pct": 40}, "confirm": false}
+```
+
+`action` es obligatoria; `params` (objeto) y `confirm` (booleano) son opcionales; cualquier otra clave se rechaza. A HA se manda `call_service` con ese dominio y servicio, `service_data` = los parámetros validados y `target.entity_id` = la entidad. La respuesta no trae el estado nuevo: llega por el `state` del SSE de siempre. Las comprobaciones van en este orden y gana la primera que falla; los errores son `{"detail": {"code": …, …}}` salvo `missing_scope`, que conserva su forma (§0):
+
+| Caso | Respuesta |
+|---|---|
+| Sin credencial válida | 401 |
+| Sin `home:control` | 403 `{"detail": "missing_scope"}` (`WWW-Authenticate` con `scope="home:control"`) |
+| `entity_id` que no tiene la forma `dominio.objeto` en minúsculas (`[a-z0-9_]+\.[a-z0-9_]+`) | 404 `entity_not_found`, sin mirar la copia, la BD ni HA |
+| La copia no está `ready` | 503 `ha_unavailable` + `status` |
+| La entidad no está en la copia, o quien llama no es admin (sin `home:admin`) y la entidad no está expuesta a Assist (`exposed` `false` o `null`): para él no existe, igual que `/home/ha/home`, el stream y `controls` | 404 `entity_not_found` (idéntico en ambos casos, antes de mirar el cuerpo, la acción o la política; sin fila en el registro) |
+| El cuerpo no es JSON, le falta `action`, trae una clave de más o un tipo equivocado (`"confirm": 1`) | 422 `invalid_params` + `field` (`action`, `params`, `confirm` o `body`) y `error` (`missing`, `unknown` o `type`) |
+| La acción no está en el catálogo para ese dominio, o la entidad no la soporta | 422 `unsupported_action` (gana a los parámetros) |
+| Parámetros inválidos | 422 `invalid_params` + `field` (el nombre del parámetro, o `params`) y `error` (`missing`, `unknown`, `type`, `range` o `choice`); nunca el valor |
+| La política deniega | 403 `action_not_allowed` + `reason` (`delicate_requires_admin`, `entity_blocked` o `policy_error`; `not_exposed` ya no sale en este `POST`: lo no expuesto es 404 para quien no es admin, y la política sigue denegándolo por si acaso) |
+| La política pide confirmación y no llega `confirm: true` | 409 `confirmation_required` (no se manda nada a HA) |
+| HA no contesta en `HA_WS_REQUEST_TIMEOUT_S` (10 s) | 504 `ha_timeout` |
+| El túnel se cerró, se reabrió o se resincronizó con la orden en vuelo (o la copia dejó de estar lista justo antes de mandarla) | 503 `ha_unavailable` + `status`, enseguida, sin esperar el plazo |
+| HA devuelve un error | 502 `ha_action_failed`, con `ha_code` solo si el código de HA tiene la forma `[a-z_]{1,64}`; el mensaje de HA nunca sale |
+| Hecho | 200 `{"ok": true}` |
+
+- **Un solo hogar:** la copia de HA es una por gateway y los ajustes y el registro son del hogar único. Un aparato de otro hogar recibe `403 {"detail": {"code": "ha_other_home"}}` en la acción, `controls`, `policies` y `actions`.
+- **Un 504 o un 503 con la orden ya enviada no dice que no se ejecutó:** HA pudo recibirla y hacerla. El cliente no debe repetirla a ciegas (un `toggle` repetido deshace el anterior); que mire el estado que le llega por el SSE.
+- La entidad se vuelve a mirar justo antes de decidir: si desaparece o deja de estar expuesta entre el `GET /home/ha/controls` y el `POST`, la respuesta es la de ese instante (404, 403), nunca un 500.
+- Una orden que falla solo afecta a esa orden: ni el puente ni la copia cambian por ella.
+
+**`GET /home/ha/controls`** (`home:read` o `home:control`). Lo que quien llama puede hacer ahora mismo, para pintar los controles:
+
+```json
+{"entities": {"light.salon": [{"action": "turn_on", "level": "everyday", "decision": "allow", "reason": null}],
+              "lock.entrada": [{"action": "lock", "level": "everyday", "decision": "allow", "reason": null},
+                               {"action": "unlock", "level": "delicate", "decision": "confirm", "reason": null}]}}
+```
+
+Solo aparecen las entidades con alguna acción del catálogo que soporten, y de cada una solo esas acciones. `level` es `everyday` o `delicate` (el del catálogo, sin el ajuste); `decision`, lo que respondería la política (`allow`, `confirm`, `deny`) y `reason`, su motivo si es `deny`. Quien no es admin (`home:admin`) no ve las entidades que no están expuestas a Assist: no aparecen (como en `/home/ha/home`), en vez de salir con `deny` `not_exposed`. A quien ve la casa con `home:read` pero **sin `home:control`** todas las filas le llegan `deny` con `reason: "missing_scope"`. Si la copia no está `ready`, `503 ha_unavailable`. Es una foto: vuelve a pedirla cuando el SSE mande un `snapshot` (cambió la exposición o las listas) y tras cambiar un ajuste; el `POST` decide siempre de nuevo.
+
+**`/home/ha/policies`** (`home:admin`): el ajuste por entidad. Es configuración y vive en la BD (a diferencia de la copia).
+
+- `GET /home/ha/policies` → `{"policies": [{entity_id, mode, updated_at, updated_by_actor, updated_by, known}]}`, por `entity_id`. `mode` es lo guardado tal cual; `known: false` señala un valor fuera del contrato (que la política trata como `blocked`). `updated_by_actor` dice quién lo puso: `"machine"` (la máquina) o `"device"` (un aparato); `updated_by` es `{id, name}` de ese aparato, o `null` si fue la máquina o si el aparato ya no existe (se borró a su persona): con `updated_by_actor: "device"` y `updated_by: null`, fue un aparato borrado, no la máquina. Incluye los ajustes de entidades que ya no están en HA (se conservan: pueden volver), para poder borrarlos.
+- `PUT /home/ha/policies/{entity_id}` con `{"mode": "all_delicate" | "blocked"}` → `{"ok": true}`. La entidad tiene que estar en la copia: `404 entity_not_found` (también con un id de forma rara), `503 ha_unavailable` sin copia, `422 invalid_params` (`field: "mode"`, `error: "choice"`, o el cuerpo mal formado).
+- `DELETE /home/ha/policies/{entity_id}` → `{"ok": true}` y vuelve a mandar el catálogo; `404 entity_not_found` si no había ajuste. No mira la copia.
+
+**`GET /home/ha/actions?before=&limit=`** (`home:admin`): el registro de órdenes, lo más reciente primero.
+
+```json
+{"actions": [{"id": 812, "at": "2026-12-01T20:14:03.120000+00:00", "entity_id": "lock.entrada", "action": "unlock",
+              "outcome": "denied", "reason": "delicate_requires_admin", "actor": "device",
+              "device": {"id": "…", "name": "Tele del salón"}, "user": null}]}
+```
+
+- `limit`: por defecto 50; se recorta a 1–200 (no entero → `422 invalid_params`). `before`: el `id` de la última fila recibida, para la página siguiente (solo las de `id` menor; no es un entero positivo → `422 invalid_params`).
+- `outcome`: `ok`, `denied` (con su `reason`), `confirmation_required`, `ha_timeout`, `ha_unavailable` o `ha_action_failed` (`reason` = el `ha_code`, si lo hubo). `actor` dice quién dio la orden: `"machine"` (la máquina, `X-Admin-Token`) o `"device"` (un aparato). `device` y `user` son `{id, name}` o `null`: los dos son `null` para la máquina, `user` es `null` en un aparato del hogar, y los dos pasan a `null` cuando se borra a la persona (que se lleva sus aparatos personales). Por eso «fue la máquina» se lee solo de `actor`: una fila con `actor: "device"` y `device: null` es de un aparato que ya no existe.
+- **Solo se apunta lo que llega a la política** (entidad y acción válidas): un 401, un 403 por permiso, un 404 o un 422 no dejan fila, y tampoco un `503 ha_unavailable` anterior a la política (la copia dejó de estar lista justo antes de decidir y mandar); el `503` de una orden ya enviada sí se apunta (`ha_unavailable`). **Sin parámetros**, nunca.
+- Se guarda 90 días o 10 000 filas, lo que llegue antes (se poda al arrancar y una vez al día).
+
+**Privacidad.** El `entity_id` es contenido de Home Assistant: los logs del gateway a INFO llevan solo `client_id`, dominio, acción, resultado y duración, y el log de acceso HTTP enmascara lo que sigue a `/home/ha/entities/` y `/home/ha/policies/` (y quita la query). Los contadores de `gateway_stats` (`home_assistant.actions` por resultado, `policy_errors`) tampoco llevan entidades. El `entity_id` solo se guarda donde hace falta: en los ajustes y en el registro.
+
+**Corte desde Home Assistant.** Si la integración manda `ha_ws_closed` con `reason: "disabled"` (su interruptor), la copia se borra y queda `disabled`: las lecturas y las órdenes responden `503 ha_unavailable` con `status: "disabled"`, el panel dice «Cortado desde Home Assistant» y `fogar-gw status`, `cortado desde HA`. Vuelve con el siguiente `ha_ws_opened`; el gateway nunca reabre un túnel por su cuenta.
+
+### Cierres
+
+| Código | Cuándo |
+|---|---|
+| 4000, 4001, 4002, 4003 | Handshake mal formado, binario, demasiado grande o con otro `protocol` (como `/ws/stream`) |
+| 4010 | Credencial inválida o aparato inactivo |
+| 4011 | El aparato no tiene `homeassistant:bridge`, en el handshake o al revalidar |
+| 4200 | Credencial revocada con la conexión abierta |
+| 4201 | Sustituida por una conexión más nueva del mismo aparato, o rechazada porque hay un puente vivo de otro aparato; sin reconexión automática |
+| 4900 | No llega el handshake a tiempo; reconecta con espera |
+| 1011 | Error interno del gateway (al montar el puente o después) |
+| 1012 | El gateway se reinicia o se para |
+
+El significado y el comportamiento de cada uno está en §13. En `/system/state` el puente aparece como `home_assistant` (`connected`, `device`, `since`, `ha_version`, `integration_version`), en el panel y en `fogar-gw status`.
+
+---
+
+## 18. Aparatos: quién está conectado y hablar por ellos (#471, #473)
+
+Lo que necesita la integración de Home Assistant para enseñar cada aparato de Fogar con un sensor de conexión de verdad y para su acción `notify` («di esto por el altavoz de la cocina»). Vale para cualquier cliente con los permisos de cada parte.
+
+### Quién está conectado (`/home/devices`)
+
+`GET /home/devices` y `GET /home/devices/{id}` (`home:read`) traen dos campos más:
+
+| Campo | Qué es |
+|---|---|
+| `connected` | `true` si el aparato tiene **ahora** alguna conexión viva con el gateway |
+| `connected_since` | Desde cuándo (ISO 8601, UTC), o `null` si no está conectado |
+
+Cuenta como conexión viva:
+
+- una sesión de `/ws/stream` (desde el handshake hasta que se cierra);
+- el puente `/ws/ha` (desde su `ready`);
+- un stream de `/events` abierto. Como cada stream dura unos 25 s y el cliente reconecta solo, al cerrarse el último el gateway espera **10 s** antes de darlo por desconectado: una reconexión dentro de ese margen no corta la racha ni cambia `connected_since`.
+
+No cuentan un dictado (`/speech/dictation`) ni las peticiones HTTP sueltas (`/v1`, `POST …/messages`). Es un dato de la memoria del gateway, no de la BD: tras un reinicio todos empiezan desconectados hasta que vuelven a conectar. `last_seen_at` (de la BD) se actualiza al abrir `/ws/stream`, `/ws/ha` o un `/events` nuevo (no en cada reconexión de 25 s) y al iniciar sesión.
+
+### Eventos de aparatos (`/events`)
+
+Por el `/events` de cada aparato (§16) llegan, **solo si ese aparato tiene `home:read`** (quien puede leer `/home/devices`; `home:admin` lo incluye), estos eventos. No llevan `conversation`. Van con `id` y en el búfer como el resto: al reanudar con `Last-Event-ID` se reenvían; tras un `resync`, vuelve a pedir `GET /home/devices`.
+
+| Evento | Cuándo | Campos |
+|---|---|---|
+| `device_added` | Se da de alta un aparato: desde el panel o la CLI, al emparejarse con un código o al iniciar sesión una persona | `device_id`, `device` |
+| `device_updated` | Un administrador lo cambia (`PATCH /home/devices/{id}`: nombre, tipo, activo, permisos…) | `device_id`, `device` |
+| `device_removed` | Se retira (panel o CLI, la persona lo retira o cierra sesión) o se borra con su persona | `device_id` |
+| `device_connected` | Pasa a tener alguna conexión viva | `device_id`, `connected_since` |
+| `device_disconnected` | Ya no le queda ninguna (con el margen de 10 s de `/events`) | `device_id` |
+
+```json
+{"type": "device_connected", "device_id": "c3f1…", "connected_since": "2026-12-03T09:15:02.481Z"}
+{"type": "device_disconnected", "device_id": "c3f1…"}
+{"type": "device_added", "device_id": "9a0b…", "device": {"id": "9a0b…", "name": "Altavoz cocina", "connected": false, "...": "..."}}
+```
+
+- `device` es el aparato tal cual lo da `GET /home/devices/{id}` (nunca su clave: la huella `key_fp`).
+- Un `device_updated` no llega por un cambio de clave (`rotate-key`) ni por cambios de su persona.
+- El propio `/events` del aparato cuenta como conexión: al abrirlo puede llegarle su propio `device_connected`.
+- Los permisos que se miran son los del aparato al abrir su stream (cada ~25 s); un cambio del aparato en `/home/devices` le corta el stream al momento.
+- Como el resto de `/events`, un cliente ignora los tipos de evento que no conoce.
+
+### Hablar por un aparato: `POST /home/devices/{device_id}/say`
+
+Dice un texto por un aparato del hogar **sin pasar por el agente**: no abre un turno en OpenClaw ni queda en ninguna conversación. Es solo voz.
+
+**Permiso: `home:announce`.** Solo lo puede tener un aparato **del hogar de tipo `ha`** (como `homeassistant:bridge`, §17): una persona no, ni siquiera el dueño, y otro tipo de aparato tampoco. Ninguno lo incluye (tampoco `home:admin`) y nadie lo gana solo: se concede al abrir el código, que aprueba un administrador (`fogar-gw pair --type ha` y la casilla «Puente de Home Assistant» del panel lo proponen), o editando el aparato. A un aparato `ha` que ya existía: `fogar-gw clients edit <ref> --set 'scopes:=["conversations:write","home:read","homeassistant:bridge","home:announce"]'`. La máquina (`X-Admin-Token`) puede siempre. Si un aparato `ha` cambia de tipo, pierde también este permiso.
+
+```json
+POST /home/devices/c3f1…/say
+{"text": "La lavadora ha terminado"}
+```
+
+`text` es obligatorio: una cadena con algo más que espacios, de hasta **1000** caracteres; cualquier otra clave se rechaza.
+
+**Destino.** Un aparato del hogar (nunca el aparato personal de una persona) con una sesión de `/ws/stream` abierta cuyo `output_mode` lleve `audio` y con los avisos encendidos (`push_enabled`). Si tiene varias sesiones, suena en la más reciente que tenga audio. Un aparato por llamada: para varios, una llamada por aparato.
+
+**Cómo le llega al aparato.** Como un aviso (§10) que no es de ninguna conversación, con su propio par en su sesión:
+
+```json
+{ "type": "turn_start", "turn_id": "t-7", "turn_seq": 7, "conversation": null, "origin": "push", "by": null }
+{ "type": "token", "turn_id": "t-7", "text": "La lavadora ha terminado" }
+// el audio: [0xA1][turn_seq u16][PCM16…], con la voz y la velocidad del aparato
+{ "type": "turn_end", "turn_id": "t-7", "reason": "done" }
+```
+
+- El `token` llega solo si la sesión pide `text`; el audio, con el TTS del gateway (§6).
+- **Nunca encima de otro turno:** si la sesión tiene un turno abierto, el aviso espera detrás de su `turn_end`; un turno que empiece mientras suena espera al suyo (#202).
+- Un `cancel` (o un `send` con `interrupt`) de la sesión mientras suena lo corta solo ahí (`turn_end` `cancelled`); no hay nada que parar en OpenClaw.
+- Si la sesión se cierra a medias, recibe su `turn_end` `closed`. Si el TTS se cae a mitad, el aviso queda solo en texto.
+- Un cliente que ya pinta los avisos no necesita nada nuevo: `conversation: null` es la forma de un aviso que no es de ninguna conversación de Fogar.
+
+**Respuestas.** Se comprueban en este orden y gana la primera que falla. Los errores son `{"detail": {"code": …}}`, salvo `missing_scope`, que conserva su forma (§0):
+
+| Caso | Respuesta |
+|---|---|
+| Sin credencial válida | 401 |
+| Sin `home:announce` | 403 `{"detail": "missing_scope"}` (`WWW-Authenticate` con `scope="home:announce"`) |
+| El cuerpo no es un objeto JSON, trae otra clave, falta `text`, no es una cadena, está vacío (o solo espacios) o pasa de 1000 caracteres | 422 `invalid_params` + `field` (`body` o `text`) y `error` (`type`, `unknown`, `missing`, `empty` o `range`); nunca el valor |
+| El aparato no existe, está retirado o es de otro hogar | 404 `device_not_found` |
+| Es el aparato personal de una persona | 403 `device_not_allowed` |
+| Tiene los avisos apagados (`push_enabled: false`) | 409 `push_disabled` |
+| El TTS del gateway está apagado (`TTS_PROVIDER=off`) o caído (si no está conectado, el gateway lo sondea antes, hasta 5 s, y solo responde esto si la sonda falla) | 503 `tts_unavailable` |
+| No tiene ninguna conexión viva (`connected: false`) | 409 `device_offline` |
+| Está conectado, pero ninguna sesión suya puede sonar (solo `/events`, o su `/ws/stream` no pide `audio`) | 409 `device_no_audio` |
+| La sesión elegida ya tiene 3 avisos sin acabar de sonar | 429 `busy` |
+| Aceptado | 202 `{"ok": true}` |
+
+- **Tope de la cola:** cada sesión admite como mucho 3 avisos `say` pendientes (esperando turno o sonando). El cuarto recibe `429 {"detail": {"code": "busy"}}` y no se encola; cuando alguno acaba de sonar, vuelve a caber. Reintenta después de unos segundos (sin `Retry-After`) o no reintentes: un aviso viejo ya no suele valer.
+- El 202 dice que el aviso quedó en la cola de esa sesión, no que ya sonó: puede esperar detrás del turno que tenga abierto.
+- `device_offline` y `device_no_audio` no se reintentan solos: el aparato tiene que conectarse (los eventos `device_connected` lo avisan).
+- El texto nunca va a los logs del gateway (solo su longitud); `gateway_stats.announcements` cuenta los resultados por código.

@@ -76,6 +76,8 @@ class Close:
     # --- 42xx: sesión ---
     # El cliente se borró, se desactivó o se rotó su clave con la sesión abierta.
     REVOKED = CloseFrame(4200, "credential revoked", "fix")
+    # Un puente de Home Assistant nuevo sustituye al abierto (#457): el viejo no reconecta solo.
+    HA_REPLACED = CloseFrame(4201, "ha bridge replaced or already taken", "fix")
 
     # --- 49xx: pasajeros, se reintentan con espera ---
     HANDSHAKE_TIMEOUT = CloseFrame(4900, "handshake timeout", "backoff")

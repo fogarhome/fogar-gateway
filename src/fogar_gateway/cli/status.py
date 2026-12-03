@@ -31,6 +31,52 @@ def _service(svc: dict[str, Any]) -> str:
     return f"{text} ({svc['last_error']})" if svc.get("last_error") else text
 
 
+def _home_assistant(block: Any) -> str:
+    """El puente de HA; un gateway sin el bloque (o con otra forma) cuenta como sin conectar."""
+    if not isinstance(block, dict) or not block.get("connected"):
+        return "sin conectar"
+    parts = ["conectado"]
+    if block.get("ha_version"):
+        parts.append(f"HA {block['ha_version']}")
+    if block.get("integration_version"):
+        parts.append(f"integración {block['integration_version']}")
+    tunnel = block.get("tunnel")
+    if isinstance(tunnel, dict):  # un gateway sin túnel (I0) no lo manda
+        status = tunnel.get("status")
+        if status == "ready":
+            parts.append(f"{tunnel.get('entities', 0)} entidades")
+        elif status == "syncing":
+            parts.append("sincronizando")
+        elif status == "unavailable":
+            parts.append("HA no responde")
+        elif status == "disconnected":
+            parts.append("sin túnel")
+        elif status == "auth_invalid":
+            parts.append("HA rechazó al usuario Fogar")
+        elif status == "disabled":
+            parts.append("cortado desde HA")
+    return " · ".join(parts)
+
+
+def _mdns(block: Any) -> str | None:
+    """El anuncio mDNS (#472); None si el gateway no lo manda (anterior a la 5.2)."""
+    if not isinstance(block, dict):
+        return None
+    state = block.get("state")
+    if state == "announced":
+        where = ", ".join(f"{a}:{block.get('port')}" for a in block.get("addresses") or [])
+        return f"anunciado como «{block.get('name')}» · {where}"
+    error = block.get("error")
+    return {
+        "starting": "anunciándose…",
+        "off": "apagado (MDNS_ANNOUNCE=off)",
+        "docker": "sin anuncio en Docker (MDNS_ANNOUNCE=on con la red del host)",
+        "no_lan": "sin anuncio: no escucha en una IP de red local",
+        "failed": f"falló ({error})" if error else "falló",
+        "stopped": "retirado",
+    }.get(str(state), str(state))
+
+
 def _service_line() -> str:
     from fogar_gateway.cli import service as svc
 
@@ -99,6 +145,8 @@ def _hint(out: Out, local: dict[str, Any]) -> None:
     rec = next((r for r in local["routes"] if r["recommended"]), None)
     if (rec is None or not rec["https"]) and not acc.in_docker():
         out.note("→ Sin HTTPS: fogar-gw access setup")
+    if conflict := next((r for r in local["routes"] if r["status"] == "conflicto"), None):
+        out.note(f"→ {conflict['detail']}: fogar-gw access setup lo explica y, si es nuestro, lo mueve")
     if local["service"].startswith("no instalado"):
         out.note("→ Para que arranque solo: fogar-gw install")
 
@@ -149,6 +197,8 @@ def status(ctx: click.Context) -> None:
             *local_rows[:-1],
             ("orquestador", _service(orch) + (f" · {access}" if access else "")),
             ("voz", f"STT {_service(services.get('stt', {}))} · TTS {_service(services.get('tts', {}))}"),
+            ("home assistant", _home_assistant(state.get("home_assistant"))),
+            *([("mdns", m)] if (m := _mdns(state.get("mdns"))) else []),
             ("personas", who),
             ("dispositivos", f"{active_devices} · {sessions} sesiones abiertas"),
             local_rows[-1],

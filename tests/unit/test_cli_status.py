@@ -28,7 +28,7 @@ STATE = {
 
 DEVICES = [{"id": "a", "is_active": True}, {"id": "b", "is_active": True},
            {"id": "c", "is_active": False}]
-HTTPS = [Route("tailscale_https", "https://casa.ts.net:8004/", True, "ok", recommended=True),
+HTTPS = [Route("tailscale_https", "https://casa.ts.net/", True, "ok", recommended=True),
          Route("lan", "http://192.168.1.5:8004/", False)]
 LAN_ONLY = [Route("lan", "http://192.168.1.5:8004/", False, recommended=True)]
 
@@ -165,18 +165,28 @@ def test_status_disconnected_hides_access(use_api):
     assert "RECONNECTING" in row and "admin" not in row and "token" not in row
 
 
-# --- cómo entrar, quién y dónde (HTTPS 8004) ---
+# --- cómo entrar, quién y dónde (HTTPS 443/8443) ---
 
 
 def test_status_shows_routes_people_devices_and_paths(use_api):
     use_api(api_ok())
     r = run("status")
     assert r.exit_code == 0, r.output
-    for text in ("https://casa.ts.net:8004/", "http://192.168.1.5:8004/", "sito (dueño)",
+    for text in ("https://casa.ts.net/", "http://192.168.1.5:8004/", "sito (dueño)",
                  os.environ["FOGAR_GATEWAY_HOME"], "no instalado"):
         assert text in r.output
     assert any(ln.startswith("dispositivos") and " 2 " in ln for ln in r.output.splitlines())
     assert "fogar-gw access setup" not in r.output
+
+
+def test_status_warns_about_serve_on_the_gateway_port(use_api, _local):
+    # #470: el serve antiguo en el 8004 impide arrancar al gateway tras un reinicio.
+    _local["routes"] = [Route("tailscale_https", "https://casa.ts.net/", True, recommended=True),
+                        Route("tailscale", "https://casa.ts.net:8004/", True, "conflicto",
+                              "`tailscale serve` ocupa el 8004 de la tailnet: tras un reinicio el gateway no arranca")]
+    use_api(api_ok())
+    r = run("status")
+    assert "`tailscale serve` ocupa el 8004" in r.output and "fogar-gw access setup" in r.output
 
 
 def test_status_hint_when_no_https(use_api, _local):
@@ -246,3 +256,123 @@ def test_status_json_gateway_down_prints_local(use_api):
     r = run("--json", "status")
     assert r.exit_code == 3
     assert "local" in json.loads(r.output[: r.output.rindex("}") + 1])
+
+
+def _ha(**block):
+    return {**STATE, "home_assistant": block}
+
+
+def test_status_shows_home_assistant_connected(use_api):
+    state = _ha(connected=True, device={"id": "d", "name": "HA"}, since="2026-11-30T10:00:00",
+                ha_version="2026.11.2", integration_version="0.3.0")
+    use_api(api_ok(state, USERS))
+    r = run("status")
+    assert r.exit_code == 0, r.output
+    assert "home assistant" in r.output
+    assert "conectado · HA 2026.11.2 · integración 0.3.0" in r.output
+
+
+def test_status_home_assistant_connected_without_versions(use_api):
+    state = _ha(connected=True, device={"id": "d", "name": "HA"}, since="x",
+                ha_version=None, integration_version="0.3.0")
+    use_api(api_ok(state, USERS))
+    out = run("status").output
+    assert "conectado · integración 0.3.0" in out
+    assert "HA None" not in out
+    use_api(api_ok(_ha(connected=True, ha_version=None, integration_version=None), USERS))
+    line = next(x for x in run("status").output.splitlines() if "home assistant" in x)
+    assert line.rstrip().endswith("conectado")
+
+
+def test_status_home_assistant_not_connected(use_api):
+    use_api(api_ok(_ha(connected=False), USERS))
+    assert "sin conectar" in run("status").output
+
+
+def test_status_old_gateway_without_home_assistant_block(use_api):
+    use_api(api_ok(STATE, USERS))
+    r = run("status")
+    assert "home assistant" in r.output and "sin conectar" in r.output
+
+
+def test_status_json_carries_home_assistant(use_api):
+    use_api(api_ok(_ha(connected=False), USERS))
+    data = json.loads(run("--json", "status").output)
+    assert data["home_assistant"] == {"connected": False}
+
+
+def _ha_block(tunnel: dict | None) -> dict:
+    block = {"connected": True, "device": {"id": "d", "name": "HA"}, "since": "x",
+             "ha_version": "2026.11.2", "integration_version": "0.4.0"}
+    if tunnel is not None:
+        block["tunnel"] = tunnel
+    return block
+
+
+@pytest.mark.parametrize(
+    ("tunnel", "tail"),
+    [
+        ({"status": "ready", "synced_at": "2026-11-30T10:00:00+00:00", "entities": 412},
+         "conectado · HA 2026.11.2 · integración 0.4.0 · 412 entidades"),
+        ({"status": "syncing", "synced_at": None, "entities": 0},
+         "conectado · HA 2026.11.2 · integración 0.4.0 · sincronizando"),
+        ({"status": "disconnected", "synced_at": None, "entities": 0},
+         "conectado · HA 2026.11.2 · integración 0.4.0 · sin túnel"),
+        ({"status": "unavailable", "synced_at": None, "entities": 0},
+         "conectado · HA 2026.11.2 · integración 0.4.0 · HA no responde"),
+        ({"status": "auth_invalid", "synced_at": None, "entities": 0},
+         "conectado · HA 2026.11.2 · integración 0.4.0 · HA rechazó al usuario Fogar"),
+        ({"status": "disabled", "synced_at": None, "entities": 0},
+         "conectado · HA 2026.11.2 · integración 0.4.0 · cortado desde HA"),
+    ],
+)
+def test_status_home_assistant_tunnel(use_api, tunnel, tail):
+    use_api(api_ok(_ha(**_ha_block(tunnel)), USERS))
+    line = next(x for x in run("status").output.splitlines() if "home assistant" in x)
+    assert line.rstrip().endswith(tail), line
+
+
+def test_status_home_assistant_without_tunnel_block(use_api):
+    """Un gateway de la I0 no manda `tunnel`: la línea queda como antes."""
+    use_api(api_ok(_ha(**_ha_block(None)), USERS))
+    line = next(x for x in run("status").output.splitlines() if "home assistant" in x)
+    assert line.rstrip().endswith("conectado · HA 2026.11.2 · integración 0.4.0")
+
+
+# ---------------------------------------------------------------------------
+# Anuncio mDNS (#472)
+# ---------------------------------------------------------------------------
+
+
+def _mdns(**block):
+    return {**STATE, "mdns": {"service_type": "_fogar-gateway._tcp.local.", "port": 8004,
+                              "https": False, "name": None, "addresses": [], "error": None,
+                              **block}}
+
+
+def _mdns_line(out: str) -> str:
+    return next(x for x in out.splitlines() if x.lstrip().startswith("mdns"))
+
+
+@pytest.mark.parametrize(
+    ("block", "text"),
+    [
+        ({"state": "announced", "name": "Fogar Gateway (casa)", "addresses": ["192.168.1.5"]},
+         "anunciado como «Fogar Gateway (casa)» · 192.168.1.5:8004"),
+        ({"state": "off"}, "apagado (MDNS_ANNOUNCE=off)"),
+        ({"state": "docker"}, "sin anuncio en Docker"),
+        ({"state": "no_lan"}, "no escucha en una IP de red local"),
+        ({"state": "failed", "error": "OSError"}, "falló (OSError)"),
+        ({"state": "starting"}, "anunciándose"),
+    ],
+)
+def test_status_shows_mdns(use_api, block, text):
+    use_api(api_ok(_mdns(**block), USERS))
+    r = run("status")
+    assert r.exit_code == 0, r.output
+    assert text in _mdns_line(r.output)
+
+
+def test_status_old_gateway_without_mdns_block_has_no_line(use_api):
+    use_api(api_ok(STATE, USERS))
+    assert not any(x.lstrip().startswith("mdns") for x in run("status").output.splitlines())
