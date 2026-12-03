@@ -1,0 +1,6 @@
+{"TCP": {"8443": {"HTTPS": true}},
+ "Web": {"mi-servidor.tail1234.ts.net:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8787"}}}},
+ "AllowFunnel": {"mi-servidor.tail1234.ts.net:8443": true},
+ "Foreground": {"853bcdf8b838ebbc": {
+   "TCP": {"443": {"HTTPS": true}},
+   "Web": {"mi-servidor.tail1234.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:37921"}}}}}}}

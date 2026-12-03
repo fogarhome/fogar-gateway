@@ -73,7 +73,7 @@ def test_well_known_instance_id_stable_per_process(http):
 
 
 def test_well_known_does_not_expose_name(http, monkeypatch):
-    monkeypatch.setattr(settings, "GATEWAY_NAME", "green-house")
+    monkeypatch.setattr(settings, "GATEWAY_NAME", "mi-servidor")
     assert set(http.get("/.well-known/fogar-gateway").json()) == {"service", "version", "instance_id"}
 
 

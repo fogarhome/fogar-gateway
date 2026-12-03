@@ -132,12 +132,12 @@ def test_in_docker(tmp_path):
     assert in_docker(str(marker))
 
 
-def _green_house() -> dict:
-    return json.loads((Path(__file__).parent.parent / "fixtures" / "tailscale_serve_green_house.json").read_text())
+def _mi_servidor() -> dict:
+    return json.loads((Path(__file__).parent.parent / "fixtures" / "tailscale_serve_mi_servidor.json").read_text())
 
 
 def test_port_owner_sees_foreground_listener():
-    js = _green_house()
+    js = _mi_servidor()
     assert serve_port_owner(js, 443) == "http://127.0.0.1:37921"
     assert serve_port_owner(js, 8443) == "http://127.0.0.1:8787"
     assert serve_port_owner(js, 8004) is None

@@ -19,7 +19,7 @@ longer understands the older protocol shapes described below as "gone".
 
 ## Breaking change — v2026.6.11
 
-Confirmed live against the real `green-house` OpenClaw instance on 2026-07-03 (PRs #70, #71).
+Confirmed live against the real `mi-servidor` OpenClaw instance on 2026-07-03 (PRs #70, #71).
 Two changes, both **silent** — no error is raised, the old client code just quietly stops
 working:
 
@@ -151,7 +151,7 @@ old `res`-based completion (`status: "done"`) was removed on 2026-10-28 (issue #
 
 When the agent fails after `chat.send` was accepted (`res ok`, `status: "started"`), for
 example with no provider credentials, there is no `final` and no `agent` `phase: "end"`.
-Observed on green-house (structure only):
+Observed on mi-servidor (structure only):
 
 1. `chat` `state: "status"` (`preparing_workspace`, `preparing_context`);
 2. `agent` with `data.phase` `model`, then `fallback_step`, then **`error`** (`data` has
@@ -602,7 +602,7 @@ loggers; keep those at their default level in production.
 
 ## `runId`, `chat.abort` and a concurrent `chat.send` (2026-10-22/23, server 2026.10.5, issue #219)
 
-Observed live on green-house with throwaway session keys; structure only (no text recorded).
+Observed live on mi-servidor with throwaway session keys; structure only (no text recorded).
 Full notes in the team's Obsidian vault (observations of 2026-10 on OpenClaw and the slow client on Linux).
 
 - **Every `chat` and `agent` event carries `runId`** (and `seq`), including `chat` `aborted`.
@@ -926,10 +926,10 @@ OpenClaw channel and resets the session under the **same key**.
 and SecretRefs; prints only in an interactive terminal on the OpenClaw host).
 
 **2026-11-26, server 2026.11.7 (read in `dist/gateway-auth-token-*.mjs` and checked live on
-green-house).** "Interactive" is `process.stdin.isTTY && process.stdout.isTTY`
+mi-servidor).** "Interactive" is `process.stdin.isTTY && process.stdout.isTTY`
 (`isTerminalInteractive`); without it the command exits 1 with "Refusing to print the Gateway
 token outside an interactive terminal". It also refuses on a host whose config has
-`gateway.mode: "remote"`. A SecretRef `{source: "store", provider, id}` (green-house's
+`gateway.mode: "remote"`. A SecretRef `{source: "store", provider, id}` (mi-servidor's
 `gateway.auth.token`) is resolved through the running gateway (`resolveCommandSecretRefsViaGateway`),
 so `~/.openclaw/openclaw.json` never holds the token in clear there; reading that file is not
 an option. The output is the token alone on one line (`${token}\n`). With OpenClaw found on
@@ -1007,7 +1007,7 @@ The gateway uses them only through `OpenClawClient.request`, which refuses any m
 
 ## C3 queue behaviour and failure fields (2026-11-23, server 2026.11.7)
 
-Observed live on green-house (OpenClaw 2026.11.7, loopback, connected as `gateway-client`/`backend`
+Observed live on mi-servidor (OpenClaw 2026.11.7, loopback, connected as `gateway-client`/`backend`
 with the shared token, the gateway's device identity and `caps: ["chat-queue-status"]`) with
 throwaway keys `agent:e2e:fogar-probe-<uuid>` (agent `e2e`; this server has no `main` agent),
 capturing raw frames below `FrameDispatcher`; structure only, no text recorded. Read in the package
@@ -1041,7 +1041,7 @@ These observations contradict rules stated earlier in this file:
 
 - Modes (`QUEUE_MODES`): `steer`, `followup`, `collect`, `interrupt`. Resolution: per-session
   override (`/queue <mode>`) → `messages.queue.byChannel.<channel>` → `messages.queue.mode` →
-  default **`steer`**. green-house sets nothing, so every session is `steer`.
+  default **`steer`**. mi-servidor sets nothing, so every session is `steer`.
 - **Read it with `sessions.list`:** each row has `queueMode` (the session override, `null` if none)
   and `effectiveQueueMode` (resolved). Observed `null`/`steer` on a fresh session, then
   `followup`/`followup` right after `/queue followup`.
@@ -1406,7 +1406,7 @@ not live.
 
 ## Live check of 5.0 (2026-11-25, server 2026.11.7 `e31bbf0`)
 
-Observed live on green-house: OpenClaw 2026.11.7 (`e31bbf0`) on loopback with the shared token
+Observed live on mi-servidor: OpenClaw 2026.11.7 (`e31bbf0`) on loopback with the shared token
 (`pairing=not_required`, so no device was paired); the `next/5.0` gateway (`13e1ab5`) on a
 throwaway base on port 8014, agent `e2e`, protocol-5 WebSocket clients and `/v1`. Raw frames were
 recorded by a second `OpenClawClient` (structure only: types, ids, states, lengths). No text or key
@@ -1645,7 +1645,7 @@ official docs» below.
 - `node.hostStats`
 - `presence`
 - `health`
-- `tick`, `update.available`, `sessions.changed` (seen on green-house 2026-11-29/30)
+- `tick`, `update.available`, `sessions.changed` (seen on mi-servidor 2026-11-29/30)
 
 ### Through the gateway: matched `docs/client-protocol.md`
 
@@ -1700,7 +1700,7 @@ above: "not covered", not "agrees".
 
 | What | 2026.11.7 docs | Here / the code | Status |
 |---|---|---|---|
-| Session titles | `sessions.list` rows carry *stored* titles: generated from the first message by the agent's **utility model** (never the primary model; `sessions.title.prepare` returns `null` without one), set at `sessions.create` (`displayName`, `label`, `titleSource`), or repaired by `openclaw doctor --fix`. No `includeDerivedTitles`/`derivedTitle` in the docs. | `list_openclaw_sessions` sends `includeDerivedTitles: true` and `session_title` reads `derivedTitle` → `displayName` → `label` («Reading sessions», 2026.10.5). The journal on green-house shows no rejected `sessions.list` (2026-11-30). | To check live in #451 |
+| Session titles | `sessions.list` rows carry *stored* titles: generated from the first message by the agent's **utility model** (never the primary model; `sessions.title.prepare` returns `null` without one), set at `sessions.create` (`displayName`, `label`, `titleSource`), or repaired by `openclaw doctor --fix`. No `includeDerivedTitles`/`derivedTitle` in the docs. | `list_openclaw_sessions` sends `includeDerivedTitles: true` and `session_title` reads `derivedTitle` → `displayName` → `label` («Reading sessions», 2026.10.5). The journal on mi-servidor shows no rejected `sessions.list` (2026-11-30). | To check live in #451 |
 | Connect `caps` | Without `chat-queue-status`, a queued input gets "a transient textual acknowledgment". | The C3 probes connected with `caps: ["chat-queue-status"]`; `frames.connect_backend` sends no `caps`. | To check live: can that text reach a turn? |
 | Restart resume | Only queued inputs in the graceful-shutdown marker resume; rows left by a crash stay inert. | «Live check of 5.0» saw the re-listing after `systemctl restart` (graceful). After a crash, `reconcile_pending` fails them after `RECOVERY_WINDOW_S`. | Consistent; crash case not observed |
 | `chat.send` | `queueMode` per request: `steer`, `followup`, `collect`, `interrupt`; `sessions.steer` is a deprecated alias. New: `timeoutMs`, `expectedLeafEntryId`, `messageSeq` in the ack. Same key again → `{runId, status: "in_flight" \| "ok"}`; same key, different request → `INVALID_REQUEST` `details.reason: "chat-request-conflict"`. | Sends `sessionKey`, `message`, `idempotencyKey`; no caller passes `queueMode` (`followup` worked on its first live try, 2026-11-25). Never retries with the same key. | Docs only |
@@ -1802,7 +1802,7 @@ Titles (#451): `sessions.title.prepare`, `sessions.create` `titleSource`, `label
   - unlisted runs are re-read for up to `RECOVERY_WINDOW_S` (30 s);
   - `aborted` with `stopReason: "restart"` no longer withdraws.
 - **2026-11-25**: added "Live check of 5.0" (server 2026.11.7 `e31bbf0`, observed live on
-  green-house against the `next/5.0` gateway).
+  mi-servidor against the `next/5.0` gateway).
   - Confirmed:
     - `runId` == `idempotencyKey`;
     - the shape of `inFlightRun` (only while a run is active);
@@ -1841,7 +1841,7 @@ Titles (#451): `sessions.title.prepare`, `sessions.create` `titleSource`, `label
 - **2026-11-23**: "Failure fields over the WebSocket" gains how the gateway classifies them (#397).
 
 - **2026-11-23**: added "C3 queue behaviour and failure fields" (server 2026.11.7, observed live
-  on green-house with agent `e2e` (no `main` agent there) and read in the package source; #406,
+  on mi-servidor with agent `e2e` (no `main` agent there) and read in the package source; #406,
   #397). **Breaking change — 2026.11.7:** a run drained from the queue gets no lifecycle `start`
   (a `seq gap` `agent` `stream:"error"` instead), the `final` of a queued or absorbed run carries
   no `message`, and `activeRunIds` includes queued runs. Also: `steer` is the default and folds a
