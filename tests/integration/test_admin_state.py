@@ -55,8 +55,12 @@ def test_state_shape_with_active_session(client, admin_headers):
 
     assert r.status_code == 200
     body = r.json()
-    assert set(body) == {"gateway", "services", "totals", "sessions", "home_assistant"}
+    assert set(body) == {"gateway", "services", "totals", "sessions", "home_assistant", "mdns"}
     assert body["home_assistant"] == {"connected": False}
+    # La suite corre con MDNS_ANNOUNCE=off (tests/conftest.py): nada en la LAN (#472).
+    assert body["mdns"]["state"] == "off"
+    assert body["mdns"]["service_type"] == "_fogar-gateway._tcp.local."
+    assert body["mdns"]["addresses"] == []
     assert set(body["gateway"]) == {"started_at", "uptime_s", "version", "dashboards"}
     assert body["gateway"]["dashboards"] == 0
     from fogar_gateway._version import __version__
