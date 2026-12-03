@@ -71,6 +71,8 @@ class GatewayStats:
         self._ha_policy_errors = 0
         # Hablar por un aparato (#471)
         self._announcements: Counter[str] = Counter()
+        # Herramientas de los aparatos (#480): llamadas por `outcome`
+        self._tool_calls: Counter[str] = Counter()
 
     def session_opened(self) -> None:
         self._sessions_opened += 1
@@ -122,6 +124,9 @@ class GatewayStats:
     def announcement(self, outcome: AnnounceOutcome) -> None:
         self._announcements[outcome] += 1
 
+    def tool_call(self, outcome: str) -> None:
+        self._tool_calls[outcome] += 1
+
     def snapshot(self) -> dict:
         return {
             "sessions_opened": self._sessions_opened,
@@ -130,6 +135,7 @@ class GatewayStats:
             "turns": {"normal": self._turns["normal"], "push": self._turns["push"]},
             "turn_errors": dict(self._turn_errors),
             "announcements": dict(self._announcements),
+            "tools": {"calls": dict(self._tool_calls)},
             "home_assistant": {
                 "handshake_rejected": dict(self._ha_handshake_rejected),
                 "replaced": self._ha_replaced,
