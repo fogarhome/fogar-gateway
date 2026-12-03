@@ -213,12 +213,42 @@ def test_second_connection_replaces_the_first(client, ha_devices, admin_headers)
         with client.websocket_connect("/ws/ha") as ws2:
             ws2.send_json(_hs(ha_version="2.0"))
             assert ws2.receive_json()["type"] == "ready"
-            assert _expect_close(ws1) == (4201, "replaced by a newer connection")
+            assert _expect_close(ws1) == (4201, "ha bridge replaced or already taken")
             ha = _state(client, admin_headers)["home_assistant"]
             assert ha["connected"] is True and ha["ha_version"] == "2.0"
             assert gateway_stats.snapshot()["home_assistant"]["replaced"] == 1
     finally:
         ctx1.__exit__(None, None, None)
+
+
+def test_another_device_is_refused_while_a_bridge_lives(client, ha_devices, db_engine, admin_headers, caplog):
+    caplog.set_level(logging.WARNING)
+    _add(db_engine, "ha_otra", "fgr_ha-otra-key-0123456789", "ha", BRIDGE_SCOPES)
+    ctx1, ws1, ready1 = _open(client, ha_version="1.0")
+    assert ready1["type"] == "ready"
+    try:
+        with client.websocket_connect("/ws/ha") as ws2:
+            ws2.send_json(_hs(token="fgr_ha-otra-key-0123456789"))
+            assert _expect_close(ws2)[0] == 4201
+        ha = _state(client, admin_headers)["home_assistant"]
+        assert ha["connected"] is True and ha["device"]["id"] == HA_ID
+        assert gateway_stats.snapshot()["home_assistant"]["handshake_rejected"] == {"bridge_busy": 1}
+        assert not any("fgr_ha" in r.getMessage() for r in caplog.records)
+    finally:
+        ctx1.__exit__(None, None, None)
+
+
+def test_missing_scope_does_not_touch_the_db(client, ha_devices, monkeypatch):
+    touched = []
+
+    async def spy(*args, **_kw):
+        touched.append(args)
+
+    monkeypatch.setattr("fogar_gateway.services.db_client.db_client.touch", spy)
+    with client.websocket_connect("/ws/ha") as ws:
+        ws.send_json(_hs(token=HA_NOSCOPE_KEY))
+        assert _expect_close(ws)[0] == 4011
+    assert touched == []
 
 
 @pytest.mark.parametrize("how", ["delete", "rotate"])

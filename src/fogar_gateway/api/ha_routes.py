@@ -2,8 +2,8 @@
 
 No es una sesión de conversación: ni FogarBridge, ni canal, ni OpenClaw, ni voz. Un aparato del
 hogar de tipo `ha` con `homeassistant:bridge` abre el puente; hay uno vivo por gateway
-(`services/ha_link.py`: el nuevo sustituye al viejo, que recibe 4201). Tras el `ready` el
-keepalive es el ping/pong de uvicorn y no hay cierre por inactividad.
+(`services/ha_link.py`: el nuevo del mismo aparato sustituye al viejo, que recibe 4201; el de
+otro aparato se rechaza con 4201). Tras el `ready` el keepalive es el ping/pong de uvicorn y no hay cierre por inactividad.
 
 Por el mismo socket va el túnel de la API de Home Assistant (#462, I2): la integración avisa con
 `ha_ws_opened`/`ha_ws_closed` y, mientras está abierto, el gateway le manda órdenes de HA
@@ -77,15 +77,16 @@ async def ha_websocket(websocket: WebSocket) -> None:
     except Exception as e:  # noqa: BLE001 — frontera: sin montar no hay puente (1011)
         await _setup_failed(websocket, fp, e)
         return
-    try:
-        await db_client.touch(client.id, None)
-    except Exception as e:  # noqa: BLE001 — frontera: sin montar no hay puente (1011)
-        await _setup_failed(websocket, fp, e)
-        return
+    # El scope va antes del `touch`: un aparato sin permiso que reintenta no escribe en la BD.
     if HA_BRIDGE not in client.scopes:
         logger.warning(f"ha: client_id={client.id} {fp} Handshake rechazado: sin scope.")
         gateway_stats.ha_handshake_rejected("missing_scope")
         await send_close(websocket, Close.MISSING_SCOPE)
+        return
+    try:
+        await db_client.touch(client.id, None)
+    except Exception as e:  # noqa: BLE001 — frontera: sin montar no hay puente (1011)
+        await _setup_failed(websocket, fp, e)
         return
     conn = HaConnection(
         client_id=client.id,
@@ -103,10 +104,13 @@ async def ha_websocket(websocket: WebSocket) -> None:
     # posterior deja igualmente `ha_link.current` limpio.
     try:
         try:
-            await ha_link.attach(conn)  # el anterior, si lo había, recibe 4201
+            attached = await ha_link.attach(conn)  # el anterior del mismo aparato recibe 4201
         except Exception as e:  # noqa: BLE001 — frontera: sin montar no hay puente (1011)
             ha_link.detach(conn)
             await _setup_failed(websocket, fp, e)
+            return
+        if not attached:  # hay un puente vivo de otro aparato: el que entra se va
+            await send_close(websocket, Close.HA_REPLACED)
             return
         try:
             await websocket.send_json(

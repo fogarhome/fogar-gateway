@@ -41,12 +41,24 @@ def _reset_stats():
     gateway_stats.reset()
 
 
-async def test_attach_replaces_older_connection():
+async def test_attach_of_another_device_is_refused_while_the_bridge_lives():
     link = HomeAssistantLink()
-    old, new = conn("a"), conn("b")
+    old, other = conn("a"), conn("b")
+    await link.attach(old)
+    assert await link.attach(other) is False
+    assert link.current is old
+    assert old.websocket.closes == []  # type: ignore[attr-defined]
+    assert gateway_stats.snapshot()["home_assistant"]["replaced"] == 0
+    link.detach(old)  # sin puente vivo, otro aparato entra
+    assert await link.attach(other) is True and link.current is other
+
+
+async def test_attach_replaces_older_connection_of_the_same_device():
+    link = HomeAssistantLink()
+    old, new = conn("a"), conn("a")
     await link.attach(old)
     await link.attach(new)
-    assert old.websocket.closes == [(4201, "replaced by a newer connection")]  # type: ignore[attr-defined]
+    assert old.websocket.closes == [(4201, "ha bridge replaced or already taken")]  # type: ignore[attr-defined]
     assert new.websocket.closes == []  # type: ignore[attr-defined]
     assert link.current is new
     assert gateway_stats.snapshot()["home_assistant"]["replaced"] == 1
@@ -55,7 +67,7 @@ async def test_attach_replaces_older_connection():
 async def test_dead_old_socket_does_not_break_attach():
     link = HomeAssistantLink()
     await link.attach(conn("a", FakeWs(fail=True)))
-    new = conn("b")
+    new = conn("a")
     await link.attach(new)
     assert link.current is new
     assert gateway_stats.snapshot()["home_assistant"]["replaced"] == 1
@@ -63,7 +75,7 @@ async def test_dead_old_socket_does_not_break_attach():
 
 async def test_detach_of_replaced_connection_keeps_the_new_one():
     link = HomeAssistantLink()
-    a, b = conn("a"), conn("b")
+    a, b = conn("a"), conn("a")
     await link.attach(a)
     await link.attach(b)
     link.detach(a)
@@ -99,12 +111,12 @@ async def test_snapshot_without_and_with_connection():
 
 async def test_concurrent_attaches_keep_the_last_and_close_every_displaced_once():
     link = HomeAssistantLink()
-    x, a, b = conn("x", FakeWs(slow=0.02)), conn("a", FakeWs(slow=0.02)), conn("b", FakeWs())
+    x, a, b = conn("a", FakeWs(slow=0.02)), conn("a", FakeWs(slow=0.02)), conn("a", FakeWs())
     await link.attach(x)
     await asyncio.gather(link.attach(a), link.attach(b))
     assert link.current is b
     for displaced in (x, a):
-        assert displaced.websocket.closes == [(4201, "replaced by a newer connection")]  # type: ignore[attr-defined]
+        assert displaced.websocket.closes == [(4201, "ha bridge replaced or already taken")]  # type: ignore[attr-defined]
     assert b.websocket.closes == []  # type: ignore[attr-defined]
     assert gateway_stats.snapshot()["home_assistant"]["replaced"] == 2
 
@@ -114,10 +126,10 @@ async def test_replacement_log_has_both_clients_and_fingerprints(caplog):
 
     caplog.set_level(logging.INFO)
     link = HomeAssistantLink()
-    old, new = conn("a"), conn("b")
+    old, new = conn("a"), conn("a")
     new.key_fp = "cafebabe"
     await link.attach(old)
     await link.attach(new)
     msg = next(r.getMessage() for r in caplog.records if "sustituida" in r.getMessage())
-    for part in ("a", "b", "fp=deadbeef", "fp=cafebabe"):
+    for part in ("client_id=a", "fp=deadbeef", "fp=cafebabe"):
         assert part in msg

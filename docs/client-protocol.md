@@ -1049,7 +1049,7 @@ Los códigos estándar se quedan donde el significado es de transporte y el est�
 | 4101 | `conversation agent mismatch` | `agent` distinto del de la conversación pedida | No, hay que arreglar algo: no mandes `agent` al retomar |
 | 4102 | — | **4102 — retirado en la 5.0, no se reutiliza** (era `conversation opened elsewhere`: desde la 5.0 una conversación puede estar abierta en varias sesiones, §14) | — |
 | 4200 | `credential revoked` | Con la sesión abierta, tu cliente se borró, se desactivó o se rotó su clave (`SESSION_REVALIDATE_INTERVAL_S`; al momento si fue desde el panel o la CLI, también un dictado de `/speech/dictation`, §16); antes recibes el `turn_end` (`closed`) del turno abierto | No, hay que arreglar algo: vuelve a emparejar (§0) |
-| 4201 | `replaced by a newer connection` | Solo `/ws/ha` (§17): otra conexión de Home Assistant de este gateway la sustituyó; no reconectes solo | No, hay que arreglar algo: deja la conexión que sobra (una sola instancia de la integración) |
+| 4201 | `ha bridge replaced or already taken` | Solo `/ws/ha` (§17): otra conexión del mismo aparato la sustituyó, o hay ya un puente vivo de otro aparato y esta se rechaza; no reconectes solo | No, hay que arreglar algo: deja la conexión que sobra (una sola instancia de la integración) |
 | 4900 | `handshake timeout` | No mandas el handshake en `HANDSHAKE_TIMEOUT_S` (una red lenta, un cliente que se atascó al conectar) | Con espera |
 | 4901 | `speech unavailable` | Solo `/speech/dictation` (§16): el STT está `off`, no cerró con su final una frase a medias tras `end`, o el mismo aparato abrió otro dictado | Con espera |
 
@@ -1261,7 +1261,7 @@ Primer mensaje, JSON de texto, con los mismos límites que `/ws/stream` (`HANDSH
 - El gateway no manda nada hasta que la integración abre el túnel (`ha_ws_opened`); entonces le manda órdenes de HA. El keepalive es el ping/pong de la librería WebSocket; **no hay cierre por inactividad**.
 - Lo que mande el cliente y no sea del túnel se ignora sin cerrar: `pong`, tipos desconocidos, frames binarios y JSON inválido. Los mensajes del túnel mal formados también se ignoran (ver más abajo).
 - **Revalidación:** cada `SESSION_REVALIDATE_INTERVAL_S` el gateway vuelve a comprobar la credencial: borrada, desactivada o con la clave rotada, cierre 4200; sin `homeassistant:bridge`, 4011. Retirar, desactivar o rotar la clave desde el panel o la CLI lo cierra al momento con 4200.
-- **Una sola conexión por gateway:** al conectar otra (del mismo aparato o de otro), la anterior se cierra con **4201**. No reconectes solo ante 4201: hay una instancia de más.
+- **Una sola conexión por gateway:** si conecta otra **del mismo aparato**, la anterior se cierra con **4201** y la nueva entra. Si conecta una **de otro aparato** mientras hay un puente vivo, se rechaza **la que entra**: cierre **4201** antes del `ready` (el vivo no se toca; el gateway lo anota con un WARNING y lo cuenta en `handshake_rejected.bridge_busy`). No reconectes solo ante 4201: hay una instancia de más. **Para cambiar de instancia de Home Assistant** (otro aparato `ha`), revoca antes el aparato `ha` viejo (borrarlo, desactivarlo o rotar su clave cierra su puente con 4200) y luego conecta el nuevo. Un puente cuyo socket ya murió pero que el gateway aún no ha dado por caído también cuenta como vivo hasta que se detecta.
 - Si el gateway se reinicia o se para, cierra con 1012: reconecta con espera.
 
 ### Túnel de la API de Home Assistant (I2)
@@ -1421,7 +1421,7 @@ Solo aparecen las entidades con alguna acción del catálogo que soporten, y de 
 | 4010 | Credencial inválida o aparato inactivo |
 | 4011 | El aparato no tiene `homeassistant:bridge`, en el handshake o al revalidar |
 | 4200 | Credencial revocada con la conexión abierta |
-| 4201 | Sustituida por una conexión más nueva; sin reconexión automática |
+| 4201 | Sustituida por una conexión más nueva del mismo aparato, o rechazada porque hay un puente vivo de otro aparato; sin reconexión automática |
 | 4900 | No llega el handshake a tiempo; reconecta con espera |
 | 1011 | Error interno del gateway (al montar el puente o después) |
 | 1012 | El gateway se reinicia o se para |

@@ -1,6 +1,7 @@
 """El puente de Home Assistant (#457): una conexión viva por gateway.
 
-`/ws/ha` registra aquí su conexión; una nueva sustituye a la anterior (la vieja recibe 4201).
+`/ws/ha` registra aquí su conexión. Una nueva del mismo aparato sustituye a la anterior (la vieja
+recibe 4201); la de otro aparato mientras hay un puente vivo se rechaza (`attach` devuelve False).
 Solo ids, huellas (`key_fp`) y versiones: nunca la clave ni su hash en logs o en `snapshot()`.
 """
 
@@ -32,11 +33,21 @@ class HomeAssistantLink:
     def __init__(self) -> None:
         self.current: HaConnection | None = None
 
-    async def attach(self, conn: HaConnection) -> None:
-        """Registra `conn`; si había otra, la cierra con 4201 antes de quedarse con el sitio."""
-        # El cambio va antes de cualquier await: el último attach gana siempre y cada conexión
-        # desplazada se cierra una sola vez, aunque dos attach se crucen.
-        old, self.current = self.current, conn
+    async def attach(self, conn: HaConnection) -> bool:
+        """Registra `conn`; si había otra del mismo aparato, la cierra con 4201 antes de quedarse
+        con el sitio. False (sin tocar nada) si el puente vivo es de otro aparato: para cambiar de
+        instancia de HA hay que revocar el aparato viejo."""
+        old = self.current
+        if old is not None and old.client_id != conn.client_id:
+            gateway_stats.ha_handshake_rejected("bridge_busy")
+            logger.warning(
+                f"ha_link: Puente rechazado: client_id={conn.client_id} fp={conn.key_fp}; "
+                f"ya hay uno vivo de client_id={old.client_id}."
+            )
+            return False
+        # El cambio va antes de cualquier await: entre el mismo aparato gana el último attach y
+        # cada conexión desplazada se cierra una sola vez, aunque dos attach se crucen.
+        self.current = conn
         if old is not None and old is not conn:
             try:
                 await send_close(old.websocket, Close.HA_REPLACED)
@@ -47,6 +58,7 @@ class HomeAssistantLink:
                 f"ha_link: Conexión sustituida: client_id={old.client_id} fp={old.key_fp} "
                 f"cede el puente a client_id={conn.client_id} fp={conn.key_fp}."
             )
+        return True
 
     def detach(self, conn: HaConnection) -> None:
         """Quita `conn` solo si sigue siendo la actual (una sustituida no borra a su sucesora)."""
