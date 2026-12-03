@@ -118,6 +118,16 @@ def test_unsafe_versions_become_null(client, ha_devices, admin_headers):
         assert ha["ha_version"] is None and ha["integration_version"] is None
 
 
+@pytest.mark.parametrize("value", ["x" * 40, "x" * 33, 2026.11, 7, ["1"], {"v": 1}])
+def test_long_or_non_string_versions_become_null_without_rejecting(client, ha_devices, admin_headers, value):
+    with client.websocket_connect("/ws/ha") as ws:
+        ws.send_json(_hs(ha_version=value, integration_version=value))
+        assert ws.receive_json()["type"] == "ready"
+        ha = _state(client, admin_headers)["home_assistant"]
+        assert ha["connected"] is True
+        assert ha["ha_version"] is None and ha["integration_version"] is None
+
+
 def test_rejection_logs_name_the_endpoint(client, ha_devices, caplog):
     caplog.set_level(logging.INFO)
     with client.websocket_connect("/ws/ha") as ws:
@@ -150,7 +160,6 @@ def test_ready_even_with_openclaw_down(client, ha_devices, mock_orchestrator):
         (json.dumps(_hs(token="fgr_mala")), 4010, "invalid_key"),
         (json.dumps(_hs(token=HA_NOSCOPE_KEY)), 4011, "missing_scope"),
         (json.dumps(_hs(token=SCREEN_KEY)), 4011, "missing_scope"),
-        (json.dumps(_hs(ha_version="x" * 33)), 4000, "invalid"),
         ("{", 4000, "invalid"),
     ],
 )
