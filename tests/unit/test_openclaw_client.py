@@ -1,0 +1,116 @@
+"""`OpenClawClient.request`: qué métodos deja llamar (#480) y el código de OpenClaw que expone."""
+
+import asyncio
+import json
+
+import pytest
+
+from fogar_gateway.services.channel import ChannelHub
+from fogar_gateway.services.openclaw.client import (
+    PLUGIN_METHODS,
+    READ_METHODS,
+    OpenClawClient,
+    OrchestratorRequestError,
+)
+from fogar_gateway.services.openclaw.dispatcher import FrameDispatcher
+from fogar_gateway.services.openclaw.registry import TurnRegistry
+
+
+def _client() -> OpenClawClient:
+    turns = TurnRegistry()
+    return OpenClawClient("127.0.0.1", 1, "tok", turns, FrameDispatcher(turns, ChannelHub()))
+
+
+class _FakeWs:
+    """Contesta cada petición con `reply` a través de la recogida por id del cliente."""
+
+    def __init__(self, client: OpenClawClient, reply: dict) -> None:
+        self._client = client
+        self._reply = reply
+        self.sent: list[dict] = []
+
+    async def send(self, raw: str) -> None:
+        frame = json.loads(raw)
+        self.sent.append(frame)
+        fut = self._client._health_futures[frame["id"]]
+        asyncio.get_running_loop().call_soon(fut.set_result, dict(self._reply))
+
+
+async def test_request_allows_plugin_methods_only():
+    assert {"fogar.hello", "fogar.catalog", "fogar.nextCall", "fogar.result"} == PLUGIN_METHODS
+    assert not PLUGIN_METHODS & READ_METHODS
+    client = _client()
+    for method in ("chat.send", "chat.abort", "sessions.reset", "config.patch", "fogar.other"):
+        with pytest.raises(ValueError):
+            await client.request(method, {})
+    # Sin conexión no sale, pero el método se acepta: un código estable, no ValueError.
+    with pytest.raises(OrchestratorRequestError) as exc:
+        await client.request("fogar.nextCall", {"waitMs": 55000})
+    assert str(exc.value) == "orchestrator_unavailable"
+    assert exc.value.upstream_code is None
+
+
+async def test_plugin_method_payload_round_trip():
+    client = _client()
+    ws = _FakeWs(client, {"type": "res", "ok": True, "payload": {"call": None}})
+    client._ws = ws  # type: ignore[assignment]
+    assert await client.request("fogar.nextCall", {"waitMs": 55000}, 60.0) == {"call": None}
+    assert ws.sent[0]["method"] == "fogar.nextCall"
+    assert ws.sent[0]["params"] == {"waitMs": 55000}
+
+
+async def test_rejection_exposes_safe_upstream_code_only(caplog):
+    client = _client()
+    client._ws = _FakeWs(client, {  # type: ignore[assignment]
+        "type": "res", "ok": False,
+        "error": {"code": "INVALID_REQUEST", "message": "unknown method: fogar.hello"},
+    })
+    with pytest.raises(OrchestratorRequestError) as exc:
+        await client.request("fogar.hello", {})
+    assert str(exc.value) == "orchestrator_error"
+    assert exc.value.upstream_code == "INVALID_REQUEST"
+    assert "unknown method" not in caplog.text
+
+
+async def test_rejection_with_unsafe_code_is_unspecified():
+    client = _client()
+    client._ws = _FakeWs(client, {  # type: ignore[assignment]
+        "type": "res", "ok": False, "error": {"code": "no vale con espacios"},
+    })
+    with pytest.raises(OrchestratorRequestError) as exc:
+        await client.request("fogar.hello", {})
+    assert exc.value.upstream_code == "unspecified"
+
+
+class _DroppingWs:
+    """Una conexión que no contesta y se cierra cuando el test lo dice."""
+
+    def __init__(self) -> None:
+        self.sent: list[dict] = []
+        self.drop = asyncio.Event()
+
+    async def send(self, raw: str) -> None:
+        self.sent.append(json.loads(raw))
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        await self.drop.wait()
+        raise StopAsyncIteration
+
+
+async def test_a_drop_ends_a_long_poll_at_once():
+    """Una espera larga del plugin no cuelga hasta su plazo si cae la conexión."""
+    client = _client()
+    ws = _DroppingWs()
+    client._ws = ws  # type: ignore[assignment]
+    listener = asyncio.create_task(client._listen())
+    poll = asyncio.create_task(client.request("fogar.nextCall", {"waitMs": 55000}, 60.0))
+    while not ws.sent:
+        await asyncio.sleep(0)
+    ws.drop.set()
+    with pytest.raises(OrchestratorRequestError) as exc:
+        await asyncio.wait_for(poll, 2.0)
+    await listener
+    assert str(exc.value) == "orchestrator_disconnected"

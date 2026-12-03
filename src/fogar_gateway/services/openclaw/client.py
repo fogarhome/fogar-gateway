@@ -64,12 +64,23 @@ ORCHESTRATOR_DEVICE_IDENTITY_REQUIRED_ERROR = "orchestrator_device_identity_requ
 # Métodos que `request()` deja llamar (M19): solo lectura (`operator.read`). Ningún método de
 # admin (`sessions.reset`, `config.*`…) sale del gateway aunque la conexión tenga el permiso.
 READ_METHODS = frozenset({"sessions.list", "chat.history"})
+# Los métodos del plugin «Fogar» de OpenClaw (#480): el enlace de las herramientas de los
+# aparatos (`services/tools/plugin_link.py`). Los registra el plugin, no OpenClaw.
+PLUGIN_METHODS = frozenset({"fogar.hello", "fogar.catalog", "fogar.nextCall", "fogar.result"})
+_REQUEST_METHODS = READ_METHODS | PLUGIN_METHODS
 
 
 class OrchestratorRequestError(RuntimeError):
-    """Una petición de lectura (`request()`) no obtuvo respuesta. Su mensaje es siempre un
-    código estable: `orchestrator_unavailable` (sin conexión, envío fallido, sin respuesta a
-    tiempo) u `orchestrator_error` (OpenClaw la rechazó)."""
+    """Una petición (`request()`) no obtuvo respuesta. Su mensaje es siempre un código
+    estable: `orchestrator_unavailable` (sin conexión, envío fallido, sin respuesta a tiempo),
+    `orchestrator_disconnected` (la conexión cayó esperando la respuesta) u
+    `orchestrator_error` (OpenClaw la rechazó). En este último caso `upstream_code` lleva el
+    `code` de OpenClaw saneado (`_safe_error_code`: un identificador o `unspecified`), nunca
+    su mensaje."""
+
+    def __init__(self, code: str, upstream_code: str | None = None) -> None:
+        super().__init__(code)
+        self.upstream_code = upstream_code
 
 
 class OrchestratorHandshakeError(RuntimeError):
@@ -753,15 +764,15 @@ class OpenClawClient:
             self._health_futures.pop(req_id, None)  # también si cancelan el ping
 
     async def request(self, method: str, params: dict, timeout: float = 10.0) -> dict:
-        """Una petición de lectura (READ_METHODS) y su `payload`. Su respuesta se recoge por id,
-        como la de ping(), sin pasar por el dispatcher.
+        """Una petición de lectura (READ_METHODS) o del plugin Fogar (PLUGIN_METHODS) y su
+        `payload`. Su respuesta se recoge por id, como la de ping(), sin pasar por el dispatcher.
 
         Raises:
-            ValueError: `method` no es de lectura (un error de programación).
+            ValueError: `method` no está permitido (un error de programación).
             OrchestratorRequestError: con un código estable; nunca el texto de OpenClaw.
         """
-        if method not in READ_METHODS:
-            raise ValueError(f"not a read method: {method}")
+        if method not in _REQUEST_METHODS:
+            raise ValueError(f"method not allowed: {method}")
         if not self._ws:
             raise OrchestratorRequestError(ORCHESTRATOR_UNAVAILABLE_ERROR)
         req_id = str(uuid.uuid4())
@@ -770,16 +781,19 @@ class OpenClawClient:
         try:
             await self._ws.send(json.dumps(frames.request(method, req_id, params)))
             res = await asyncio.wait_for(fut, timeout=timeout)
+        except OrchestratorError:
+            # La conexión cayó con la petición en vuelo (`_listen` la cierra): su código.
+            logger.warning("OpenClaw %s failed (%s)", method, ORCHESTRATOR_DISCONNECTED_ERROR)
+            raise OrchestratorRequestError(ORCHESTRATOR_DISCONNECTED_ERROR) from None
         except Exception as e:  # noqa: BLE001 — frontera: sin respuesta, un código estable
             logger.warning("OpenClaw %s failed (%s)", method, type(e).__name__)
             raise OrchestratorRequestError(ORCHESTRATOR_UNAVAILABLE_ERROR) from None
         finally:
             self._health_futures.pop(req_id, None)  # también si cancelan la petición
         if not res.get("ok"):
-            logger.warning(
-                "OpenClaw rejected %s (code=%s)", method, _safe_error_code(res.get("error"))
-            )
-            raise OrchestratorRequestError(ORCHESTRATOR_ERROR)
+            code = _safe_error_code(res.get("error"))
+            logger.warning("OpenClaw rejected %s (code=%s)", method, code)
+            raise OrchestratorRequestError(ORCHESTRATOR_ERROR, upstream_code=code)
         payload = res.get("payload")
         return payload if isinstance(payload, dict) else {}
 
@@ -888,6 +902,11 @@ class OpenClawClient:
                 if not ack.done():
                     ack.set_exception(OrchestratorError(ORCHESTRATOR_DISCONNECTED_ERROR))
             self._send_futures.clear()
+            # Y una petición (`request()`, `ping()`) en vuelo: sin esto una espera larga del
+            # plugin (`fogar.nextCall`, #480) colgaría hasta su plazo de 60 s.
+            for waiting in self._health_futures.values():
+                if not waiting.done():
+                    waiting.set_exception(OrchestratorError(ORCHESTRATOR_DISCONNECTED_ERROR))
             self._dispatcher.connection_lost(ORCHESTRATOR_DISCONNECTED_ERROR)
             self.access.reset()  # the connection is gone: its access no longer applies
         # A cancellation (clean close()/reconnect) propagates from the `finally` above and

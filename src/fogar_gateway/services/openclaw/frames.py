@@ -86,11 +86,12 @@ def chat_abort(req_id: str, session_key: str, run_id: str) -> dict:
     return _req("chat.abort", req_id, {"sessionKey": session_key, "runId": run_id})
 
 
-# ── Lectura (sessions.list, chat.history; M19) ────────────────────
+# ── Lectura (sessions.list, chat.history; M19) y plugin Fogar (#480) ──
 
 
 def request(method: str, req_id: str, params: dict) -> dict:
-    """Una petición de lectura de `OpenClawClient.request` (solo métodos de READ_METHODS)."""
+    """Una petición de `OpenClawClient.request`: un método de READ_METHODS o de PLUGIN_METHODS
+    (`fogar.hello`, `fogar.catalog`, `fogar.nextCall`, `fogar.result`)."""
     return _req(method, req_id, params)
 
 

@@ -1,0 +1,402 @@
+"""El enlace con el plugin «Fogar» de OpenClaw (#480), por la conexión de operador del gateway.
+
+El plugin ofrece al agente las herramientas que declaran los aparatos; el gateway le habla con
+cuatro métodos que el plugin registra en OpenClaw (`PLUGIN_METHODS`):
+
+- `fogar.hello` `{}` → `{"version", "families": {"tv": ["tv_activity", …]}}`: qué familias y
+  herramientas conoce el plugin (`known()`, lo que acepta `parse_catalog`).
+- `fogar.catalog` `{"tools": [...], "audiences": {sessionKey: "household" | "person:<id>"}}`:
+  el catálogo vivo (sin las herramientas `confirm`) y el público de cada conversación indexada.
+  Coalescido: una ráfaga de cambios es un solo envío.
+- `fogar.nextCall` `{"waitMs": 55000}` → `{"call": {...} | null}`: espera larga; hay siempre
+  dos abiertas y cada llamada recibida se atiende en su propia tarea.
+- `fogar.result` `{"callId", "ok", "result"?, "error"?, "code"?}`: la respuesta de una llamada.
+
+Sin plugin (OpenClaw contesta `INVALID_REQUEST` al `fogar.hello`) el estado es `missing`: se
+dice una vez y se reintenta cada `MISSING_RETRY_S` y tras cada reconexión. Si cae la conexión
+con OpenClaw, las llamadas en vuelo se cierran con `ToolCalls.fail_all` (una vez por caída) y
+las esperas paran hasta `on_reconnected()` (o `RETRY_S` de respaldo).
+
+Nunca va a un log un argumento ni un resultado: solo tipos, códigos y nombres de herramienta.
+"""
+
+import asyncio
+import logging
+import time
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from typing import Any, Protocol
+
+from fogar_gateway.services.conversations import Conversation
+from fogar_gateway.services.openclaw.client import OrchestratorRequestError
+from fogar_gateway.services.reconnection import describe_error
+from fogar_gateway.services.teardown import Teardown, retrieve_outcome
+from fogar_gateway.services.tools.calls import (
+    INVALID_ARGS,
+    ORCHESTRATOR_DISCONNECTED,
+    CallResult,
+    PluginCall,
+)
+from fogar_gateway.services.tools.catalog import ToolCatalog
+from fogar_gateway.services.tools.policy import audience_key, visibility_of
+
+logger = logging.getLogger(__name__)
+
+POLL_WAIT_MS = 55000
+POLL_TIMEOUT_S = 60.0
+POLLS = 2
+REQUEST_TIMEOUT_S = 10.0
+MISSING_RETRY_S = 300.0
+RETRY_S = 30.0  # sin conexión o con un hello fallido; la reconexión no espera a esto
+POLL_ERROR_BACKOFF_S = 1.0  # una espera rechazada por otra causa: se reintenta sin martillear
+CLOSE_CALLS_S = 2.0  # lo que `aclose` deja a las llamadas en vuelo para registrarse
+MAX_UNKNOWN = 64
+
+OK = "ok"
+MISSING = "missing"
+UNKNOWN = "unknown"
+ERROR = "error"
+
+# OpenClaw 2026.11.13 contesta así a un método que nadie registró; `fogar.hello` no lleva
+# parámetros, así que no tiene otra causa: el plugin no está.
+_UNKNOWN_METHOD = "INVALID_REQUEST"
+_DROP_CODES = frozenset({"orchestrator_unavailable", "orchestrator_disconnected"})
+
+
+class _Orchestrator(Protocol):
+    async def request(self, method: str, params: dict, timeout: float = 10.0) -> dict: ...
+
+
+class _Calls(Protocol):
+    async def handle(self, call: PluginCall) -> CallResult: ...
+
+    def fail_all(self, outcome: str) -> None: ...
+
+
+def _parse_families(payload: dict) -> tuple[str, dict[str, frozenset[str]]] | None:
+    version = payload.get("version")
+    families = payload.get("families")
+    if not isinstance(version, str) or not isinstance(families, dict):
+        return None
+    known: dict[str, frozenset[str]] = {}
+    for family, names in families.items():
+        if not isinstance(family, str) or not isinstance(names, list):
+            return None
+        if not all(isinstance(n, str) for n in names):
+            return None
+        known[family] = frozenset(names)
+    return version, known
+
+
+def _str_or_none(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+class PluginLink:
+    def __init__(
+        self,
+        orchestrator: _Orchestrator,
+        calls: _Calls,
+        catalog: ToolCatalog,
+        conversations: Iterable[Conversation],
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        debounce_s: float = 0.2,
+    ) -> None:
+        self._orchestrator = orchestrator
+        self._calls = calls
+        self._catalog = catalog
+        self._conversations = conversations
+        self._clock = clock
+        self._sleep = sleep  # solo para las pausas entre intentos (los tests la controlan)
+        self._debounce_s = debounce_s
+        self._status = UNKNOWN
+        self._version: str | None = None
+        self._known: dict[str, frozenset[str]] = {}
+        self._unknown_tools: list[str] = []
+        self._missing_logged = False
+        self._dropped = False  # `fail_all` ya se hizo por esta caída
+        self._wake = asyncio.Event()
+        self._catalog_dirty = False
+        self._supervisor: asyncio.Task[None] | None = None
+        self._polls: list[asyncio.Task[None]] = []
+        self._push_task: asyncio.Task[None] | None = None
+        self._call_tasks: set[asyncio.Task[None]] = set()
+        self._closed = False
+
+    # --- lo que ven los demás --------------------------------------------------------------
+
+    def state(self) -> dict[str, Any]:
+        return {
+            "status": self._status,
+            "version": self._version,
+            "families": {f: sorted(names) for f, names in sorted(self._known.items())},
+            "unknown_tools": list(self._unknown_tools),
+        }
+
+    def known(self) -> Mapping[str, frozenset[str]]:
+        """Familias y herramientas que conoce el plugin; `{}` hasta un `fogar.hello` bueno."""
+        return self._known
+
+    def note_unknown(self, names: Iterable[str]) -> None:
+        """Herramientas que algún aparato declaró y el plugin no conoce (las más recientes,
+        hasta `MAX_UNKNOWN`). Un `fogar.hello` bueno quita las que ya conoce."""
+        for name in names:
+            if name in self._unknown_tools:
+                self._unknown_tools.remove(name)
+            self._unknown_tools.append(name)
+        del self._unknown_tools[:-MAX_UNKNOWN]
+
+    # --- ciclo de vida ---------------------------------------------------------------------
+
+    def start(self) -> None:
+        if self._closed or self._supervisor is not None:
+            return
+        self._supervisor = asyncio.create_task(self._run(), name="tools-plugin-link")
+        self._supervisor.add_done_callback(_log_task_failure)
+
+    async def aclose(self) -> None:
+        self._closed = True
+        async with Teardown("tools: enlace con el plugin") as td:
+            await td.cancel(self._supervisor, "supervisor", timeout=2.0)
+            for poll in list(self._polls):
+                await td.cancel(poll, "espera larga", timeout=2.0)
+            await td.cancel(self._push_task, "envío del catálogo", timeout=2.0)
+            if self._call_tasks:
+                # El gateway se apaga: las llamadas en vuelo se cierran y se registran; nada
+                # vuelve al plugin (él las da por vencidas en su plazo).
+                self._calls.fail_all(ORCHESTRATOR_DISCONNECTED)
+                for task in list(self._call_tasks):
+                    await td.wait(task, "llamada en vuelo", timeout=CLOSE_CALLS_S)
+                for task in list(self._call_tasks):
+                    await td.cancel(task, "llamada en vuelo", timeout=1.0)
+
+    # --- avisos (en el loop) ---------------------------------------------------------------
+
+    def on_reconnected(self) -> None:
+        """OpenClaw volvió: hello, catálogo y esperas de nuevo, sin aguardar al reintento."""
+        self._wake.set()
+
+    def catalog_changed(self) -> None:
+        """Programa un `fogar.catalog`; los cambios seguidos salen en un solo envío."""
+        self._catalog_dirty = True
+        if self._closed:
+            return
+        if self._push_task is None or self._push_task.done():
+            self._push_task = asyncio.create_task(self._push_loop(), name="tools-catalog-push")
+            self._push_task.add_done_callback(_log_task_failure)
+
+    # --- el supervisor ---------------------------------------------------------------------
+
+    async def _run(self) -> None:
+        while True:
+            self._wake.clear()
+            if await self._hello():
+                await self._serve_polls()
+                if self._wake.is_set():
+                    continue
+            await self._pause(MISSING_RETRY_S if self._status == MISSING else RETRY_S)
+
+    async def _pause(self, seconds: float) -> None:
+        if self._wake.is_set():
+            return
+        sleeper = asyncio.ensure_future(self._sleep(seconds))
+        waker = asyncio.ensure_future(self._wake.wait())
+        try:
+            await asyncio.wait({sleeper, waker}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in (sleeper, waker):
+                if not task.done():
+                    task.cancel()
+                    task.add_done_callback(retrieve_outcome)
+
+    def _set_status(self, status: str) -> None:
+        if status != self._status:
+            logger.info("tools: plugin Fogar %s → %s", self._status, status)
+            self._status = status
+
+    async def _hello(self) -> bool:
+        try:
+            payload = await self._orchestrator.request("fogar.hello", {}, REQUEST_TIMEOUT_S)
+        except OrchestratorRequestError as e:
+            if e.upstream_code == _UNKNOWN_METHOD:
+                self._went_missing()
+            elif str(e) in _DROP_CODES:
+                self._note_drop()
+            else:
+                self._known = {}
+                self._set_status(ERROR)
+            return False
+        parsed = _parse_families(payload)
+        if parsed is None:
+            logger.warning("tools: fogar.hello con una respuesta mal formada")
+            self._known = {}
+            self._set_status(ERROR)
+            return False
+        self._version, self._known = parsed
+        self._dropped = False
+        self._missing_logged = False
+        known_names = {n for names in self._known.values() for n in names}
+        self._unknown_tools = [n for n in self._unknown_tools if n not in known_names]
+        self._set_status(OK)
+        self.catalog_changed()
+        return True
+
+    def _went_missing(self) -> None:
+        self._known = {}
+        self._version = None
+        if not self._missing_logged:
+            self._missing_logged = True
+            logger.warning(
+                "tools: el plugin Fogar no está en OpenClaw; sin él el agente no ve las "
+                "herramientas de los aparatos (reintento cada %ds)", int(MISSING_RETRY_S),
+            )
+        self._set_status(MISSING)
+
+    def _note_drop(self) -> None:
+        """La conexión con OpenClaw cayó: una vez por caída se cierran las llamadas en vuelo
+        (sin cancelar sus tareas: `handle` las registra y no vuelven al plugin)."""
+        self._known = {}
+        self._set_status(UNKNOWN)
+        if not self._dropped:
+            self._dropped = True
+            self._calls.fail_all(ORCHESTRATOR_DISCONNECTED)
+
+    async def _serve_polls(self) -> None:
+        """Abre las esperas y vuelve cuando una acaba (caída, plugin perdido) o hay que
+        empezar de nuevo (`on_reconnected`); cierra las que queden."""
+        self._polls = [
+            asyncio.create_task(self._poll(), name=f"tools-poll-{i}") for i in range(POLLS)
+        ]
+        waker = asyncio.ensure_future(self._wake.wait())
+        try:
+            await asyncio.wait({*self._polls, waker}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            async with Teardown("tools: esperas del plugin") as td:
+                await td.cancel(waker, "aviso de reconexión")
+                for poll in self._polls:
+                    await td.cancel(poll, "espera larga", timeout=2.0)
+            self._polls = []
+
+    async def _poll(self) -> None:
+        refused = 0  # rechazos seguidos: solo el primero va a WARNING
+        while True:
+            try:
+                payload = await self._orchestrator.request(
+                    "fogar.nextCall", {"waitMs": POLL_WAIT_MS}, POLL_TIMEOUT_S
+                )
+            except OrchestratorRequestError as e:
+                if str(e) in _DROP_CODES:
+                    self._note_drop()
+                    return
+                if e.upstream_code == _UNKNOWN_METHOD:
+                    self._went_missing()
+                    return
+                refused += 1
+                logger.log(
+                    logging.WARNING if refused == 1 else logging.DEBUG,
+                    "tools: fogar.nextCall rechazada (code=%s)", e.upstream_code,
+                )
+                await asyncio.sleep(POLL_ERROR_BACKOFF_S)
+                continue
+            refused = 0
+            raw = payload.get("call")
+            if raw is not None:
+                self._dispatch(raw)
+
+    # --- las llamadas ----------------------------------------------------------------------
+
+    def _dispatch(self, raw: object) -> None:
+        if not isinstance(raw, dict):
+            logger.warning("tools: fogar.nextCall con una llamada mal formada")
+            return
+        call_id = raw.get("callId")
+        tool = raw.get("tool")
+        if not isinstance(call_id, str) or not call_id or not isinstance(tool, str):
+            logger.warning("tools: fogar.nextCall con una llamada sin callId o tool")
+            return
+        args = raw.get("args")
+        if args is None:
+            args = {}  # una herramienta sin argumentos
+        call = PluginCall(
+            call_id=call_id,
+            tool=tool,
+            args=args if isinstance(args, dict) else {},
+            session_key=_str_or_none(raw.get("sessionKey")),
+            agent_id=_str_or_none(raw.get("agentId")),
+            run_id=_str_or_none(raw.get("runId")),
+        )
+        coro = (
+            self._serve(call)
+            if isinstance(args, dict)
+            else self._reply(call, CallResult(False, error=INVALID_ARGS))
+        )
+        task = asyncio.create_task(coro, name="tools-call")
+        self._call_tasks.add(task)
+        task.add_done_callback(self._call_tasks.discard)
+        task.add_done_callback(_log_task_failure)
+
+    async def _serve(self, call: PluginCall) -> None:
+        result = await self._calls.handle(call)
+        if result.error == ORCHESTRATOR_DISCONNECTED:
+            return  # cerrada por la caída: no hay a quién contestar
+        await self._reply(call, result)
+
+    async def _reply(self, call: PluginCall, result: CallResult) -> None:
+        try:
+            await self._orchestrator.request(
+                "fogar.result", {"callId": call.call_id, **result.to_plugin()}, REQUEST_TIMEOUT_S
+            )
+        except OrchestratorRequestError as e:
+            # El plugin la dará por vencida en su plazo.
+            logger.warning(
+                "tools: fogar.result no llegó tool=%s (%s, code=%s)",
+                call.tool, e, e.upstream_code,
+            )
+
+    # --- el catálogo -----------------------------------------------------------------------
+
+    async def _push_loop(self) -> None:
+        while self._catalog_dirty:
+            await asyncio.sleep(self._debounce_s)
+            self._catalog_dirty = False
+            if self._status != OK:
+                return  # el próximo hello bueno lo manda
+            await self._push_catalog()
+
+    def _catalog_payload(self) -> dict[str, Any]:
+        tools = [
+            {
+                "name": spec.name,
+                "description": spec.description,
+                "input_schema": spec.input_schema,
+                "timeout_s": spec.timeout_s,
+                "online": online,
+                "visibility": visibility_of(provider),
+            }
+            for provider, spec, online in self._catalog.snapshot(self._clock())
+            if not spec.confirm
+        ]
+        audiences = {c.session_key: audience_key(c) for c in self._conversations}
+        return {"tools": tools, "audiences": audiences}
+
+    async def _push_catalog(self) -> None:
+        payload = self._catalog_payload()
+        try:
+            await self._orchestrator.request("fogar.catalog", payload, REQUEST_TIMEOUT_S)
+        except OrchestratorRequestError as e:
+            # Se reintenta con el próximo cambio o la próxima reconexión.
+            logger.warning("tools: fogar.catalog no llegó (%s, code=%s)", e, e.upstream_code)
+            return
+        logger.debug(
+            "tools: catálogo enviado tools=%d audiences=%d",
+            len(payload["tools"]), len(payload["audiences"]),
+        )
+
+
+def _log_task_failure(task: asyncio.Task[Any]) -> None:
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.warning("tools: tarea del enlace falló (%s)", describe_error(exc))

@@ -20,7 +20,7 @@ Nada de esto guarda ni registra texto del usuario.
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, Protocol
@@ -108,15 +108,34 @@ class ConversationIndex:
 
     def __init__(self) -> None:
         self._by_key: dict[str, Conversation] = {}
+        # #480: avisa (síncrono, en el loop) cuando cambia el índice; el enlace con el plugin
+        # reenvía las audiencias. Una conversación que ya estaba igual no avisa.
+        self.on_change: Callable[[], None] | None = None
 
     def add(self, conversation: Conversation) -> None:
+        if self._by_key.get(conversation.session_key) == conversation:
+            return
         self._by_key[conversation.session_key] = conversation
+        self._changed()
 
     def get(self, session_key: str) -> Conversation | None:
         return self._by_key.get(session_key)
 
     def replace_all(self, conversations: list[Conversation]) -> None:
         self._by_key = {c.session_key: c for c in conversations}
+        self._changed()
+
+    def _changed(self) -> None:
+        cb = self.on_change
+        if cb is None:
+            return
+        try:
+            cb()
+        except Exception as e:  # noqa: BLE001 — frontera: un aviso ajeno no rompe el índice
+            logger.warning("conversation index on_change failed (%s)", describe_error(e))
+
+    def __iter__(self) -> Iterator[Conversation]:
+        return iter(list(self._by_key.values()))
 
     def __len__(self) -> int:
         return len(self._by_key)
