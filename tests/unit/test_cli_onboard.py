@@ -811,7 +811,7 @@ def test_interactive_does_not_ask_for_a_first_client(gw, tty):
 
 
 @pytest.mark.parametrize(("host", "shown"), [
-    ("0.0.0.0", LAN_IP), ("::", LAN_IP), ("", LAN_IP), ("192.168.1.19", "192.168.1.19"),
+    ("0.0.0.0", LAN_IP), ("::", LAN_IP), ("", LAN_IP), ("192.168.1.50", "192.168.1.50"),
     ("fd00::19", "[fd00::19]"), ("greenhouse.lan", "greenhouse.lan"),
 ])
 def test_dashboard_and_client_address_follow_gateway_host(gw, tmp_path, host, shown):

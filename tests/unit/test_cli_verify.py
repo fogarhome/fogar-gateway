@@ -82,7 +82,7 @@ def test_is_loopback(monkeypatch):
     monkeypatch.setattr(socket, "gethostbyname", no_dns)
     for host in ("127.0.0.1", "127.1.2.3", "::1", "[::1]", "localhost"):
         assert is_loopback(host), host
-    for host in ("192.168.1.19", "example.com", "0.0.0.0", "localhost.example.com", "", "[::1"):
+    for host in ("192.168.1.50", "example.com", "0.0.0.0", "localhost.example.com", "", "[::1"):
         assert not is_loopback(host), host
 
 
@@ -198,7 +198,7 @@ async def test_verify_openclaw_remote_not_loopback_no_socket(monkeypatch):
 
     monkeypatch.setattr(websockets, "connect", no_connect)
     async with FakeOpenClawServer(token=TOKEN) as server:
-        v = await verify_openclaw("192.168.1.19", server.port, TOKEN)
+        v = await verify_openclaw("192.168.1.50", server.port, TOKEN)
         assert server.connections == 0
     assert (v.ok, v.reason, v.detail) == (False, "not_loopback", NOT_LOOPBACK_DETAIL)
     assert calls == []

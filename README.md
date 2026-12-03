@@ -582,7 +582,7 @@ Antes de poder usarlo hace falta configurar, una sola vez, lo siguiente
 1. **Agente de test dedicado en OpenClaw** — con personalidad/memoria aislada de
    los agentes de producción, y alguna tool/skill simple y determinista habilitada
    (para `test_tool_use.py`). Nunca se testea contra un agente real.
-2. **Runner self-hosted dedicado**, separado del runner `green-house` existente
+2. **Runner self-hosted dedicado**, separado del runner `mi-servidor` existente
    (que sirve a otro repo). Registrar una segunda instancia de
    [`actions-runner`](https://github.com/actions/runner) en este servidor, con
    label `fogar-e2e`, contra este repo.
