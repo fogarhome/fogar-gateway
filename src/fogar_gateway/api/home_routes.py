@@ -76,7 +76,7 @@ from fogar_gateway.services.notify_device import (
 )
 from fogar_gateway.services.scopes import (
     DEFAULT_SCOPES,
-    HA_BRIDGE,
+    HA_ONLY,
     HOME_READ,
     SCOPE_NOT_ALLOWED,
     household_cap,
@@ -488,9 +488,9 @@ def update_client(
         and "client_type" in patch
         and patch["client_type"] != "ha"
     ):
-        # Un aparato del hogar que deja de ser `ha` pierde el puente también guardado: volver a
-        # `ha` no se lo devuelve en silencio (#457). Sigue siendo 200.
-        stored = [s for s in ClientResponse.from_record(rec).scopes if s != HA_BRIDGE]
+        # Un aparato del hogar que deja de ser `ha` pierde el puente (#457) y `home:announce`
+        # (#471) también guardados: volver a `ha` no se los devuelve en silencio. Sigue siendo 200.
+        stored = [s for s in ClientResponse.from_record(rec).scopes if s not in HA_ONLY]
         patch["scopes"] = json.dumps(to_list(stored))
     for field, value in _lists_to_json(patch).items():
         setattr(rec, field, value)

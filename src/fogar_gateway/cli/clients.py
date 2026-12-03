@@ -27,9 +27,17 @@ HOUSEHOLD_SCOPES = (
     "home:read",
     "home:control",
     "homeassistant:bridge",
+    "home:announce",
 )
-# Lo que propone `pair --type ha` sin `--scope` (#457).
-HA_SCOPES = ("conversations:read", "conversations:write", "home:read", "homeassistant:bridge")
+# Lo que propone `pair --type ha` sin `--scope` (#457): con el puente, hablar por los aparatos
+# (#471, el `notify` de Home Assistant). Lo aprueba el administrador al abrir el código.
+HA_SCOPES = (
+    "conversations:read",
+    "conversations:write",
+    "home:read",
+    "homeassistant:bridge",
+    "home:announce",
+)
 
 
 def _out(ctx: click.Context) -> Out:

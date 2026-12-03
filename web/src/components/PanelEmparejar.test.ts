@@ -144,7 +144,7 @@ describe('PanelEmparejar: ningún código queda abierto sin verse', () => {
     await flush()
     expect(openPairing).toHaveBeenLastCalledWith({
       client_type: 'ha',
-      scopes: ['conversations:write', 'home:read', 'homeassistant:bridge'],
+      scopes: ['conversations:write', 'home:read', 'homeassistant:bridge', 'home:announce'],
     })
     casilla.checked = false
     casilla.dispatchEvent(new Event('change'))
@@ -171,7 +171,7 @@ describe('PanelEmparejar: ningún código queda abierto sin verse', () => {
     await marcar('Puente de Home Assistant', true)
     expect(openPairing).toHaveBeenLastCalledWith({
       client_type: 'ha',
-      scopes: ['conversations:write', 'home:read', 'homeassistant:bridge', 'home:control'],
+      scopes: ['conversations:write', 'home:read', 'homeassistant:bridge', 'home:announce', 'home:control'],
     })
     await marcar('Puente de Home Assistant', false)
     await marcar('ver el hogar', false)
