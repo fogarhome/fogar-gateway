@@ -276,14 +276,17 @@ DEVICES = ("GET", "/home/devices")
 
 
 def test_pair_ha_warns_that_it_replaces_the_paired_one(use_api):
-    devices = [{"name": "Casa HA", "client_type": "ha", "user_id": None},
-               {"name": "Tele", "client_type": "screen", "user_id": None},
-               {"name": "HA de Ana", "client_type": "ha", "user_id": "u1"}]
+    bridge = ["conversations:write", "homeassistant:bridge"]
+    devices = [{"name": "Casa HA", "client_type": "ha", "user_id": None, "scopes": bridge},
+               {"name": "Agente HA", "client_type": "ha", "user_id": None, "scopes": ["conversations:write"]},
+               {"name": "Tele", "client_type": "screen", "user_id": None, "scopes": bridge},
+               {"name": "HA de Ana", "client_type": "ha", "user_id": "u1", "scopes": bridge}]
     use_api(PollingApi([], responses={ACCESS: {"routes": []}, DEVICES: devices}))
     r = run("pair", "--no-wait", "--type", "ha")
     assert r.exit_code == 0, r.output
     assert "Sustituye al Home Assistant emparejado ahora (Casa HA)" in r.output
     assert "Tele" not in r.output and "HA de Ana" not in r.output
+    assert "Agente HA" not in r.output  # un `ha` sin puente (token /v1) no se retira
 
 
 def test_pair_ha_says_nothing_without_a_previous_one_or_another_type(use_api):

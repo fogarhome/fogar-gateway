@@ -50,7 +50,7 @@ from fogar_gateway.db.models import ClientRecord
 from fogar_gateway.models.admin_schemas import ClientCreate, PairingCreate, PairRequest
 from fogar_gateway.services.auth import new_key
 from fogar_gateway.services.pairing import InvalidCode, Pairing, PairingFull, PairingStore
-from fogar_gateway.services.scopes import DEFAULT_SCOPES, normalize_scopes, to_list
+from fogar_gateway.services.scopes import DEFAULT_SCOPES, HA_BRIDGE, normalize_scopes, to_list
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +68,8 @@ def gateway_name() -> str:
 def _retire_previous_ha(session: Session, new: ClientRecord) -> list[str]:
     """Emparejar un `ha` sustituye al anterior (solo hay un puente vivo, y /ws/ha rechaza con 4201
     a otro aparato): retira los `ha` del hogar anteriores a `new`, como `DELETE /home/devices/{id}`.
+    Solo los puentes de verdad (con `homeassistant:bridge` guardado): un `ha` sin él es, p. ej., el
+    token del agente de conversación de HA (`/v1`, 5.1) y no estorba al puente.
     Devuelve sus ids; quien llama corta sus sesiones (`device_retired`) en el event loop."""
     old = session.exec(
         select(ClientRecord).where(
@@ -76,6 +78,8 @@ def _retire_previous_ha(session: Session, new: ClientRecord) -> list[str]:
             ClientRecord.user_id.is_(None),  # type: ignore[union-attr]
             ClientRecord.retired_at.is_(None),  # type: ignore[union-attr]
             ClientRecord.id != new.id,
+            # Los scopes se guardan como lista JSON: el nombre entre comillas es exacto.
+            ClientRecord.scopes.contains(f'"{HA_BRIDGE}"'),  # type: ignore[attr-defined]
         )
     ).all()
     for rec in old:

@@ -44,7 +44,7 @@ const utilParaHa = (r: AccessRoute): boolean =>
   r.kind === 'public' ? r.status === 'ok' : !['inalcanzable', 'otro_gateway', 'conflicto'].includes(r.status)
 // Emparejar un `ha` sustituye al anterior (solo hay un puente vivo): el aviso nombra el que hay ahora.
 const haEmparejados = computed(() =>
-  clients.items.filter((c) => c.client_type === 'ha' && !c.user_id).map((c) => c.name).join(', '),
+  clients.items.filter((c) => c.client_type === 'ha' && !c.user_id && c.scopes?.includes('homeassistant:bridge')).map((c) => c.name).join(', '),
 )
 const ahora = ref(performance.now())
 let recibido = 0

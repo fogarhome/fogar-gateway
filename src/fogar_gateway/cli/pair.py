@@ -59,11 +59,12 @@ def _ha_address(client: api.Api) -> tuple[str | None, bool, bool]:
 
 
 def _ha_replaced(client: api.Api) -> list[str]:
-    """Los nombres de los Home Assistant emparejados ahora: emparejar uno nuevo los sustituye (solo hay un
-    puente vivo). Solo lee; si no se puede leer, []."""
+    """Los nombres de los puentes de Home Assistant emparejados ahora (`ha` con `homeassistant:bridge`):
+    emparejar uno nuevo los sustituye (solo hay un puente vivo). Solo lee; si no se puede leer, []."""
     try:
         return [str(d["name"]) for d in client.request("GET", "/home/devices")
-                if d.get("client_type") == "ha" and d.get("user_id") is None]
+                if d.get("client_type") == "ha" and d.get("user_id") is None
+                and "homeassistant:bridge" in (d.get("scopes") or [])]
     except (api.ApiError, KeyError, TypeError, AttributeError):  # otra versión del gateway: sin aviso
         return []
 

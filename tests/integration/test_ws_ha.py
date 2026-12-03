@@ -330,7 +330,8 @@ def test_pairing_a_new_ha_retires_the_old_one_and_closes_its_bridge(client, ha_d
         new = _pair(client, admin_headers, "ha", scopes=BRIDGE_SCOPES)
         assert _expect_close(ws) == (4200, "credential revoked")
     retired = _retired(db_engine)
-    assert retired[HA_ID] and retired[HA_NOSCOPE_ID] and not retired[new["client_id"]]
+    assert retired[HA_ID] and not retired[new["client_id"]]
+    assert not retired[HA_NOSCOPE_ID]  # un `ha` sin puente (token del agente /v1 de la 5.1) se queda
     assert not retired[SCREEN_ID]  # solo `ha`
     with client.websocket_connect("/ws/ha") as ws:  # el nuevo entra, sin 4201
         ws.send_json(_hs(token=new["token"]))

@@ -241,9 +241,15 @@ describe('PanelEmparejar: ningún código queda abierto sin verse', () => {
   })
 
   it('con «Puente de Home Assistant» avisa de a qué Home Assistant sustituye, solo el del hogar', async () => {
-    const c = (id: string, name: string, client_type: string, user_id: string | null = null) =>
-      ({ id, name, client_type, user_id }) as unknown as Awaited<ReturnType<typeof listClients>>[number]
-    listClients.mockResolvedValue([c('a', 'Casa HA', 'ha'), c('b', 'Tele', 'screen'), c('d', 'HA de Ana', 'ha', 'u1')])
+    const puente = ['conversations:write', 'homeassistant:bridge']
+    const c = (id: string, name: string, client_type: string, user_id: string | null = null, scopes = puente) =>
+      ({ id, name, client_type, user_id, scopes }) as unknown as Awaited<ReturnType<typeof listClients>>[number]
+    listClients.mockResolvedValue([
+      c('a', 'Casa HA', 'ha'),
+      c('e', 'Agente HA', 'ha', null, ['conversations:write']), // un `ha` sin puente no se retira
+      c('b', 'Tele', 'screen'),
+      c('d', 'HA de Ana', 'ha', 'u1'),
+    ])
     openPairing.mockResolvedValue(codigo('c1'))
     const { el } = mount()
     await flush()
