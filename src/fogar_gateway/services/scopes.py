@@ -6,8 +6,8 @@ Permisos por aparato (5.0, #410). Solo stdlib: lo usan la BD, los schemas y las 
 Cada aparato guarda los scopes que se le concedieron (`clients.scopes`, expandidos: `write`
 incluye `read` y `admin` incluye `read` y `control`). Lo que vale en cada petición es lo guardado ∩ el tope de
 hoy (`scope_cap`): el rol de su persona (un miembro, `conversations:*` y `home:control`) o, en un
-aparato del hogar, como mucho `home:read` y `home:control` (más el puente de HA si es de tipo
-`ha`). Así, bajar el rol a alguien recorta sus aparatos sin que inicien sesión otra vez.
+aparato del hogar, como mucho `home:read` y `home:control` (más el puente de HA y hablar por los
+aparatos si es de tipo `ha`). Así, bajar el rol a alguien recorta sus aparatos sin que inicien sesión otra vez.
 """
 
 from collections.abc import Iterable
@@ -20,6 +20,7 @@ Scope = Literal[
     "home:admin",
     "home:control",
     "homeassistant:bridge",
+    "home:announce",
 ]
 
 CONVERSATIONS_READ: Final = "conversations:read"
@@ -28,9 +29,20 @@ HOME_READ: Final = "home:read"
 HOME_ADMIN: Final = "home:admin"
 HOME_CONTROL: Final = "home:control"  # actuar sobre la casa (#464); `home:admin` lo incluye
 HA_BRIDGE: Final = "homeassistant:bridge"  # el puente `/ws/ha` (#457); sin implicaciones
+# Hablar por un aparato del hogar sin pasar por el agente (#471, el `notify` de Home Assistant):
+# `POST /home/devices/{id}/say`. Sin implicaciones y, por ahora, solo para un aparato `ha`.
+HOME_ANNOUNCE: Final = "home:announce"
 
 ALL_SCOPES = frozenset(
-    {CONVERSATIONS_READ, CONVERSATIONS_WRITE, HOME_READ, HOME_ADMIN, HOME_CONTROL, HA_BRIDGE}
+    {
+        CONVERSATIONS_READ,
+        CONVERSATIONS_WRITE,
+        HOME_READ,
+        HOME_ADMIN,
+        HOME_CONTROL,
+        HA_BRIDGE,
+        HOME_ANNOUNCE,
+    }
 )
 _IMPLIES: dict[str, frozenset[str]] = {
     CONVERSATIONS_WRITE: frozenset({CONVERSATIONS_READ}),
@@ -41,8 +53,11 @@ _IMPLIES: dict[str, frozenset[str]] = {
 DEFAULT_SCOPES = frozenset({CONVERSATIONS_READ, CONVERSATIONS_WRITE})
 # `home:admin` exige una persona detrás: un aparato del hogar (y su `/pair` público) nunca lo tiene.
 HOUSEHOLD_CAP = frozenset({CONVERSATIONS_READ, CONVERSATIONS_WRITE, HOME_READ, HOME_CONTROL})
+# Lo que solo tiene un aparato del hogar de tipo `ha`, nunca otro ni una persona: el puente (#457) y
+# hablar por los aparatos (#471).
+HA_ONLY = frozenset({HA_BRIDGE, HOME_ANNOUNCE})
 # Una persona nunca llega al puente de HA, ni siquiera owner o admin: es de un aparato del hogar.
-_PERSON_MAX = ALL_SCOPES - {HA_BRIDGE}
+_PERSON_MAX = ALL_SCOPES - HA_ONLY
 _ROLE_CAP = {
     "owner": _PERSON_MAX,
     "admin": _PERSON_MAX,
@@ -62,8 +77,9 @@ def normalize_scopes(scopes: Iterable[str]) -> frozenset[str]:
 
 
 def household_cap(client_type: str | None) -> frozenset[str]:
-    """El tope de un aparato del hogar: `HOUSEHOLD_CAP`, más el puente de HA si es de tipo `ha`."""
-    return HOUSEHOLD_CAP | {HA_BRIDGE} if client_type == "ha" else HOUSEHOLD_CAP
+    """El tope de un aparato del hogar: `HOUSEHOLD_CAP`, más el puente de HA y `home:announce` si
+    es de tipo `ha`."""
+    return HOUSEHOLD_CAP | HA_ONLY if client_type == "ha" else HOUSEHOLD_CAP
 
 
 def scope_cap(user_id: str | None, role: str | None, client_type: str | None = None) -> frozenset[str]:

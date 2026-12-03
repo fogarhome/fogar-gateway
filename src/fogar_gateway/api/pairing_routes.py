@@ -35,6 +35,8 @@ from fogar_gateway.api.home_routes import (
     _check_agent_consistency,
     check_household_scopes,
     create_client_record,
+    device_view,
+    publish_device,
 )
 from fogar_gateway.core.config import settings
 from fogar_gateway.core.logging import fingerprint_key
@@ -112,6 +114,7 @@ def pair(
     logger.info(
         "Emparejamiento: cliente %s creado (fp=%s)", record.id, fingerprint_key(key)
     )
+    publish_device(request.app, "device_added", device_view(request.app, record))  # #473
     return {
         "client_id": record.id,
         "name": record.name,

@@ -25,7 +25,8 @@ const lleno = ref(false) // 409: ya hay 5 códigos abiertos
 // en la pared). Nunca administrar: un aparato del hogar no tiene persona detrás.
 const verHogar = ref(false)
 // #457: el puente de Home Assistant es un aparato del hogar de tipo `ha` con su propio permiso
-// (`homeassistant:bridge`). El tipo lo fija el código, así que la casilla lo declara aquí.
+// (`homeassistant:bridge`). El tipo lo fija el código, así que la casilla lo declara aquí. Con él,
+// hablar por los aparatos (`home:announce`, #471: el `notify` de Home Assistant).
 const puenteHa = ref(false)
 // #464: actuar sobre la casa de Home Assistant (`home:control`). Un código no lo propone por sí solo.
 const controlarCasa = ref(false)
@@ -94,7 +95,7 @@ async function abrir(): Promise<void> {
     // Como `fogar-gw pair --type ha`: el puente siempre con conversaciones y lectura del hogar,
     // marque o no «ver el hogar».
     const scopes = puenteHa.value
-      ? ['conversations:write', 'home:read', 'homeassistant:bridge']
+      ? ['conversations:write', 'home:read', 'homeassistant:bridge', 'home:announce']
       : verHogar.value
         ? ['conversations:write', 'home:read']
         : ['conversations:write']

@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 
 from fogar_gateway import access, paths
 from fogar_gateway._version import __version__
+from fogar_gateway.api.announce_routes import router as announce_router
 from fogar_gateway.api.auth_routes import router as auth_router
 from fogar_gateway.api.conversation_routes import router as conversation_router
 from fogar_gateway.api.dictation_routes import router as dictation_router
@@ -44,6 +45,7 @@ from fogar_gateway.core.startup_checks import (
 from fogar_gateway.core.transport import TransportCaptureMiddleware
 from fogar_gateway.db.database import dispose_engine, require_database, run_migrations
 from fogar_gateway.models.schemas import PROTOCOL_VERSION
+from fogar_gateway.services import device_feed
 from fogar_gateway.services.auth import LoginLimiter
 from fogar_gateway.services.channel import ChannelHub
 from fogar_gateway.services.conversations import ConversationService, TitleCache, note_turn_safely
@@ -64,6 +66,7 @@ from fogar_gateway.services.openclaw.models import OrchestratorAccess
 from fogar_gateway.services.openclaw.reconnecting import ReconnectingOpenClawClient
 from fogar_gateway.services.openclaw.registry import ClientRegistry, TurnRegistry
 from fogar_gateway.services.pairing import PairingStore
+from fogar_gateway.services.presence import DevicePresence
 from fogar_gateway.services.reconnection import (
     ConnectionState,
     describe_error,
@@ -125,7 +128,9 @@ async def _lifespan_body(app: FastAPI):
     conversations = ConversationService()
     await conversations.load()
     turn_registry = TurnRegistry()
-    client_registry = ClientRegistry(conversations.index)
+    # Quién está conectado ahora (#473): las sesiones de /ws/stream, el puente /ws/ha y /events.
+    presence = DevicePresence()
+    client_registry = ClientRegistry(conversations.index, presence=presence)
     # Un canal por conversación (5.0, #406): el único dueño de sus runs; reparte cada turno a
     # las sesiones adjuntas. Su orquestador se pone en cuanto existe (el cliente necesita el
     # dispatcher, y el dispatcher los canales).
@@ -221,6 +226,11 @@ async def _lifespan_body(app: FastAPI):
     app.state.channel_hub = channel_hub
     events = EventHub(channel_hub, tts=lambda: speech.tts)  # /events de cada aparato (5.0, #412)
     app.state.events = events
+    app.state.presence = presence
+    # Cada conexión o desconexión de un aparato, por /events a quien puede leer /home/devices.
+    presence.on_change = lambda client_id, connected, since: events.publish_home(
+        device_feed.presence_event(client_id, connected, since)
+    )
     # El dispositivo de avisos puede escuchar por /events?audio=1 (5c): sus adaptadores cuentan.
     channel_hub.sessions_of = lambda client_id: [
         *(b.turns for b in client_registry.for_client(client_id)),
@@ -254,6 +264,8 @@ async def _lifespan_body(app: FastAPI):
         stt.on_state_change = None
         tts.on_state_change = None
         # The devices' /events let go of their channels before those close.
+        presence.on_change = None
+        presence.close()
         app.state.events.close_all()
         # Every step runs even if the lifespan is cancelled; failures go to DEBUG (#221).
         async with Teardown("apagado") as td:
@@ -352,6 +364,7 @@ app.include_router(health_router)  # HTTP /healthz, /ready
 app.include_router(auth_router)  # HTTP /auth/* (M20)
 app.include_router(system_router)  # HTTP /system/* (5.0)
 app.include_router(home_router)  # HTTP /home, /home/users, /home/devices (5.0)
+app.include_router(announce_router)  # HTTP /home/devices/{id}/say (#471)
 app.include_router(ha_home_router)  # HTTP /home/ha (#462, copia de la casa de HA)
 app.include_router(ha_control_router)  # HTTP /home/ha (#464, control, ajustes y registro)
 app.include_router(conversation_router)  # HTTP /conversations

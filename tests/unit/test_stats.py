@@ -15,12 +15,16 @@ def test_stats_counts_and_snapshot():
     s.ha_replaced()
     s.ha_frame_ignored("binary")
     s.ha_frame_ignored("binary")
+    s.announcement("ok")
+    s.announcement("device_offline")
+    s.announcement("ok")
     assert s.snapshot() == {
         "sessions_opened": 2,
         "sessions_closed": {"normal": 1},
         "handshake_rejected": {"bad_key": 1},
         "turns": {"normal": 1, "push": 2},
         "turn_errors": {"turn_timeout": 1},
+        "announcements": {"ok": 2, "device_offline": 1},
         "home_assistant": {
             "handshake_rejected": {"bad_key": 1},
             "replaced": 1,
@@ -47,6 +51,7 @@ def test_reset_zeroes():
     s.ha_handshake_rejected("w")
     s.ha_replaced()
     s.ha_frame_ignored("invalid")
+    s.announcement("ok")
     s.reset()
     assert s.snapshot() == {
         "sessions_opened": 0,
@@ -54,6 +59,7 @@ def test_reset_zeroes():
         "handshake_rejected": {},
         "turns": {"normal": 0, "push": 0},
         "turn_errors": {},
+        "announcements": {},
         "home_assistant": {
             "handshake_rejected": {},
             "replaced": 0,

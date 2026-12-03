@@ -29,6 +29,19 @@ HaActionOutcome = Literal[
 ]
 
 
+# Cómo acabó un `POST /home/devices/{id}/say` (#471): sus respuestas estables.
+AnnounceOutcome = Literal[
+    "ok",
+    "invalid",
+    "device_not_found",
+    "device_not_allowed",
+    "device_offline",
+    "device_no_audio",
+    "push_disabled",
+    "tts_unavailable",
+]
+
+
 class GatewayStats:
     # Sin locks: todo se llama desde el event loop (medir es O(1)).
     def __init__(self) -> None:
@@ -55,6 +68,8 @@ class GatewayStats:
         # Control de la casa (#464, I3)
         self._ha_actions: Counter[str] = Counter()
         self._ha_policy_errors = 0
+        # Hablar por un aparato (#471)
+        self._announcements: Counter[str] = Counter()
 
     def session_opened(self) -> None:
         self._sessions_opened += 1
@@ -103,6 +118,9 @@ class GatewayStats:
     def ha_policy_error(self) -> None:
         self._ha_policy_errors += 1
 
+    def announcement(self, outcome: AnnounceOutcome) -> None:
+        self._announcements[outcome] += 1
+
     def snapshot(self) -> dict:
         return {
             "sessions_opened": self._sessions_opened,
@@ -110,6 +128,7 @@ class GatewayStats:
             "handshake_rejected": dict(self._handshake_rejected),
             "turns": {"normal": self._turns["normal"], "push": self._turns["push"]},
             "turn_errors": dict(self._turn_errors),
+            "announcements": dict(self._announcements),
             "home_assistant": {
                 "handshake_rejected": dict(self._ha_handshake_rejected),
                 "replaced": self._ha_replaced,

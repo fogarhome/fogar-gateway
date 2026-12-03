@@ -35,6 +35,9 @@ from fogar_gateway.api.deps import PersonalCaller, current_caller
 from fogar_gateway.api.home_routes import (
     close_client_sessions,
     create_client_record,
+    device_retired,
+    device_view,
+    publish_device,
     retire_client,
 )
 from fogar_gateway.core.logging import fingerprint_key
@@ -147,6 +150,7 @@ def login(body: LoginRequest, request: Request) -> dict[str, Any]:
             "Inicio de sesión: usuario %s, dispositivo %s (fp=%s)",
             user.id, device.id, fingerprint_key(key),
         )
+        publish_device(request.app, "device_added", device_view(request.app, device))  # #473
         return {
             "client_id": device.id,
             "token": key,
@@ -225,10 +229,12 @@ async def retire_my_device(
 ) -> None:
     if not await asyncio.to_thread(_retire_own, caller.user.id, device_id):
         raise HTTPException(status_code=404, detail="Device not found")  # ajeno o inexistente
-    close_client_sessions(request.app, device_id)
+    device_retired(request.app, device_id)
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 async def logout(request: Request, caller: PersonalCaller = Depends(current_caller)) -> None:
-    await asyncio.to_thread(_retire_own, caller.user.id, caller.device.id)
-    close_client_sessions(request.app, caller.device.id)
+    if await asyncio.to_thread(_retire_own, caller.user.id, caller.device.id):
+        device_retired(request.app, caller.device.id)
+    else:
+        close_client_sessions(request.app, caller.device.id)

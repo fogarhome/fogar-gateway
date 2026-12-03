@@ -50,6 +50,8 @@ así que no lo para para nadie ni lo aborta (el `cancel` para todos es de las se
 import asyncio
 import logging
 import time
+import uuid
+import weakref
 from collections import deque
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
@@ -612,6 +614,41 @@ class TurnController:
         if self._closing:
             return
         self._put(("message", message))
+
+    def announce(self, text: str) -> bool:
+        """Dice `text` por esta sesión sin pasar por el agente (#471, `POST /home/devices/{id}/say`).
+
+        Es un push que no es de ninguna conversación ni de ningún canal: `turn_start` con
+        `origin: "push"`, `conversation: null` y `by: null` (la forma de §10 para una clave que
+        el gateway no conoce), un `token` con el texto si la sesión muestra texto, su audio con el
+        TTS de la sesión (su voz y su velocidad) y `turn_end` `done` cuando termina de sonar. Va
+        por el mismo worker que los demás turnos: nunca encima del que esté abierto (#202, espera
+        detrás) y un turno que llegue mientras suena espera a su `turn_end`. Un `cancel` o un
+        `send` con `interrupt` del cliente lo cortan solo aquí, como un push de otra conversación.
+        No llega a OpenClaw ni al historial.
+
+        False (y nada sale) si la sesión no puede sonarlo: cerrándose, antes de `ready`, sin
+        `audio` en su `output_mode` o con los avisos apagados (`push_enabled`). La ruta lo mira
+        antes para responder con su error estable."""
+        if self._closing or not self._claimed or not self._wants_audio:
+            return False
+        if not self._config.push_enabled:
+            return False
+        turn = ChannelTurn(
+            id=uuid.uuid4().hex,
+            conversation_id=None,
+            origin="push",
+            by_client_id=None,
+            _audio=weakref.ref(self),
+        )
+        self.on_turn_start(turn)
+        if turn.id not in self._by_channel:
+            return False  # descartado (no debería: ya se miró todo arriba)
+        self.on_event(turn, ChannelToken(text))
+        turn.ended = True
+        turn.end_reason = "done"
+        self.on_turn_end(turn, "done")
+        return True
 
     # ── Canal ─────────────────────────────────────────────────────────────
 
