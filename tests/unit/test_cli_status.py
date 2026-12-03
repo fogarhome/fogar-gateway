@@ -181,10 +181,12 @@ def test_status_shows_routes_people_devices_and_paths(use_api):
 
 def test_status_warns_about_serve_on_the_gateway_port(use_api, _local):
     # #470: el serve antiguo en el 8004 impide arrancar al gateway tras un reinicio.
-    _local["routes"] = [Route("tailscale_https", "https://casa.ts.net:8004/", True, "ok", recommended=True)]
+    _local["routes"] = [Route("tailscale_https", "https://casa.ts.net/", True, recommended=True),
+                        Route("tailscale", "https://casa.ts.net:8004/", True, "conflicto",
+                              "`tailscale serve` ocupa el 8004 de la tailnet: tras un reinicio el gateway no arranca")]
     use_api(api_ok())
     r = run("status")
-    assert "`tailscale serve` está en el 8004" in r.output and "fogar-gw access setup" in r.output
+    assert "`tailscale serve` ocupa el 8004" in r.output and "fogar-gw access setup" in r.output
 
 
 def test_status_hint_when_no_https(use_api, _local):

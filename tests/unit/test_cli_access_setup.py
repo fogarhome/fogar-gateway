@@ -181,12 +181,59 @@ def test_setup_serves_on_8443_when_443_is_busy(st):
     assert f"Listo: https://{DNS}:8443/" in r.output
 
 
-def test_setup_ignores_who_has_the_gateway_port(st):
-    st.serve = _serve(8004, OTHER)  # otro servicio en el 8004 de la tailnet: no importa, serve no va ahí
+def test_setup_warns_but_never_touches_a_foreign_serve_on_the_gateway_port(st):
+    st.serve = _serve(8004, OTHER)  # otro servicio en el 8004 de la tailnet: impide arrancar al gateway
     st.queue = ["tailscale", True]
     r = setup()
     assert r.exit_code == 0, r.output
-    assert st.enabled == [(443, 8004)]
+    assert st.enabled == [(443, 8004)] and st.disabled == []  # el nuevo sí; el ajeno, nunca
+    assert f"El 8004 de la tailnet ya sirve {OTHER}: el gateway no arrancará" in r.output
+
+
+def test_setup_foreign_serve_on_the_gateway_port_with_ours_elsewhere_only_warns(st):
+    st.serve = _both(OURS, _serve(8004, OTHER))
+    st.queue = ["tailscale"]
+    r = setup()
+    assert r.exit_code == 0, r.output
+    assert st.enabled == [] and st.disabled == [] and not [a for a in st.asked if a[0] == "confirm"]
+    assert "el gateway no arrancará" in r.output and f"Ya está: https://{DNS}/" in r.output
+
+
+def test_setup_half_migration_offers_only_turning_off_the_old_one(st):
+    st.serve = _both(OLD, OURS)  # el nuevo activo y el viejo sin apagar (¿el off falló?)
+    st.queue = ["tailscale", True]
+    r = setup()
+    assert r.exit_code == 0, r.output
+    assert st.enabled == [] and st.disabled == [8004]
+    assert "Queda otro `tailscale serve` en el 8004" in r.output and "Apagado" in r.output
+
+
+def test_setup_half_migration_declined_or_failed_changes_nothing_else(st):
+    st.serve = _both(OLD, OURS)
+    st.disable = [("error", "denied")]
+    st.queue = ["tailscale", True]
+    r = setup()
+    assert r.exit_code == 0, r.output
+    assert st.enabled == [] and st.disabled == [8004]
+    assert "tailscale serve --https=8004 off" in r.output and "denied" in r.output
+    assert "Acceso: desde casa y con Tailscale." in r.output
+
+
+def test_half_migration_without_terminal_only_explains(st, capsys):
+    st.serve = _both(OLD, OURS)
+    assert cli_access._tailscale(output.Out(False), False, 8004) is True
+    assert "el gateway no arrancará" in capsys.readouterr().out
+    assert st.enabled == [] and st.disabled == [] and st.asked == []
+
+
+def test_setup_migration_failing_to_enable_still_reports_tailscale(st):
+    st.serve = OLD  # el viejo sigue sirviendo HTTPS aunque el nuevo falle
+    st.enable = [("error", "boom")]
+    st.queue = ["tailscale", True]
+    r = setup()
+    assert r.exit_code == 0, r.output
+    assert st.enabled == [(443, 8004)] and st.disabled == []
+    assert "Acceso: desde casa y con Tailscale." in r.output and "Tailscale queda sin activar" not in r.output
 
 
 def test_setup_touches_nothing_when_443_and_8443_are_busy(st):

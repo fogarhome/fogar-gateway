@@ -145,11 +145,8 @@ def _hint(out: Out, local: dict[str, Any]) -> None:
     rec = next((r for r in local["routes"] if r["recommended"]), None)
     if (rec is None or not rec["https"]) and not acc.in_docker():
         out.note("→ Sin HTTPS: fogar-gw access setup")
-    from fogar_gateway.cli import serve
-
-    if any(r["kind"] == "tailscale_https" and r["url"].endswith(f":{serve.PORT}/") for r in local["routes"]):
-        out.note(f"→ `tailscale serve` está en el {serve.PORT}, como el gateway, y tras un reinicio este no "
-                 "arrancará: fogar-gw access setup lo mueve")
+    if conflict := next((r for r in local["routes"] if r["status"] == "conflicto"), None):
+        out.note(f"→ {conflict['detail']}: fogar-gw access setup lo explica y, si es nuestro, lo mueve")
     if local["service"].startswith("no instalado"):
         out.note("→ Para que arranque solo: fogar-gw install")
 

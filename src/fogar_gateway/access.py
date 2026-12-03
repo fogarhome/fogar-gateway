@@ -167,12 +167,16 @@ def serve_status(exe: str = "tailscale") -> dict[str, Any] | None:
     return _tailscale_json(exe, "serve", "status")
 
 
+def _gateway_targets(port: int) -> tuple[str, str]:
+    return f"http://127.0.0.1:{port}", f"http://localhost:{port}"
+
+
 def serve_https_port(serve: dict[str, Any] | None, port: int) -> int | None:
     """Puerto HTTPS de `tailscale serve` cuyo handler «/» hace proxy a este gateway. Si hay varios,
     gana uno distinto del puerto del gateway (el serve en el 8004 es el antiguo de #470)."""
     if not isinstance(serve, dict):
         return None
-    targets = (f"http://127.0.0.1:{port}", f"http://localhost:{port}")
+    targets = _gateway_targets(port)
     tcp, web = serve.get("TCP"), serve.get("Web")
     if not isinstance(tcp, dict) or not isinstance(web, dict):
         return None
@@ -216,6 +220,13 @@ def serve_port_owner(serve: dict[str, Any] | None, port: int) -> str | None:
     return None
 
 
+def serve_port_conflict(serve: dict[str, Any] | None, port: int) -> tuple[str, bool] | None:
+    """Si `tailscale serve` ocupa el puerto del gateway: (quién, ¿es proxy a este gateway?). Sea
+    nuestro o ajeno, tailscaled escucha en la IP de la tailnet y el gateway no arranca (#470)."""
+    owner = serve_port_owner(serve, port) if isinstance(serve, dict) else None
+    return None if owner is None else (owner, owner.rstrip("/") in _gateway_targets(port))
+
+
 def tailscale_routes(bind: str, port: int, exe: str = "tailscale") -> list[Route]:
     status = tailscale_status(exe)
     if not status or status.get("BackendState") != "Running":
@@ -225,14 +236,16 @@ def tailscale_routes(bind: str, port: int, exe: str = "tailscale") -> list[Route
     if not dns:
         return []
     routes: list[Route] = []
-    https_port = serve_https_port(serve_status(exe), port)
-    if https_port:
-        suffix = "" if https_port == 443 else f":{https_port}"
-        if https_port == port:  # serve antiguo (#470) en el puerto del gateway: ese puerto habla TLS, sin HTTP
-            routes.append(Route("tailscale_https", f"https://{dns}{suffix}/", True, "ok", "tailscale serve"))
-            return routes
-        routes.append(Route("tailscale_https", f"https://{dns}{suffix}/", True))
-    if bind in _ALL_INTERFACES:  # solo si escucha en la tailnet: también por HTTP directo
+    serve = serve_status(exe)
+    https_port = serve_https_port(serve, port)
+    if https_port and https_port != port:
+        routes.append(Route("tailscale_https", f"https://{dns}{'' if https_port == 443 else f':{https_port}'}/", True))
+    if conflict := serve_port_conflict(serve, port):
+        # ese puerto de la tailnet habla TLS o es de otro: no se anuncia el http, y se marca el conflicto
+        who = "`tailscale serve`" if conflict[1] else conflict[0]
+        routes.append(Route("tailscale", f"https://{dns}:{port}/", True, "conflicto",
+                            f"{who} ocupa el {port} de la tailnet: tras un reinicio el gateway no arranca"))
+    elif bind in _ALL_INTERFACES:  # solo si escucha en la tailnet: también por HTTP directo
         routes.append(Route("tailscale", f"http://{dns}:{port}/", False))
     return routes
 
@@ -265,7 +278,7 @@ def configured_public_urls() -> list[str]:
 
 def _rank(r: Route) -> int | None:
     """Rango de recomendación (menor = mejor); None si no se puede recomendar."""
-    if r.status in ("inalcanzable", "otro_gateway"):
+    if r.status in ("inalcanzable", "otro_gateway", "conflicto"):
         return None
     if r.kind == "public":
         return 0 if r.status == "ok" else 1 if r.status == "protegida" else None
