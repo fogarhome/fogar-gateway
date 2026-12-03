@@ -276,12 +276,9 @@ class HomeAssistantHome:
     def _payload(self, kind: str, data: dict) -> dict | None:
         if kind == "ha_ws_part":
             gateway_stats.ha_part()
-            part, last = data.get("data"), data.get("last")
-            if not isinstance(part, str) or not isinstance(last, bool):
-                self._drop("interrupted")
-                return None
+            # `data` (str) y `last` (bool) ya los validó `/ws/ha` (`_tunnel`); otro tipo lo atrapa `on_text`.
             try:
-                text = self._reassembler.feed_part(part, last)
+                text = self._reassembler.feed_part(data["data"], data["last"])
             except MessageTooLarge:
                 self._drop("too_large")
                 return None
