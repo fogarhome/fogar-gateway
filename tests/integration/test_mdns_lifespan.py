@@ -58,9 +58,10 @@ def test_gateway_announces_while_running_and_withdraws_on_shutdown(zeroconfs, cl
     assert block["port"] == 8004 and block["https"] is False
     (zc,) = zeroconfs
     (info,) = zc.registered
-    assert info.decoded_properties["instance_id"] == INSTANCE_ID
-    assert info.decoded_properties["instance_id"] == client.get(
-        "/.well-known/fogar-gateway").json()["instance_id"]
+    well_known = client.get("/.well-known/fogar-gateway").json()
+    assert info.decoded_properties["instance_id"] == INSTANCE_ID == well_known["instance_id"]
+    # El identificador fijo (#472): el mismo en el TXT y en /.well-known.
+    assert info.decoded_properties["gateway_id"] == well_known["gateway_id"]
     client.__exit__(None, None, None)  # parada del gateway: lifespan shutdown
     assert zc.closed and zc.registered == []
     assert app.state.mdns.state == "stopped"

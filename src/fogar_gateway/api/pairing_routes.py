@@ -3,7 +3,8 @@
 Descubrimiento y emparejamiento de clientes (#317).
 
 Público, sin autenticación:
-  GET    /.well-known/fogar-gateway  — «soy un Fogar»: servicio, versión e instance_id (sin nombre)
+  GET    /.well-known/fogar-gateway  — «soy un Fogar»: servicio, versión, gateway_id (fijo) e
+                                        instance_id (de este arranque), sin nombre
   POST   /pair                      — el cliente canjea un código (y pide sus scopes) y recibe su
                                        token (una sola vez) y los scopes concedidos
 
@@ -72,10 +73,12 @@ def _store(request: Request) -> PairingStore:
 
 
 @public_router.get("/.well-known/fogar-gateway")
-def well_known() -> dict[str, Any]:
+def well_known(request: Request) -> dict[str, Any]:
     return {
         "service": "fogar-gateway",
         "version": __version__,
+        # Fijo (#472): el mismo tras reiniciar o cambiar de IP. Lo carga el lifespan de la BD.
+        "gateway_id": request.app.state.gateway_id,
         "instance_id": INSTANCE_ID,
     }
 

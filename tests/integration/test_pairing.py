@@ -3,6 +3,7 @@
 import json
 import logging
 import re
+import uuid
 
 import pytest
 from sqlmodel import Session, select
@@ -62,8 +63,9 @@ def test_well_known_shape(http):
     r = http.get("/.well-known/fogar-gateway")
     assert r.status_code == 200
     body = r.json()
-    assert set(body) == {"service", "version", "instance_id"}
+    assert set(body) == {"service", "version", "gateway_id", "instance_id"}
     assert body["service"] == "fogar-gateway"
+    assert str(uuid.UUID(body["gateway_id"])) == body["gateway_id"]
 
 
 def test_well_known_instance_id_stable_per_process(http):
@@ -74,7 +76,22 @@ def test_well_known_instance_id_stable_per_process(http):
 
 def test_well_known_does_not_expose_name(http, monkeypatch):
     monkeypatch.setattr(settings, "GATEWAY_NAME", "green-house")
-    assert set(http.get("/.well-known/fogar-gateway").json()) == {"service", "version", "instance_id"}
+    assert set(http.get("/.well-known/fogar-gateway").json()) == {
+        "service", "version", "gateway_id", "instance_id"
+    }
+
+
+def test_well_known_gateway_id_survives_restart(make_client, db_engine):
+    """#472: `gateway_id` sale de la BD y no cambia al reiniciar; `instance_id` es del arranque."""
+    from fogar_gateway.db.models import GatewayIdentityRecord
+
+    first = make_client()
+    a, ia = (first.get("/.well-known/fogar-gateway").json()[k] for k in ("gateway_id", "instance_id"))
+    first.__exit__(None, None, None)  # parada del gateway
+    b = make_client().get("/.well-known/fogar-gateway").json()["gateway_id"]
+    with Session(db_engine) as s:
+        (row,) = s.exec(select(GatewayIdentityRecord)).all()
+    assert a == b == row.gateway_id
 
 
 # --- /home/pairing ---

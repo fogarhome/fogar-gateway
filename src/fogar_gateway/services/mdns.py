@@ -3,9 +3,10 @@
 Anuncio del gateway en la red local por mDNS/DNS-SD (#472), para que Home Assistant lo descubra
 por zeroconf y solo pida el código de emparejamiento.
 
-- Tipo de servicio `_fogar-gateway._tcp.local.`; TXT `version`, `instance_id`, `protocol` y
-  `https`: lo mismo que `/.well-known/fogar-gateway` más la versión del protocolo y si el puerto
-  anunciado habla TLS. Nada secreto, ni el nombre del gateway (`GATEWAY_NAME`, como en
+- Tipo de servicio `_fogar-gateway._tcp.local.`; TXT `version`, `gateway_id`, `instance_id`,
+  `protocol` y `https`: lo mismo que `/.well-known/fogar-gateway` más la versión del protocolo y
+  si el puerto anunciado habla TLS. `gateway_id` es fijo (el `unique_id` de HA); `instance_id`
+  cambia en cada arranque. Nada secreto, ni el nombre del gateway (`GATEWAY_NAME`, como en
   `/.well-known`).
 - Solo IPv4 privadas (RFC 1918) de interfaces físicas: nunca loopback, enlace local, la tailnet
   (100.64.0.0/10 y sus interfaces) ni redes virtuales (Docker, libvirt, VPN). El zeroconf solo
@@ -134,10 +135,13 @@ def select_addresses(bind: str, adapters: Iterable[Any], preferred: str | None =
     return [host] if is_lan_ipv4(host) else []
 
 
-def build_txt(*, version: str, instance_id: str, protocol: int, https: bool) -> dict[str, str]:
+def build_txt(
+    *, version: str, gateway_id: str, instance_id: str, protocol: int, https: bool
+) -> dict[str, str]:
     """El TXT del anuncio: lo de `/.well-known/fogar-gateway` más `protocol` y `https`."""
     return {
         "version": version,
+        "gateway_id": gateway_id,
         "instance_id": instance_id,
         "protocol": str(protocol),
         "https": "1" if https else "0",
