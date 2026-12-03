@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.2.1](https://github.com/fogarhome/fogar-gateway/compare/v5.2.0...v5.2.1) (2026-12-03)
+
+### Bug Fixes
+
+* **access:** puertos de reserva para tailscale serve y conflicto solo cuando lo es ([#485](https://github.com/fogarhome/fogar-gateway/issues/485)) ([db90620](https://github.com/fogarhome/fogar-gateway/commit/db90620958c12fa5e7e5e6675b6b737f49888f35)), references [fogarhome/fogar-tv#84](https://github.com/fogarhome/fogar-tv/issues/84)
+
 ## [5.2.0](https://github.com/fogarhome/fogar-gateway/compare/v5.1.2...v5.2.0) (2026-12-03)
 
 ### Features
