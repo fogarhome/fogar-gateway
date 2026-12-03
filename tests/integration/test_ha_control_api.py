@@ -657,6 +657,18 @@ def test_actions_list_limits(client, admin_headers, monkeypatch):
 # --- Poda ---
 
 
+def test_actions_are_pruned_every_n_records(client, ready, member, monkeypatch):
+    calls: list = []
+    monkeypatch.setattr(ha_control_routes.store, "prune", lambda now: calls.append(now) or 0)
+    monkeypatch.setattr(ha_control_routes, "ACTIONS_PRUNE_EVERY_ROWS", 2)
+    monkeypatch.setattr(ha_control_routes, "_recorded_since_prune", 0)
+    for _ in range(3):
+        assert _act(client, member, "light.taller", "turn_on").status_code == 403
+    assert len(calls) == 1  # la poda llega con el 2.º apunte, no antes
+    assert _act(client, member, "light.taller", "turn_on").status_code == 403
+    assert len(calls) == 2
+
+
 async def test_prune_loop_prunes_at_start_and_daily(monkeypatch):
     calls: list = []
     sleeps: list[float] = []

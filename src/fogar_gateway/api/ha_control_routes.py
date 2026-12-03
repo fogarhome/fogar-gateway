@@ -54,6 +54,9 @@ logger = logging.getLogger(__name__)
 
 # Cada cuánto se poda el registro (además de al arrancar): `store.prune`.
 ACTIONS_PRUNE_EVERY_S = 86_400
+# ...y cada tantos apuntes, para que un ráfaga no deje crecer el registro hasta la poda diaria.
+ACTIONS_PRUNE_EVERY_ROWS = 1_000
+_recorded_since_prune = 0  # en proceso: un reinicio lo pone a 0 (la poda de arranque ya cubre)
 
 ACTIONS_LIMIT_DEFAULT = 50
 ACTIONS_LIMIT_MAX = 200
@@ -178,11 +181,16 @@ class _Order:
         )
         if not record:
             return
+        global _recorded_since_prune
         try:
             await asyncio.to_thread(
                 store.record_action, self.home_id, self.actor, self.client_id, self.user_id,
                 self.entity_id, self.action, outcome, reason,
             )
+            _recorded_since_prune += 1
+            if _recorded_since_prune >= ACTIONS_PRUNE_EVERY_ROWS:
+                _recorded_since_prune = 0
+                await asyncio.to_thread(store.prune, datetime.now(UTC))
         except Exception as e:  # noqa: BLE001 — frontera: un fallo al apuntar no cambia lo que ya pasó con la orden (HA pudo ejecutarla)
             logger.error("ha: no se pudo apuntar la acción (%s)", describe_error(e))
 
