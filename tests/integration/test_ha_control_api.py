@@ -466,6 +466,58 @@ def test_audit_failure_does_not_change_the_answer(client, ready, admin_headers, 
     assert "RuntimeError" in caplog.text and "BD rota" not in caplog.text
 
 
+def _user_id(client, admin_headers, username: str) -> str:
+    users = client.get("/home/users", headers=admin_headers).json()
+    users = users["users"] if isinstance(users, dict) else users
+    return next(u["id"] for u in users if u["username"] == username)
+
+
+def test_retiring_a_device_cuts_its_ha_streams(client, ready, tv, owner, admin_headers):
+    home = ready.home
+    mine, other = home.listen(True, "tele"), home.listen(False, "movil-sito")
+    assert client.patch("/home/devices/tele", json={"is_active": False}, headers=admin_headers).status_code == 200
+    assert mine.closed and not other.closed and home._listeners == {other}
+    live = home.listen(True, "tele")
+    assert client.delete("/home/devices/tele", headers=admin_headers).status_code == 204
+    assert live.closed and home._listeners == {other}
+
+
+def test_changing_a_role_cuts_the_ha_streams_of_their_devices(client, ready, member, owner, admin_headers):
+    home = ready.home
+    ana, sito = home.listen(True, "movil-ana"), home.listen(False, "movil-sito")
+    ana_id = _user_id(client, admin_headers, "ana")
+    r = client.patch(f"/home/users/{ana_id}", json={"display_name": "Ana B"}, headers=admin_headers)
+    assert r.status_code == 200 and not ana.closed  # sin cambio de rol no se corta nada
+    r = client.patch(f"/home/users/{ana_id}", json={"role": "admin"}, headers=admin_headers)
+    assert r.status_code == 200 and ana.closed and not sito.closed
+    again = home.listen(True, "movil-ana")
+    r = client.patch(f"/home/users/{ana_id}", json={"role": "admin"}, headers=admin_headers)
+    assert r.status_code == 200 and not again.closed  # el mismo rol: nada que recalcular
+    r = client.patch(f"/home/users/{ana_id}", json={"role": "member"}, headers=admin_headers)
+    assert r.status_code == 200 and again.closed
+
+
+async def test_cut_listener_ends_its_stream(monkeypatch):
+    from types import SimpleNamespace
+
+    from fogar_gateway.api import ha_home_routes
+    from fogar_gateway.api.deps import Caller
+    from fogar_gateway.services import events as ev
+    from fogar_gateway.services.ha.home import HomeAssistantHome
+
+    monkeypatch.setattr(ev, "STREAM_MAX_S", 5.0)
+    home = HomeAssistantHome()
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(ha_home=home)))
+    caller = Caller(device=SimpleNamespace(id="tele", scopes=frozenset({"home:read"})))
+    stream = (await ha_home_routes.get_stream(request, caller)).body_iterator
+    await anext(stream)  # retry
+    await anext(stream)  # status
+    home.close_client("tele")
+    assert [c async for c in stream] == []  # acaba ya, sin esperar al ping ni al plazo
+    assert home._listeners == set()
+    await home.aclose()
+
+
 def test_deleted_person_is_not_shown_as_the_machine(client, ready, member, owner, admin_headers):
     """Borrar a una persona se lleva sus aparatos personales: sus filas pierden `device` y
     `user`, pero `actor` sigue diciendo que fue un aparato, no la máquina."""

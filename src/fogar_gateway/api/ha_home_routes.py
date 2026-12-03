@@ -17,7 +17,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from fogar_gateway.api.deps import Principal, current_principal, require_any_scope
+from fogar_gateway.api.deps import Caller, Principal, current_principal, require_any_scope
 from fogar_gateway.services import events as ev
 from fogar_gateway.services.ha.policy import actor_kind
 from fogar_gateway.services.scopes import HOME_CONTROL, HOME_READ
@@ -62,7 +62,9 @@ async def get_stream(
         # Oyente registrado antes de leer el estado: nada se pierde entre la foto inicial y la
         # cola. Entre `listen()` y las lecturas hay un `yield`, así que un cambio de ese hueco
         # puede llegar en la foto y otra vez como evento: repetido e inofensivo.
-        listener = home.listen(exposed_only)
+        listener = home.listen(
+            exposed_only, principal.device.id if isinstance(principal, Caller) else None
+        )
         try:
             yield "retry: 1000\n\n"
             yield ev.sse({"type": "status", **home.summary()})
@@ -71,7 +73,9 @@ async def get_stream(
                 yield ev.sse({"type": "snapshot", **snapshot})
             deadline = time.monotonic() + ev.STREAM_MAX_S
             while (left := deadline - time.monotonic()) > 0:
-                if listener.overflowed:  # lector lento: reconecta y recibe otra foto
+                # Lector lento (reconecta y recibe otra foto) o cortado por el gateway: el aparato
+                # se retiró, se desactivó o cambió de permisos.
+                if listener.overflowed or listener.closed:
                     return
                 try:
                     event = await asyncio.wait_for(
@@ -80,6 +84,8 @@ async def get_stream(
                 except TimeoutError:
                     yield ": ping\n\n"
                     continue
+                if listener.closed:
+                    return
                 yield ev.sse(event)
         finally:
             listener.close()

@@ -210,7 +210,11 @@ def create_user(body: UserCreate, principal: Principal = Depends(require_admin))
         return _view(user, membership)
 
 
-def _update(user_id: str, body: UserUpdate, principal: Principal) -> tuple[UserResponse, list[str]]:
+def _update(
+    user_id: str, body: UserUpdate, principal: Principal
+) -> tuple[UserResponse, list[str], bool]:
+    """La vista y los aparatos a cortar: todo lo vivo si se desactiva a la persona; solo `/events`
+    y `/home/ha/stream` (que se rehacen con los permisos de ahora) si cambia su rol."""
     patch = body.model_dump(exclude_unset=True)
     if any(v is None for k, v in patch.items() if k != "agent"):
         raise HTTPException(status_code=422, detail="null_not_allowed")
@@ -225,6 +229,7 @@ def _update(user_id: str, body: UserUpdate, principal: Principal) -> tuple[UserR
             user.display_name = patch["display_name"]
         if "is_active" in patch:
             user.is_active = patch["is_active"]
+        role_changed = "role" in patch and patch["role"] != m.role
         if "role" in patch:
             m.role = patch["role"]
         if "agent" in patch:
@@ -234,17 +239,18 @@ def _update(user_id: str, body: UserUpdate, principal: Principal) -> tuple[UserR
         session.commit()
         session.refresh(user)
         session.refresh(m)
-        cut = _device_ids(session, user_id) if patch.get("is_active") is False else []
-        return _view(user, m), cut
+        deactivated = patch.get("is_active") is False
+        cut = _device_ids(session, user_id) if deactivated or role_changed else []
+        return _view(user, m), cut, deactivated
 
 
 @router.patch("/users/{user_id}", response_model=UserResponse)
 async def update_user(
     user_id: str, body: UserUpdate, request: Request, principal: Principal = Depends(require_admin)
 ) -> UserResponse:
-    view, cut = await asyncio.to_thread(_update, user_id, body, principal)
+    view, cut, deactivated = await asyncio.to_thread(_update, user_id, body, principal)
     for device_id in cut:
-        close_client_sessions(request.app, device_id)
+        (close_client_sessions if deactivated else close_client_events)(request.app, device_id)
     return view
 
 
@@ -574,10 +580,14 @@ _ha_revocations: set[asyncio.Task] = set()
 
 
 def close_client_events(app: FastAPI, client_id: str) -> None:
-    """Corta su `/events` ya: al reconectar se rehace con su configuración de ahora."""
+    """Corta su `/events` y su `/home/ha/stream` ya: al reconectar se rehacen con su configuración
+    y sus permisos de ahora."""
     events = getattr(app.state, "events", None)
     if events is not None:
         events.close_device(client_id)
+    ha_home = getattr(app.state, "ha_home", None)
+    if ha_home is not None:
+        ha_home.close_client(client_id)
 
 
 def _retire_client_record(client_id: str, principal: Principal) -> None:

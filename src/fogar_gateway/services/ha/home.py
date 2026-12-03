@@ -116,12 +116,16 @@ class _Copy:
 class HomeListener:
     """Un oyente de la copia: cola acotada; si se llena, queda `overflowed` y deja de recibir."""
 
-    def __init__(self, home: "HomeAssistantHome", exposed_only: bool = False) -> None:
+    def __init__(
+        self, home: "HomeAssistantHome", exposed_only: bool = False, client_id: str | None = None
+    ) -> None:
         self._home = home
         # Quien no es admin solo ve las entidades expuestas a Assist (`exposed is True`).
         self.exposed_only = exposed_only
+        self.client_id = client_id  # el aparato que escucha (None: la máquina)
         self.queue: asyncio.Queue[dict] = asyncio.Queue(maxsize=LISTENER_QUEUE_MAX)
         self.overflowed = False
+        self.closed = False  # cortado desde fuera (`close_client`): el stream acaba
 
     def put(self, event: dict) -> None:
         if self.overflowed:
@@ -133,6 +137,13 @@ class HomeListener:
 
     def close(self) -> None:
         self._home._listeners.discard(self)
+
+    def cut(self) -> None:
+        """Corta al oyente ya: deja de recibir y despierta a su stream para que termine."""
+        self.closed = True
+        self.close()
+        if not self.queue.full():  # llena: el stream ya tiene eventos con los que mirar `closed`
+            self.queue.put_nowait({})  # solo despierta el `get`
 
 
 class HomeAssistantHome:
@@ -225,10 +236,16 @@ class HomeAssistantHome:
             }
         )
 
-    def listen(self, exposed_only: bool = False) -> HomeListener:
-        listener = HomeListener(self, exposed_only)
+    def listen(self, exposed_only: bool = False, client_id: str | None = None) -> HomeListener:
+        listener = HomeListener(self, exposed_only, client_id)
         self._listeners.add(listener)
         return listener
+
+    def close_client(self, client_id: str) -> None:
+        """Corta los `/home/ha/stream` abiertos de ese aparato (retirado, desactivado o con otros
+        permisos): al reconectar se le recalcula lo que ve."""
+        for listener in [x for x in self._listeners if x.client_id == client_id]:
+            listener.cut()
 
     # Ciclo de vida del túnel
 
