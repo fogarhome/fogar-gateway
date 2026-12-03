@@ -275,6 +275,8 @@ def _build_state(app: FastAPI) -> dict[str, Any]:
         "totals": {**gateway_stats.snapshot(), "sessions_active": len(sessions)},
         "sessions": sessions,
         "home_assistant": _home_assistant(app),
+        # El anuncio mDNS (#472); un app sin él (tests sin lifespan) no lo manda.
+        **({"mdns": app.state.mdns.snapshot()} if hasattr(app.state, "mdns") else {}),
     }
 
 

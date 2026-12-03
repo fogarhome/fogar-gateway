@@ -58,6 +58,25 @@ def _home_assistant(block: Any) -> str:
     return " · ".join(parts)
 
 
+def _mdns(block: Any) -> str | None:
+    """El anuncio mDNS (#472); None si el gateway no lo manda (anterior a la 5.2)."""
+    if not isinstance(block, dict):
+        return None
+    state = block.get("state")
+    if state == "announced":
+        where = ", ".join(f"{a}:{block.get('port')}" for a in block.get("addresses") or [])
+        return f"anunciado como «{block.get('name')}» · {where}"
+    error = block.get("error")
+    return {
+        "starting": "anunciándose…",
+        "off": "apagado (MDNS_ANNOUNCE=off)",
+        "docker": "sin anuncio en Docker (MDNS_ANNOUNCE=on con la red del host)",
+        "no_lan": "sin anuncio: no escucha en una IP de red local",
+        "failed": f"falló ({error})" if error else "falló",
+        "stopped": "retirado",
+    }.get(str(state), str(state))
+
+
 def _service_line() -> str:
     from fogar_gateway.cli import service as svc
 
@@ -177,6 +196,7 @@ def status(ctx: click.Context) -> None:
             ("orquestador", _service(orch) + (f" · {access}" if access else "")),
             ("voz", f"STT {_service(services.get('stt', {}))} · TTS {_service(services.get('tts', {}))}"),
             ("home assistant", _home_assistant(state.get("home_assistant"))),
+            *([("mdns", m)] if (m := _mdns(state.get("mdns"))) else []),
             ("personas", who),
             ("dispositivos", f"{active_devices} · {sessions} sesiones abiertas"),
             local_rows[-1],

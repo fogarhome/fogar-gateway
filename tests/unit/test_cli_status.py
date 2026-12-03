@@ -327,3 +327,42 @@ def test_status_home_assistant_without_tunnel_block(use_api):
     use_api(api_ok(_ha(**_ha_block(None)), USERS))
     line = next(x for x in run("status").output.splitlines() if "home assistant" in x)
     assert line.rstrip().endswith("conectado · HA 2026.11.2 · integración 0.4.0")
+
+
+# ---------------------------------------------------------------------------
+# Anuncio mDNS (#472)
+# ---------------------------------------------------------------------------
+
+
+def _mdns(**block):
+    return {**STATE, "mdns": {"service_type": "_fogar-gateway._tcp.local.", "port": 8004,
+                              "https": False, "name": None, "addresses": [], "error": None,
+                              **block}}
+
+
+def _mdns_line(out: str) -> str:
+    return next(x for x in out.splitlines() if x.lstrip().startswith("mdns"))
+
+
+@pytest.mark.parametrize(
+    ("block", "text"),
+    [
+        ({"state": "announced", "name": "Fogar Gateway (casa)", "addresses": ["192.168.1.5"]},
+         "anunciado como «Fogar Gateway (casa)» · 192.168.1.5:8004"),
+        ({"state": "off"}, "apagado (MDNS_ANNOUNCE=off)"),
+        ({"state": "docker"}, "sin anuncio en Docker"),
+        ({"state": "no_lan"}, "no escucha en una IP de red local"),
+        ({"state": "failed", "error": "OSError"}, "falló (OSError)"),
+        ({"state": "starting"}, "anunciándose"),
+    ],
+)
+def test_status_shows_mdns(use_api, block, text):
+    use_api(api_ok(_mdns(**block), USERS))
+    r = run("status")
+    assert r.exit_code == 0, r.output
+    assert text in _mdns_line(r.output)
+
+
+def test_status_old_gateway_without_mdns_block_has_no_line(use_api):
+    use_api(api_ok(STATE, USERS))
+    assert not any(x.lstrip().startswith("mdns") for x in run("status").output.splitlines())
