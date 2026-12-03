@@ -171,25 +171,33 @@ def _gateway_targets(port: int) -> tuple[str, str]:
     return f"http://127.0.0.1:{port}", f"http://localhost:{port}"
 
 
+def _serve_scopes(serve: dict[str, Any]) -> list[dict[str, Any]]:
+    """El serve de fondo y los de primer plano (`Foreground.*`)."""
+    fg = serve.get("Foreground")
+    return [serve, *(v for v in fg.values() if isinstance(v, dict))] if isinstance(fg, dict) else [serve]
+
+
 def serve_https_port(serve: dict[str, Any] | None, port: int) -> int | None:
-    """Puerto HTTPS de `tailscale serve` cuyo handler «/» hace proxy a este gateway. Si hay varios,
-    gana uno distinto del puerto del gateway (el serve en el 8004 es el antiguo de #470)."""
+    """Puerto HTTPS de `tailscale serve` (de fondo o en primer plano) cuyo handler «/» hace proxy a este
+    gateway. Si hay varios, gana uno distinto del puerto del gateway (el serve en el 8004 es el antiguo
+    de #470)."""
     if not isinstance(serve, dict):
         return None
     targets = _gateway_targets(port)
-    tcp, web = serve.get("TCP"), serve.get("Web")
-    if not isinstance(tcp, dict) or not isinstance(web, dict):
-        return None
     found = []
-    for hostport, cfg in web.items():
-        handlers = cfg.get("Handlers") if isinstance(cfg, dict) else None
-        root = handlers.get("/") if isinstance(handlers, dict) else None
-        if not isinstance(root, dict) or str(root.get("Proxy", "")).rstrip("/") not in targets:
+    for scope in _serve_scopes(serve):
+        tcp, web = scope.get("TCP"), scope.get("Web")
+        if not isinstance(tcp, dict) or not isinstance(web, dict):
             continue
-        p = str(hostport).rpartition(":")[2]
-        listener = tcp.get(p)
-        if p.isdigit() and isinstance(listener, dict) and listener.get("HTTPS"):
-            found.append(int(p))
+        for hostport, cfg in web.items():
+            handlers = cfg.get("Handlers") if isinstance(cfg, dict) else None
+            root = handlers.get("/") if isinstance(handlers, dict) else None
+            if not isinstance(root, dict) or str(root.get("Proxy", "")).rstrip("/") not in targets:
+                continue
+            p = str(hostport).rpartition(":")[2]
+            listener = tcp.get(p)
+            if p.isdigit() and isinstance(listener, dict) and listener.get("HTTPS"):
+                found.append(int(p))
     return next((p for p in found if p != port), found[0] if found else None)
 
 
@@ -201,11 +209,7 @@ def serve_port_owner(serve: dict[str, Any] | None, port: int) -> str | None:
     """
     if not isinstance(serve, dict):
         return "desconocido"
-    scopes = [serve]
-    fg = serve.get("Foreground")
-    if isinstance(fg, dict):
-        scopes += [v for v in fg.values() if isinstance(v, dict)]
-    for scope in scopes:
+    for scope in _serve_scopes(serve):
         tcp, web = scope.get("TCP"), scope.get("Web")
         if not isinstance(tcp, dict) or str(port) not in tcp:
             continue

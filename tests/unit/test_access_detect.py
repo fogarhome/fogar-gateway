@@ -158,6 +158,14 @@ def test_serve_https_port_prefers_a_port_other_than_the_gateways():
     assert serve_https_port(old, 8004) == 8004
 
 
+def test_serve_https_port_sees_foreground_serve():
+    # un `tailscale serve` sin --bg vive en Foreground.*; serve_port_owner ya lo veía
+    fg = {"Foreground": {"853bcdf8b838ebbc": _serve("443")}}
+    assert serve_https_port(fg, 8004) == 443
+    assert serve_https_port({**_serve("8004"), **fg}, 8004) == 443
+    assert serve_https_port({"Foreground": {"x": _serve("443", "http://127.0.0.1:9")}}, 8004) is None
+
+
 def test_serve_on_gateway_port_is_marked_as_conflict_and_hides_http(make_ts):
     routes = tailscale_routes("0.0.0.0", 8004, make_ts(serve=_serve("8004")))
     assert [(r.kind, r.url, r.https, r.status) for r in routes] == [
