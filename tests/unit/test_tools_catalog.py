@@ -97,7 +97,7 @@ def test_last_declarer_wins_and_warns():
     assert t.put(b, cat(), 1.0) == ["family_taken_over"]
     c, _, up = t.provider_of("tv_power", 1.0)
     assert c.id == "b" and up
-    assert t.catalog_of("a") is None or t.provider_of("tv_power", 1.0)[0].id == "b"
+    assert t.catalog_of("a") is None
     assert t.put(b, cat(), 2.0) == []
 
 
@@ -134,3 +134,63 @@ def test_on_change_failure_does_not_break():
     t.on_change = boom
     t.put(mk(), cat(), 0.0)
     assert isinstance(t.catalog_of("c1"), DeviceCatalog)
+
+
+def test_validate_args_recursion_error_is_false():
+    deep: object = {}
+    cur = deep
+    for _ in range(10000):
+        nxt: dict = {}
+        cur["a"] = nxt  # type: ignore[index]
+        cur = nxt
+    schema = {
+        "$ref": "#/$defs/n",
+        "$defs": {"n": {"type": "object", "properties": {"a": {"$ref": "#/$defs/n"}}}},
+    }
+    assert validate_args(schema, deep) is False
+
+
+def test_snapshot_mixes_live_grace_expired():
+    t = ToolCatalog()
+    tv = parse_catalog({"family": "tv", "tools": [tool("tv_power")]}, KNOWN)
+    k = {"tv": frozenset({"tv_power"}), "tx": frozenset({"tx_a"}), "ty": frozenset({"ty_a"})}
+    tx = parse_catalog({"family": "tx", "tools": [tool("tx_a")]}, k)
+    ty = parse_catalog({"family": "ty", "tools": [tool("ty_a")]}, k)
+    t.put(mk("live"), tv, 0.0)
+    t.put(mk("grace"), tx, 0.0)
+    t.put(mk("old"), ty, 0.0)
+    t.disconnected("grace", 8.0)
+    t.disconnected("old", 1.0)
+    got = {(c.id, s.name, up) for c, s, up in t.snapshot(10.0)}
+    assert got == {("live", "tv_power", True), ("grace", "tx_a", False)}
+    assert t.catalog_of("grace", 10.0) is not None
+    assert t.catalog_of("old", 10.0) is None
+
+
+def test_ref_named_property_allowed_and_dynamic_ref_refused():
+    ok = {"type": "object", "properties": {"$ref": {"type": "string"}}}
+    assert parse_catalog({"family": "tv", "tools": [tool(input_schema=ok)]}, KNOWN)
+    dyn = {"type": "object", "properties": {"a": {"$dynamicRef": "http://evil/x"}}}
+    bad({"family": "tv", "tools": [tool(input_schema=dyn)]}, "tools[0].input_schema")
+    nested = {"type": "object", "properties": {"$ref": {"$ref": "http://evil/x"}}}
+    bad({"family": "tv", "tools": [tool(input_schema=nested)]}, "tools[0].input_schema")
+
+
+def test_rejects_duplicates():
+    e = bad({"family": "tv", "tools": [tool(), tool()]}, "tools[1].name")
+    assert e.error == "duplicate"
+    p = {"id": "a", "label": "l"}
+    e = bad(body(profiles=[p, p]), "profiles[1].id")
+    assert e.error == "duplicate"
+
+
+def test_expired_device_does_not_trigger_takeover_warning():
+    t = ToolCatalog()
+    t.put(mk("a"), cat(), 0.0)
+    t.disconnected("a", 1.0)
+    assert t.put(mk("b"), cat(), 10.0) == []
+    assert t.catalog_of("a") is None
+    t2 = ToolCatalog()
+    t2.put(mk("a"), cat(), 0.0)
+    t2.disconnected("a", 1.0)
+    assert t2.put(mk("b"), cat(), 3.0) == ["family_taken_over"]

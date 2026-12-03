@@ -62,12 +62,25 @@ def _compact_len(value: object) -> int:
     return len(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
 
 
+_REF_KEYS = ("$ref", "$dynamicRef")
+_NAME_MAPS = ("properties", "patternProperties", "$defs", "definitions")
+
+
 def _has_remote_ref(node: object) -> bool:
+    """True si algún `$ref`/`$dynamicRef` (palabra clave, no nombre de propiedad) no es local."""
     if isinstance(node, dict):
-        ref = node.get("$ref")
-        if ref is not None and not (isinstance(ref, str) and ref.startswith("#")):
-            return True
-        return any(_has_remote_ref(v) for v in node.values())
+        for key in _REF_KEYS:
+            ref = node.get(key)
+            if ref is not None and not (isinstance(ref, str) and ref.startswith("#")):
+                return True
+        for k, v in node.items():
+            if k in _NAME_MAPS and isinstance(v, dict):
+                # las claves de estos mapas son nombres; sus valores sí son esquemas
+                if any(_has_remote_ref(sub) for sub in v.values()):
+                    return True
+            elif _has_remote_ref(v):
+                return True
+        return False
     if isinstance(node, list):
         return any(_has_remote_ref(v) for v in node)
     return False
@@ -144,7 +157,17 @@ def parse_catalog(body: dict[str, Any], known: Mapping[str, frozenset[str]]) -> 
     if len(raw_profiles) > MAX_PROFILES:
         raise CatalogInvalid("profiles", "too_many")
     tools = tuple(_parse_tool(t, i, known[family]) for i, t in enumerate(raw_tools))
+    seen_tools: set[str] = set()
+    for i, t in enumerate(tools):
+        if t.name in seen_tools:
+            raise CatalogInvalid(f"tools[{i}].name", "duplicate")
+        seen_tools.add(t.name)
     profiles = tuple(_parse_profile(p, i) for i, p in enumerate(raw_profiles))
+    seen_profiles: set[str] = set()
+    for i, pr in enumerate(profiles):
+        if pr.id in seen_profiles:
+            raise CatalogInvalid(f"profiles[{i}].id", "duplicate")
+        seen_profiles.add(pr.id)
     return DeviceCatalog(family, tools, profiles)
 
 
@@ -188,6 +211,8 @@ class ToolCatalog:
         return False if now - e.gone_at <= GRACE_S else None
 
     def put(self, client: Client, catalog: DeviceCatalog, now: float) -> list[str]:
+        for cid in [c for c, e in self._entries.items() if self._live(e, now) is None]:
+            del self._entries[cid]
         warnings: list[str] = []
         for cid, e in self._entries.items():
             if cid != client.id and e.catalog.family == catalog.family:
@@ -223,9 +248,12 @@ class ToolCatalog:
                     return e.client, spec, live
         return None
 
-    def catalog_of(self, client_id: str) -> DeviceCatalog | None:
+    def catalog_of(self, client_id: str, now: float | None = None) -> DeviceCatalog | None:
+        """Su catálogo; con `now`, un aparato pasada la gracia ya no cuenta."""
         e = self._entries.get(client_id)
-        return e.catalog if e else None
+        if e is None or (now is not None and self._live(e, now) is None):
+            return None
+        return e.catalog
 
     def snapshot(self, now: float) -> list[tuple[Client, ToolSpec, bool]]:
         out: list[tuple[Client, ToolSpec, bool]] = []
