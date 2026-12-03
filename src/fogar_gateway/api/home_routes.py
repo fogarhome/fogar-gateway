@@ -522,7 +522,7 @@ def _tools_of(app: FastAPI, client_id: str) -> DeviceTools | None:
     )
 
 
-@router.get("/devices/{client_id}/profiles")
+@router.get("/devices/{client_id}/profiles", dependencies=[Depends(require_admin)])
 def list_device_profiles(
     client_id: str,
     session: Session = Depends(get_db_session),

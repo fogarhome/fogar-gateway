@@ -291,6 +291,18 @@ def test_member_cannot_link_profile(client, profiled, member, db_engine):
     assert client.delete(_url(), headers=member).status_code == 403
 
 
+def test_profiles_list_needs_admin(client, profiled, owner, db_engine):
+    # Un aparato del hogar con solo home:read (una tablet) no ve a qué persona está enlazado cada perfil (spec l.155).
+    with Session(db_engine) as s:
+        s.add(ClientRecord(id="tablet", name="Tablet", key_hash=hash_key("k-tablet"),
+                           scopes=json.dumps(["conversations:write", "home:read"])))
+        s.commit()
+    tablet = {"authorization": "Bearer k-tablet"}
+    assert client.get("/home/devices", headers=tablet).status_code == 200  # sí lee el hogar
+    assert client.get(f"/home/devices/{CLIENT_ID}/profiles", headers=tablet).status_code == 403
+    assert client.get(f"/home/devices/{CLIENT_ID}/profiles", headers=owner).status_code == 200
+
+
 # ---------------------------------------------------------------- GET /home/devices/{id}
 
 def test_device_view_has_tools(client, tv, owner):
