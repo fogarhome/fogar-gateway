@@ -214,15 +214,19 @@ class ToolCatalog:
         for cid in [c for c, e in self._entries.items() if self._live(e, now) is None]:
             del self._entries[cid]
         warnings: list[str] = []
-        for cid, e in self._entries.items():
-            if cid != client.id and e.catalog.family == catalog.family:
-                warnings.append("family_taken_over")
-                break
-        for cid in [
+        displaced = [
             c
             for c, e in self._entries.items()
             if c != client.id and e.catalog.family == catalog.family
-        ]:
+        ]
+        if displaced:
+            warnings.append("family_taken_over")
+            # Solo familia e ids de aparato: nunca herramientas, argumentos ni datos.
+            logger.warning(
+                "tool catalog: family=%s taken over by client_id=%s from client_id=%s",
+                catalog.family, client.id, ",".join(displaced),
+            )
+        for cid in displaced:
             del self._entries[cid]
         self._entries[client.id] = _Entry(client, catalog)
         self._changed()

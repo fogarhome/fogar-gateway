@@ -101,6 +101,21 @@ def test_last_declarer_wins_and_warns():
     assert t.put(b, cat(), 2.0) == []
 
 
+def test_takeover_logs_family_and_client_ids_only(caplog):
+    t = ToolCatalog()
+    t.put(mk("dev-a"), cat(), 0.0)
+    with caplog.at_level("WARNING", logger="fogar_gateway.services.tools.catalog"):
+        t.put(mk("dev-b"), cat(), 1.0)
+    [rec] = [r for r in caplog.records if r.levelname == "WARNING"]
+    msg = rec.getMessage()
+    assert "family=tv" in msg and "dev-a" in msg and "dev-b" in msg  # familia y los dos aparatos
+    assert "tv_power" not in msg  # nunca herramientas ni args
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="fogar_gateway.services.tools.catalog"):
+        t.put(mk("dev-b"), cat(), 2.0)  # el mismo aparato se redeclara: nada que avisar
+    assert not caplog.records
+
+
 def test_grace_window():
     t = ToolCatalog()
     t.put(mk(), cat(), 0.0)
