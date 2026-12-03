@@ -149,7 +149,10 @@ class HaClient:
             self._fire_and_forget.add(self._next_id)
             msg = {"type": "unsubscribe_events", "subscription": sub, "id": self._next_id}
             try:
-                await self._send({"type": "ha_ws", "payload": msg})
+                # Mismo plazo que `_call`: un `send` que no vuelve (HA no lee) no cuelga el reset ni el
+                # cerrojo del túnel; el timeout cae en el `except` y se sigue con la siguiente baja.
+                async with asyncio.timeout(settings.HA_WS_REQUEST_TIMEOUT_S):
+                    await self._send({"type": "ha_ws", "payload": msg})
             except Exception as e:  # noqa: BLE001 — best-effort cleanup at a boundary; a dead tunnel is already handled
                 logger.debug("ha unsubscribe not sent (%s)", describe_error(e))
 

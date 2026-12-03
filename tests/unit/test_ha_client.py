@@ -149,6 +149,29 @@ async def test_reset_unsubscribes_and_keeps_counting():
     await t
 
 
+async def test_reset_send_that_never_returns_times_out_and_continues(monkeypatch):
+    monkeypatch.setattr(settings, "HA_WS_REQUEST_TIMEOUT_S", 0.05)
+    wire = Wire()
+    c = HaClient(wire)
+    got: list = []
+    first = await _subscribe(c, got)
+    t = asyncio.create_task(c.subscribe("state_changed", got.append))
+    await _tick()
+    c.handle({"id": 2, "type": "result", "success": True, "result": None})
+    second = await t
+    hang = [True]
+
+    async def send(msg: dict) -> None:
+        if hang.pop() if hang else False:  # la primera baja no vuelve
+            await asyncio.Event().wait()
+        wire.sent.append(msg)
+
+    c._send = send
+    await asyncio.wait_for(c.reset(), 1.0)  # sin plazo propio, esto colgaría
+    unsubscribed = [m["payload"]["subscription"] for m in wire.sent if m["payload"]["type"] == "unsubscribe_events"]
+    assert unsubscribed == [second] and first != second
+
+
 async def test_reset_ignores_send_failure():
     wire = Wire()
     c = HaClient(wire)
