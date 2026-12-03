@@ -2,7 +2,8 @@ import { createPinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick } from 'vue'
 import { ApiError } from '@/api/http'
-import type { PairingOpened } from '@/api/types'
+import type { AccessRoute, GatewayState, PairingOpened } from '@/api/types'
+import { useLiveStore } from '@/stores/live'
 import PanelEmparejar from './PanelEmparejar.vue'
 
 vi.mock('@/api/admin', () => ({
@@ -11,6 +12,7 @@ vi.mock('@/api/admin', () => ({
   cancelPairing: vi.fn(() => Promise.resolve()),
   listPairings: vi.fn(() => Promise.resolve([])),
   listClients: vi.fn(() => Promise.resolve([])),
+  getAccess: vi.fn(() => Promise.resolve({ docker: false, routes: [] })),
 }))
 vi.mock('@/lib/toasts', () => ({ toast: vi.fn() }))
 const { toast } = vi.mocked(await import('@/lib/toasts'))
@@ -20,6 +22,17 @@ const openPairing = vi.mocked(admin.openPairing)
 const getPairing = vi.mocked(admin.getPairing)
 const cancelPairing = vi.mocked(admin.cancelPairing)
 const listPairings = vi.mocked(admin.listPairings)
+const getAccess = vi.mocked(admin.getAccess)
+
+const via = (kind: string, url: string, extra: Partial<AccessRoute> = {}): AccessRoute => ({
+  kind,
+  url,
+  https: url.startsWith('https'),
+  status: 'sin_verificar',
+  detail: '',
+  recommended: false,
+  ...extra,
+})
 
 const codigo = (id: string, expira = new Date(Date.now() + 600_000)): PairingOpened => ({
   id,
@@ -39,11 +52,12 @@ function pendiente<T>() {
 
 function mount(onEmparejado = vi.fn()) {
   const el = document.createElement('div')
-  const app = createApp({ render: () => h(PanelEmparejar, { onEmparejado }) }).use(createPinia())
+  const pinia = createPinia()
+  const app = createApp({ render: () => h(PanelEmparejar, { onEmparejado }) }).use(pinia)
   app.mount(el)
   const boton = (texto: string) =>
     [...el.querySelectorAll('button')].find((b) => b.textContent?.includes(texto)) as HTMLButtonElement
-  return { el, app, boton }
+  return { el, app, boton, pinia }
 }
 const flush = async () => {
   for (let i = 0; i < 5; i++) await nextTick()
@@ -150,6 +164,64 @@ describe('PanelEmparejar: ningún código queda abierto sin verse', () => {
     casilla.dispatchEvent(new Event('change'))
     await flush()
     expect(openPairing).toHaveBeenLastCalledWith({ scopes: ['conversations:write'] })
+  })
+
+  describe('dirección para Home Assistant (#481)', () => {
+    async function conPuente(rutas: AccessRoute[], mdns?: string) {
+      getAccess.mockResolvedValue({ docker: false, routes: rutas })
+      openPairing.mockResolvedValue(codigo('c1'))
+      const m = mount()
+      if (mdns) useLiveStore(m.pinia).state = { mdns: { state: mdns } } as GatewayState
+      await flush()
+      expect(m.el.querySelector('[data-test=direccion-ha]')).toBeNull() // sin la casilla, nada
+      expect(getAccess).not.toHaveBeenCalled()
+      const casilla = [...m.el.querySelectorAll('label')].find((l) => l.textContent?.includes('Puente de Home Assistant'))!
+        .querySelector('input') as HTMLInputElement
+      casilla.checked = true
+      casilla.dispatchEvent(new Event('change'))
+      await flush()
+      return { ...m, texto: () => m.el.querySelector('[data-test=direccion-ha]')?.textContent?.replace(/\s+/g, ' ').trim(), casilla }
+    }
+
+    it('con HTTPS en la tailnet, enseña el ts.net sin la barra final y no la LAN ni Descubiertos', async () => {
+      const { texto } = await conPuente(
+        [via('tailscale_https', 'https://casa.tail1234.ts.net/', { status: 'ok', recommended: true }), via('lan', 'http://192.168.1.5:8004/')],
+        'announced',
+      )
+      expect(texto()).toBe('Dirección en Home Assistant: https://casa.tail1234.ts.net.')
+    })
+
+    it('si la recomendada es la LAN y se anuncia por mDNS, añade «o búscalo en Descubiertos»', async () => {
+      const { texto } = await conPuente([via('lan', 'http://192.168.1.5:8004/', { recommended: true })], 'announced')
+      expect(texto()).toBe('Dirección en Home Assistant: http://192.168.1.5:8004 o búscalo en Descubiertos.')
+    })
+
+    it('la LAN sin anuncio mDNS no menciona Descubiertos', async () => {
+      const { texto } = await conPuente([via('lan', 'http://192.168.1.5:8004/', { recommended: true })], 'off')
+      expect(texto()).toBe('Dirección en Home Assistant: http://192.168.1.5:8004.')
+    })
+
+    it('sin vías recomendables o con una en conflicto, no da ninguna dirección', async () => {
+      const { texto } = await conPuente([via('tailscale', 'https://casa.tail1234.ts.net:8004/', { status: 'conflicto', recommended: true })])
+      expect(texto()).toContain('Sin dirección recomendable')
+      expect(texto()).not.toContain('ts.net')
+    })
+
+    it('al quitar la casilla desaparece, y si /system/access falla el código sigue a la vista', async () => {
+      const { texto, casilla, el } = await conPuente([via('lan', 'http://192.168.1.5:8004/', { recommended: true })])
+      expect(texto()).toContain('192.168.1.5')
+      getAccess.mockRejectedValue(new ApiError('server', 500, 'x'))
+      openPairing.mockResolvedValue(codigo('c2'))
+      casilla.checked = false
+      casilla.dispatchEvent(new Event('change'))
+      await flush()
+      expect(texto()).toBeUndefined()
+      casilla.checked = true
+      casilla.dispatchEvent(new Event('change'))
+      await flush()
+      expect(texto()).toBeUndefined()
+      expect(el.querySelector('.codigo')!.textContent).toBe('123456')
+    })
   })
 
   it('«Controlar la casa» añade home:control a lo que concede el código; al quitarla, lo pierde (#464)', async () => {

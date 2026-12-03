@@ -1,5 +1,6 @@
 import { api } from './http'
 import type {
+  AccessInfo,
   ClientInput,
   Home,
   Me,
@@ -27,6 +28,8 @@ export const getOrchestratorStatus = () => api<ServiceDetail>('/system/services/
 /** Hace un sondeo real del transcriptor: solo al entrar en Estado y al comprobar servicios. */
 export const getTranscriberStatus = () => api<ServiceDetail>('/system/services/transcriber')
 export const getTtsStatus = () => api<ServiceDetail>('/system/services/tts')
+/** Las vías de acceso, verificadas (puede tardar unos segundos: sondea cada una). */
+export const getAccess = () => api<AccessInfo>('/system/access', { timeoutMs: 20_000 })
 export const reconnectOrchestrator = () => api<{ accepted: boolean }>('/system/services/orchestrator/reconnect', { method: 'POST' })
 /** Sondea los tres servicios de verdad (puede tardar): solo al pulsar «Comprobar servicios». */
 export const getReady = () => api<ReadyResponse>('/ready', { okStatuses: [503], timeoutMs: 20_000 })

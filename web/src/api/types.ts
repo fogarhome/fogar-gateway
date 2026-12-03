@@ -85,6 +85,22 @@ export interface GatewayState {
   sessions: LiveSession[]
   /** El puente de Home Assistant (#457); un gateway anterior no lo manda. */
   home_assistant?: HomeAssistantBridge
+  /** El anuncio mDNS (#472); un gateway anterior no lo manda. */
+  mdns?: { state: string }
+}
+
+/** `/system/access` (src/fogar_gateway/access.py, `Route`): las vías para llegar al gateway; una sola va `recommended`. */
+export interface AccessRoute {
+  kind: string
+  url: string
+  https: boolean
+  status: string
+  detail: string
+  recommended: boolean
+}
+export interface AccessInfo {
+  docker: boolean
+  routes: AccessRoute[]
 }
 
 // Clientes: src/models/admin_schemas.py. `client_type` se valida solo al escribir (ClientType);

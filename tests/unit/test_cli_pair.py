@@ -138,16 +138,75 @@ def test_pair_scopes_go_in_the_template_and_are_shown(use_api):
     assert run("pair", "--no-wait", "--scope", "home:admin").exit_code == 2
 
 
+def route(kind, url, **kw):
+    return {"kind": kind, "url": url, "https": url.startswith("https"), "status": "sin_verificar",
+            "detail": "", "recommended": False, **kw}
+
+
+TS = route("tailscale_https", "https://casa.tail1234.ts.net/", status="ok", recommended=True)
+LAN = route("lan", "http://192.168.1.5:8004/")
+CONFLICT = route("tailscale", "https://casa.tail1234.ts.net:8004/", status="conflicto")
+ACCESS = ("GET", "/system/access")
+STATE = ("GET", "/system/state")
+
+
+def test_pair_ha_shows_the_tailnet_address(use_api):
+    # #481: con HTTPS en la tailnet, la dirección es el ts.net; la LAN queda detrás y no se nombra,
+    # y ni se mira el mDNS (no cruza la tailnet)
+    fake = use_api(PollingApi([], responses={ACCESS: {"routes": [TS, LAN]}}))
+    r = run("pair", "--no-wait", "--type", "ha")
+    assert r.exit_code == 0, r.output
+    assert "Dirección en Home Assistant: https://casa.tail1234.ts.net\n" in r.output
+    assert "192.168" not in r.output and "Descubiertos" not in r.output
+    assert STATE not in [c[:2] for c in fake.calls]
+
+
+def test_pair_ha_falls_back_to_the_lan_and_mentions_mdns(use_api):
+    lan = {**LAN, "recommended": True}
+    use_api(PollingApi([], responses={ACCESS: {"routes": [lan]}, STATE: {"mdns": {"state": "announced"}}}))
+    r = run("pair", "--no-wait", "--type", "ha")
+    assert "Dirección en Home Assistant: http://192.168.1.5:8004 o búscalo en Descubiertos" in r.output
+    use_api(PollingApi([], responses={ACCESS: {"routes": [lan]}, STATE: {"mdns": {"state": "off"}}}))
+    r = run("pair", "--no-wait", "--type", "ha")
+    assert "http://192.168.1.5:8004\n" in r.output and "Descubiertos" not in r.output
+
+
+@pytest.mark.parametrize("routes", [[], [CONFLICT, LAN], [{**CONFLICT, "recommended": True}]],
+                         ids=["none", "only-conflict-and-lan", "conflict-marked-recommended"])
+def test_pair_ha_never_shows_a_route_in_conflict(use_api, routes):
+    use_api(PollingApi([], responses={ACCESS: {"routes": routes}}))
+    r = run("pair", "--no-wait", "--type", "ha")
+    assert r.exit_code == 0, r.output
+    assert "482 913" in r.output and "Sin dirección recomendable" in r.output
+    assert "ts.net" not in r.output and "192.168" not in r.output
+
+
+def test_pair_ha_without_readable_routes_still_shows_the_code(use_api):
+    use_api(PollingApi([], responses={ACCESS: pair_mod.api.ApiError("no")}))
+    r = run("pair", "--no-wait", "--type", "ha")
+    assert r.exit_code == 0, r.output
+    assert "482 913" in r.output and "Sin dirección recomendable" in r.output
+
+
+def test_pair_ha_json_carries_the_address_and_other_types_do_not_ask(use_api):
+    use_api(PollingApi([], responses={ACCESS: {"routes": [TS]}}))
+    r = run("--json", "pair", "--no-wait", "--type", "ha")
+    assert json.loads(r.output)["address"] == "https://casa.tail1234.ts.net"
+    fake = use_api(PollingApi([]))  # sin respuesta para /system/access: si lo pidiera, KeyError
+    assert run("pair", "--no-wait", "--type", "screen").exit_code == 0
+    assert ACCESS not in [c[:2] for c in fake.calls]
+
+
 def test_pair_type_ha_proposes_the_bridge_scopes(use_api):
     # #457: un aparato ha sin --scope propone también homeassistant:bridge (y #471 home:announce)
-    fake = use_api(PollingApi([]))
+    fake = use_api(PollingApi([], responses={ACCESS: {"routes": []}}))
     r = run("pair", "--no-wait", "--type", "ha")
     assert r.exit_code == 0, r.output
     assert fake.calls[0][2] == {"client_type": "ha", "scopes": [
         "conversations:read", "conversations:write", "home:read", "homeassistant:bridge",
         "home:announce"]}
     # con --scope explícito manda lo pedido; otro tipo no lo propone
-    fake = use_api(PollingApi([]))
+    fake = use_api(PollingApi([], responses={ACCESS: {"routes": []}}))
     run("pair", "--no-wait", "--type", "ha", "--scope", "conversations:write")
     assert fake.calls[0][2]["scopes"] == ["conversations:write"]
     fake = use_api(PollingApi([]))

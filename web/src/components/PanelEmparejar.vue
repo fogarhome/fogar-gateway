@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
-import { cancelPairing, getPairing, listPairings, openPairing } from '@/api/admin'
+import { cancelPairing, getAccess, getPairing, listPairings, openPairing } from '@/api/admin'
 import { ApiError } from '@/api/http'
 import type { PairingOpened, PairingState } from '@/api/types'
 import { copyText } from '@/lib/clipboard'
 import { toast } from '@/lib/toasts'
 import { useClientsStore } from '@/stores/clients'
+import { useLiveStore } from '@/stores/live'
 import FgBoton from './FgBoton.vue'
 
 // Emparejar un aparato: abre un código de 6 cifras (10 min, un solo uso) y espera a que el aparato lo
@@ -31,6 +32,10 @@ const puenteHa = ref(false)
 // #464: actuar sobre la casa de Home Assistant (`home:control`). Un código no lo propone por sí solo.
 const controlarCasa = ref(false)
 const clients = useClientsStore()
+const live = useLiveStore()
+// #481: la dirección que se escribe en Home Assistant (no puede descubrir el gateway por la tailnet): la vía
+// recomendada de /system/access, nunca una en conflicto. `null` = sin vía recomendable; sin valor, no se sabe.
+const direccionHa = ref<{ url: string | null; descubiertos: boolean } | undefined>()
 const ahora = ref(performance.now())
 let recibido = 0
 let fuera = false // el panel ya se cerró o se desmontó
@@ -87,8 +92,20 @@ async function siYaSeUso(p: PairingOpened, e: unknown): Promise<void> {
   void clients.refresh()
 }
 
+/** Solo lee. El mDNS no cruza la tailnet: «Descubiertos» solo vale si la vía recomendada es la LAN. */
+async function cargarDireccionHa(mio: number): Promise<void> {
+  const a = await getAccess().catch(() => undefined)
+  if (!a || fuera || mio !== intento || !puenteHa.value) return
+  const r = a.routes.find((x) => x.recommended && x.status !== 'conflicto')
+  direccionHa.value = {
+    url: r ? r.url.replace(/\/$/, '') : null,
+    descubiertos: r?.kind === 'lan' && live.state?.mdns?.state === 'announced',
+  }
+}
+
 async function abrir(): Promise<void> {
   anular() // «Otro código» no deja el anterior abierto
+  direccionHa.value = undefined
   estado.value = 'abriendo'
   const mio = ++intento
   try {
@@ -109,6 +126,7 @@ async function abrir(): Promise<void> {
     recibido = performance.now()
     ahora.value = recibido
     estado.value = 'open'
+    if (puenteHa.value) void cargarDireccionHa(mio)
   } catch (e) {
     if (fuera || mio !== intento) return
     estado.value = 'error'
@@ -208,6 +226,12 @@ onBeforeUnmount(() => {
         <input v-model="puenteHa" type="checkbox" :disabled="estado === 'abriendo'" @change="cambiarPermiso" />
         Puente de Home Assistant: este código es para la integración de Home Assistant, que habla con Fogar por su propio canal.
       </label>
+      <p v-if="puenteHa && direccionHa" class="fg-meta" data-test="direccion-ha">
+        <template v-if="direccionHa.url">
+          Dirección en Home Assistant: <strong>{{ direccionHa.url }}</strong><template v-if="direccionHa.descubiertos"> o búscalo en Descubiertos</template>.
+        </template>
+        <template v-else>Sin dirección recomendable para Home Assistant: mira `fogar-gw access` en el servidor.</template>
+      </p>
       <p class="fg-meta nota">El aparato pondrá su nombre y su tipo; después puedes cambiarlos. Un código vale una sola vez.</p>
     </template>
     <template v-else-if="estado === 'expired' || estado === 'cancelled'">

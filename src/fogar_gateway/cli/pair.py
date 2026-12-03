@@ -21,6 +21,21 @@ def _sleep(seconds: float) -> None:
     time.sleep(seconds)  # aparte para que los tests no esperen
 
 
+def _ha_address(client: api.Api) -> tuple[str | None, bool]:
+    """(dirección que se escribe en Home Assistant, ¿también está en «Descubiertos»?) (#481). Es la vía
+    recomendada de `/system/access`, nunca una en conflicto. Solo lee; si no se puede leer, (None, False)."""
+    try:
+        routes = client.request("GET", "/system/access")["routes"]
+        rec = next((r for r in routes if r.get("recommended") and r.get("status") != "conflicto"), None)
+        if rec is None:
+            return None, False
+        # El mDNS no cruza la tailnet: «Descubiertos» solo vale si la vía recomendada es la LAN.
+        mdns = rec["kind"] == "lan" and client.request("GET", "/system/state").get("mdns", {}).get("state")
+        return str(rec["url"]).rstrip("/"), mdns == "announced"
+    except (api.ApiError, KeyError, TypeError, AttributeError):  # otra versión del gateway: sin dirección
+        return None, False
+
+
 @click.command()
 @click.option("--name", help="Nombre del cliente. Si no se da, lo propone el cliente.")
 @click.option("--type", "client_type", help="Tipo: ha, esp32, web, app o screen.")
@@ -67,12 +82,19 @@ def pair(
     code = item["code"]
     expires = datetime.fromisoformat(item["expires_at"]).astimezone().strftime("%H:%M")
     granted = item.get("template", {}).get("scopes") or ["conversations:write"]
+    address, discover = _ha_address(client) if client_type == "ha" else (None, False)
     if out.as_json:
         out.json({"id": item["id"], "code": code, "expires_at": item["expires_at"],
-                  "scopes": granted})
+                  "scopes": granted, **({"address": address} if client_type == "ha" else {})})
         return
     out.message(f"{code[:3]} {code[3:]}", ACCENT)
     out.message(f"Permisos que concede: {', '.join(granted)}.", MUTED)
+    if client_type == "ha":
+        if address:
+            out.message(f"Dirección en Home Assistant: {address}"
+                        f"{' o búscalo en Descubiertos' if discover else ''}", ACCENT)
+        else:
+            out.message("Sin dirección recomendable para Home Assistant: mira `fogar-gw access`.", MUTED)
     if no_wait:
         out.message(f"Caduca a las {expires}.", MUTED)
         return
