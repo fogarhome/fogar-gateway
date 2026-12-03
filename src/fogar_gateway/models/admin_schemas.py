@@ -113,6 +113,19 @@ class ClientUpdate(BaseModel):
         return self
 
 
+class DeviceToolSpec(BaseModel):
+    name: str
+    confirm: bool
+
+
+class DeviceTools(BaseModel):
+    """Lo que el aparato ofrece al agente ahora (#480)."""
+
+    family: str
+    tools: list[DeviceToolSpec]
+    online: bool
+
+
 class ClientResponse(BaseModel):
     """Lectura de un cliente: nunca lleva la clave, solo su huella `key_fp` (#293)."""
 
@@ -142,6 +155,8 @@ class ClientResponse(BaseModel):
     # cuándo; de la memoria del gateway (`services/presence.py`), nunca de la BD.
     connected: bool = False
     connected_since: datetime | None = None
+    # #480: solo en `GET /home/devices/{id}`; null = no ha declarado herramientas.
+    tools: DeviceTools | None = None
 
     @classmethod
     def from_record(cls, r: ClientRecord) -> "ClientResponse":

@@ -21,6 +21,7 @@ import time
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 
+from fogar_gateway.api import tools_routes
 from fogar_gateway.api.deps import Caller, Principal, require_scope
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
 from fogar_gateway.models.schemas import PROTOCOL_VERSION
@@ -109,6 +110,9 @@ async def get_events(
                 yield item[1]
         finally:
             device.unlisten(listener)
+            if not device.connected:
+                # #480: sin `/events` abierto sus herramientas pasan a la gracia de reconexión.
+                tools_routes.mark_disconnected(request.app, client.id)
             if presence is not None:
                 presence.disconnect(client.id, listener, grace=EVENTS_GRACE_S)
 

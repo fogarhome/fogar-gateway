@@ -480,6 +480,11 @@ class DeviceEvents:
 
     # -- streams ----------------------------------------------------------------------
 
+    @property
+    def connected(self) -> bool:
+        """Hay algún stream abierto ahora (los que siguen vivos solo para reanudar no cuentan)."""
+        return bool(self._listeners)
+
     def listen(self) -> _Listener:
         if self._expiry is not None:
             self._expiry.cancel()

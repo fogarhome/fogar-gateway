@@ -29,6 +29,7 @@ from fogar_gateway.api.pairing_routes import admin_router as pairing_admin_route
 from fogar_gateway.api.pairing_routes import public_router as pairing_public_router
 from fogar_gateway.api.routes import router as stream_router
 from fogar_gateway.api.system_routes import router as system_router
+from fogar_gateway.api.tools_routes import router as tools_router
 from fogar_gateway.api.web_routes import WEB_DIR, web_available
 from fogar_gateway.api.web_routes import router as web_router
 from fogar_gateway.core.body_limit import BodySizeLimitMiddleware
@@ -376,6 +377,7 @@ app.include_router(home_router)  # HTTP /home, /home/users, /home/devices (5.0)
 app.include_router(announce_router)  # HTTP /home/devices/{id}/say (#471)
 app.include_router(ha_home_router)  # HTTP /home/ha (#462, copia de la casa de HA)
 app.include_router(ha_control_router)  # HTTP /home/ha (#464, control, ajustes y registro)
+app.include_router(tools_router)  # HTTP /tools/*, /home/tools/calls (#480)
 app.include_router(conversation_router)  # HTTP /conversations
 app.include_router(events_router)  # HTTP /events (5.0, SSE por aparato)
 app.include_router(dictation_router)  # WS /speech/dictation (5.0, dictado)

@@ -39,6 +39,7 @@ Reglas:
 
 import asyncio
 import json
+import time
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -49,7 +50,7 @@ from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
-from fogar_gateway.api import dictation_routes
+from fogar_gateway.api import dictation_routes, tools_routes
 from fogar_gateway.api.deps import Caller, Principal, require_admin, require_scope
 from fogar_gateway.core.config import settings
 from fogar_gateway.db.database import get_db_session, get_engine
@@ -66,6 +67,8 @@ from fogar_gateway.models.admin_schemas import (
     ClientResponse,
     ClientUpdate,
     ClientWithKey,
+    DeviceTools,
+    DeviceToolSpec,
     HomeUpdate,
     PasswordSet,
     UserCreate,
@@ -87,6 +90,7 @@ from fogar_gateway.services.scopes import (
     normalize_scopes,
     to_list,
 )
+from fogar_gateway.services.tools import store as tools_store
 
 _ROTATE_KEY_ATTEMPTS = 3
 
@@ -494,7 +498,62 @@ def get_client(
     request: Request,
     session: Session = Depends(get_db_session),
 ) -> ClientResponse:
-    return device_view(request.app, _get_or_404(session, client_id))
+    view = device_view(request.app, _get_or_404(session, client_id))
+    view.tools = _tools_of(request.app, client_id)
+    return view
+
+
+def _tools_of(app: FastAPI, client_id: str) -> DeviceTools | None:
+    """Lo que el aparato ofrece al agente ahora (#480); null si no declaró nada o caducó."""
+    registry = tools_routes.tool_catalog(app)
+    catalog = registry.catalog_of(client_id, time.monotonic()) if registry is not None else None
+    if catalog is None:
+        return None
+    return DeviceTools(
+        family=catalog.family,
+        tools=[DeviceToolSpec(name=t.name, confirm=t.confirm) for t in catalog.tools],
+        online=tools_routes.events_open(app, client_id),
+    )
+
+
+@router.get("/devices/{client_id}/profiles")
+def list_device_profiles(
+    client_id: str, session: Session = Depends(get_db_session)
+) -> list[dict[str, Any]]:
+    """Los perfiles personales que el aparato declaró (#480) y a qué persona está enlazado cada
+    uno."""
+    _get_or_404(session, client_id)
+    return tools_store.list_profiles(client_id)
+
+
+class ProfileLink(BaseModel):
+    user_id: str | None
+
+
+@router.put("/devices/{client_id}/profiles/{profile_id}", status_code=status.HTTP_204_NO_CONTENT,
+            dependencies=[Depends(require_admin)])
+def link_device_profile(
+    client_id: str, profile_id: str, body: ProfileLink, session: Session = Depends(get_db_session)
+) -> None:
+    _get_or_404(session, client_id)
+    try:
+        tools_store.link_profile(client_id, profile_id, body.user_id)
+    except tools_store.ProfileNotFound:
+        raise HTTPException(status_code=404, detail={"code": "profile_not_found"}) from None
+    except tools_store.ProfileConflict:
+        raise HTTPException(status_code=409, detail={"code": "profile_conflict"}) from None
+    except tools_store.InvalidUser:
+        raise HTTPException(status_code=422, detail={"code": "invalid_user"}) from None
+
+
+@router.delete("/devices/{client_id}/profiles/{profile_id}", status_code=status.HTTP_204_NO_CONTENT,
+               dependencies=[Depends(require_admin)])
+def delete_device_profile(
+    client_id: str, profile_id: str, session: Session = Depends(get_db_session)
+) -> None:
+    _get_or_404(session, client_id)
+    if not tools_store.delete_profile(client_id, profile_id):
+        raise HTTPException(status_code=404, detail={"code": "profile_not_found"})
 
 
 @router.patch("/devices/{client_id}", response_model=ClientResponse)
@@ -573,6 +632,7 @@ def close_client_sessions(app: FastAPI, client_id: str) -> None:
         bridge.revoke()
     dictation_routes.revoke(client_id)
     close_client_events(app, client_id)
+    tools_routes.drop_device(app, client_id)  # #480: retirado o con otra clave, sin gracia
     ha_link = getattr(app.state, "ha_link", None)
     if ha_link is not None:
         # El puente de Home Assistant (#457), si es suyo: 4200 sin esperar a la revalidación.
@@ -594,6 +654,8 @@ def close_client_events(app: FastAPI, client_id: str) -> None:
     ha_home = getattr(app.state, "ha_home", None)
     if ha_home is not None:
         ha_home.close_client(client_id)
+    # #480: reconecta y vuelve a declarar su catálogo; entre medias, la gracia.
+    tools_routes.mark_disconnected(app, client_id)
 
 
 def _retire_client_record(client_id: str, principal: Principal) -> None:
