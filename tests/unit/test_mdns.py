@@ -74,13 +74,13 @@ def test_service_type_is_valid_dns_sd():
 
 
 def test_instance_and_server_names():
-    assert instance_name("green-house") == "Fogar Gateway (green-house)"
-    assert instance_name("green-house.lan") == "Fogar Gateway (green-house)"
+    assert instance_name("mi-servidor") == "Fogar Gateway (mi-servidor)"
+    assert instance_name("mi-servidor.lan") == "Fogar Gateway (mi-servidor)"
     assert instance_name("") == "Fogar Gateway (gateway)"
     assert len(instance_name("ñ" * 80).encode()) <= 63
     # Otro puerto (desarrollo en el mismo equipo): el nombre lo lleva y no choca.
-    assert instance_name("green-house", 8024) == "Fogar Gateway (green-house, 8024)"
-    assert instance_name("green-house", 8004) == "Fogar Gateway (green-house)"
+    assert instance_name("mi-servidor", 8024) == "Fogar Gateway (mi-servidor, 8024)"
+    assert instance_name("mi-servidor", 8004) == "Fogar Gateway (mi-servidor)"
     assert len(instance_name("ñ" * 80, 65535).encode()) <= 63
     assert instance_name("a" * 80, 65535).endswith(", 65535)")
 
@@ -89,7 +89,7 @@ def test_default_port_is_the_one_of_fogar_gw_serve():
     from fogar_gateway.cli.serve import PORT
 
     assert mdns.DEFAULT_PORT == PORT
-    assert server_name("Green_House.lan") == "fogar-green-house.local."
+    assert server_name("Mi_Servidor.lan") == "fogar-mi-servidor.local."
     assert server_name("") == "fogar-gateway.local."
     assert len(server_name("a" * 100).removesuffix(".local.")) <= 63
 
@@ -223,7 +223,7 @@ def make(mode="auto", *, in_docker=False, addresses=("192.168.1.5",), factory=No
         txt=build_txt(
             version="5.2.0", gateway_id="g", instance_id="abc", protocol=5, https=listen.https
         ),
-        hostname="green-house", zeroconf_factory=factory or default_factory,
+        hostname="mi-servidor", zeroconf_factory=factory or default_factory,
     )
     return ann, made
 
@@ -238,21 +238,21 @@ async def test_announces_with_type_port_txt_and_only_lan_interfaces():
     ann.start()
     assert ann.state == "starting"
     await _settle(ann)
-    assert ann.name == "Fogar Gateway (green-house)"
+    assert ann.name == "Fogar Gateway (mi-servidor)"
     assert ann.state == "announced"
     (zc,) = made
     assert zc.interfaces == ["192.168.1.5"]  # el zeroconf solo escucha en la LAN
     (info,) = zc.registered
     assert info.type == SERVICE_TYPE
-    assert info.name == f"Fogar Gateway (green-house).{SERVICE_TYPE}"
-    assert info.server == "fogar-green-house.local."
+    assert info.name == f"Fogar Gateway (mi-servidor).{SERVICE_TYPE}"
+    assert info.server == "fogar-mi-servidor.local."
     assert info.port == 8004
     assert info.parsed_addresses() == ["192.168.1.5"]
     assert info.decoded_properties == {"version": "5.2.0", "gateway_id": "g", "instance_id": "abc",
                                        "protocol": "5", "https": "0"}
     snap = ann.snapshot()
     assert snap == {"state": "announced", "service_type": SERVICE_TYPE,
-                    "name": "Fogar Gateway (green-house)", "addresses": ["192.168.1.5"],
+                    "name": "Fogar Gateway (mi-servidor)", "addresses": ["192.168.1.5"],
                     "port": 8004, "https": False, "error": None}
     await ann.aclose()
 
@@ -267,7 +267,7 @@ async def test_name_taken_on_the_network_gets_renamed():
     ann, _ = make(factory=factory)
     ann.start()
     await _settle(ann)
-    assert ann.snapshot()["name"] == "Fogar Gateway (green-house)-2"
+    assert ann.snapshot()["name"] == "Fogar Gateway (mi-servidor)-2"
     await ann.aclose()
 
 
@@ -404,6 +404,6 @@ async def test_other_port_goes_into_the_name():
     ann.start()
     await _settle(ann)
     (info,) = made[0].registered
-    assert info.name == f"Fogar Gateway (green-house, 8024).{SERVICE_TYPE}"
+    assert info.name == f"Fogar Gateway (mi-servidor, 8024).{SERVICE_TYPE}"
     assert info.port == 8024
     await ann.aclose()

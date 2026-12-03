@@ -27,7 +27,7 @@ OPENCLAW_VERIFY_TIMEOUT_S = 35.0
 DETECT_TIMEOUT_S = 3.0
 # `openclaw` arranca node y resuelve un SecretRef `store` contra el gateway en marcha.
 TOKEN_READ_TIMEOUT_S = 15.0
-# Fuera del PATH: npm con prefijo de usuario (green-house, por ssh) y el instalador de OpenClaw.
+# Fuera del PATH: npm con prefijo de usuario (mi-servidor, por ssh) y el instalador de OpenClaw.
 OPENCLAW_BINS = ("~/.npm-global/bin/openclaw", "~/.openclaw/bin/openclaw")
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
@@ -85,7 +85,7 @@ def read_openclaw_token() -> str | None:
     """El token compartido del OpenClaw de este equipo, o None si no se puede leer.
 
     Lo da `openclaw gateway auth-token --show`: resuelve `gateway.auth.token`,
-    `OPENCLAW_GATEWAY_TOKEN` y los SecretRef (en green-house es `source: store`, que el JSON de
+    `OPENCLAW_GATEWAY_TOKEN` y los SecretRef (en mi-servidor es `source: store`, que el JSON de
     `~/.openclaw` no tiene en claro). Solo imprime con stdin y stdout en una TTY, así que corre
     bajo un pty. El onboard solo lo llama en interactivo, con el operador delante, y el token va
     directo a config.env (0600). Su salida nunca se registra: lleva el token."""

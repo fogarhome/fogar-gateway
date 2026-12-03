@@ -1253,7 +1253,7 @@ Primer mensaje, JSON de texto, con los mismos límites que `/ws/stream` (`HANDSH
 ### `ready`
 
 ```json
-{"type": "ready", "gateway": "green-house", "version": "5.2.0", "protocol": 5}
+{"type": "ready", "gateway": "mi-servidor", "version": "5.2.0", "protocol": 5}
 ```
 
 ### Tras el `ready`

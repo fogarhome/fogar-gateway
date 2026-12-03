@@ -141,12 +141,12 @@ def test_setup_serve_already_on_does_nothing(st):
     assert not [a for a in st.asked if a[0] == "confirm"]  # ni pregunta
 
 
-def _green_house() -> dict:
-    return json.loads((Path(__file__).parent.parent / "fixtures" / "tailscale_serve_green_house.json").read_text())
+def _mi_servidor() -> dict:
+    return json.loads((Path(__file__).parent.parent / "fixtures" / "tailscale_serve_mi_servidor.json").read_text())
 
 
 def test_setup_serves_on_gateway_port_even_with_openclaw_on_443(st):
-    st.serve = _green_house()
+    st.serve = _mi_servidor()
     st.queue = ["tailscale", True]
     r = setup()
     assert r.exit_code == 0, r.output

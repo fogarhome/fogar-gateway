@@ -514,7 +514,7 @@ def test_ipv6_host_is_bracketed_in_uri(host, uri):
 
 @pytest.mark.parametrize(
     ("host", "uri"),
-    [("green-house.example.ts.net", "wss://green-house.example.ts.net:443"), ("::1", "wss://[::1]:443")],
+    [("mi-servidor.example.ts.net", "wss://mi-servidor.example.ts.net:443"), ("::1", "wss://[::1]:443")],
 )
 def test_tls_uses_wss(host, uri):
     turns = TurnRegistry()
