@@ -168,10 +168,11 @@ async def test_confirm_tool_not_allowed(monkeypatch):
     assert dev.published == []
 
 
-async def test_invalid_args_never_reaches_device(monkeypatch):
+@pytest.mark.parametrize("args", [{"title": "x"}, ["x"], "x"])  # también los no-objeto
+async def test_invalid_args_never_reaches_device(monkeypatch, args):
     env = Env(monkeypatch)
     dev = env.provide(client())
-    res = await env.calls.handle(call(args={"title": "x"}))
+    res = await env.calls.handle(call(args=args))
     assert res.to_plugin() == {"ok": False, "error": "invalid_args"}
     assert dev.published == []
     assert env.records[0]["outcome"] == "invalid_args"

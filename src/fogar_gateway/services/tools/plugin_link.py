@@ -34,7 +34,6 @@ from fogar_gateway.services.openclaw.client import OrchestratorRequestError
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.teardown import Teardown, retrieve_outcome
 from fogar_gateway.services.tools.calls import (
-    INVALID_ARGS,
     ORCHESTRATOR_DISCONNECTED,
     CallResult,
     PluginCall,
@@ -324,17 +323,12 @@ class PluginLink:
         call = PluginCall(
             call_id=call_id,
             tool=tool,
-            args=args if isinstance(args, dict) else {},
+            args=args,  # un no-objeto lo rechaza `handle` (invalid_args) y queda registrado
             session_key=_str_or_none(raw.get("sessionKey")),
             agent_id=_str_or_none(raw.get("agentId")),
             run_id=_str_or_none(raw.get("runId")),
         )
-        coro = (
-            self._serve(call)
-            if isinstance(args, dict)
-            else self._reply(call, CallResult(False, error=INVALID_ARGS))
-        )
-        task = asyncio.create_task(coro, name="tools-call")
+        task = asyncio.create_task(self._serve(call), name="tools-call")
         self._call_tasks.add(task)
         task.add_done_callback(self._call_tasks.discard)
         task.add_done_callback(_log_task_failure)

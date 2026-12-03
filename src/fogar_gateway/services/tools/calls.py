@@ -65,7 +65,7 @@ class _Conversations(Protocol):
 class PluginCall:
     call_id: str  # el del plugin; el aparato ve otro, del gateway
     tool: str
-    args: dict
+    args: object  # lo que mandó el agente; `validate_args` rechaza lo que no sea un objeto
     session_key: str | None
     agent_id: str | None
     run_id: str | None

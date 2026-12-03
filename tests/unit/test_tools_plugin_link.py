@@ -525,8 +525,18 @@ def test_conversation_index_on_change_and_iteration():
     assert list(index) == [a]
 
 
-async def test_null_args_are_empty_and_bad_args_are_invalid(env):
+async def test_null_args_are_empty_and_bad_args_go_through_handle(env):
+    """Unos args que no son objeto pasan igual por `handle` (que los rechaza como
+    `invalid_args` y los registra en `tool_calls`)."""
     orch, calls, _, _, _, link = env
+
+    async def handle(call: PluginCall) -> CallResult:
+        calls.handled.append(call)
+        if not isinstance(call.args, dict):
+            return CallResult(False, error="invalid_args")
+        return CallResult(True, result={"done": call.call_id})
+
+    calls.handle = handle  # type: ignore[method-assign]
     link.start()
     try:
         await until(lambda: orch.open_polls == 2)
@@ -537,7 +547,7 @@ async def test_null_args_are_empty_and_bad_args_are_invalid(env):
         orch.polls.put_nowait(null_args)
         orch.polls.put_nowait(bad_args)
         await until(lambda: len(orch.results) == 2)
-        assert [c.args for c in calls.handled] == [{}]
+        assert sorted((c.call_id, c.args) for c in calls.handled) == [("b", ["x"]), ("n", {})]
         assert {"callId": "b", "ok": False, "error": "invalid_args"} in orch.results
     finally:
         await link.aclose()
