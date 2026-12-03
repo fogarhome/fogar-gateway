@@ -219,6 +219,25 @@ def test_bridge_scope_pairing_only_for_ha(http, admin_headers):
     assert r.status_code == 422
 
 
+def test_pair_ha_without_bridge_does_not_retire_live_bridge(http, admin_headers, db_engine):
+    def pair(asked):
+        code = http.post("/home/pairing", json={"client_type": "ha", "scopes": BRIDGE},
+                         headers=admin_headers).json()["code"]
+        r = http.post("/pair", json={"code": code, "scopes": asked})
+        assert r.status_code == 201, r.text
+        return r.json()["client_id"]
+
+    def retired(client_id):
+        with Session(db_engine) as s:
+            return s.get(ClientRecord, client_id).retired_at is not None
+
+    live = pair(BRIDGE)
+    pair(["home:read"])  # pide scopes sin el puente: no recibe el puente, no echa al vivo
+    assert not retired(live)
+    pair(BRIDGE)  # este sí recibe el puente: sustituye
+    assert retired(live)
+
+
 def test_bridge_scope_on_create_device(http, admin_headers):
     r = http.post("/home/devices", json={"name": "HA", "client_type": "ha", "scopes": BRIDGE},
                   headers=admin_headers)

@@ -130,8 +130,9 @@ def pair(
         fields["scopes"] = to_list(granted)
         fields.setdefault("name", f"{fields.get('client_type') or 'cliente'}-{secrets.token_hex(2)}")
         record = create_client_record(session, ClientCreate(**{**fields, "client_key": key}))
-        # Solo si el tipo `ha` lo fijó el administrador: quien canjea un código sin tipo no echa al HA.
-        if template.get("client_type") == "ha":
+        # Solo si el tipo `ha` lo fijó el administrador y el aparato nuevo recibe de verdad el
+        # puente: quien canjea un código sin tipo, o pide scopes sin él, no echa al HA vivo.
+        if template.get("client_type") == "ha" and HA_BRIDGE in granted:
             replaced.extend(_retire_previous_ha(session, record))
         return record
 
