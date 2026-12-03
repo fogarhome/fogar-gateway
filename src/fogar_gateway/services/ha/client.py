@@ -65,15 +65,19 @@ class HaClient:
             self._subs[n] = handler
         sent = ok = False
         try:
-            try:
-                await self._send({"type": "ha_ws", "payload": {**msg, "id": n}})
-            except Exception as e:  # noqa: BLE001 — the tunnel's send is a boundary: a dead socket is a closed tunnel
-                logger.debug("ha: orden no enviada (%s)", describe_error(e))
-                raise HaError("closed") from None
-            sent = True
-            result = await asyncio.wait_for(fut, settings.HA_WS_REQUEST_TIMEOUT_S)
+            # El plazo cubre el envío y la espera: si HA no lee, el `send` (con el cerrojo del
+            # túnel cogido) no se cuelga para siempre.
+            async with asyncio.timeout(settings.HA_WS_REQUEST_TIMEOUT_S):
+                try:
+                    await self._send({"type": "ha_ws", "payload": {**msg, "id": n}})
+                except Exception as e:  # noqa: BLE001 — the tunnel's send is a boundary: a dead socket is a closed tunnel
+                    logger.debug("ha: orden no enviada (%s)", describe_error(e))
+                    raise HaError("closed") from None
+                sent = True
+                result = await fut
             ok = True
         except TimeoutError:
+            sent = True  # un envío que no volvió pudo llegar a salir: una suscripción queda huérfana
             gateway_stats.ha_request_timeout()
             raise HaError("timeout") from None
         finally:

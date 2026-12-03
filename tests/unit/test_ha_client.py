@@ -79,6 +79,19 @@ async def test_request_timeout(monkeypatch):
     assert c.handle({"id": 1, "type": "result", "success": True}) is False
 
 
+async def test_send_that_never_returns_times_out(monkeypatch):
+    monkeypatch.setattr(settings, "HA_WS_REQUEST_TIMEOUT_S", 0.05)
+
+    async def stuck(_msg: dict) -> None:
+        await asyncio.Event().wait()
+
+    c = HaClient(stuck)
+    with pytest.raises(HaError) as ei:
+        await asyncio.wait_for(c.request({"type": "a"}), 1.0)
+    assert ei.value.code == "timeout"
+    assert c.handle({"id": 1, "type": "result", "success": True}) is False  # nada pendiente
+
+
 async def test_subscribe_routes_events():
     wire = Wire()
     c = HaClient(wire)
