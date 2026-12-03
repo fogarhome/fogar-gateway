@@ -885,6 +885,22 @@ async def test_announce_waits_behind_the_open_turn(session, hub):
     assert_pairs(ws)
 
 
+async def test_announce_queue_is_capped(session, hub):
+    provider, _ = _tts()
+    speaker, ws = session("speaker", HOME, output_mode=("text", "audio"), tts=provider)
+    started = asyncio.Event()
+    hub.orchestrator.stream_response = blocking(started)
+    await speaker.turns.start_user_turn("hola")
+    await asyncio.wait_for(started.wait(), 2)
+    assert [speaker.turns.announce(f"aviso {i}") for i in range(4)] == [True, True, True, False]
+    assert speaker.turns.announcements_pending() == 3
+    assert await speaker.turns.cancel("cancelled") == (True, "t-1")
+    await settle(speaker)
+    assert speaker.turns.announcements_pending() == 0  # ya sonaron: vuelve a caber
+    assert speaker.turns.announce("otro") is True
+    await settle(speaker)
+
+
 async def test_a_turn_of_its_conversation_waits_behind_the_announcement(session, hub):
     provider, _ = _tts()
     speaker, ws = session("speaker", HOME, output_mode=("text", "audio"), tts=provider)

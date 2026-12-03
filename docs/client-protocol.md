@@ -1519,8 +1519,10 @@ POST /home/devices/c3f1…/say
 | El TTS del gateway está apagado (`TTS_PROVIDER=off`) o caído (si no está conectado, el gateway lo sondea antes, hasta 5 s, y solo responde esto si la sonda falla) | 503 `tts_unavailable` |
 | No tiene ninguna conexión viva (`connected: false`) | 409 `device_offline` |
 | Está conectado, pero ninguna sesión suya puede sonar (solo `/events`, o su `/ws/stream` no pide `audio`) | 409 `device_no_audio` |
+| La sesión elegida ya tiene 3 avisos sin acabar de sonar | 429 `busy` |
 | Aceptado | 202 `{"ok": true}` |
 
+- **Tope de la cola:** cada sesión admite como mucho 3 avisos `say` pendientes (esperando turno o sonando). El cuarto recibe `429 {"detail": {"code": "busy"}}` y no se encola; cuando alguno acaba de sonar, vuelve a caber. Reintenta después de unos segundos (sin `Retry-After`) o no reintentes: un aviso viejo ya no suele valer.
 - El 202 dice que el aviso quedó en la cola de esa sesión, no que ya sonó: puede esperar detrás del turno que tenga abierto.
 - `device_offline` y `device_no_audio` no se reintentan solos: el aparato tiene que conectarse (los eventos `device_connected` lo avisan).
 - El texto nunca va a los logs del gateway (solo su longitud); `gateway_stats.announcements` cuenta los resultados por código.

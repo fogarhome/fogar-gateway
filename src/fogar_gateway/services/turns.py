@@ -86,6 +86,9 @@ from fogar_gateway.services.turn_progress import Progress, TurnProgress
 logger = logging.getLogger(__name__)
 
 TurnOrigin = Literal["user", "push"]
+# Avisos de `POST /home/devices/{id}/say` en cola por sesión (un aviso suena unos segundos): más es
+# una automatización desbocada y la ruta responde 429 `busy`.
+MAX_PENDING_ANNOUNCEMENTS = 3
 # done: terminó solo · error: falló (TURN_ERROR o fallo del agente) · cancelled: `cancel` de
 # un cliente · interrupted: un `send` con `interrupt` (enviar ahora) · replaced: la sesión
 # pasó a otra conversación (cambio de día), o un `send` que no llegó al canal dejó atrás el
@@ -615,6 +618,12 @@ class TurnController:
             return
         self._put(("message", message))
 
+    def announcements_pending(self) -> int:
+        """Avisos sin conversación (`announce`) de esta sesión que aún no han acabado de sonar."""
+        return sum(
+            1 for t in self._live if t.origin == "push" and t.conversation_id is None and not t.ended
+        )
+
     def announce(self, text: str) -> bool:
         """Dice `text` por esta sesión sin pasar por el agente (#471, `POST /home/devices/{id}/say`).
 
@@ -628,11 +637,14 @@ class TurnController:
         No llega a OpenClaw ni al historial.
 
         False (y nada sale) si la sesión no puede sonarlo: cerrándose, antes de `ready`, sin
-        `audio` en su `output_mode` o con los avisos apagados (`push_enabled`). La ruta lo mira
-        antes para responder con su error estable."""
+        `audio` en su `output_mode`, con los avisos apagados (`push_enabled`) o con
+        `MAX_PENDING_ANNOUNCEMENTS` avisos ya en cola (la ruta responde 429 `busy`). La ruta lo
+        mira antes para responder con su error estable."""
         if self._closing or not self._claimed or not self._wants_audio:
             return False
         if not self._config.push_enabled:
+            return False
+        if self.announcements_pending() >= MAX_PENDING_ANNOUNCEMENTS:
             return False
         turn = ChannelTurn(
             id=uuid.uuid4().hex,

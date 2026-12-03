@@ -259,6 +259,22 @@ def test_offline_and_without_voice(voice):
     assert gateway_stats.snapshot()["announcements"] == {"device_offline": 2, "device_no_audio": 1}
 
 
+def test_too_many_pending_announcements_is_429_busy(voice, monkeypatch):
+    from fogar_gateway.api import announce_routes
+    from fogar_gateway.services import turns
+
+    gateway_stats.reset()
+    # Tope 0: el primer aviso ya no cabe (el tope real, 3, lo prueba `test_channel_notify`).
+    monkeypatch.setattr(turns, "MAX_PENDING_ANNOUNCEMENTS", 0)
+    monkeypatch.setattr(announce_routes, "MAX_PENDING_ANNOUNCEMENTS", 0)
+    with voice.client.websocket_connect("/ws/stream") as ws:
+        ws.send_json(_handshake(["text", "audio"]))
+        _ready(ws)
+        r = voice.client.post(SAY, json={"text": TEXT}, headers=HA)
+    assert r.status_code == 429 and _code(r) == "busy"
+    assert gateway_stats.snapshot()["announcements"] == {"busy": 1}
+
+
 def test_connected_only_by_events_has_no_voice(voice):
     from fogar_gateway.services import events as ev
 

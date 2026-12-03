@@ -16,7 +16,8 @@ el agente. Es la acción `notify` de la integración de Home Assistant («la lav
 - **Respuestas** (en este orden; `{"detail": {"code": …}}`, salvo `missing_scope`):
   422 `invalid_params` (+ `field`, `error`), 404 `device_not_found`, 403 `device_not_allowed`,
   409 `push_disabled`, 503 `tts_unavailable` (apagado, o fuera de `CONNECTED` y su sonda
-  falla), 409 `device_offline`, 409 `device_no_audio`,
+  falla), 409 `device_offline`, 409 `device_no_audio`, 429 `busy` (la sesión ya tiene
+  `MAX_PENDING_ANNOUNCEMENTS` avisos sin acabar de sonar),
   202 `{"ok": true}` en cuanto queda en la cola de la sesión (suena detrás del turno que tenga
   abierto). Si el TTS se cae a mitad, ese aviso queda solo en texto.
 
@@ -37,6 +38,7 @@ from fogar_gateway.db.models import DEFAULT_HOME_ID, ClientRecord
 from fogar_gateway.services.reconnection import ConnectionState, describe_error
 from fogar_gateway.services.scopes import HOME_ANNOUNCE
 from fogar_gateway.services.stats import AnnounceOutcome, gateway_stats
+from fogar_gateway.services.turns import MAX_PENDING_ANNOUNCEMENTS
 
 logger = logging.getLogger(__name__)
 
@@ -154,6 +156,8 @@ async def say(
         bridge = _session_for(request, device_id)
         # Sin await desde `_session_for`: la sesión elegida no se ha cerrado entre medias.
         if not bridge.turns.announce(text):
+            if bridge.turns.announcements_pending() >= MAX_PENDING_ANNOUNCEMENTS:
+                raise _Refused(429, "busy")
             raise _Refused(409, "device_no_audio")
     except _Refused as refused:
         _finish(caller, device_id, text_len, refused.outcome)

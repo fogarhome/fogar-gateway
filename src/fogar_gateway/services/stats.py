@@ -39,6 +39,7 @@ AnnounceOutcome = Literal[
     "device_no_audio",
     "push_disabled",
     "tts_unavailable",
+    "busy",
 ]
 
 
