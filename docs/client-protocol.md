@@ -62,6 +62,7 @@ Reglas para que el protocolo crezca sin romper a nadie:
 15. [Diagnóstico del pipeline (`pipeline_event`)](#15-diagnóstico-del-pipeline-pipeline_event)
 16. [Chat por HTTP: `/events` y mensajes (5.0)](#16-chat-por-http-events-y-mensajes-50)
 17. [Puente de Home Assistant (`/ws/ha`)](#17-puente-de-home-assistant-wsha)
+18. [Aparatos: quién está conectado y hablar por ellos](#18-aparatos-quién-está-conectado-y-hablar-por-ellos-471-473)
 
 ---
 
@@ -196,6 +197,7 @@ Cada aparato tiene **una sola credencial**, su `token`: el mismo en el handshake
 | `home:control` | actuar sobre la casa de Home Assistant (§17, «Control de la casa») y verla (`GET /home/ha*`). No incluye ningún otro; solo `home:admin` lo incluye |
 | `home:admin` | administrar personas, aparatos, emparejamientos y ajustes. Incluye `home:read` y `home:control` |
 | `homeassistant:bridge` | abrir el puente `/ws/ha` (§17). No incluye ni lo incluye ningún otro; solo lo puede tener un aparato del hogar de tipo `ha` |
+| `home:announce` | hablar por un aparato del hogar sin pasar por el agente (`POST /home/devices/{id}/say`, §18). No incluye ni lo incluye ningún otro; solo lo puede tener un aparato del hogar de tipo `ha` |
 
 - **Los pide el aparato** en `POST /auth/login` y `POST /pair` (`scopes`); se le concede lo pedido ∩ su tope. Sin la lista, el login concede `conversations:write` y `/pair`, lo que aprobó el administrador.
 - **Tope:** un aparato personal, el rol de su persona (dueño y administrador, todos menos `homeassistant:bridge`; miembro, `conversations:*` y `home:control`); uno del hogar, lo que aprobó el administrador, como mucho `conversations:*`, `home:read` y `home:control` (`home:admin` exige una persona detrás), más `homeassistant:bridge` si es de tipo `ha` (§17). Nadie gana un permiso solo porque su tope suba: vale lo guardado ∩ el tope, así que `home:control` hay que pedirlo (login) o concederlo (código de emparejamiento, edición del aparato). El tope se aplica en cada petición: si a una persona le bajan el rol, sus aparatos pierden al momento lo que ya no le toca (una sesión de `/ws/stream`, en la siguiente revalidación).
@@ -1172,6 +1174,7 @@ data: {"type":"turn_start","turn_id":"9f3c…","conversation":"c1","origin":"use
 - Un lector demasiado lento se corta y reanuda igual. Cada ~15 s sin eventos llega un comentario `: ping`.
 - **Cambios del aparato.** Si el administrador cambia la configuración del aparato (agentes permitidos, avisos…), el stream se corta al momento y, al reconectar, llega `resync` con la configuración nueva. Retirarlo, desactivarlo o rotar su clave lo corta igual, y al reconectar recibe `401`.
 - **Cortar la conexión no para ningún turno** (§14). Para parar, `POST /conversations/{id}/cancel`.
+- **Eventos de aparatos** (`device_added`, `device_updated`, `device_removed`, `device_connected`, `device_disconnected`): solo si el aparato tiene `home:read`; ver §18.
 - Los avisos siguen las reglas de §10 (`push_enabled`, agentes permitidos, privadas solo a su dueña). Un `/events` abierto recibe el texto del aviso, pero no cuenta como «alguien lo ve»: el dispositivo de avisos lo sigue recibiendo igual.
 
 ### Entrar en una conversación
@@ -1229,7 +1232,7 @@ Lo usa la integración `fogar` de Home Assistant (una sola instancia por gateway
 
 ### Permiso y cómo se concede
 
-`/ws/ha` pide el scope **`homeassistant:bridge`**. Solo puede tenerlo un aparato **del hogar** de tipo **`ha`**: una persona no, ni siquiera el dueño, y otro tipo de aparato tampoco. Se concede al abrir el código, que aprueba un administrador: `fogar-gw pair --type ha` propone por defecto `conversations:read`, `conversations:write`, `home:read` y `homeassistant:bridge` (en el panel, la casilla «Puente de Home Assistant» marca el código como de tipo `ha` y le añade el permiso; con otro tipo, 422 `scope_not_allowed`). Un aparato `ha` que ya existía (p. ej. el de la 5.1) no lo gana solo y su `/ws/ha` cerrará con 4011: dale el permiso con `fogar-gw clients edit <ref> --set 'scopes:=["conversations:write","home:read","homeassistant:bridge"]'` o empareja uno nuevo. Si cambias el tipo de un aparato `ha` a otro, pierde también el permiso guardado. El permiso efectivo es el guardado ∩ el tope de hoy, así que cambiar el tipo del aparato o quitarle el scope corta el puente en la siguiente revalidación.
+`/ws/ha` pide el scope **`homeassistant:bridge`**. Solo puede tenerlo un aparato **del hogar** de tipo **`ha`**: una persona no, ni siquiera el dueño, y otro tipo de aparato tampoco. Se concede al abrir el código, que aprueba un administrador: `fogar-gw pair --type ha` propone por defecto `conversations:read`, `conversations:write`, `home:read`, `homeassistant:bridge` y `home:announce` (§18) (en el panel, la casilla «Puente de Home Assistant» marca el código como de tipo `ha` y le añade el permiso; con otro tipo, 422 `scope_not_allowed`). Un aparato `ha` que ya existía (p. ej. el de la 5.1) no lo gana solo y su `/ws/ha` cerrará con 4011: dale el permiso con `fogar-gw clients edit <ref> --set 'scopes:=["conversations:write","home:read","homeassistant:bridge"]'` o empareja uno nuevo. Si cambias el tipo de un aparato `ha` a otro, pierde también el permiso guardado. El permiso efectivo es el guardado ∩ el tope de hoy, así que cambiar el tipo del aparato o quitarle el scope corta el puente en la siguiente revalidación.
 
 ### Handshake
 
@@ -1419,3 +1422,99 @@ Solo aparecen las entidades con alguna acción del catálogo que soporten, y de 
 | 1012 | El gateway se reinicia o se para |
 
 El significado y el comportamiento de cada uno está en §13. En `/system/state` el puente aparece como `home_assistant` (`connected`, `device`, `since`, `ha_version`, `integration_version`), en el panel y en `fogar-gw status`.
+
+---
+
+## 18. Aparatos: quién está conectado y hablar por ellos (#471, #473)
+
+Lo que necesita la integración de Home Assistant para enseñar cada aparato de Fogar con un sensor de conexión de verdad y para su acción `notify` («di esto por el altavoz de la cocina»). Vale para cualquier cliente con los permisos de cada parte.
+
+### Quién está conectado (`/home/devices`)
+
+`GET /home/devices` y `GET /home/devices/{id}` (`home:read`) traen dos campos más:
+
+| Campo | Qué es |
+|---|---|
+| `connected` | `true` si el aparato tiene **ahora** alguna conexión viva con el gateway |
+| `connected_since` | Desde cuándo (ISO 8601, UTC), o `null` si no está conectado |
+
+Cuenta como conexión viva:
+
+- una sesión de `/ws/stream` (desde el handshake hasta que se cierra);
+- el puente `/ws/ha` (desde su `ready`);
+- un stream de `/events` abierto. Como cada stream dura unos 25 s y el cliente reconecta solo, al cerrarse el último el gateway espera **10 s** antes de darlo por desconectado: una reconexión dentro de ese margen no corta la racha ni cambia `connected_since`.
+
+No cuentan un dictado (`/speech/dictation`) ni las peticiones HTTP sueltas (`/v1`, `POST …/messages`). Es un dato de la memoria del gateway, no de la BD: tras un reinicio todos empiezan desconectados hasta que vuelven a conectar. `last_seen_at` (de la BD) se actualiza al abrir `/ws/stream`, `/ws/ha` o un `/events` nuevo (no en cada reconexión de 25 s) y al iniciar sesión.
+
+### Eventos de aparatos (`/events`)
+
+Por el `/events` de cada aparato (§16) llegan, **solo si ese aparato tiene `home:read`** (quien puede leer `/home/devices`; `home:admin` lo incluye), estos eventos. No llevan `conversation`. Van con `id` y en el búfer como el resto: al reanudar con `Last-Event-ID` se reenvían; tras un `resync`, vuelve a pedir `GET /home/devices`.
+
+| Evento | Cuándo | Campos |
+|---|---|---|
+| `device_added` | Se da de alta un aparato: desde el panel o la CLI, al emparejarse con un código o al iniciar sesión una persona | `device_id`, `device` |
+| `device_updated` | Un administrador lo cambia (`PATCH /home/devices/{id}`: nombre, tipo, activo, permisos…) | `device_id`, `device` |
+| `device_removed` | Se retira (panel o CLI, la persona lo retira o cierra sesión) o se borra con su persona | `device_id` |
+| `device_connected` | Pasa a tener alguna conexión viva | `device_id`, `connected_since` |
+| `device_disconnected` | Ya no le queda ninguna (con el margen de 10 s de `/events`) | `device_id` |
+
+```json
+{"type": "device_connected", "device_id": "c3f1…", "connected_since": "2026-12-03T09:15:02.481Z"}
+{"type": "device_disconnected", "device_id": "c3f1…"}
+{"type": "device_added", "device_id": "9a0b…", "device": {"id": "9a0b…", "name": "Altavoz cocina", "connected": false, "...": "..."}}
+```
+
+- `device` es el aparato tal cual lo da `GET /home/devices/{id}` (nunca su clave: la huella `key_fp`).
+- Un `device_updated` no llega por un cambio de clave (`rotate-key`) ni por cambios de su persona.
+- El propio `/events` del aparato cuenta como conexión: al abrirlo puede llegarle su propio `device_connected`.
+- Los permisos que se miran son los del aparato al abrir su stream (cada ~25 s); un cambio del aparato en `/home/devices` le corta el stream al momento.
+- Como el resto de `/events`, un cliente ignora los tipos de evento que no conoce.
+
+### Hablar por un aparato: `POST /home/devices/{device_id}/say`
+
+Dice un texto por un aparato del hogar **sin pasar por el agente**: no abre un turno en OpenClaw ni queda en ninguna conversación. Es solo voz.
+
+**Permiso: `home:announce`.** Solo lo puede tener un aparato **del hogar de tipo `ha`** (como `homeassistant:bridge`, §17): una persona no, ni siquiera el dueño, y otro tipo de aparato tampoco. Ninguno lo incluye (tampoco `home:admin`) y nadie lo gana solo: se concede al abrir el código, que aprueba un administrador (`fogar-gw pair --type ha` y la casilla «Puente de Home Assistant» del panel lo proponen), o editando el aparato. A un aparato `ha` que ya existía: `fogar-gw clients edit <ref> --set 'scopes:=["conversations:write","home:read","homeassistant:bridge","home:announce"]'`. La máquina (`X-Admin-Token`) puede siempre. Si un aparato `ha` cambia de tipo, pierde también este permiso.
+
+```json
+POST /home/devices/c3f1…/say
+{"text": "La lavadora ha terminado"}
+```
+
+`text` es obligatorio: una cadena con algo más que espacios, de hasta **1000** caracteres; cualquier otra clave se rechaza.
+
+**Destino.** Un aparato del hogar (nunca el aparato personal de una persona) con una sesión de `/ws/stream` abierta cuyo `output_mode` lleve `audio` y con los avisos encendidos (`push_enabled`). Si tiene varias sesiones, suena en la más reciente que tenga audio. Un aparato por llamada: para varios, una llamada por aparato.
+
+**Cómo le llega al aparato.** Como un aviso (§10) que no es de ninguna conversación, con su propio par en su sesión:
+
+```json
+{ "type": "turn_start", "turn_id": "t-7", "turn_seq": 7, "conversation": null, "origin": "push", "by": null }
+{ "type": "token", "turn_id": "t-7", "text": "La lavadora ha terminado" }
+// el audio: [0xA1][turn_seq u16][PCM16…], con la voz y la velocidad del aparato
+{ "type": "turn_end", "turn_id": "t-7", "reason": "done" }
+```
+
+- El `token` llega solo si la sesión pide `text`; el audio, con el TTS del gateway (§6).
+- **Nunca encima de otro turno:** si la sesión tiene un turno abierto, el aviso espera detrás de su `turn_end`; un turno que empiece mientras suena espera al suyo (#202).
+- Un `cancel` (o un `send` con `interrupt`) de la sesión mientras suena lo corta solo ahí (`turn_end` `cancelled`); no hay nada que parar en OpenClaw.
+- Si la sesión se cierra a medias, recibe su `turn_end` `closed`. Si el TTS se cae a mitad, el aviso queda solo en texto.
+- Un cliente que ya pinta los avisos no necesita nada nuevo: `conversation: null` es la forma de un aviso que no es de ninguna conversación de Fogar.
+
+**Respuestas.** Se comprueban en este orden y gana la primera que falla. Los errores son `{"detail": {"code": …}}`, salvo `missing_scope`, que conserva su forma (§0):
+
+| Caso | Respuesta |
+|---|---|
+| Sin credencial válida | 401 |
+| Sin `home:announce` | 403 `{"detail": "missing_scope"}` (`WWW-Authenticate` con `scope="home:announce"`) |
+| El cuerpo no es un objeto JSON, trae otra clave, falta `text`, no es una cadena, está vacío (o solo espacios) o pasa de 1000 caracteres | 422 `invalid_params` + `field` (`body` o `text`) y `error` (`type`, `unknown`, `missing`, `empty` o `range`); nunca el valor |
+| El aparato no existe, está retirado o es de otro hogar | 404 `device_not_found` |
+| Es el aparato personal de una persona | 403 `device_not_allowed` |
+| Tiene los avisos apagados (`push_enabled: false`) | 409 `push_disabled` |
+| El TTS del gateway está apagado (`TTS_PROVIDER=off`) o caído | 503 `tts_unavailable` |
+| No tiene ninguna conexión viva (`connected: false`) | 409 `device_offline` |
+| Está conectado, pero ninguna sesión suya puede sonar (solo `/events`, o su `/ws/stream` no pide `audio`) | 409 `device_no_audio` |
+| Aceptado | 202 `{"ok": true}` |
+
+- El 202 dice que el aviso quedó en la cola de esa sesión, no que ya sonó: puede esperar detrás del turno que tenga abierto.
+- `device_offline` y `device_no_audio` no se reintentan solos: el aparato tiene que conectarse (los eventos `device_connected` lo avisan).
+- El texto nunca va a los logs del gateway (solo su longitud); `gateway_stats.announcements` cuenta los resultados por código.
