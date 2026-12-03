@@ -240,6 +240,24 @@ describe('PanelEmparejar: ningún código queda abierto sin verse', () => {
     })
   })
 
+  it('con «Puente de Home Assistant» avisa de a qué Home Assistant sustituye, solo el del hogar', async () => {
+    const c = (id: string, name: string, client_type: string, user_id: string | null = null) =>
+      ({ id, name, client_type, user_id }) as unknown as Awaited<ReturnType<typeof listClients>>[number]
+    listClients.mockResolvedValue([c('a', 'Casa HA', 'ha'), c('b', 'Tele', 'screen'), c('d', 'HA de Ana', 'ha', 'u1')])
+    openPairing.mockResolvedValue(codigo('c1'))
+    const { el } = mount()
+    await flush()
+    const aviso = () => el.querySelector('[data-test=sustituye-ha]')?.textContent?.replace(/\s+/g, ' ').trim()
+    expect(aviso()).toBeUndefined() // sin la casilla, nada
+    const casilla = [...el.querySelectorAll('label')].find((l) => l.textContent?.includes('Puente de Home Assistant'))!
+      .querySelector('input') as HTMLInputElement
+    casilla.checked = true
+    casilla.dispatchEvent(new Event('change'))
+    await flush()
+    expect(aviso()).toBe('Sustituye al Home Assistant emparejado ahora (Casa HA): dejará de conectar.')
+    listClients.mockResolvedValue([])
+  })
+
   it('«Controlar la casa» añade home:control a lo que concede el código; al quitarla, lo pierde (#464)', async () => {
     openPairing.mockResolvedValue(codigo('c1'))
     const { el } = mount()

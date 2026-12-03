@@ -58,6 +58,16 @@ def _ha_address(client: api.Api) -> tuple[str | None, bool, bool]:
     return address, mdns == "announced", old_serve
 
 
+def _ha_replaced(client: api.Api) -> list[str]:
+    """Los nombres de los Home Assistant emparejados ahora: emparejar uno nuevo los sustituye (solo hay un
+    puente vivo). Solo lee; si no se puede leer, []."""
+    try:
+        return [str(d["name"]) for d in client.request("GET", "/home/devices")
+                if d.get("client_type") == "ha" and d.get("user_id") is None]
+    except (api.ApiError, KeyError, TypeError, AttributeError):  # otra versión del gateway: sin aviso
+        return []
+
+
 @click.command()
 @click.option("--name", help="Nombre del cliente. Si no se da, lo propone el cliente.")
 @click.option("--type", "client_type", help="Tipo: ha, esp32, web, app o screen.")
@@ -113,6 +123,9 @@ def pair(
     out.message(f"{code[:3]} {code[3:]}", ACCENT)  # el código antes de consultar la dirección, que puede tardar
     out.message(f"Permisos que concede: {', '.join(granted)}.", MUTED)
     if client_type == "ha":
+        if names := _ha_replaced(client):
+            out.message(f"Sustituye al Home Assistant emparejado ahora ({', '.join(names)}): "
+                        "dejará de conectar.", ACCENT)
         address, discover, old_serve = _ha_address(client)
         if address:
             out.message(f"Dirección en Home Assistant: {address}"

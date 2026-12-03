@@ -42,6 +42,10 @@ const descubiertos = computed(() => direccionHa.value?.lan === true && live.stat
 // Como `access._rank` del gateway, pero sin «protegida»: un Cloudflare Access delante no lo atraviesa la integración.
 const utilParaHa = (r: AccessRoute): boolean =>
   r.kind === 'public' ? r.status === 'ok' : !['inalcanzable', 'otro_gateway', 'conflicto'].includes(r.status)
+// Emparejar un `ha` sustituye al anterior (solo hay un puente vivo): el aviso nombra el que hay ahora.
+const haEmparejados = computed(() =>
+  clients.items.filter((c) => c.client_type === 'ha' && !c.user_id).map((c) => c.name).join(', '),
+)
 const ahora = ref(performance.now())
 let recibido = 0
 let fuera = false // el panel ya se cerró o se desmontó
@@ -185,6 +189,7 @@ onMounted(() => {
   window.addEventListener('pagehide', alSalirDeLaPagina)
   window.addEventListener('pageshow', alVolverALaPagina)
   void abrir()
+  void clients.refresh() // el aviso de «sustituye al Home Assistant» necesita la lista al día
   sondeo = setInterval(() => void comprobar(), 2000)
   reloj = setInterval(() => {
     ahora.value = performance.now()
@@ -229,6 +234,9 @@ onBeforeUnmount(() => {
         <input v-model="puenteHa" type="checkbox" :disabled="estado === 'abriendo'" @change="cambiarPermiso" />
         Puente de Home Assistant: este código es para la integración de Home Assistant, que habla con Fogar por su propio canal.
       </label>
+      <p v-if="puenteHa && haEmparejados" class="fg-meta" data-test="sustituye-ha">
+        Sustituye al Home Assistant emparejado ahora ({{ haEmparejados }}): dejará de conectar.
+      </p>
       <p v-if="puenteHa && direccionHa" class="fg-meta" data-test="direccion-ha">
         <template v-if="direccionHa.url">
           Dirección en Home Assistant: <strong>{{ direccionHa.url }}</strong><template v-if="descubiertos"> o búscalo en Descubiertos</template>.

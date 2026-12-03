@@ -6,7 +6,7 @@ import logging
 import time
 
 import pytest
-from sqlmodel import Session
+from sqlmodel import Session, select
 from starlette.websockets import WebSocketDisconnect
 
 from fogar_gateway._version import __version__
@@ -305,3 +305,48 @@ def test_transient_revalidation_error_keeps_the_bridge(client, ha_devices, admin
         _wait_for(lambda: len(calls) >= 3)
         assert _state(client, admin_headers)["home_assistant"]["connected"] is True
     assert not any("database is locked" in r.getMessage() for r in caplog.records)
+
+
+# --- emparejar un `ha` nuevo sustituye al anterior ---
+
+
+def _pair(client, admin_headers, client_type: str, **fields) -> dict:
+    template = {"client_type": client_type, **fields}
+    code = client.post("/home/pairing", json=template, headers=admin_headers).json()["code"]
+    r = client.post("/pair", json={"code": code})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def _retired(db_engine) -> dict[str, bool]:
+    with Session(db_engine) as s:
+        return {r.id: r.retired_at is not None for r in s.exec(select(ClientRecord)).all()}
+
+
+def test_pairing_a_new_ha_retires_the_old_one_and_closes_its_bridge(client, ha_devices, db_engine, admin_headers):
+    with client.websocket_connect("/ws/ha") as ws:
+        ws.send_json(_hs())
+        assert ws.receive_json()["type"] == "ready"
+        new = _pair(client, admin_headers, "ha", scopes=BRIDGE_SCOPES)
+        assert _expect_close(ws) == (4200, "credential revoked")
+    retired = _retired(db_engine)
+    assert retired[HA_ID] and retired[HA_NOSCOPE_ID] and not retired[new["client_id"]]
+    assert not retired[SCREEN_ID]  # solo `ha`
+    with client.websocket_connect("/ws/ha") as ws:  # el nuevo entra, sin 4201
+        ws.send_json(_hs(token=new["token"]))
+        assert ws.receive_json()["type"] == "ready"
+
+
+def test_pairing_another_type_leaves_the_ha_alone(client, ha_devices, db_engine, admin_headers):
+    with client.websocket_connect("/ws/ha") as ws:
+        ws.send_json(_hs())
+        assert ws.receive_json()["type"] == "ready"
+        _pair(client, admin_headers, "screen")
+        assert _state(client, admin_headers)["home_assistant"]["connected"] is True
+    assert not _retired(db_engine)[HA_ID]
+
+
+def test_pairing_the_first_ha_retires_nothing(client, db_engine, admin_headers):
+    _add(db_engine, SCREEN_ID, SCREEN_KEY, "screen", ["conversations:write"])
+    _pair(client, admin_headers, "ha", scopes=BRIDGE_SCOPES)
+    assert not any(_retired(db_engine).values())

@@ -19,7 +19,7 @@ class PollingApi(FakeApi):
 
     def __init__(self, states, responses=None):
         super().__init__({("POST", "/home/pairing"): ITEM,
-                          ("GET", "/home"): {"name": "mi-servidor"},
+                          ("GET", "/home"): {"name": "mi-servidor"}, ("GET", "/home/devices"): [],
                           ("DELETE", "/home/pairing/p1"): None, **(responses or {})})
         self.states = list(states)
 
@@ -270,3 +270,27 @@ def test_pair_type_ha_proposes_the_bridge_scopes(use_api):
     fake = use_api(PollingApi([]))
     run("pair", "--no-wait", "--type", "screen")
     assert "scopes" not in fake.calls[0][2]
+
+
+DEVICES = ("GET", "/home/devices")
+
+
+def test_pair_ha_warns_that_it_replaces_the_paired_one(use_api):
+    devices = [{"name": "Casa HA", "client_type": "ha", "user_id": None},
+               {"name": "Tele", "client_type": "screen", "user_id": None},
+               {"name": "HA de Ana", "client_type": "ha", "user_id": "u1"}]
+    use_api(PollingApi([], responses={ACCESS: {"routes": []}, DEVICES: devices}))
+    r = run("pair", "--no-wait", "--type", "ha")
+    assert r.exit_code == 0, r.output
+    assert "Sustituye al Home Assistant emparejado ahora (Casa HA)" in r.output
+    assert "Tele" not in r.output and "HA de Ana" not in r.output
+
+
+def test_pair_ha_says_nothing_without_a_previous_one_or_another_type(use_api):
+    use_api(PollingApi([], responses={ACCESS: {"routes": []}}))
+    assert "Sustituye" not in run("pair", "--no-wait", "--type", "ha").output
+    use_api(PollingApi([], responses={DEVICES: pair_mod.api.ApiError("no"), ACCESS: {"routes": []}}))
+    assert "Sustituye" not in run("pair", "--no-wait", "--type", "ha").output  # no se pudo leer
+    fake = use_api(PollingApi([], responses={DEVICES: [{"name": "Casa HA", "client_type": "ha", "user_id": None}]}))
+    assert "Sustituye" not in run("pair", "--no-wait", "--type", "screen").output
+    assert DEVICES not in [c[:2] for c in fake.calls]
