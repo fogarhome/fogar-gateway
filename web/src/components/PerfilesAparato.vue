@@ -13,12 +13,14 @@ const props = defineProps<{ clientId: string; personas: UserRow[] }>()
 const perfiles = shallowRef<DeviceProfile[]>([])
 const error = ref<string | null>(null)
 const ocupado = ref(false)
+const falloCarga = ref(false) // un texto fijo: nunca el mensaje del error
 
 async function cargar(): Promise<void> {
   try {
     perfiles.value = await getProfiles(props.clientId)
+    falloCarga.value = false
   } catch {
-    // sin la lista no hay nada que enseñar
+    falloCarga.value = true
   }
 }
 onMounted(() => void cargar())
@@ -47,13 +49,13 @@ async function guardar(accion: () => Promise<void>): Promise<void> {
 </script>
 
 <template>
-  <section v-if="perfiles.length" class="perfiles" aria-labelledby="h-perfiles">
+  <section v-if="perfiles.length || falloCarga" class="perfiles" aria-labelledby="h-perfiles">
     <h2 id="h-perfiles" class="fg-h2">Perfiles personales</h2>
     <p class="fg-meta">Cada perfil del aparato pertenece a una persona. Solo en su conversación privada el agente usa su perfil.</p>
     <ul class="lista">
-      <li v-for="p in perfiles" :key="p.id">
-        <label :for="`perfil-${p.id}`">{{ p.label }} <code class="fg-meta">{{ p.id }}</code></label>
-        <select :id="`perfil-${p.id}`" :value="p.user?.id ?? ''" :disabled="ocupado" @change="cambiar(p, $event)">
+      <li v-for="(p, i) in perfiles" :key="p.id">
+        <label :for="`perfil-${i}`">{{ p.label }} <code class="fg-meta">{{ p.id }}</code></label>
+        <select :id="`perfil-${i}`" :value="p.user?.id ?? ''" :disabled="ocupado" @change="cambiar(p, $event)">
           <option value="">Sin enlazar</option>
           <option v-for="u in personas.filter((x) => x.is_active || x.id === p.user?.id)" :key="u.id" :value="u.id">{{ u.display_name }}</option>
         </select>
@@ -63,6 +65,7 @@ async function guardar(accion: () => Promise<void>): Promise<void> {
         </template>
       </li>
     </ul>
+    <p v-if="falloCarga" class="fg-meta" role="alert">No he podido leer los perfiles. Prueba otra vez.</p>
     <p v-if="error" class="fg-meta" role="alert">{{ error }}</p>
   </section>
 </template>

@@ -11,13 +11,14 @@ import FgBoton from './FgBoton.vue'
 const filas = shallowRef<ToolCallRow[]>([])
 const hayMas = ref(false)
 const cargandoMas = ref(false)
+const fallo = ref(false) // un texto fijo: nunca el mensaje del error
 
 onMounted(async () => {
   try {
     filas.value = await getToolCalls()
     hayMas.value = filas.value.length === CALLS_PAGE
   } catch {
-    // sin el registro se ve el aviso de «aún no hay nada»
+    fallo.value = true
   }
 })
 
@@ -29,8 +30,9 @@ async function verMas(): Promise<void> {
     const mas = await getToolCalls(ultima.id)
     filas.value = [...filas.value, ...mas.filter((f) => f.id < ultima.id)]
     hayMas.value = mas.length === CALLS_PAGE
+    fallo.value = false
   } catch {
-    // el botón sigue ahí para probar otra vez
+    fallo.value = true // el botón sigue ahí para probar otra vez
   } finally {
     cargandoMas.value = false
   }
@@ -51,7 +53,8 @@ const quien = (f: ToolCallRow) => [f.device?.name ?? 'aparato borrado', f.user?.
         <time class="fg-meta" :datetime="f.at">{{ formatDateTime(f.at) }}</time>
       </li>
     </ul>
-    <p v-else class="fg-meta">Aquí se apunta cada herramienta que el agente usa en un aparato: cuál, dónde, para quién y cómo acabó.</p>
+    <p v-else-if="!fallo" class="fg-meta">Aquí se apunta cada herramienta que el agente usa en un aparato: cuál, dónde, para quién y cómo acabó.</p>
+    <p v-if="fallo" class="fg-meta" role="alert">No he podido leer la actividad. Prueba otra vez.</p>
     <FgBoton v-if="hayMas" class="mas" tam="sm" :ocupado="cargandoMas" @click="verMas">Ver más</FgBoton>
   </section>
 </template>

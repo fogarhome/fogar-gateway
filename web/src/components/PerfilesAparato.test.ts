@@ -89,4 +89,19 @@ describe('PerfilesAparato', () => {
     await flush()
     expect(deleteProfile).toHaveBeenCalledWith('c1', 'netflix:viejo')
   })
+
+  it('si la carga falla enseña un aviso fijo en lugar de esconder la sección', async () => {
+    getProfiles.mockRejectedValue(new ApiError('forbidden', 403, 'missing_scope'))
+    const el = await mount()
+    expect(el.querySelector('h2')?.textContent).toBe('Perfiles personales')
+    expect(el.querySelector('[role="alert"]')?.textContent).toBe('No he podido leer los perfiles. Prueba otra vez.')
+  })
+
+  it('id y for de cada selector salen del índice, no del id que declara el aparato', async () => {
+    getProfiles.mockResolvedValue([perfil({ id: 'x"> <b>' }), perfil({ id: 'netflix:ana', label: 'Ana' })])
+    const el = await mount()
+    const selects = [...el.querySelectorAll('select')]
+    expect(selects.map((s) => s.id)).toEqual(['perfil-0', 'perfil-1'])
+    expect([...el.querySelectorAll('label')].map((l) => l.getAttribute('for'))).toEqual(['perfil-0', 'perfil-1'])
+  })
 })

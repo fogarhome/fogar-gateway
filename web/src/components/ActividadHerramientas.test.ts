@@ -64,4 +64,21 @@ describe('ActividadHerramientas', () => {
     expect(getToolCalls).toHaveBeenLastCalledWith(1)
     expect(el.querySelector('button')).toBeNull() // media página: no hay más
   })
+
+  it('si la carga falla lo dice, no deja creer que no hay actividad', async () => {
+    getToolCalls.mockRejectedValue(new Error('boom'))
+    const el = await mount()
+    expect(el.querySelector('[role="alert"]')?.textContent).toBe('No he podido leer la actividad. Prueba otra vez.')
+    expect(el.textContent).not.toContain('Aquí se apunta cada herramienta')
+  })
+
+  it('si falla «Ver más», lo dice y conserva las filas y el botón', async () => {
+    getToolCalls.mockResolvedValueOnce([fila(3), fila(2)]).mockRejectedValueOnce(new Error('boom'))
+    const el = await mount()
+    ;(el.querySelector('button') as HTMLButtonElement).click()
+    await flush()
+    expect(el.querySelector('[role="alert"]')).not.toBeNull()
+    expect(el.querySelectorAll('li')).toHaveLength(2)
+    expect(el.querySelector('button')).not.toBeNull()
+  })
 })
