@@ -31,9 +31,10 @@ const verHogar = ref(false)
 const puenteHa = ref(false)
 // #464: actuar sobre la casa de Home Assistant (`home:control`). Un código no lo propone por sí solo.
 const controlarCasa = ref(false)
-// #480: ofrecer herramientas al agente (`tools:provide`). Marcada por defecto: lo normal de un aparato
-// con pantalla es declarar las suyas, y el aparato solo la recibe si la pide. El puente de HA no ofrece.
-const ofrecerHerramientas = ref(true)
+// #480: ofrecer herramientas al agente (`tools:provide`). Sin marcar por defecto: el gateway concede
+// lo aprobado ∩ lo pedido y un aparato que no pide scopes recibe todo lo aprobado, así que marcarla
+// por defecto dejaría a cualquier aparato declarar (y quitar a la tele) una familia. El puente de HA no ofrece.
+const ofrecerHerramientas = ref(false)
 const clients = useClientsStore()
 const live = useLiveStore()
 // #481: la dirección que se escribe en Home Assistant (no puede descubrir el gateway por la tailnet): la primera

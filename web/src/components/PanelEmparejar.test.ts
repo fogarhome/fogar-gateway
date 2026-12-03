@@ -143,7 +143,7 @@ describe('PanelEmparejar: ningún código queda abierto sin verse', () => {
     casilla.dispatchEvent(new Event('change'))
     await flush()
     expect(cancelPairing).toHaveBeenCalledWith('c1')
-    expect(openPairing).toHaveBeenLastCalledWith({ scopes: ['conversations:write', 'home:read', 'tools:provide'] })
+    expect(openPairing).toHaveBeenLastCalledWith({ scopes: ['conversations:write', 'home:read'] })
     expect(toast).toHaveBeenCalledWith('ok', 'Código nuevo', expect.any(String))
   })
 
@@ -163,7 +163,7 @@ describe('PanelEmparejar: ningún código queda abierto sin verse', () => {
     casilla.checked = false
     casilla.dispatchEvent(new Event('change'))
     await flush()
-    expect(openPairing).toHaveBeenLastCalledWith({ scopes: ['conversations:write', 'tools:provide'] })
+    expect(openPairing).toHaveBeenLastCalledWith({ scopes: ['conversations:write'] })
   })
 
   describe('dirección para Home Assistant (#481)', () => {
@@ -276,10 +276,10 @@ describe('PanelEmparejar: ningún código queda abierto sin verse', () => {
       await flush()
     }
     await marcar('Controlar la casa', true)
-    expect(openPairing).toHaveBeenLastCalledWith({ scopes: ['conversations:write', 'home:control', 'tools:provide'] })
+    expect(openPairing).toHaveBeenLastCalledWith({ scopes: ['conversations:write', 'home:control'] })
     expect(toast).toHaveBeenCalledWith('ok', 'Código nuevo', expect.any(String))
     await marcar('ver el hogar', true)
-    expect(openPairing).toHaveBeenLastCalledWith({ scopes: ['conversations:write', 'home:read', 'home:control', 'tools:provide'] })
+    expect(openPairing).toHaveBeenLastCalledWith({ scopes: ['conversations:write', 'home:read', 'home:control'] })
     await marcar('Puente de Home Assistant', true)
     expect(openPairing).toHaveBeenLastCalledWith({
       client_type: 'ha',
@@ -288,21 +288,21 @@ describe('PanelEmparejar: ningún código queda abierto sin verse', () => {
     await marcar('Puente de Home Assistant', false)
     await marcar('ver el hogar', false)
     await marcar('Controlar la casa', false)
-    expect(openPairing).toHaveBeenLastCalledWith({ scopes: ['conversations:write', 'tools:provide'] })
+    expect(openPairing).toHaveBeenLastCalledWith({ scopes: ['conversations:write'] })
   })
 
-  it('«Ofrece herramientas al agente» viene marcada y el código concede tools:provide; al quitarla, no (#480)', async () => {
+  it('«Ofrece herramientas al agente» viene sin marcar: un código no concede tools:provide salvo que se marque (#480)', async () => {
     openPairing.mockResolvedValue(codigo('c1'))
     const { el } = mount()
     await flush()
-    expect(openPairing).toHaveBeenLastCalledWith({ scopes: ['conversations:write', 'tools:provide'] })
+    expect(openPairing).toHaveBeenLastCalledWith({ scopes: ['conversations:write'] })
     const casilla = [...el.querySelectorAll('label')].find((l) => l.textContent?.includes('Ofrece herramientas al agente'))!
       .querySelector('input') as HTMLInputElement
-    expect(casilla.checked).toBe(true)
-    casilla.checked = false
+    expect(casilla.checked).toBe(false)
+    casilla.checked = true
     casilla.dispatchEvent(new Event('change'))
     await flush()
-    expect(openPairing).toHaveBeenLastCalledWith({ scopes: ['conversations:write'] })
+    expect(openPairing).toHaveBeenLastCalledWith({ scopes: ['conversations:write', 'tools:provide'] })
     expect(toast).toHaveBeenCalledWith('ok', 'Código nuevo', expect.any(String))
   })
 
@@ -312,6 +312,9 @@ describe('PanelEmparejar: ningún código queda abierto sin verse', () => {
     await flush()
     const casilla = (texto: string) =>
       [...el.querySelectorAll('label')].find((l) => l.textContent?.includes(texto))!.querySelector('input') as HTMLInputElement
+    casilla('Ofrece herramientas al agente').checked = true
+    casilla('Ofrece herramientas al agente').dispatchEvent(new Event('change'))
+    await flush()
     casilla('Puente de Home Assistant').checked = true
     casilla('Puente de Home Assistant').dispatchEvent(new Event('change'))
     await flush()
