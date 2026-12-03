@@ -4,8 +4,6 @@ import logging
 import traceback
 
 import pytest
-from sqlalchemy.pool import StaticPool
-from sqlmodel import SQLModel, create_engine
 
 ADMIN_TOKEN = "test-admin-token"
 HEADERS = {"x-admin-token": ADMIN_TOKEN}
@@ -20,18 +18,7 @@ def override_admin_token(monkeypatch):
     monkeypatch.setattr(config.settings, "ADMIN_TOKEN", ADMIN_TOKEN)
 
 
-@pytest.fixture(autouse=True)
-def db_engine(monkeypatch):
-    from fogar_gateway import db
-
-    engine = create_engine(
-        "sqlite:///:memory:",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    SQLModel.metadata.create_all(engine)
-    monkeypatch.setattr(db.database, "_engine", engine)
-    return engine
+# `db_engine` es el de tests/integration/conftest.py (en archivo, una conexión por hilo).
 
 
 @pytest.fixture()
