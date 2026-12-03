@@ -308,3 +308,12 @@ def test_pair_oversized_body_is_413_and_not_counted(http):
     for _ in range(pairing.MAX_FAILED + 1):
         assert http.post("/pair", json=big).status_code == 413
     assert http.post("/pair", json={"code": item["code"]}).status_code == 201
+
+
+def test_screen_pairing_offers_tools_provide(http):
+    screen = http.post("/pair", json={"code": _open(http, client_type="screen")["code"]}).json()
+    assert "tools:provide" in screen["scopes"]
+    other = http.post("/pair", json={"code": _open(http, client_type="app")["code"]}).json()
+    assert "tools:provide" not in other["scopes"]
+    explicit = _open(http, client_type="screen", scopes=["conversations:read"])
+    assert http.post("/pair", json={"code": explicit["code"]}).json()["scopes"] == ["conversations:read"]

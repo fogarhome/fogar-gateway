@@ -50,7 +50,13 @@ from fogar_gateway.db.models import ClientRecord
 from fogar_gateway.models.admin_schemas import ClientCreate, PairingCreate, PairRequest
 from fogar_gateway.services.auth import new_key
 from fogar_gateway.services.pairing import InvalidCode, Pairing, PairingFull, PairingStore
-from fogar_gateway.services.scopes import DEFAULT_SCOPES, HA_BRIDGE, normalize_scopes, to_list
+from fogar_gateway.services.scopes import (
+    DEFAULT_SCOPES,
+    HA_BRIDGE,
+    SCREEN_PAIRING_SCOPES,
+    normalize_scopes,
+    to_list,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -125,7 +131,12 @@ def pair(
         fields = {**offered, **template}  # manda lo que fijó el administrador
         # Lo pedido ∩ lo aprobado en el código (#410); sin pedir, lo aprobado.
         asked = template.get("scopes")
-        approved = normalize_scopes(asked) if asked is not None else DEFAULT_SCOPES
+        if asked is not None:
+            approved = normalize_scopes(asked)
+        elif template.get("client_type") == "screen":
+            approved = SCREEN_PAIRING_SCOPES  # una pantalla ofrece herramientas (#480)
+        else:
+            approved = DEFAULT_SCOPES
         granted = approved & normalize_scopes(body.scopes) if body.scopes is not None else approved
         fields["scopes"] = to_list(granted)
         fields.setdefault("name", f"{fields.get('client_type') or 'cliente'}-{secrets.token_hex(2)}")

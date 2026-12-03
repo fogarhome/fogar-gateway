@@ -28,6 +28,7 @@ HOUSEHOLD_SCOPES = (
     "home:control",
     "homeassistant:bridge",
     "home:announce",
+    "tools:provide",
 )
 # Lo que propone `pair --type ha` sin `--scope` (#457): con el puente, hablar por los aparatos
 # (#471, el `notify` de Home Assistant). Lo aprueba el administrador al abrir el código.

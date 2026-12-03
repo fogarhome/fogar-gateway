@@ -21,6 +21,7 @@ Scope = Literal[
     "home:control",
     "homeassistant:bridge",
     "home:announce",
+    "tools:provide",
 ]
 
 CONVERSATIONS_READ: Final = "conversations:read"
@@ -29,6 +30,7 @@ HOME_READ: Final = "home:read"
 HOME_ADMIN: Final = "home:admin"
 HOME_CONTROL: Final = "home:control"  # actuar sobre la casa (#464); `home:admin` lo incluye
 HA_BRIDGE: Final = "homeassistant:bridge"  # el puente `/ws/ha` (#457); sin implicaciones
+TOOLS_PROVIDE: Final = "tools:provide"  # ofrece herramientas al agente (#480); sin implicaciones
 # Hablar por un aparato del hogar sin pasar por el agente (#471, el `notify` de Home Assistant):
 # `POST /home/devices/{id}/say`. Sin implicaciones y, por ahora, solo para un aparato `ha`.
 HOME_ANNOUNCE: Final = "home:announce"
@@ -42,6 +44,7 @@ ALL_SCOPES = frozenset(
         HOME_CONTROL,
         HA_BRIDGE,
         HOME_ANNOUNCE,
+        TOOLS_PROVIDE,
     }
 )
 _IMPLIES: dict[str, frozenset[str]] = {
@@ -51,8 +54,12 @@ _IMPLIES: dict[str, frozenset[str]] = {
 
 # Lo que se concede si nadie pide nada (login sin `scopes`, plantilla o alta sin `scopes`).
 DEFAULT_SCOPES = frozenset({CONVERSATIONS_READ, CONVERSATIONS_WRITE})
+# Lo que se concede por defecto a un aparato de tipo `screen` al emparejarlo sin `scopes`.
+SCREEN_PAIRING_SCOPES = DEFAULT_SCOPES | {TOOLS_PROVIDE}
 # `home:admin` exige una persona detrás: un aparato del hogar (y su `/pair` público) nunca lo tiene.
-HOUSEHOLD_CAP = frozenset({CONVERSATIONS_READ, CONVERSATIONS_WRITE, HOME_READ, HOME_CONTROL})
+HOUSEHOLD_CAP = frozenset(
+    {CONVERSATIONS_READ, CONVERSATIONS_WRITE, HOME_READ, HOME_CONTROL, TOOLS_PROVIDE}
+)
 # Lo que solo tiene un aparato del hogar de tipo `ha`, nunca otro ni una persona: el puente (#457) y
 # hablar por los aparatos (#471).
 HA_ONLY = frozenset({HA_BRIDGE, HOME_ANNOUNCE})
@@ -61,7 +68,7 @@ _PERSON_MAX = ALL_SCOPES - HA_ONLY
 _ROLE_CAP = {
     "owner": _PERSON_MAX,
     "admin": _PERSON_MAX,
-    "member": DEFAULT_SCOPES | {HOME_CONTROL},
+    "member": DEFAULT_SCOPES | {HOME_CONTROL, TOOLS_PROVIDE},
 }
 
 SCOPE_NOT_ALLOWED = "scope_not_allowed"
