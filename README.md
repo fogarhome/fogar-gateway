@@ -44,7 +44,7 @@ Detalles en [Instalación](#instalación). Si integras un aparato nuevo, el prot
 |----------|------|-------------|
 | `ws://<host>:8004/ws/stream` | `token` en handshake JSON (permiso `conversations:write`) | Sesión interactiva de voz/texto |
 | `ws://<host>:8004/speech/dictation` | `token` en handshake JSON (permiso `conversations:write`) | Solo dictado (5.0): audio → transcripciones; no inicia turnos |
-| `ws://<host>:8004/ws/ha` | `token` en handshake JSON (permiso `homeassistant:bridge`, solo aparatos del hogar de tipo `ha`) | Puente de Home Assistant: una conexión por gateway, la nueva sustituye a la vieja (cierre 4201). Ver [`docs/client-protocol.md` §17](docs/client-protocol.md#17-puente-de-home-assistant-wsha) |
+| `ws://<host>:8004/ws/ha` | `token` en handshake JSON (permiso `homeassistant:bridge`, solo aparatos del hogar de tipo `ha`) | Puente de Home Assistant: una conexión por gateway: la nueva del mismo aparato sustituye a la vieja y la de otro aparato se rechaza (cierre 4201). Ver [`docs/client-protocol.md` §17](docs/client-protocol.md#17-puente-de-home-assistant-wsha) |
 
 Ver [`docs/client-protocol.md`](docs/client-protocol.md) para la guía completa de integración. Para chatear sin WebSocket (`/events` y `POST`), su §16.
 
