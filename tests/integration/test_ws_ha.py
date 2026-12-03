@@ -346,6 +346,14 @@ def test_pairing_another_type_leaves_the_ha_alone(client, ha_devices, db_engine,
     assert not _retired(db_engine)[HA_ID]
 
 
+def test_a_code_without_type_redeemed_as_ha_does_not_retire_the_ha(client, ha_devices, db_engine, admin_headers):
+    """Quien canjea un código que el administrador abrió sin tipo no puede echar al HA ofreciendo `ha`."""
+    code = client.post("/home/pairing", json={}, headers=admin_headers).json()["code"]
+    r = client.post("/pair", json={"code": code, "client_type": "ha"})
+    assert r.status_code == 201, r.text
+    assert not _retired(db_engine)[HA_ID]
+
+
 def test_pairing_the_first_ha_retires_nothing(client, db_engine, admin_headers):
     _add(db_engine, SCREEN_ID, SCREEN_KEY, "screen", ["conversations:write"])
     _pair(client, admin_headers, "ha", scopes=BRIDGE_SCOPES)
