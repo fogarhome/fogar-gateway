@@ -291,6 +291,8 @@ async def get_controls(
             continue
         override = overrides.get(entity_id)
         exposed = _exposed(entity)
+        if actor == "limited" and exposed is not True:
+            continue  # como `/home/ha/home` y el stream: lo no expuesto no existe para él
         rows = []
         for spec in specs:
             level = catalog.level_of(spec, entity)

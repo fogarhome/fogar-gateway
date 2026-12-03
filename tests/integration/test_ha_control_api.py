@@ -516,8 +516,7 @@ def test_controls_per_caller(client, ready, owner, tv, member, admin_headers, ha
     assert "open" not in admin["lock.entrada"]  # la entidad no lo soporta
     assert list(admin["light.salon"]) == ["turn_on", "turn_off", "toggle"]
     assert admin["light.taller"]["turn_on"]["decision"] == "allow"
-    assert household["light.taller"]["turn_on"] == {
-        "action": "turn_on", "level": "everyday", "decision": "deny", "reason": "not_exposed"}
+    assert "light.taller" not in household  # no expuesta: un no-admin ni la ve
     assert admin["cover.garaje"]["open_cover"]["level"] == "delicate"
     assert admin["cover.garaje"]["close_cover"] == {
         "action": "close_cover", "level": "everyday", "decision": "allow", "reason": None}
@@ -548,7 +547,8 @@ def test_controls_readable_with_home_read_only(client, ready, admin_headers, mon
     r = client.get("/home/ha/controls", headers=panel)
     assert r.status_code == 200
     entities = r.json()["entities"]
-    assert set(entities) >= {"light.salon", "lock.entrada", "light.taller", "cover.garaje"}
+    assert set(entities) >= {"light.salon", "lock.entrada", "cover.garaje"}
+    assert "light.taller" not in entities  # no expuesta
     # Ve la casa, pero no puede actuar: lo mismo que le diría el POST.
     for rows in entities.values():
         assert rows and all((x["decision"], x["reason"]) == ("deny", "missing_scope") for x in rows)
