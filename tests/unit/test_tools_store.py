@@ -97,6 +97,23 @@ def test_turn_identity_without_an_owner_or_with_a_dead_origin(engine):
     assert store.turn_identity(HOME, "ana", "off") == ("member", frozenset())  # sin scopes, nunca de más
 
 
+def test_turn_identity_the_origin_device_must_be_the_owners_or_the_homes(engine):
+    _user(engine, "ana", "Ana")
+    _user(engine, "bea", "Bea")
+    _role(engine, "ana", "admin")
+    scopes = '["conversations:write", "home:admin"]'
+    _origin(engine, "ana-phone", scopes, user_id="ana")
+    _origin(engine, "bea-phone", scopes, user_id="bea")
+    _origin(engine, "tele", '["conversations:write"]')  # del hogar: sin persona
+    # el personal de otra persona no presta sus scopes a la conversación de Ana
+    assert store.turn_identity(HOME, "ana", "bea-phone") == ("admin", frozenset())
+    role, own = store.turn_identity(HOME, "ana", "ana-phone")
+    assert role == "admin" and "home:admin" in own
+    # uno del hogar vale (la tele de la sala): sus scopes de hogar, nunca `home:admin`
+    role, home_scopes = store.turn_identity(HOME, "ana", "tele")
+    assert role == "admin" and "home:admin" not in home_scopes
+
+
 def test_turn_identity_unknown_role_is_member(engine):
     _user(engine, "ana", "Ana")
     _role(engine, "ana", "superuser")

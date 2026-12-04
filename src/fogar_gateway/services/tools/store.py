@@ -66,7 +66,8 @@ def turn_identity(
     """Lo que se lee EN LA LLAMADA para el `Actor` de un turno en una conversación privada: el rol
     de su dueño hoy y los scopes efectivos del aparato que originó el turno. None si el dueño ya
     no está activo o no es del hogar. Un aparato de origen que ya no existe o está inactivo no
-    tiene scopes (nunca de más); un rol que no es uno de los tres es `member`."""
+    tiene scopes (nunca de más), como el personal de otra persona; un rol que no es uno de los
+    tres es `member`."""
     with Session(get_engine()) as s:
         user = s.get(UserRecord, owner_user_id)
         membership = s.get(MembershipRecord, (owner_user_id, home_id))
@@ -74,7 +75,12 @@ def turn_identity(
             return None
         origin = s.get(ClientRecord, origin_client_id)
         scopes: frozenset[str] = frozenset()
-        if origin is not None and origin.is_active and origin.home_id == home_id:
+        # Un aparato personal solo vale si es del propio dueño (ya comprobado activo arriba): el
+        # de otra persona no presta sus scopes a una conversación ajena. Uno del hogar, sí.
+        if (
+            origin is not None and origin.is_active and origin.home_id == home_id
+            and origin.user_id in (None, owner_user_id)
+        ):
             origin_membership = (
                 s.get(MembershipRecord, (origin.user_id, origin.home_id)) if origin.user_id else None
             )
