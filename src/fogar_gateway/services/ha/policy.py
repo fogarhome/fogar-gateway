@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 ActorKind = Literal["machine", "admin", "limited"]
 __all__ = [
     "ActorKind", "Decision", "DenyReason", "Override", "action_of", "actor_kind", "decide",
-    "safe_decide",
+    "safe_decide", "security_floor",
 ]
 # Los motivos de un `deny` (los ve el cliente en `reason`). `missing_scope` no sale de `decide`: lo
 # pone `/controls` cuando quien llama no tiene `home:control`.
@@ -77,6 +77,23 @@ _ACTORS: Final = {
 }
 
 
+# El suelo `sensitive` de la seguridad física (ADR §2.4): abrir una cerradura, desarmar la alarma y
+# abrir un garaje, una cancela o una puerta. Es una tabla propia, no el nivel del catálogo: si el
+# catálogo se equivoca (o alguien baja ahí un nivel), `authorize` sigue sin dejarlo por debajo.
+_SECURITY_ACTIONS: Final = frozenset({
+    ("lock", "unlock"), ("lock", "open"), ("alarm_control_panel", "alarm_disarm"),
+})
+_SECURITY_COVERS: Final = frozenset({"garage", "gate", "door"})
+_SECURITY_COVER_ACTIONS: Final = frozenset({"open_cover", "set_cover_position"})
+
+
+def security_floor(domain: str, action: str, device_class: object) -> bool:
+    """True si la acción es de seguridad física: nunca por debajo de `sensitive`."""
+    if domain == "cover":
+        return action in _SECURITY_COVER_ACTIONS and device_class in _SECURITY_COVERS
+    return (domain, action) in _SECURITY_ACTIONS
+
+
 def actor_kind(principal: Principal) -> ActorKind:
     """Admin = lo que `authorize` deja hacer un acto sensible: rol admin/owner y `home:admin` en
     los scopes efectivos del aparato (el móvil de una dueña que solo pidió `home:control` es
@@ -90,14 +107,16 @@ def actor_kind(principal: Principal) -> ActorKind:
 
 
 def decide(
-    actor: ActorKind, level: Level, exposed: bool | None, override: Override | None
+    actor: ActorKind, level: Level, exposed: bool | None, override: Override | None,
+    *, security: bool = False,
 ) -> Decision:
     if override not in (None, "all_delicate", "blocked"):
         raise ValueError("override")
     if actor not in get_args(ActorKind):
         raise ValueError("actor")
     # Lo que no es `everyday` a secas es delicado: un nivel desconocido nunca es allow.
-    d = authorize(_ACTORS[actor], action_of(level), Resource("ha_entity", None, exposed, override))
+    resource = Resource("ha_entity", None, exposed, override, security_floor=security)
+    d = authorize(_ACTORS[actor], action_of(level), resource)
     if d.effect != "deny":
         return Decision(d.effect, fine=d)
     return Decision("deny", _WIRE.get(d.reason or "", "policy_error"), fine=d)
@@ -109,11 +128,12 @@ def action_of(level: Level) -> Action:
 
 
 def safe_decide(
-    actor: ActorKind, level: Level, exposed: bool | None, override: Override | None
+    actor: ActorKind, level: Level, exposed: bool | None, override: Override | None,
+    *, security: bool = False,
 ) -> Decision:
     """`decide` sin que nada salga de aquí: un fallo de la política nunca abre la puerta."""
     try:
-        return decide(actor, level, exposed, override)
+        return decide(actor, level, exposed, override, security=security)
     except Exception as e:  # noqa: BLE001 — frontera: la política falla cerrado
         gateway_stats.ha_policy_error()
         logger.error("ha: la política falló (%s): se deniega", describe_error(e))

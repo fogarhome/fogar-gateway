@@ -67,6 +67,7 @@ from fogar_gateway.services.ha.policy import (
     action_of,
     actor_kind,
     safe_decide,
+    security_floor,
 )
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import HOME_CONTROL, HOME_READ
@@ -297,6 +298,7 @@ async def post_action(
         catalog.level_of(spec, entity),
         _exposed(entity),
         overrides.get(entity_id),
+        security=security_floor(spec.domain, spec.action, entity.get("device_class")),
     )
     # El motivo fino va a la auditoría; si la política falló, un deny `policy_error`.
     order.decision = decision.fine or AuthzDecision(
@@ -367,7 +369,10 @@ async def get_controls(
         for spec in specs:
             level = catalog.level_of(spec, entity)
             decision = (
-                safe_decide(actor, level, exposed, override)
+                safe_decide(
+                    actor, level, exposed, override,
+                    security=security_floor(spec.domain, spec.action, entity.get("device_class")),
+                )
                 if can_act else Decision("deny", MISSING_SCOPE)
             )
             rows.append({

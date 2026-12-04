@@ -372,7 +372,7 @@ def test_all_delicate_entity(client, ready, owner, tv):
 
 
 def test_policy_failure_denies(client, ready, owner, monkeypatch, db_engine):
-    def boom(*a):
+    def boom(*a, **kw):
         raise RuntimeError("nunca sale")
 
     monkeypatch.setattr("fogar_gateway.services.ha.policy.decide", boom)
@@ -380,6 +380,22 @@ def test_policy_failure_denies(client, ready, owner, monkeypatch, db_engine):
     assert r.status_code == 403 and _detail(r) == {"code": "action_not_allowed", "reason": "policy_error"}
     assert _calls(ready) == []
     assert [(x.outcome, x.reason) for x in _rows(db_engine)] == [("denied", "policy_error")]
+
+
+def test_security_floor_holds_even_if_the_catalog_says_everyday(client, ready, owner, tv, monkeypatch):
+    # ADR §2.4: el suelo `sensitive` de cerraduras y garaje es regla de la política, no solo el
+    # nivel del catálogo. Con el catálogo «equivocado», sigue sin abrirse para un aparato del hogar.
+    from fogar_gateway.services.ha import actions
+
+    monkeypatch.setattr(actions, "level_of", lambda spec, entity: "everyday")
+    for entity_id, action in (("lock.entrada", "unlock"), ("cover.garaje", "open_cover")):
+        r = _act(client, tv, entity_id, action, confirm=True)
+        assert r.status_code == 403 and _detail(r)["reason"] == "delicate_requires_admin"
+        assert _act(client, owner, entity_id, action).status_code == 409  # admin: confirmar
+    assert _act(client, tv, "lock.entrada", "lock").status_code == 200  # cerrar sigue siendo cotidiano
+    rows = client.get("/home/ha/controls", headers=tv).json()["entities"]["lock.entrada"]
+    assert {r["action"]: r["decision"] for r in rows}["unlock"] == "deny"
+    assert [c["service"] for c in _calls(ready)] == ["lock"]
 
 
 def test_garage_open_delicate_close_everyday(client, ready, owner, tv):

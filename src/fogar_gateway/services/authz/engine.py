@@ -88,7 +88,9 @@ def authorize(actor: Actor, action: Action, resource: Resource | None = None) ->
             return decision("deny", "entity_blocked")
         elif resource.override not in (None, "all_delicate"):
             return decision("deny", "policy_error")
-        elif resource.override == "all_delicate" and _rank(level) < _rank("sensitive"):
+        elif (
+            resource.override == "all_delicate" or resource.security_floor
+        ) and _rank(level) < _rank("sensitive"):
             level = "sensitive"
             if actor.channel == "agent":
                 return decision("deny", "agent_ceiling")

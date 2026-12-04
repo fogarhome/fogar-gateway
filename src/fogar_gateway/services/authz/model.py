@@ -65,6 +65,9 @@ class Resource:
     id: str | None = None
     exposed: bool | None = None  # ha_entity: `None` = HA no dio la lista
     override: Override | None = None  # ha_entity: el ajuste de un admin
+    # ha_entity: seguridad física (abrir una cerradura o el garaje, desarmar la alarma): nunca baja
+    # de `sensitive`, diga lo que diga el catálogo (ADR §2.4, suelo no rebajable).
+    security_floor: bool = False
     owner: bool | None = None  # person/device: es (o es el aparato de) un dueño, o se le da ese rol
     home_id: str | None = None  # conversation
     owner_user_id: str | None = None  # conversation: su dueño; None = del hogar
