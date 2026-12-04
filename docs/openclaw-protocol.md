@@ -1759,7 +1759,7 @@ Titles (#451): `sessions.title.prepare`, `sessions.create` `titleSource`, `label
 ## The Fogar plugin: `fogar.*` gateway methods (2026-12-03, server 2026.11.13)
 
 The tools that devices offer to the agent (`docs/client-protocol.md` §19, #480) reach OpenClaw
-through a plugin, `fogar` (repo `fogar-openclaw`, versioned apart from the gateway). OpenClaw
+through a plugin, `fogar` (repo [`fogarhome/fogar-openclaw`](https://github.com/fogarhome/fogar-openclaw), versioned apart from the gateway). OpenClaw
 cannot call the gateway, so everything travels over the operator connection the gateway already
 has, as gateway methods the plugin registers. The gateway is the only caller; the code is
 `services/tools/plugin_link.py` (`PluginLink`) and `OpenClawClient.request()`.
