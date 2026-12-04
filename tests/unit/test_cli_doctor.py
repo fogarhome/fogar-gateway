@@ -460,6 +460,42 @@ def test_pending_pairing_is_a_warning_with_the_command(base, gateway):
     assert "`openclaw devices approve req-9`" in found[ACCESS]["detail"]
 
 
+def _state_with_tools(**block) -> tuple[int, dict]:
+    status, body = _state("fogar", "fogar")
+    body["tools"] = {"status": "ok", "version": "0.1.0", "families": {"tv": ["tv_open"]},
+                     "unknown_tools": [], "devices": 1, **block}
+    return status, body
+
+
+def test_doctor_reports_the_tools_plugin(base, gateway):
+    _Gateway.routes["/system/state"] = _state_with_tools()
+    r = run_at(gateway, "--json", "doctor")
+    assert checks(r)["herramientas"] == {
+        "level": "ok", "check": "herramientas", "detail": "plugin Fogar v0.1.0 (tv) · 1 aparato"}
+    assert r.exit_code == 0
+
+
+def test_doctor_missing_plugin_is_info(base, gateway):
+    _Gateway.routes["/system/state"] = _state_with_tools(status="missing", version=None, families={})
+    r = run_at(gateway, "--json", "doctor")
+    assert checks(r)["herramientas"]["level"] == "info"
+    assert checks(r)["herramientas"]["detail"] == "plugin no instalado"
+    assert r.exit_code == 0
+
+
+def test_doctor_warns_unknown_tools(base, gateway):
+    _Gateway.routes["/system/state"] = _state_with_tools(unknown_tools=["tv_x", "tv_y"])
+    r = run_at(gateway, "--json", "doctor")
+    found = checks(r)["herramientas"]
+    assert found["level"] == "warn"
+    assert "tv_x, tv_y" in found["detail"] and "actualiza el plugin" in found["detail"]
+    assert r.exit_code == 0  # un aviso no falla el diagnóstico
+
+
+def test_doctor_old_gateway_has_no_tools_check(base, gateway):
+    assert "herramientas" not in checks(run_at(gateway, "--json", "doctor"))
+
+
 def _identity_file(base: Path, token_gateway: str | None = None) -> str:
     from fogar_gateway.services.openclaw.device import DeviceStore
 

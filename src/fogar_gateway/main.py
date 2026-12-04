@@ -29,6 +29,8 @@ from fogar_gateway.api.pairing_routes import admin_router as pairing_admin_route
 from fogar_gateway.api.pairing_routes import public_router as pairing_public_router
 from fogar_gateway.api.routes import router as stream_router
 from fogar_gateway.api.system_routes import router as system_router
+from fogar_gateway.api.tools_routes import prune_calls_loop
+from fogar_gateway.api.tools_routes import router as tools_router
 from fogar_gateway.api.web_routes import WEB_DIR, web_available
 from fogar_gateway.api.web_routes import router as web_router
 from fogar_gateway.core.body_limit import BodySizeLimitMiddleware
@@ -83,6 +85,9 @@ from fogar_gateway.services.session_registry import SessionRegistry
 from fogar_gateway.services.speech.factory import build_stt_provider, build_tts_provider
 from fogar_gateway.services.speech.registry import SpeechProviders
 from fogar_gateway.services.teardown import Teardown
+from fogar_gateway.services.tools.calls import ToolCalls
+from fogar_gateway.services.tools.catalog import ToolCatalog
+from fogar_gateway.services.tools.plugin_link import PluginLink
 
 configure_logging(settings.LOG_FORMAT)
 logger = logging.getLogger(__name__)
@@ -253,6 +258,30 @@ async def _lifespan_body(app: FastAPI):
     app.state.ha_actions_prune = asyncio.create_task(
         prune_actions_loop(), name="ha-actions-prune"
     )
+    # Las herramientas de los aparatos para el agente (#480): el catálogo vivo, las llamadas y el
+    # enlace con el plugin Fogar de OpenClaw, y la poda diaria de su registro.
+    tool_catalog = ToolCatalog()
+    tool_calls = ToolCalls(tool_catalog, events, conversations.index)
+    tool_link = PluginLink(openclaw, tool_calls, tool_catalog, conversations.index)
+
+    def _tools_changed() -> None:
+        tool_calls.catalog_changed()
+        tool_link.catalog_changed()
+
+    tool_catalog.on_change = _tools_changed
+    conversations.index.on_change = tool_link.catalog_changed  # las audiencias del plugin
+
+    def _openclaw_connected() -> None:
+        channel_hub.reconnected()
+        tool_link.on_reconnected()
+
+    openclaw.on_connected = _openclaw_connected
+    app.state.tool_catalog = tool_catalog
+    app.state.tool_calls = tool_calls
+    app.state.tool_link = tool_link
+    app.state.tools_known = tool_link.known
+    app.state.tools_prune = asyncio.create_task(prune_calls_loop(), name="tools-calls-prune")
+    tool_link.start()
     app.state.pairing = PairingStore()  # códigos de emparejamiento, en memoria (#317)
     app.state.login_limiter = LoginLimiter()  # intentos de inicio de sesión, en memoria (M20)
     # Anuncio mDNS para Home Assistant (#472): se registra en segundo plano y nunca para el
@@ -269,6 +298,8 @@ async def _lifespan_body(app: FastAPI):
         #    may schedule a new notification task.
         openclaw.on_state_change = None
         openclaw.on_connected = None
+        tool_catalog.on_change = None
+        conversations.index.on_change = None
         stt.on_state_change = None
         tts.on_state_change = None
         # The devices' /events let go of their channels before those close.
@@ -285,6 +316,9 @@ async def _lifespan_body(app: FastAPI):
             await td.step(app.state.conversation_titles.aclose(), "títulos de conversaciones")
             await td.step(app.state.ha_home.aclose(), "copia de la casa de Home Assistant")
             await td.cancel(app.state.ha_actions_prune, "poda del registro de la casa")
+            await td.cancel(app.state.tools_prune, "poda del registro de herramientas")
+            # Antes que OpenClaw: sus llamadas en vuelo se cierran y se registran.
+            await td.step(tool_link.aclose(), "enlace con el plugin Fogar")
             # Los turnos que siguen en los canales (sin nadie adjunto) antes que OpenClaw.
             await td.step(
                 channel_hub.aclose(settings.SESSION_TEARDOWN_S), "canales de conversación"
@@ -376,6 +410,7 @@ app.include_router(home_router)  # HTTP /home, /home/users, /home/devices (5.0)
 app.include_router(announce_router)  # HTTP /home/devices/{id}/say (#471)
 app.include_router(ha_home_router)  # HTTP /home/ha (#462, copia de la casa de HA)
 app.include_router(ha_control_router)  # HTTP /home/ha (#464, control, ajustes y registro)
+app.include_router(tools_router)  # HTTP /tools/*, /home/tools/calls (#480)
 app.include_router(conversation_router)  # HTTP /conversations
 app.include_router(events_router)  # HTTP /events (5.0, SSE por aparato)
 app.include_router(dictation_router)  # WS /speech/dictation (5.0, dictado)

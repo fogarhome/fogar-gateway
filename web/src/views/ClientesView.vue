@@ -4,6 +4,7 @@ import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { createClient } from '@/api/admin'
 import { ApiError } from '@/api/http'
 import type { ClientType, ClientWithKey } from '@/api/types'
+import ActividadHerramientas from '@/components/ActividadHerramientas.vue'
 import ClaveNueva from '@/components/ClaveNueva.vue'
 import FgBoton from '@/components/FgBoton.vue'
 import FgCampo from '@/components/FgCampo.vue'
@@ -16,9 +17,11 @@ import { CLIENT_TYPE, label } from '@/lib/labels'
 import { toast } from '@/lib/toasts'
 import { useClientsStore } from '@/stores/clients'
 import { useLiveStore } from '@/stores/live'
+import { useSessionStore } from '@/stores/session'
 
 const router = useRouter()
 const clients = useClientsStore()
+const session = useSessionStore()
 const live = useLiveStore()
 onMounted(() => void clients.refresh())
 
@@ -216,6 +219,8 @@ function emparejado(clientId: string, nombre: string | null) {
         </form>
       </aside>
     </div>
+
+    <ActividadHerramientas v-if="session.isAdmin" />
   </div>
 </template>
 

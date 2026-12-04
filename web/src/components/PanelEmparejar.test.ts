@@ -291,6 +291,37 @@ describe('PanelEmparejar: ningún código queda abierto sin verse', () => {
     expect(openPairing).toHaveBeenLastCalledWith({ scopes: ['conversations:write'] })
   })
 
+  it('«Ofrece herramientas al agente» viene sin marcar: un código no concede tools:provide salvo que se marque (#480)', async () => {
+    openPairing.mockResolvedValue(codigo('c1'))
+    const { el } = mount()
+    await flush()
+    expect(openPairing).toHaveBeenLastCalledWith({ scopes: ['conversations:write'] })
+    const casilla = [...el.querySelectorAll('label')].find((l) => l.textContent?.includes('Ofrece herramientas al agente'))!
+      .querySelector('input') as HTMLInputElement
+    expect(casilla.checked).toBe(false)
+    casilla.checked = true
+    casilla.dispatchEvent(new Event('change'))
+    await flush()
+    expect(openPairing).toHaveBeenLastCalledWith({ scopes: ['conversations:write', 'tools:provide'] })
+    expect(toast).toHaveBeenCalledWith('ok', 'Código nuevo', expect.any(String))
+  })
+
+  it('el puente de Home Assistant no ofrece herramientas: la casilla se apaga', async () => {
+    openPairing.mockResolvedValue(codigo('c1'))
+    const { el } = mount()
+    await flush()
+    const casilla = (texto: string) =>
+      [...el.querySelectorAll('label')].find((l) => l.textContent?.includes(texto))!.querySelector('input') as HTMLInputElement
+    casilla('Ofrece herramientas al agente').checked = true
+    casilla('Ofrece herramientas al agente').dispatchEvent(new Event('change'))
+    await flush()
+    casilla('Puente de Home Assistant').checked = true
+    casilla('Puente de Home Assistant').dispatchEvent(new Event('change'))
+    await flush()
+    expect(casilla('Ofrece herramientas al agente').disabled).toBe(true)
+    expect(JSON.stringify(openPairing.mock.lastCall)).not.toContain('tools:provide')
+  })
+
   it('usado: no se anula', async () => {
     openPairing.mockResolvedValue(codigo('c1'))
     getPairing.mockResolvedValue({ ...codigo('c1'), state: 'used', client_id: 'x', client_name: 'Tele' })

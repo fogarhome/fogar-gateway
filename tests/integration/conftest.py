@@ -19,6 +19,7 @@ from fogar_gateway.core.config import settings
 from fogar_gateway.db.models import ClientRecord
 from fogar_gateway.main import app
 from fogar_gateway.services.auth import hash_key
+from fogar_gateway.services.openclaw.client import OrchestratorRequestError
 from fogar_gateway.services.openclaw.models import GatewayInfo
 from fogar_gateway.services.openclaw.registry import ClientRegistry, TurnRegistry
 from fogar_gateway.services.protocol import OrchestratorProtocol
@@ -163,7 +164,12 @@ def make_mock_orchestrator(tokens: list[str] = None) -> OrchestratorProtocol:
     mock.close = AsyncMock()
     mock.ping = AsyncMock(return_value=True)
     # Lecturas de OpenClaw (M19): sin sesiones.
-    mock.request = AsyncMock(return_value={"sessions": [], "hasMore": False})
+    async def _request(method, *args, **kwargs):
+        if method.startswith("fogar."):  # el enlace con el plugin (#480): sin conexión, sin ruido
+            raise OrchestratorRequestError("orchestrator_unavailable")
+        return {"sessions": [], "hasMore": False}
+
+    mock.request = AsyncMock(side_effect=_request)
     mock.trigger_reconnect = MagicMock(return_value=True)
     mock.stream_response = _stream
     mock.gateway_info = _make_default_gateway_info()

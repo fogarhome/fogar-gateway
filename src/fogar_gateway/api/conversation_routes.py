@@ -67,10 +67,8 @@ from fogar_gateway.services.conversations import (
     history_messages,
 )
 from fogar_gateway.services.db_client import db_client
-from fogar_gateway.services.openclaw.client import (
-    ORCHESTRATOR_UNAVAILABLE_ERROR,
-    OrchestratorRequestError,
-)
+from fogar_gateway.services.openclaw.client import OrchestratorRequestError
+from fogar_gateway.services.openclaw.failures import ORCHESTRATOR_ERROR
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import CONVERSATIONS_READ, CONVERSATIONS_WRITE
 
@@ -169,8 +167,8 @@ async def get_conversation_messages(
             {"sessionKey": conversation.session_key, "limit": _HISTORY_WINDOW if before else limit},
         )
     except OrchestratorRequestError as e:
-        code = str(e)  # estable: orchestrator_unavailable | orchestrator_error
-        unavailable = code == ORCHESTRATOR_UNAVAILABLE_ERROR
+        code = str(e)  # estable: orchestrator_unavailable | _disconnected | _error
+        unavailable = code != ORCHESTRATOR_ERROR  # solo un rechazo de OpenClaw es 502
         raise HTTPException(status_code=503 if unavailable else 502, detail=code) from None
     messages = history_messages(payload.get("messages"))
     has_more = bool(payload.get("hasMore"))
@@ -409,7 +407,7 @@ async def message_speech(
         )
     except OrchestratorRequestError as e:
         code = str(e)
-        unavailable = code == ORCHESTRATOR_UNAVAILABLE_ERROR
+        unavailable = code != ORCHESTRATOR_ERROR
         raise HTTPException(status_code=503 if unavailable else 502, detail=code) from None
     message = next(
         (m for m in history_messages(payload.get("messages")) if m["id"] == message_id), None

@@ -277,6 +277,17 @@ def _build_state(app: FastAPI) -> dict[str, Any]:
         "home_assistant": _home_assistant(app),
         # El anuncio mDNS (#472); un app sin él (tests sin lifespan) no lo manda.
         **({"mdns": app.state.mdns.snapshot()} if hasattr(app.state, "mdns") else {}),
+        # Las herramientas de los aparatos (#480); sin lifespan, sin bloque.
+        **({"tools": _tools(app)} if hasattr(app.state, "tool_link") else {}),
+    }
+
+
+def _tools(app: FastAPI) -> dict[str, Any]:
+    """El plugin Fogar (`status`, versión, familias, nombres desconocidos) y cuántos aparatos
+    ofrecen herramientas ahora."""
+    return {
+        **app.state.tool_link.state(),
+        "devices": app.state.tool_catalog.device_count(time.monotonic()),
     }
 
 

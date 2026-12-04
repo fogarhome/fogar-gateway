@@ -530,3 +530,35 @@ def test_load_gateway_id_creates_the_row_if_missing(tmp_path):
     SQLModel.metadata.create_all(engine)
     first = load_gateway_id(engine)
     assert load_gateway_id(engine) == first
+
+
+def test_migration_agent_tools(tmp_path, monkeypatch):
+    """#480: una sola cabeza (50a0e1f00008); subir crea `tool_calls` y `device_profiles` con
+    `ON DELETE SET NULL` en la persona; bajar las quita."""
+    from alembic import command
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import text
+
+    _point_at(monkeypatch, tmp_path / "tools.db")
+    cfg = database._alembic_config()
+    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f00008"]
+    command.upgrade(cfg, "50a0e1f00007")
+    engine = database.get_engine()
+    new = {"tool_calls", "device_profiles"}
+    with engine.connect() as c:
+        assert not new & set(inspect(c).get_table_names())
+    database.run_migrations()
+    with engine.connect() as c:
+        insp = inspect(c)
+        assert new <= set(insp.get_table_names())
+        assert [ix["column_names"] for ix in insp.get_indexes("tool_calls")] == [["at"]]
+        fks = {fk["constrained_columns"][0]: fk for fk in insp.get_foreign_keys("device_profiles")}
+        assert fks["user_id"]["options"].get("ondelete") == "SET NULL"
+        assert fks["client_id"]["referred_table"] == "clients"
+        assert insp.get_pk_constraint("device_profiles")["constrained_columns"] == [
+            "client_id", "profile_id",
+        ]
+        assert c.execute(text("PRAGMA foreign_key_check")).all() == []
+    command.downgrade(cfg, "50a0e1f00007")
+    with engine.connect() as c:
+        assert not new & set(inspect(c).get_table_names())

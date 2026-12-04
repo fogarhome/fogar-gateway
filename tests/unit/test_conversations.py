@@ -146,6 +146,54 @@ async def test_note_turn_counts_and_stamps(service, engine):
     assert row.client_name == "WEB"
 
 
+async def test_the_index_knows_the_last_activity(service, engine, monkeypatch):
+    """#480: `active_at` (último turno o creación) está al día en el índice sin leer la BD;
+    un turno avisa al índice solo si cambia el día de la actividad."""
+
+    class _Midday(datetime):  # `note_turn` usa `datetime.now(UTC)`: sin cruzar la medianoche
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 3, 12, 0, tzinfo=tz)
+
+    monkeypatch.setattr(conv_mod, "datetime", _Midday)
+    conv = await service.create("web", "main")
+    assert conv.active_at is not None and conv.active_at.tzinfo is not None
+    fired: list[int] = []
+    service.index.on_change = lambda: fired.append(1)
+    old = datetime(2026, 1, 1, tzinfo=UTC)
+    service.index.touch(conv.id, old)
+    assert service.index.get(conv.session_key).active_at == old
+    assert fired == [1]
+    await service.note_turn(conv.id)
+    first = service.index.get(conv.session_key).active_at
+    assert first > old and fired == [1, 1]
+    await service.note_turn(conv.id)  # el mismo día: sin aviso
+    assert service.index.get(conv.session_key).active_at >= first and fired == [1, 1]
+    service.index.touch("does-not-exist", old)  # no está en el índice: nada
+    assert fired == [1, 1]
+    fresh = ConversationService(engine)
+    await fresh.load()
+    loaded = fresh.index.get(conv.session_key)
+    assert loaded == conv  # `active_at` no cuenta para la igualdad
+    (row,) = await service.list_rows("web")
+    assert loaded.active_at == row.record.last_turn_at.replace(tzinfo=UTC)
+
+
+async def test_a_default_conversation_nobody_spoke_in_has_no_activity(service):
+    """#480: la del día que crea el handshake no cuenta como actividad (si no desplazaría a las
+    reales del top de audiencias); la primera palabra la mete en el índice y avisa."""
+    conv = await service.default_for("web", "main")
+    assert conv.active_at is None
+    assert service.index.get(conv.session_key).active_at is None
+    fired: list[int] = []
+    service.index.on_change = lambda: fired.append(1)
+    await service.note_turn(conv.id)
+    assert service.index.get(conv.session_key).active_at is not None and fired == [1]
+    fresh = ConversationService(service._engine)
+    await fresh.load()
+    assert fresh.index.get(conv.session_key).active_at is not None  # ya tiene `last_turn_at`
+
+
 async def test_list_puts_the_last_spoken_first(service):
     old, new = await service.create("web", "main"), await service.create("tv", "main")
     await service.note_turn(old.id)

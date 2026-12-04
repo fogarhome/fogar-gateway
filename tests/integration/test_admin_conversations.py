@@ -95,7 +95,12 @@ def test_list_never_fails_when_openclaw_is_down(client, admin_headers, conversat
 
 
 @pytest.mark.parametrize(
-    "code, status", [("orchestrator_unavailable", 503), ("orchestrator_error", 502)]
+    "code, status",
+    [
+        ("orchestrator_unavailable", 503),
+        ("orchestrator_disconnected", 503),  # #480: la caída en vuelo sigue siendo 503
+        ("orchestrator_error", 502),
+    ],
 )
 def test_messages_with_openclaw_down_is_a_stable_error(
     client, admin_headers, conversations, mock_orchestrator, code, status

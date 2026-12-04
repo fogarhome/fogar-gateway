@@ -87,6 +87,8 @@ export interface GatewayState {
   home_assistant?: HomeAssistantBridge
   /** El anuncio mDNS (#472); un gateway anterior no lo manda. */
   mdns?: { state: string }
+  /** El plugin Fogar y las herramientas de los aparatos (#480); un gateway anterior no lo manda. */
+  tools?: ToolsState
 }
 
 /** `/system/access` (src/fogar_gateway/access.py, `Route`): las vías para llegar al gateway; una sola va `recommended`. */
@@ -132,6 +134,46 @@ export interface ClientResponse {
   silence_timeout_s: number
   push_enabled: boolean
   tool_calls_enabled: boolean
+  /** #480: solo `GET /home/devices/{id}`; `null` si no declaró herramientas (o caducaron). */
+  tools?: DeviceTools | null
+}
+
+/** Lo que el aparato ofrece al agente (#480): la familia, sus herramientas y si tiene `/events` abierto. */
+export interface DeviceTools {
+  family: string
+  tools: { name: string; confirm: boolean }[]
+  online: boolean
+}
+
+/** `GET /home/devices/{id}/profiles` (#480): un perfil personal del aparato y la persona enlazada. */
+export interface DeviceProfile {
+  id: string
+  label: string
+  seen_at: string
+  /** El último catálogo del aparato lo incluía; `false`, el perfil desapareció y se conserva. */
+  present: boolean
+  user: { id: string; name: string } | null
+}
+
+/** `GET /home/tools/calls` (#480): una llamada de herramienta. Nunca lleva argumentos ni resultado. */
+export interface ToolCallRow {
+  id: number
+  at: string
+  conversation_id: string | null
+  tool: string
+  outcome: string
+  ms: number
+  device: { id: string; name: string } | null
+  user: { id: string; name: string } | null
+}
+
+/** El bloque `tools` de `/system/state` (#480). */
+export interface ToolsState {
+  status: 'ok' | 'missing' | 'unknown' | 'error'
+  version: string | null
+  families: Record<string, string[]>
+  unknown_tools: string[]
+  devices: number
 }
 
 /** Crear y rotar: la única vez que llega la clave. Nunca se guarda en un store de admin ni se loguea. */

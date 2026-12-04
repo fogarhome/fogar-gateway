@@ -8,6 +8,8 @@ import ClaveNueva from '@/components/ClaveNueva.vue'
 import FgBoton from '@/components/FgBoton.vue'
 import FgCampo from '@/components/FgCampo.vue'
 import FgEstado from '@/components/FgEstado.vue'
+import HerramientasAparato from '@/components/HerramientasAparato.vue'
+import PerfilesAparato from '@/components/PerfilesAparato.vue'
 import { frenarRecarga, releer, SALIR_CON_CLAVE, SALIR_EN_VUELO } from '@/lib/clave'
 import { diff, toForm, validate, type ClientForm } from '@/lib/clientForm'
 import { parseIso } from '@/lib/format'
@@ -43,11 +45,16 @@ async function cargar(): Promise<void> {
 }
 watch(id, () => void cargar(), { immediate: true })
 
+// Solo `GET /home/devices/{id}` trae `tools`: lo que devuelven el PATCH y rotar la clave no, y
+// guardar no debe esconder lo que el aparato ofrece.
+const conTools = (r: ClientResponse): ClientResponse => ({ ...r, tools: cliente.value?.tools })
+
 // #441: un administrador no toca el aparato personal de un dueño (el gateway responde 403
 // owner_only). Sin la lista de personas no se oculta nada y lo dice el 403.
 const session = useSessionStore()
 const personas = shallowRef<UserRow[]>([])
-if (session.user?.role === 'admin') {
+if (session.isAdmin) {
+  // Owner y admin: los perfiles personales necesitan las personas para el selector.
   listUsers()
     .then((u) => (personas.value = u))
     .catch(() => undefined)
@@ -87,7 +94,7 @@ async function guardar(): Promise<void> {
   guardando.value = true
   guardarError.value = null
   try {
-    cliente.value = await updateClient(id.value, cambios.value)
+    cliente.value = conTools(await updateClient(id.value, cambios.value))
     form.value = toForm(cliente.value)
     intentado.value = false
     void clients.refresh()
@@ -106,6 +113,12 @@ function descartar() {
   if (cliente.value) form.value = toForm(cliente.value)
   intentado.value = false
   guardarError.value = null
+}
+
+// Como el gateway al emparejar: elegir «Pantalla» marca por defecto que ofrece herramientas. Va en el
+// `change` del select (no en un watch): descartar los cambios no debe marcar nada.
+function alCambiarTipo(e: Event): void {
+  if (form.value && (e.target as HTMLSelectElement).value === 'screen') form.value.tools_provide = true
 }
 
 const SALIDAS: { valor: OutputMode; texto: string }[] = [
@@ -131,7 +144,7 @@ async function rotar(): Promise<void> {
     vuelta++
     huellaDudosa.value = false
     claveNueva.value = client_key
-    cliente.value = resto // sin la clave: solo vive en claveNueva mientras se enseña
+    cliente.value = conTools(resto) // sin la clave: solo vive en claveNueva mientras se enseña
     void clients.refresh()
   } catch (e) {
     if (e instanceof ApiError && e.kind !== 'network') {
@@ -171,7 +184,7 @@ async function cambiarActivo(): Promise<void> {
   if (!c) return
   trabajando.value = true
   try {
-    cliente.value = await updateClient(id.value, { is_active: !c.is_active })
+    cliente.value = conTools(await updateClient(id.value, { is_active: !c.is_active }))
     void clients.refresh()
     toast('ok', cliente.value.is_active ? 'Activado' : 'Desactivado', cliente.value.is_active ? 'Ya puede volver a entrar.' : 'Sus sesiones se cierran en menos de 10 s.')
   } catch (e) {
@@ -240,7 +253,7 @@ frenarRecarga(() => rotando.value)
               <FgCampo v-model="form.name" etiqueta="Nombre" :error="err('name')" />
               <div class="campo-select">
                 <label for="tipo">Tipo</label>
-                <select id="tipo" v-model="form.client_type">
+                <select id="tipo" v-model="form.client_type" @change="alCambiarTipo">
                   <option value="">Sin tipo</option>
                   <option v-for="(texto, valor) in CLIENT_TYPE" :key="valor" :value="valor">{{ texto }}</option>
                 </select>
@@ -277,6 +290,11 @@ frenarRecarga(() => rotando.value)
             <label class="opcion"><input v-model="form.home_control" type="checkbox" />Controlar la casa</label>
             <p class="fg-meta">Puede encender, apagar y ajustar lo que Home Assistant expone a Assist. Lo delicado sigue siendo cosa de admins.</p>
           </div>
+          <!-- #480: declarar herramientas (`tools:provide`); sirve a un aparato del hogar y al de una persona. -->
+          <div class="interruptores">
+            <label class="opcion"><input v-model="form.tools_provide" type="checkbox" />Ofrece herramientas al agente</label>
+            <p class="fg-meta">Puede declarar lo que sabe hacer (como poner Netflix en la tele) para que el agente lo use.</p>
+          </div>
           <div class="guardar">
             <template v-if="hayCambios">
               <FgBoton type="submit" variante="principal" :ocupado="guardando">Guardar cambios</FgBoton>
@@ -287,6 +305,9 @@ frenarRecarga(() => rotando.value)
           </div>
           </fieldset>
         </form>
+
+        <HerramientasAparato v-if="cliente.tools" :tools="cliente.tools" />
+        <PerfilesAparato v-if="session.isAdmin && !dueno" :client-id="cliente.id" :personas="personas" />
 
         <section v-if="!dueno" aria-labelledby="h-acceso" class="acceso">
           <h2 id="h-acceso" class="fg-h2">Acceso</h2>

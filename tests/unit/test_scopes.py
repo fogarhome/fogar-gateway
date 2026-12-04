@@ -23,7 +23,7 @@ def test_caps():
     assert "home:admin" not in HOUSEHOLD_CAP
     assert scope_cap("u", "owner") == scope_cap("u", "admin") == ALL_SCOPES - {
         "homeassistant:bridge", "home:announce"}
-    assert scope_cap("u", "member") == DEFAULT_SCOPES | {"home:control"}
+    assert scope_cap("u", "member") == DEFAULT_SCOPES | {"home:control", "tools:provide"}
     assert scope_cap("u", None) == frozenset()  # sin membresía, nada
 
 
@@ -66,3 +66,14 @@ def test_caps_include_control():
     assert "home:control" in scope_cap("u", "member")
     assert "home:control" in scope_cap("u", "owner")
     assert "home:read" not in scope_cap("u", "member")
+
+
+def test_tools_provide_has_no_implications():
+    assert normalize_scopes({"tools:provide"}) == {"tools:provide"}
+    assert "tools:provide" not in normalize_scopes({"home:admin"})
+
+
+def test_tools_provide_in_every_cap():
+    assert "tools:provide" in scope_cap(None, None)
+    for role in ("owner", "admin", "member"):
+        assert "tools:provide" in scope_cap("u", role)

@@ -55,7 +55,10 @@ def test_state_shape_with_active_session(client, admin_headers):
 
     assert r.status_code == 200
     body = r.json()
-    assert set(body) == {"gateway", "services", "totals", "sessions", "home_assistant", "mdns"}
+    assert set(body) == {
+        "gateway", "services", "totals", "sessions", "home_assistant", "mdns", "tools",
+    }
+    assert set(body["tools"]) == {"status", "version", "families", "unknown_tools", "devices"}
     assert body["home_assistant"] == {"connected": False}
     # La suite corre con MDNS_ANNOUNCE=off (tests/conftest.py): nada en la LAN (#472).
     assert body["mdns"]["state"] == "off"

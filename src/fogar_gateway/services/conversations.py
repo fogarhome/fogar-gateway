@@ -18,9 +18,10 @@ Nada de esto guarda ni registra texto del usuario.
 """
 
 import asyncio
+import dataclasses
 import logging
 import time
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, Protocol
@@ -73,13 +74,19 @@ class Conversation:
     # M20: el hogar y el dueño salen del dispositivo al guardarla (`_stamp`). Sin dueño, del hogar.
     home_id: str = DEFAULT_HOME_ID
     owner_user_id: str | None = None
+    # #480: el último turno (o la creación, salvo en las del día), en UTC; `note_turn` lo tiene
+    # al día en el índice.
+    # No cuenta para la igualdad: una conversación igual no vuelve a avisar al índice.
+    active_at: datetime | None = dataclasses.field(default=None, compare=False)
 
     @classmethod
     def from_record(cls, r: ConversationRecord) -> "Conversation":
         # Filas de antes de C-1 pueden tener el agente en mayúsculas; OpenClaw usa minúsculas.
+        # La del día que crea el handshake y en la que nadie habló no es actividad (None).
+        last = r.last_turn_at or (None if r.kind == "default" else r.created_at)
         return cls(
             r.id, r.client_id, r.agent.lower(), r.session_key.lower(), r.kind, r.day,  # type: ignore[arg-type]
-            r.home_id, r.owner_user_id,
+            r.home_id, r.owner_user_id, _utc(last) if last is not None else None,
         )
 
     def visible_to(self, home_id: str, user_id: str | None) -> bool:
@@ -108,15 +115,45 @@ class ConversationIndex:
 
     def __init__(self) -> None:
         self._by_key: dict[str, Conversation] = {}
+        # #480: avisa (síncrono, en el loop) cuando cambia el índice; el enlace con el plugin
+        # reenvía las audiencias. Una conversación que ya estaba igual no avisa.
+        self.on_change: Callable[[], None] | None = None
 
     def add(self, conversation: Conversation) -> None:
+        if self._by_key.get(conversation.session_key) == conversation:
+            return
         self._by_key[conversation.session_key] = conversation
+        self._changed()
 
     def get(self, session_key: str) -> Conversation | None:
         return self._by_key.get(session_key)
 
     def replace_all(self, conversations: list[Conversation]) -> None:
         self._by_key = {c.session_key: c for c in conversations}
+        self._changed()
+
+    def touch(self, conversation_id: str, at: datetime) -> None:
+        """Un turno en la conversación: su `active_at`. Avisa solo si cambia el día de la
+        actividad (así una que vuelve a hablarse reentra en las audiencias del plugin sin un
+        aviso por turno)."""
+        conv = next((c for c in self._by_key.values() if c.id == conversation_id), None)
+        if conv is None:
+            return
+        self._by_key[conv.session_key] = dataclasses.replace(conv, active_at=at)
+        if conv.active_at is None or conv.active_at.date() != at.date():
+            self._changed()
+
+    def _changed(self) -> None:
+        cb = self.on_change
+        if cb is None:
+            return
+        try:
+            cb()
+        except Exception as e:  # noqa: BLE001 — frontera: un aviso ajeno no rompe el índice
+            logger.warning("conversation index on_change failed (%s)", describe_error(e))
+
+    def __iter__(self) -> Iterator[Conversation]:
+        return iter(list(self._by_key.values()))
 
     def __len__(self) -> int:
         return len(self._by_key)
@@ -241,8 +278,11 @@ class ConversationService:
         return conv
 
     async def note_turn(self, conversation_id: str) -> None:
-        """Un turno empieza en la conversación: `turn_count + 1` y `last_turn_at`."""
-        await asyncio.to_thread(self._note_turn, conversation_id, datetime.now(UTC))
+        """Un turno empieza en la conversación: `turn_count + 1` y `last_turn_at` (también
+        en el índice, antes de escribir: la actividad vale aunque falle la BD)."""
+        at = datetime.now(UTC)
+        self.index.touch(conversation_id, at)
+        await asyncio.to_thread(self._note_turn, conversation_id, at)
 
     def _note_turn(self, conversation_id: str, at: datetime) -> None:
         with Session(self._get_engine()) as s:
