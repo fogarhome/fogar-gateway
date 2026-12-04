@@ -39,7 +39,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
-from fogar_gateway.api.deps import Caller, Principal, current_actor, enforce, require, require_scope
+from fogar_gateway.api.deps import (
+    Caller,
+    Principal,
+    current_actor,
+    open_conversation,
+    require,
+    require_scope,
+)
 from fogar_gateway.core.agent_policy import AgentPolicyError, resolve_agent
 from fogar_gateway.core.config import settings
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
@@ -58,7 +65,7 @@ from fogar_gateway.models.admin_schemas import (
 )
 from fogar_gateway.models.schemas import ClientConfig
 from fogar_gateway.services import events as ev
-from fogar_gateway.services.authz import ACTIONS, Action, Actor, Resource
+from fogar_gateway.services.authz import ACTIONS, Action, Actor
 from fogar_gateway.services.channel import ChannelSubscriber, RunInfo
 from fogar_gateway.services.conversations import (
     Conversation,
@@ -245,17 +252,7 @@ async def _conversation(
 ) -> Conversation:
     """La conversación si `authorize` deja a quien llama verla (la máquina, todas; `not_visible`
     queda en la auditoría); si no, el mismo 404 que una que no existe."""
-    service = request.app.state.conversations
-    conversation = await service.get(conversation_id)
-    if conversation is None:
-        raise HTTPException(status_code=404, detail="Conversation not found")
-    await enforce(actor, action, Resource(
-        "conversation", conversation.id,
-        home_id=conversation.home_id, owner_user_id=conversation.owner_user_id,
-    ))
-    if actor.kind != "system":
-        service.index.add(conversation)  # como `get_visible`
-    return conversation
+    return await open_conversation(request.app.state.conversations, actor, action, conversation_id)
 
 
 async def _send(

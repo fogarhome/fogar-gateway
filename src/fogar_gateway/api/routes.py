@@ -2,9 +2,9 @@ import json
 import logging
 import time
 
-from fastapi import APIRouter, Depends, WebSocket
+from fastapi import APIRouter, Depends, HTTPException, WebSocket
 
-from fogar_gateway.api.deps import declares
+from fogar_gateway.api.deps import declares, open_conversation
 from fogar_gateway.api.ws_handshake import read_handshake
 from fogar_gateway.core.agent_policy import AgentPolicyError, AgentPolicyKind, resolve_agent
 from fogar_gateway.core.config import settings
@@ -18,10 +18,8 @@ from fogar_gateway.services.audit import audit
 from fogar_gateway.services.authz import (
     ACTIONS,
     Actor,
-    Resource,
     channel_decision,
     device_actor,
-    safe_authorize,
 )
 from fogar_gateway.services.bridge import FogarBridge
 from fogar_gateway.services.conversations import (
@@ -83,18 +81,12 @@ async def _open_conversation(
     requested = handshake.conversation
     existing = None
     if requested is not None and requested != NEW:
-        existing = await service.get(requested)
-        seen = None if existing is None else safe_authorize(actor, _STREAM, Resource(
-            "conversation", existing.id,
-            home_id=existing.home_id, owner_user_id=existing.owner_user_id,
-        ))
-        if existing is None or seen is None or seen.effect != "allow":
-            if existing is not None and seen is not None:  # `not_visible`: queda en la auditoría
-                await audit(actor, seen, resource_type="conversation", resource_id=existing.id)
+        try:  # una que no existe y una que no se ve, lo mismo; la segunda queda en la auditoría
+            existing = await open_conversation(service, actor, _STREAM, requested)
+        except HTTPException:
             raise _Rejected(
                 "conversation_not_found", Close.CONVERSATION_NOT_FOUND, "conversation"
-            )
-        service.index.add(existing)  # como `get_visible`
+            ) from None
         asked = (handshake.agent or "").strip()
         if asked and asked != existing.agent.lower():
             raise _Rejected("conversation_agent", Close.CONVERSATION_AGENT_MISMATCH, "conversation")

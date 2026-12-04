@@ -13,6 +13,7 @@ from fogar_gateway.api.deps import (
     caller_of,
     enforce,
     missing_scope,
+    open_conversation,
     request_trace_id,
 )
 from fogar_gateway.core.agent_policy import (
@@ -23,14 +24,11 @@ from fogar_gateway.core.agent_policy import (
 )
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
 from fogar_gateway.models.schemas import Client, ClientConfig
-from fogar_gateway.services.audit import audit
 from fogar_gateway.services.authz import (
     ACTIONS,
     Action,
     Actor,
-    Resource,
     actor_from_principal,
-    safe_authorize,
 )
 from fogar_gateway.services.authz.declare import declare
 from fogar_gateway.services.channel import ChannelEvent, ChannelToken, ConversationChannel
@@ -191,21 +189,11 @@ async def chat_completions(
         try:
             if not 0 < len(chosen) <= _CONVERSATION_ID_MAX:
                 raise ConversationNotFound()
-            existing = await conversations.get(chosen)
-            if existing is None:
-                raise ConversationNotFound()
-            seen = Resource(
-                "conversation", existing.id,
-                home_id=existing.home_id, owner_user_id=existing.owner_user_id,
+            # Una que no existe y una que no se ve, lo mismo (`not_visible` queda en la auditoría).
+            existing = await open_conversation(
+                conversations, caller.actor, ACTIONS["openai.chat.write"], chosen
             )
-            decision = safe_authorize(caller.actor, ACTIONS["openai.chat.write"], seen)
-            if decision.effect != "allow":  # `not_visible`: queda en la auditoría, no en la respuesta
-                await audit(
-                    caller.actor, decision, resource_type="conversation", resource_id=existing.id
-                )
-                raise ConversationNotFound()
-            conversations.index.add(existing)  # como `get_visible`
-        except ConversationNotFound:
+        except (ConversationNotFound, HTTPException):
             return JSONResponse({"error": "conversation_not_found"}, status_code=404)
         if requested and requested.strip().lower() != existing.agent.lower():
             return JSONResponse({"error": "conversation_agent_mismatch"}, status_code=409)
