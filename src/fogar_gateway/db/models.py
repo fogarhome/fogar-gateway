@@ -218,6 +218,40 @@ class ToolCallRecord(SQLModel, table=True):
     ms: int | None = Field(default=None)
 
 
+class AuditEventRecord(SQLModel, table=True):
+    """La auditoría unificada (ADR de autorización, §2.7): una decisión de `authorize` y, si se sabe,
+    cómo acabó. Solo ids y códigos: nunca argumentos, resultados, texto del usuario ni secretos.
+    Sin FK: sobrevive a la persona, al aparato y a la conversación, y guarda sus ids tal cual.
+    `detail` es un JSON acotado (`services/audit.py`: claves de una lista cerrada)."""
+
+    __tablename__ = "audit_events"
+
+    id: int | None = Field(default=None, primary_key=True)
+    ts: datetime = Field(default_factory=lambda: datetime.now(UTC), index=True)
+    trace_id: str
+    home_id: str | None = Field(default=None)
+    actor_kind: str
+    user_id: str | None = Field(default=None)
+    role: str
+    device_id: str | None = Field(default=None)
+    channel: str
+    agent_id: str | None = Field(default=None)
+    run_id: str | None = Field(default=None)
+    action: str
+    level: str
+    resource_type: str | None = Field(default=None)
+    resource_id: str | None = Field(default=None)
+    effect: str
+    reason: str | None = Field(default=None)
+    outcome: str | None = Field(default=None)
+    duration_ms: int | None = Field(default=None)
+    conversation_id: str | None = Field(default=None)
+    provider_device_id: str | None = Field(default=None)
+    target: str | None = Field(default=None)
+    call_id: str | None = Field(default=None)
+    detail: str | None = Field(default=None)
+
+
 class DeviceProfileRecord(SQLModel, table=True):
     """Un perfil personal de un aparato (Netflix, más adelante Spotify…), enlazado como mucho a
     una persona (#480). El aparato los publica; los que desaparecen se conservan (`seen_at` dice

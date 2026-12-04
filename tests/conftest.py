@@ -44,6 +44,17 @@ def _reset_gateway_stats():
     gateway_stats.reset()
 
 
+@pytest.fixture(autouse=True)
+def _reset_audit_state():
+    """El límite de filas de deny por actor y minuto y los contadores de la auditoría son de
+    proceso: no deben filtrarse entre tests."""
+    from fogar_gateway.services import audit
+
+    audit.counters.clear()
+    audit._deny_counts.clear()
+    audit._deny_minute = 0
+
+
 @pytest.fixture
 def test_client():
     """FastAPI TestClient con lifespan (conecta/cierra db_client)."""
