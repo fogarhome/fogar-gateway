@@ -279,14 +279,15 @@ class DisabledToolRecord(SQLModel, table=True):
 
 class ToolFamilyRecord(SQLModel, table=True):
     """Qué aparato del hogar tiene una familia del hogar (`tv`, `HOUSEHOLD_FAMILIES`): la que eligió
-    un admin (`assigned`) o, si nadie la eligió, el primero que la declaró. Sobrevive a reinicios;
-    retirar el aparato la libera."""
+    un admin (`assigned`) o, si nadie la eligió, el primero que la declaró. Sobrevive a reinicios.
+    `client_id` NULL = **vacante**: tuvo dueño y lo perdió (retirado, o un admin la dejó libre);
+    nadie la toma hasta que un admin la asigne. Sin fila = nunca tuvo dueño (la toma el primero)."""
 
     __tablename__ = "tool_families"
 
     home_id: str = Field(foreign_key="homes.id", primary_key=True, ondelete="CASCADE")
     family: str = Field(primary_key=True)
-    client_id: str = Field(foreign_key="clients.id", ondelete="CASCADE")
+    client_id: str | None = Field(default=None, foreign_key="clients.id", ondelete="SET NULL")
     assigned: bool = False  # True = un admin; False = el primero que la declaró
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 

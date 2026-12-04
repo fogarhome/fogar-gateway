@@ -4,7 +4,9 @@ Lo que un admin decide de las herramientas de los aparatos: cuáles desactiva (u
 aparato y herramienta; sin fila, activa) y qué aparato del hogar tiene cada familia del hogar
 (`tv`), elegido por un admin o el primero que la declaró, ahora guardado para que sobreviva a
 reinicios. Las dos nacen vacías: tras subir, la primera tele que declare `tv` la toma y queda
-guardada. `ON DELETE CASCADE` en el aparato y el hogar.
+guardada. Una familia con `client_id` NULL está vacante (perdió su dueño): nadie la toma hasta que
+un admin la asigne. `ON DELETE CASCADE` en el hogar y en el aparato de las desactivadas;
+`SET NULL` en el aparato de una familia (sigue vacante).
 
 Revision ID: 50a0e1f0000a
 Revises: 50a0e1f00009
@@ -35,10 +37,10 @@ def upgrade() -> None:
         'tool_families',
         sa.Column('home_id', sqlmodel.sql.sqltypes.AutoString(), nullable=False),
         sa.Column('family', sqlmodel.sql.sqltypes.AutoString(), nullable=False),
-        sa.Column('client_id', sqlmodel.sql.sqltypes.AutoString(), nullable=False),
+        sa.Column('client_id', sqlmodel.sql.sqltypes.AutoString(), nullable=True),
         sa.Column('assigned', sa.Boolean(), nullable=False),
         sa.Column('updated_at', sqlmodel.sql.sqltypes.UTCDateTime(), nullable=False),
-        sa.ForeignKeyConstraint(['client_id'], ['clients.id'], ondelete='CASCADE'),
+        sa.ForeignKeyConstraint(['client_id'], ['clients.id'], ondelete='SET NULL'),
         sa.ForeignKeyConstraint(['home_id'], ['homes.id'], ondelete='CASCADE'),
         sa.PrimaryKeyConstraint('home_id', 'family'),
     )

@@ -101,7 +101,9 @@ def test_nobody_takes_a_live_family_from_its_owner():
     assert t.put(a, cat(), 2.0) == []  # el dueño se redeclara sin aviso
     t.drop("a")  # desactivada o con otra clave: sigue siendo la dueña de `tv`
     assert t.put(b, cat(), 3.0) == ["family_in_use"]
-    t.release("a")  # el admin la retira: ahora sí
+    t.release("a")  # el admin la retira: vacante, tampoco
+    assert t.put(b, cat(), 3.0) == ["family_in_use"]
+    t.assign("tv", "b")  # hasta que un admin se la da
     assert t.put(b, cat(), 3.0) == []
     assert t.provider_of("tv_power", 3.0)[0].id == "b"
 
@@ -251,16 +253,21 @@ def test_a_household_family_stays_reserved_for_its_last_owner_after_the_grace():
     assert t.provider_of("tv_power", 90_000.0)[0].id == "tele"
 
 
-def test_a_retired_owner_releases_the_household_family():
+def test_a_retired_owner_leaves_the_household_family_vacant():
     t = ToolCatalog()
     t.put(mk("tele"), cat(), 0.0)
     t.disconnected("tele", 1.0)
     assert t.put(mk("sala"), cat(), 100.0) == ["family_in_use"]
     t.release("tele")  # retirada (`device_retired`)
-    assert t.owner_of("tv") is None
-    assert t.put(mk("sala"), cat(), 101.0) == []
-    assert t.provider_of("tv_power", 101.0)[0].id == "sala"
-    assert t.owner_of("tv") == "sala"  # el primero que la declara se la queda
+    assert t.owner_of("tv") is None and t.owners() == {"tv": None}
+    assert t.refusal(mk("sala"), "tv", 101.0) == "family_in_use"  # nadie la toma sola
+    assert t.put(mk("sala"), cat(), 101.0) == ["family_in_use"]
+    assert t.provider_of("tv_power", 101.0) is None
+    t.load({"tv": None}, {})  # tras reiniciar, sigue vacante
+    assert t.put(mk("sala"), cat(), 102.0) == ["family_in_use"]
+    t.assign("tv", "sala")
+    assert t.put(mk("sala"), cat(), 103.0) == []
+    assert t.provider_of("tv_power", 103.0)[0].id == "sala"
 
 
 def test_the_owner_of_a_household_family_survives_a_restart():
@@ -284,10 +291,10 @@ def test_an_admin_reassigns_a_household_family():
     assert t.put(mk("tele"), cat(), 2.0) == ["family_in_use"]  # y no la recupera sola
     assert t.put(mk("sala"), cat(), 2.0) == []
     assert t.provider_of("tv_power", 2.0)[0].id == "sala"
-    t.assign("tv", None)  # libre: el primero que la declare
+    t.assign("tv", None)  # libre = vacante: nadie la toma hasta que un admin la asigne
     assert t.owner_of("tv") is None
     assert t.provider_of("tv_power", 2.0) is None
-    assert t.put(mk("tele"), cat(), 3.0) == [] and t.owner_of("tv") == "tele"
+    assert t.put(mk("tele"), cat(), 3.0) == ["family_in_use"] and t.owner_of("tv") is None
     assert len(n) >= 4  # cada cambio reenvía el catálogo
 
 
@@ -321,6 +328,7 @@ def test_disabled_tools_are_loaded_and_released():
     t.put(mk("tele"), cat(), 0.0)
     assert t.provider_of("tv_power", 0.0)[1].enabled is False
     t.release("tele")
+    t.assign("tv", "tele")  # retirarla la deja vacante; aquí solo importan las desactivadas
     t.put(mk("tele"), cat(), 1.0)
     assert t.provider_of("tv_power", 1.0)[1].enabled is True
 

@@ -15,10 +15,12 @@ from fogar_gateway.db.models import (
 )
 from fogar_gateway.services.auth import hash_key
 from tests.integration.conftest import ADMIN_TOKEN, CLIENT_ID
+from fogar_gateway.services.tools import store as tools_store
 from tests.integration.test_tools_routes import (  # noqa: F401 — fixtures
     TOOLS_SCOPES,
     _body,
     _put,
+    _put_with_events,
     _tool,
     _with_events,
     member,
@@ -31,7 +33,7 @@ from tests.integration.test_tools_routes import (  # noqa: F401 — fixtures
 MACHINE = {"x-admin-token": ADMIN_TOKEN}
 
 
-def _families(db_engine) -> list[tuple[str, str, bool]]:
+def _families(db_engine) -> list[tuple[str, str | None, bool]]:
     with Session(db_engine) as s:
         return [(r.family, r.client_id, r.assigned) for r in s.exec(select(ToolFamilyRecord))]
 
@@ -130,11 +132,11 @@ def test_an_admin_reassigns_the_household_family(client, tv, owner, db_engine, s
     assert (row.resource_type, row.resource_id, row.target) == ("tool_family", "tv", "sala")
     got = client.get("/home/tools/families", headers=owner).json()
     assert got == [{"family": "tv", "device_id": "sala", "assigned": True}]
-    # Libre otra vez: el primero que la declare.
+    # Libre = vacante: nadie la toma (tampoco la que la tuvo) hasta que un admin la asigne.
     r = client.put("/home/tools/families/tv", json={"device_id": None}, headers=owner)
-    assert r.status_code == 200 and _families(db_engine) == []
-    assert _with_events(client, lambda: _put(client)).json() == {"warnings": []}
-    assert _families(db_engine) == [("tv", CLIENT_ID, False)]
+    assert r.status_code == 200 and _families(db_engine) == [("tv", None, False)]
+    assert _with_events(client, lambda: _put(client)).json() == {"warnings": ["family_in_use"]}
+    assert _families(db_engine) == [("tv", None, False)]
 
 
 def test_family_assignment_rules(client, tv, owner, member, db_engine):
@@ -149,16 +151,36 @@ def test_family_assignment_rules(client, tv, owner, member, db_engine):
     assert _families(db_engine) == [] and _audit(db_engine, "tools.families.assign") == []
 
 
-def test_retiring_the_owner_frees_the_family_and_its_switches(client, tv, owner, db_engine, sala):
+def test_retiring_the_owner_leaves_the_family_vacant(client, tv, owner, db_engine, sala):
     assert _with_events(client, lambda: _put(client)).json() == {"warnings": []}
     assert _switch(client, owner).status_code == 204
     assert client.delete(f"/home/devices/{CLIENT_ID}", headers=owner).status_code == 204
-    assert _families(db_engine) == [] and _disabled(db_engine) == set()
+    assert _families(db_engine) == [("tv", None, False)] and _disabled(db_engine) == set()
     catalog = client.app.state.tool_catalog
     assert catalog.owner_of("tv") is None and catalog._disabled == {}
-    # Libre: un admin puede dársela a otro aparato del hogar (o la toma el primero que la declare).
+    # Vacante: otra pantalla del hogar que declare `tv` no se la queda ni recibe llamadas, tampoco
+    # tras reiniciar (el catálogo se carga de la BD).
+    sala_h = {"authorization": "Bearer key-sala"}
+    for _ in range(2):
+        assert _put_with_events(client, sala_h).json() == {"warnings": ["family_in_use"]}
+        assert catalog.catalog_of("sala") is None and catalog.provider_of("tv_open", 0.0) is None
+        assert _families(db_engine) == [("tv", None, False)]
+        catalog.load(*tools_store.load_settings())
+    # Hasta que un admin se la da.
     r = client.put("/home/tools/families/tv", json={"device_id": sala}, headers=owner)
     assert r.status_code == 200 and _families(db_engine) == [("tv", "sala", True)]
+    assert _put_with_events(client, sala_h).json() == {"warnings": []}
+
+
+def test_leaving_the_family_free_cuts_the_owner_events(client, tv, owner, db_engine, monkeypatch):
+    from fogar_gateway.api import home_routes
+
+    closed: list[str] = []
+    monkeypatch.setattr(home_routes, "close_client_events", lambda app, cid: closed.append(cid))
+    assert _with_events(client, lambda: _put(client)).json() == {"warnings": []}
+    r = client.put("/home/tools/families/tv", json={"device_id": None}, headers=owner)
+    assert r.status_code == 200 and closed == [CLIENT_ID]  # vuelve a declarar y ya no la tiene
+    assert client.app.state.tool_catalog.catalog_of(CLIENT_ID) is None
 
 
 def test_deactivating_the_owner_keeps_the_family(client, tv, owner, db_engine):

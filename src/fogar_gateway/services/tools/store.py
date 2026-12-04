@@ -7,7 +7,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, delete, func
+from sqlalchemy import CursorResult, delete, func, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
@@ -176,8 +176,9 @@ def prune(now: datetime) -> int:
 # `ToolCatalog` lleva el espejo en memoria (`load` al arrancar); quien cambia esto se lo dice.
 
 
-def load_settings() -> tuple[dict[str, str], dict[str, set[str]]]:
-    """(familia del hogar → aparato, aparato → herramientas desactivadas), para `ToolCatalog.load`."""
+def load_settings() -> tuple[dict[str, str | None], dict[str, set[str]]]:
+    """(familia del hogar → aparato o None si está vacante, aparato → herramientas desactivadas),
+    para `ToolCatalog.load`."""
     with Session(get_engine()) as session:
         owners = {r.family: r.client_id for r in session.exec(select(ToolFamilyRecord))}
         disabled: dict[str, set[str]] = {}
@@ -199,9 +200,9 @@ def set_tool_enabled(session: Session, client_id: str, tool: str, enabled: bool)
     return True
 
 
-def claim_family(home_id: str, family: str, client_id: str) -> str:
-    """El primero que declara una familia del hogar sin dueño se la queda, guardado. Devuelve el
-    dueño que queda (otro si alguien se adelantó)."""
+def claim_family(home_id: str, family: str, client_id: str) -> str | None:
+    """El primero que declara una familia del hogar que nunca tuvo dueño se la queda, guardado.
+    Devuelve el dueño que queda (otro si alguien se adelantó; None si está vacante)."""
     with Session(get_engine()) as session:
         record = session.get(ToolFamilyRecord, (home_id, family))
         if record is not None:
@@ -217,24 +218,21 @@ def claim_family(home_id: str, family: str, client_id: str) -> str:
 
 
 def assign_family(session: Session, home_id: str, family: str, client_id: str | None) -> bool:
-    """Un admin da la familia a `client_id` (None = libre) en `session`, sin `commit`. False si ya
-    estaba así (asignada por un admin a ese mismo aparato, o libre)."""
+    """Un admin da la familia a `client_id` (None = vacante: nadie la toma hasta que un admin la
+    asigne) en `session`, sin `commit`. False si ya estaba así."""
     record = session.get(ToolFamilyRecord, (home_id, family))
-    if client_id is None:
-        if record is None:
-            return False
-        session.delete(record)
-        return True
-    if record is not None and record.client_id == client_id and record.assigned:
+    if record is not None and record.client_id == client_id and (record.assigned or client_id is None):
         return False
-    record = record or ToolFamilyRecord(home_id=home_id, family=family, client_id=client_id)
-    record.client_id, record.assigned, record.updated_at = client_id, True, datetime.now(UTC)
+    record = record or ToolFamilyRecord(home_id=home_id, family=family)
+    record.client_id, record.assigned = client_id, client_id is not None
+    record.updated_at = datetime.now(UTC)
     session.add(record)
     return True
 
 
 def list_families(home_id: str) -> list[dict[str, Any]]:
-    """Cada familia del hogar con su aparato (`device_id`, null = libre) y si la eligió un admin."""
+    """Cada familia del hogar con su aparato (`device_id`, null = sin dueño o vacante) y si la
+    eligió un admin."""
     with Session(get_engine()) as session:
         rows = {
             r.family: r for r in session.exec(
@@ -252,9 +250,13 @@ def list_families(home_id: str) -> list[dict[str, Any]]:
 
 
 def forget_device(session: Session, client_id: str) -> None:
-    """Un aparato retirado: fuera sus familias del hogar y sus herramientas desactivadas (en la
-    transacción de `retire_client`)."""
-    session.execute(delete(ToolFamilyRecord).where(col(ToolFamilyRecord.client_id) == client_id))
+    """Un aparato retirado: sus familias del hogar quedan vacantes (nadie las toma hasta que un
+    admin las asigne) y fuera sus herramientas desactivadas (en la transacción de `retire_client`)."""
+    session.execute(
+        update(ToolFamilyRecord)
+        .where(col(ToolFamilyRecord.client_id) == client_id)
+        .values(client_id=None, assigned=False, updated_at=datetime.now(UTC))
+    )
     session.execute(delete(DisabledToolRecord).where(col(DisabledToolRecord.client_id) == client_id))
 
 

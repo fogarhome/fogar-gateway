@@ -517,7 +517,7 @@ def device_retired(app: FastAPI, client_id: str, *, personal: bool) -> None:
     `device_removed` por `/events` (#473; `personal`: el de una persona, que solo ven quienes
     pueden leer los personales). En el event loop."""
     close_client_sessions(app, client_id)
-    tools_routes.release_device(app, client_id)  # sus familias del hogar quedan libres
+    tools_routes.release_device(app, client_id)  # sus familias del hogar quedan vacantes
     device_feed.publish(app, device_feed.removed_event(client_id), personal)
 
 
@@ -665,9 +665,9 @@ def assign_tool_family(
     decision: Decision = gate("tools.families.assign"),
     actor: Actor = Depends(current_actor),
 ) -> dict[str, Any]:
-    """Un admin da una familia del hogar a un aparato del hogar (o la deja libre con `null`: la
-    toma el primero que la declare). El que la tenía deja de servirla al momento; el nuevo vuelve a
-    declarar su catálogo (se le corta el `/events`)."""
+    """Un admin da una familia del hogar a un aparato del hogar (o la deja libre con `null`:
+    vacante, nadie la toma hasta que un admin la asigne). El que la tenía deja de servirla al
+    momento; a los dos se les corta el `/events` para que vuelvan a declarar su catálogo."""
     if family not in HOUSEHOLD_FAMILIES:
         raise HTTPException(status_code=404, detail={"code": "family_not_found"})
     home_id = actor.home_id or DEFAULT_HOME_ID
@@ -691,8 +691,11 @@ def _family_assigned(app: FastAPI, family: str, device_id: str | None) -> None:
         return
     previous = registry.owner_of(family)
     registry.assign(family, device_id)
-    if device_id is not None and device_id != previous:
-        close_client_events(app, device_id)  # que vuelva a declarar: ahora sí la registra
+    if device_id != previous:
+        # Que vuelvan a declarar: el nuevo la registra; el anterior recibe `family_in_use`.
+        for cid in (device_id, previous):
+            if cid is not None:
+                close_client_events(app, cid)
 
 
 @router.get("/devices/{client_id}/profiles", dependencies=[gate("home.devices.profiles.read")])
@@ -826,7 +829,7 @@ def retire_client(
     session.execute(delete(DeviceProfileRecord).where(
         col(DeviceProfileRecord.client_id) == rec.id
     ))
-    tools_store.forget_device(session, rec.id)  # libera sus familias del hogar
+    tools_store.forget_device(session, rec.id)  # sus familias del hogar quedan vacantes
     rec.retired_at = datetime.now(UTC)
     rec.is_active = False
     rec.key_hash = hash_key(new_key())  # nadie conoce la clave: ya no vale

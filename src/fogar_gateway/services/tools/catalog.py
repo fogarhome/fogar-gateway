@@ -33,8 +33,9 @@ _PROFILE_ID = re.compile(r"[a-z0-9:_-]{1,64}")
 TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 
 # Familias del hogar: solo un aparato del hogar las ofrece (un aparato personal que las declara no
-# registra nada). Qué aparato del hogar la tiene lo elige un admin o, si nadie lo eligió, el primero
-# que la declara; queda guardado (`tool_families`) y sobrevive a reinicios.
+# registra nada). Qué aparato del hogar la tiene lo elige un admin o, si nunca tuvo dueño, el primero
+# que la declara; queda guardado (`tool_families`) y sobrevive a reinicios. La que pierde su dueño
+# (retirado, o un admin la deja libre) queda vacante: nadie la toma hasta que un admin la asigne.
 HOUSEHOLD_FAMILIES: Final = frozenset({"tv"})
 
 # El suelo de nivel de cada herramienta conocida (ADR 2026-12-04 §2.6): el aparato no decide su
@@ -238,11 +239,12 @@ class ToolCatalog:
         # Espejo en memoria de lo que guarda la BD (`services/tools/store.py`), cargado al arrancar
         # (`load`) y al día en el event loop: quién tiene cada familia del hogar y qué herramientas
         # desactivó un admin en cada aparato. Quien cambia la BD llama al método que le toca.
-        self._owners: dict[str, str] = {}
+        # `_owners`: familia → aparato; None = vacante; sin clave = nunca tuvo dueño.
+        self._owners: dict[str, str | None] = {}
         self._disabled: dict[str, frozenset[str]] = {}
         self.on_change: Callable[[], None] | None = None
 
-    def load(self, owners: Mapping[str, str], disabled: Mapping[str, Iterable[str]]) -> None:
+    def load(self, owners: Mapping[str, str | None], disabled: Mapping[str, Iterable[str]]) -> None:
         self._owners = dict(owners)
         self._disabled = {cid: frozenset(tools) for cid, tools in disabled.items() if tools}
         self._changed()
@@ -250,21 +252,18 @@ class ToolCatalog:
     def owner_of(self, family: str) -> str | None:
         return self._owners.get(family)
 
-    def owners(self) -> dict[str, str]:
+    def owners(self) -> dict[str, str | None]:
         return dict(self._owners)
 
-    def note_owner(self, family: str, client_id: str) -> None:
+    def note_owner(self, family: str, client_id: str | None) -> None:
         """El primero que declaró una familia del hogar ya quedó guardado: si entre medias un admin
         la asignó (`assign`), gana la del admin."""
         self._owners.setdefault(family, client_id)
 
     def assign(self, family: str, client_id: str | None) -> None:
-        """Un admin da la familia a `client_id` (None = libre: la tomará el primero que la
-        declare). El catálogo de otro aparato con esa familia deja de servir al momento."""
-        if client_id is None:
-            self._owners.pop(family, None)
-        else:
-            self._owners[family] = client_id
+        """Un admin da la familia a `client_id` (None = vacante: nadie la toma hasta que un admin la
+        asigne). El catálogo de otro aparato con esa familia deja de servir al momento."""
+        self._owners[family] = client_id
         for cid in [
             c for c, e in self._entries.items() if e.catalog.family == family and c != client_id
         ]:
@@ -272,8 +271,9 @@ class ToolCatalog:
         self._changed()
 
     def release(self, client_id: str) -> None:
-        """Retirado: fuera su catálogo, sus familias del hogar y sus herramientas desactivadas."""
-        self._owners = {f: c for f, c in self._owners.items() if c != client_id}
+        """Retirado: fuera su catálogo y sus herramientas desactivadas; sus familias del hogar
+        quedan vacantes."""
+        self._owners = {f: None if c == client_id else c for f, c in self._owners.items()}
         self._disabled.pop(client_id, None)
         self.drop(client_id)
 
@@ -310,11 +310,13 @@ class ToolCatalog:
         """Por qué `client` no puede ofrecer `family` (el aviso del 200), o None. Una familia del
         hogar no la ofrece un aparato personal, y solo la ofrece su dueño (el que asignó un admin o
         el primero que la declaró), esté conectado o no: la tele apagada una noche no la pierde.
-        Otra familia no se la lleva nadie a quien la tiene viva (conectado o en la gracia)."""
+        Vacante, no la ofrece nadie. Otra familia no se la lleva nadie a quien la tiene viva
+        (conectado o en la gracia)."""
         if family in HOUSEHOLD_FAMILIES:
             if client.user_id is not None:
                 return "family_not_allowed"
-            return "family_in_use" if self._owners.get(family) not in (None, client.id) else None
+            owned = family in self._owners and self._owners[family] != client.id
+            return "family_in_use" if owned else None
         for cid, e in self._entries.items():
             if cid != client.id and e.catalog.family == family and self._live(e, now) is not None:
                 return "family_in_use"

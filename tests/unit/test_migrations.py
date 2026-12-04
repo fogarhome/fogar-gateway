@@ -615,7 +615,9 @@ def test_migration_tool_settings(tmp_path, monkeypatch):
         assert insp.get_pk_constraint("tool_families")["constrained_columns"] == ["home_id", "family"]
         for table in new:
             for fk in insp.get_foreign_keys(table):
-                assert fk["options"].get("ondelete") == "CASCADE", (table, fk)
+                # La familia de un aparato que desaparece queda vacante, no se borra.
+                vacant = table == "tool_families" and fk["referred_table"] == "clients"
+                assert fk["options"].get("ondelete") == ("SET NULL" if vacant else "CASCADE"), (table, fk)
         assert c.execute(text("SELECT count(*) FROM tool_families")).scalar() == 0
         assert c.execute(text("PRAGMA foreign_key_check")).all() == []
     command.downgrade(cfg, "50a0e1f00009")

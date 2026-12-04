@@ -154,8 +154,8 @@ async def put_catalog(
         catalog.family in HOUSEHOLD_FAMILIES and registry.owner_of(catalog.family) is None
         and registry.refusal(client, catalog.family, time.monotonic()) is None
     ):
-        # El primero que declara una familia del hogar sin dueño se la queda, y queda guardado:
-        # tras reiniciar el gateway sigue siendo suya (hasta que un admin la reasigne).
+        # El primero que declara una familia del hogar que nunca tuvo dueño se la queda (una
+        # vacante ya la rechazó `refusal`), y queda guardado: tras reiniciar sigue siendo suya.
         owner = await asyncio.to_thread(store.claim_family, client.home_id, catalog.family, client.id)
         registry.note_owner(catalog.family, owner)
     if registry.refusal(client, catalog.family, time.monotonic()) is None:
