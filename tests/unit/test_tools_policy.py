@@ -6,6 +6,7 @@ from fogar_gateway.services.tools.catalog import ToolSpec
 from fogar_gateway.services.tools.policy import (
     audience_for,
     audience_key,
+    audience_name,
     may_use,
     visibility_of,
 )
@@ -66,6 +67,11 @@ def test_audience_household_has_no_profile() -> None:
 def test_audience_person_with_and_without_profile() -> None:
     assert audience_for(_conv("u1"), "p1") == {"kind": "person", "user_id": "u1", "profile": "p1"}
     assert audience_for(_conv("u1"), None) == {"kind": "person", "user_id": "u1", "profile": None}
+
+
+def test_audience_name_format_is_the_wire_format() -> None:
+    assert audience_name(None) == "household"
+    assert audience_name("u1") == "person:u1"
 
 
 def test_visibility_and_key() -> None:
