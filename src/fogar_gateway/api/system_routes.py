@@ -24,6 +24,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
 
 from fogar_gateway._version import __version__
 from fogar_gateway.api.deps import current_actor, require, require_scope, sees
@@ -359,12 +360,23 @@ async def get_state_stream(
     with_access: bool = Depends(sees(SYSTEM_ACCESS_READ)),
     actor: Actor = Depends(current_actor),
 ) -> StreamingResponse:
+    # El corte se registra aquí, antes de devolver la respuesta: un generador no arranca hasta que se
+    # lee, y un `close_state_streams` entre medias no encontraría nada que cortar (el stream seguiría
+    # con los permisos viejos).
+    cut = asyncio.Event()
+    device_id = actor.device_id  # la máquina no tiene aparato: nada que cortar
+    if device_id is not None:
+        _state_cuts[device_id].add(cut)
+
+    def forget() -> None:  # idempotente: lo llaman el generador y, si nunca arrancó, la respuesta
+        if device_id is not None:
+            _state_cuts[device_id].discard(cut)
+            if not _state_cuts[device_id]:
+                del _state_cuts[device_id]
+
     async def state_stream():
         global _open_streams
         _open_streams += 1
-        cut = asyncio.Event()
-        if actor.device_id is not None:  # la máquina no tiene aparato: nada que cortar
-            _state_cuts[actor.device_id].add(cut)
         try:
             deadline = time.monotonic() + STATE_STREAM_MAX_S
             while not cut.is_set() and time.monotonic() < deadline and not await request.is_disconnected():
@@ -376,14 +388,12 @@ async def get_state_stream(
                     continue
         finally:
             _open_streams -= 1
-            if actor.device_id is not None:
-                _state_cuts[actor.device_id].discard(cut)
-                if not _state_cuts[actor.device_id]:
-                    del _state_cuts[actor.device_id]
+            forget()
 
     return StreamingResponse(
         state_stream(),
         media_type="text/event-stream",
+        background=BackgroundTask(forget),
         # D-r6-5: que un proxy (nginx) no retenga los eventos.
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
