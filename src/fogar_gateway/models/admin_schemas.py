@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from fogar_gateway.core.session_key import AGENT_ID_PATTERN
 from fogar_gateway.db.models import ClientRecord
 from fogar_gateway.models.schemas import CREDENTIAL_MAX_LEN, Capabilities, OutputMode
+from fogar_gateway.services.authz import Level
 from fogar_gateway.services.scopes import MEMBER, ClientType, Role, Scope
 
 # Scopes pedidos o concedidos (#410): sin repetir de más; `write`/`admin` incluyen su `read`.
@@ -112,7 +113,7 @@ class ClientUpdate(BaseModel):
 class DeviceToolSpec(BaseModel):
     name: str
     confirm: bool
-    level: str  # el efectivo (suelo del gateway), no el declarado
+    level: Level  # el efectivo (suelo del gateway), no el declarado
 
 
 class DeviceTools(BaseModel):

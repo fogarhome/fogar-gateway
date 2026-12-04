@@ -1592,7 +1592,7 @@ PUT /tools/catalog
 | `tools[].input_schema` | ✓ | JSON Schema (2020-12) de tipo `object`, de hasta 16 KiB; sin `$ref` ni `$dynamicRef` que no sean locales (`#…`) |
 | `tools[].confirm` | — | `false` por defecto. Una herramienta `confirm: true` queda en el catálogo pero **nunca se ofrece al agente**; si una llamada llegase, el gateway responde `not_allowed` |
 | `tools[].timeout_s` | — | Entero de 1 a 60; 20 por defecto. Es lo que espera el gateway al aparato |
-| `tools[].level` | — | `read`, `operate`, `sensitive` o `manage` (ver «Niveles»). Opcional: un aparato 5.3 que no lo manda sigue funcionando. El aparato **no decide su nivel**: el efectivo es el más alto entre el declarado y el mínimo que el gateway tiene para esa herramienta. Un valor que no es uno de los cuatro (también un tipo que no es texto) la deja en `sensitive`; `null` cuenta como no declarado |
+| `tools[].level` | — | `read`, `operate`, `sensitive` o `manage` (ver «Niveles»). Opcional: un aparato 5.3 que no lo manda sigue funcionando (sus herramientas conocidas valen su mínimo). El aparato **no decide su nivel**: el efectivo es el más alto entre el declarado y el mínimo que el gateway tiene para esa herramienta. Un valor que no es uno de los cuatro (también un tipo que no es texto) la deja en `sensitive`; `null` cuenta como no declarado |
 | `profiles` | — | Hasta 32 perfiles personales del aparato (Netflix…), `id` con la forma `[a-z0-9:_-]{1,64}` y `label` de 1 a 64 caracteres; sin `id` repetidos. Ver «Visibilidad y perfiles» |
 
 Hasta 64 herramientas por catálogo (`MAX_TOOLS`). Un campo que no se conoce se ignora.
@@ -1617,7 +1617,7 @@ Hasta 64 herramientas por catálogo (`MAX_TOOLS`). Un campo que no se conoce se 
 
 ### Niveles y el techo del agente
 
-Cada herramienta tiene un **nivel** (`read` < `operate` < `sensitive` < `manage`), el mismo vocabulario que el resto del gateway (§0, «Quién ve qué»). El efectivo es `max(declarado, mínimo del gateway)`; sin `level` y sin mínimo, `operate`. Un `confirm: true` la deja desactivada siempre, con o sin `level`.
+Cada herramienta tiene un **nivel** (`read` < `operate` < `sensitive` < `manage`), el mismo vocabulario que el resto del gateway (§0, «Quién ve qué»). El efectivo es `max(declarado, mínimo del gateway)`; sin `level` vale el mínimo y, sin mínimo (una herramienta nueva que el gateway aún no conoce), `sensitive`: hasta que se le dé un mínimo, el agente no la usa. Un `confirm: true` la deja desactivada siempre, con o sin `level`.
 
 | Mínimo del gateway (familia `tv`) | Herramientas | Por qué |
 |---|---|---|

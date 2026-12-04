@@ -37,7 +37,7 @@ HOUSEHOLD_FAMILIES: Final = frozenset({"tv"})
 
 # El suelo de nivel de cada herramienta conocida (ADR 2026-12-04 §2.6): el aparato no decide su
 # propio nivel, el efectivo es `max(declarado, suelo)`. Una herramienta nueva de la tele se añade
-# aquí con su nivel; sin entrada ni `level` queda en `operate`. Persistencia editable: PR 4.
+# aquí con su nivel; sin entrada ni `level` queda en `sensitive` (ADR §2.6). Persistencia editable: PR 4.
 TOOL_FLOORS: Final[Mapping[str, Level]] = MappingProxyType({
     # Solo leen el estado de la tele.
     "tv_state": "read", "tv_events": "read", "tv_activity": "read", "tv_links": "read",
@@ -133,11 +133,12 @@ def _check_schema(schema: object, field: str) -> dict[str, Any]:
 
 
 def effective_level(name: str, declared: object = None) -> Level:
-    """`max(declarado, suelo del gateway)`. Sin `level` (o `null`: una tele 5.3) y sin suelo,
-    `operate`; un `level` que no es uno de los cuatro, `sensitive`. Nunca baja del suelo."""
+    """`max(declarado, suelo del gateway)`. Sin `level` (o `null`: una tele 5.3) vale el suelo y,
+    sin suelo (herramienta nueva), `sensitive`; un `level` que no es uno de los cuatro, `sensitive`.
+    Nunca baja del suelo."""
     floor = TOOL_FLOORS.get(name)
     if declared is None:
-        return floor or "operate"
+        return floor or "sensitive"
     level: Level = declared if isinstance(declared, str) and declared in LEVELS else "sensitive"  # type: ignore[assignment]
     return level if floor is None else max(level, floor, key=LEVELS.index)
 

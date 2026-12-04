@@ -244,9 +244,34 @@ def _level(name, **kw):
 
 
 def test_a_5_3_catalog_without_level_keeps_working():
+    # Una tele 5.3 no manda `level`: sus herramientas conocidas valen su suelo (`operate`).
     assert [t.level for t in cat().tools] == ["operate", "operate"]  # tv_netflix, tv_power
-    assert _level("tv_x") == "operate"  # sin suelo ni level: operate
-    assert _level("tv_x", level=None) == "operate"
+    assert _level("tv_volume") == "operate"
+    assert _level("tv_volume", level=None) == "operate"
+    assert _level("tv_screenshot") == "sensitive"  # y las que tienen suelo más alto, el suyo
+
+
+def test_a_new_tool_without_floor_or_level_is_sensitive():
+    # ADR §2.6: lo que el gateway no conoce no se abre al agente por omisión.
+    assert _level("tv_x") == "sensitive"
+    assert _level("tv_x", level=None) == "sensitive"
+    assert _level("tv_x", level="operate") == "operate"  # si lo declara, vale lo declarado
+
+
+def test_every_tool_of_the_tv_plugin_has_a_floor():
+    # Los 27 nombres de `fogar-openclaw` 0.1.0 (`src/families.ts`): una sin suelo quedaría
+    # `sensitive` y la tele dejaría de funcionar para el agente.
+    from fogar_gateway.services.tools.catalog import TOOL_FLOORS
+
+    plugin_tv = (
+        "tv_state tv_open tv_open_app tv_netflix tv_youtube tv_nav tv_media tv_volume tv_power "
+        "tv_source tv_channel tv_spotify tv_key tv_type tv_links tv_click_text tv_click_at "
+        "tv_screenshot tv_present tv_show_html tv_update tv_close tv_toast tv_activity tv_idle "
+        "tv_admin_link tv_events"
+    ).split()
+    assert len(plugin_tv) == 27
+    assert [n for n in plugin_tv if n not in TOOL_FLOORS] == []
+    assert set(TOOL_FLOORS) == set(plugin_tv)
 
 
 @pytest.mark.parametrize("declared", ["read", "operate", None, "nonsense", 3, ["manage"], True])
@@ -282,5 +307,5 @@ def test_tv_floors_table():
 
 def test_confirm_does_not_change_the_level():
     # `confirm` la deja desactivada (policy), no sube ni baja el nivel
-    assert _level("tv_x", confirm=True) == "operate"
+    assert _level("tv_volume", confirm=True) == "operate"
     assert _level("tv_x", confirm=True, level="read") == "read"
