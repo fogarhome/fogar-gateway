@@ -17,7 +17,8 @@ _ALL: Final = (
     Action("home.devices.personal.read", "sensitive", read_only=True),
     Action("system.sessions.read", "sensitive", read_only=True),
     Action("system.access.read", "sensitive", read_only=True),
-    # Todo uso de la `X-Admin-Token` (§2.7).
+    # Todo uso de la `X-Admin-Token` (§2.7). Es `manage` (retención de 180 días en la auditoría)
+    # aunque sea una lectura: la puerta de recuperación es lo que más importa poder reconstruir.
     Action("system.admin_token.use", "manage"),
 )
 ACTIONS: Final[Mapping[str, Action]] = MappingProxyType({a.id: a for a in _ALL})

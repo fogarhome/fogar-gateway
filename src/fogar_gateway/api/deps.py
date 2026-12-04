@@ -29,7 +29,6 @@ from fogar_gateway.db.database import get_engine
 from fogar_gateway.db.models import MembershipRecord, UserRecord
 from fogar_gateway.services.audit import audit, worth_recording
 from fogar_gateway.services.authz import (
-    ACTIONS,
     Action,
     Actor,
     Caller,
@@ -41,11 +40,10 @@ from fogar_gateway.services.authz import (
     actor_from_principal,
     safe_authorize,
 )
+from fogar_gateway.services.authz.registry import ADMIN_TOKEN_USE
 from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import HOME_ADMIN, MEMBER, Scope
-
-ADMIN_TOKEN_USE = ACTIONS["system.admin_token.use"]
 
 # `Machine`, `Caller` y `PersonalCaller` viven en `services/authz` (la autorización no importa de
 # `api/`); aquí se reexportan.

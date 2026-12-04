@@ -17,7 +17,6 @@ from dataclasses import dataclass, field
 from typing import Final, Literal, get_args
 
 from fogar_gateway.services.authz import (
-    ACTIONS,
     Action,
     Actor,
     Machine,
@@ -28,6 +27,7 @@ from fogar_gateway.services.authz import (
 )
 from fogar_gateway.services.authz import ActorKind as AuthzActorKind
 from fogar_gateway.services.authz import Decision as AuthzDecision
+from fogar_gateway.services.authz.registry import HA_ENTITY_ACT, HA_ENTITY_ACT_DELICATE
 from fogar_gateway.services.ha.actions import Level
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import ALL_SCOPES, HOME_ADMIN, MEMBER, Role
@@ -75,7 +75,6 @@ _ACTORS: Final = {
     "admin": _who("person", "admin", {HOME_ADMIN}),
     "limited": _who("unknown", "member", ()),
 }
-_OPERATE, _DELICATE = ACTIONS["ha.entity.act"], ACTIONS["ha.entity.act.delicate"]
 
 
 def actor_kind(principal: Principal) -> ActorKind:
@@ -87,7 +86,7 @@ def actor_kind(principal: Principal) -> ActorKind:
     # Solo importan la membresía (el rol de esta petición) y los scopes del aparato.
     m = principal.membership
     who = _who("person" if m else "unknown", m.role if m else MEMBER, principal.device.scopes)
-    return "limited" if authorize(who, _DELICATE).effect == "deny" else "admin"
+    return "limited" if authorize(who, HA_ENTITY_ACT_DELICATE).effect == "deny" else "admin"
 
 
 def decide(
@@ -106,7 +105,7 @@ def decide(
 
 def action_of(level: Level) -> Action:
     """La acción de `authorize` de un nivel del catálogo (lo que no es `everyday` es delicado)."""
-    return _OPERATE if level == "everyday" else _DELICATE
+    return HA_ENTITY_ACT if level == "everyday" else HA_ENTITY_ACT_DELICATE
 
 
 def safe_decide(

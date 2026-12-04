@@ -55,6 +55,16 @@ def inventory() -> tuple[list[str], list[str]]:
     return declared, undeclared
 
 
+def test_fastapi_internal_structure_is_the_one_flatten_expects():
+    # `_flatten` usa `original_router`/`include_context` de FastAPI (interno): si una versión lo
+    # cambia, que falle aquí con el motivo y no como un inventario vacío.
+    included = [r for r in app.routes if hasattr(r, "original_router")]
+    assert included and all(hasattr(r, "include_context") for r in included), (
+        "FastAPI cambió su estructura interna de `include_router` (`original_router` / "
+        "`include_context`): hay que adaptar `_flatten` en tests/unit/test_authz_inventory.py"
+    )
+
+
 def test_declared_actions_are_in_the_registry():
     for _, route in _flatten(app.routes):
         if isinstance(route, APIRoute | APIWebSocketRoute):
