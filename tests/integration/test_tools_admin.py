@@ -14,8 +14,8 @@ from fogar_gateway.db.models import (
     ToolFamilyRecord,
 )
 from fogar_gateway.services.auth import hash_key
-from tests.integration.conftest import ADMIN_TOKEN, CLIENT_ID
 from fogar_gateway.services.tools import store as tools_store
+from tests.integration.conftest import ADMIN_TOKEN, CLIENT_ID
 from tests.integration.test_tools_routes import (  # noqa: F401 — fixtures
     TOOLS_SCOPES,
     _body,

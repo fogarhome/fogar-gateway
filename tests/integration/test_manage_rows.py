@@ -71,7 +71,11 @@ def test_every_manage_write_route_has_a_probe():
 
 @pytest.fixture
 def context(client, owner, ready, db_engine, mock_registry, admin_headers):
-    device = client.post("/home/devices", json={"name": "Aparato"}, headers=owner).json()["id"]
+    # Con `tools:provide`: solo a un aparato que puede ofrecerlas se le da una familia del hogar.
+    scopes = ["conversations:read", "conversations:write", "tools:provide"]
+    device = client.post(
+        "/home/devices", json={"name": "Aparato", "scopes": scopes}, headers=owner
+    ).json()["id"]
     with Session(db_engine) as s:
         s.add(DeviceProfileRecord(client_id=device, profile_id="tv:ana", label="Ana"))
         s.commit()
