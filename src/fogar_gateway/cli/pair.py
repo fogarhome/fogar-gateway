@@ -13,7 +13,7 @@ import click
 from fogar_gateway.cli import api
 from fogar_gateway.cli.clients import HA_SCOPES, HOUSEHOLD_SCOPES, set_values
 from fogar_gateway.cli.output import ACCENT, MUTED, Out
-from fogar_gateway.services.scopes import HA
+from fogar_gateway.services.scopes import CONVERSATIONS_WRITE, HA, HA_BRIDGE
 
 POLL_S = 1.0
 # `/system/access` con la caché vacía sondea cada vía (el panel le da 20 s); los 5 s de la CLI no bastan.
@@ -65,7 +65,7 @@ def _ha_replaced(client: api.Api) -> list[str]:
     try:
         return [str(d["name"]) for d in client.request("GET", "/home/devices")
                 if d.get("client_type") == HA and d.get("user_id") is None
-                and "homeassistant:bridge" in (d.get("scopes") or [])]
+                and HA_BRIDGE in (d.get("scopes") or [])]
     except (api.ApiError, KeyError, TypeError, AttributeError):  # otra versión del gateway: sin aviso
         return []
 
@@ -116,7 +116,7 @@ def pair(
     item = client.request("POST", "/home/pairing", body)
     code = item["code"]
     expires = datetime.fromisoformat(item["expires_at"]).astimezone().strftime("%H:%M")
-    granted = item.get("template", {}).get("scopes") or ["conversations:write"]
+    granted = item.get("template", {}).get("scopes") or [CONVERSATIONS_WRITE]
     if out.as_json:
         address = _ha_address(client)[0] if client_type == HA else None
         out.json({"id": item["id"], "code": code, "expires_at": item["expires_at"],

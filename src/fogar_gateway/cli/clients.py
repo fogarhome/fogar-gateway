@@ -9,6 +9,16 @@ import click
 
 from fogar_gateway.cli import api, refs
 from fogar_gateway.cli.output import ACCENT, MUTED, Out, confirm
+from fogar_gateway.services.scopes import (
+    CONVERSATIONS_READ,
+    CONVERSATIONS_WRITE,
+    HA,
+    HA_BRIDGE,
+    HOME_ANNOUNCE,
+    HOME_READ,
+    household_cap,
+    to_list,
+)
 
 COLUMNS = [
     ("NOMBRE", "name"),
@@ -21,24 +31,10 @@ COLUMNS = [
 
 
 # Lo que un administrador puede conceder a un aparato del hogar (5.0, #410): nunca home:admin.
-HOUSEHOLD_SCOPES = (
-    "conversations:read",
-    "conversations:write",
-    "home:read",
-    "home:control",
-    "homeassistant:bridge",
-    "home:announce",
-    "tools:provide",
-)
+HOUSEHOLD_SCOPES = to_list(household_cap(HA))
 # Lo que propone `pair --type ha` sin `--scope` (#457): con el puente, hablar por los aparatos
 # (#471, el `notify` de Home Assistant). Lo aprueba el administrador al abrir el código.
-HA_SCOPES = (
-    "conversations:read",
-    "conversations:write",
-    "home:read",
-    "homeassistant:bridge",
-    "home:announce",
-)
+HA_SCOPES = (CONVERSATIONS_READ, CONVERSATIONS_WRITE, HOME_READ, HA_BRIDGE, HOME_ANNOUNCE)
 
 
 def _out(ctx: click.Context) -> Out:

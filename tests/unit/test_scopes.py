@@ -1,12 +1,19 @@
 """Permisos por aparato (#410): lo que incluye cada scope y el tope de cada aparato."""
 
+from typing import get_args
+
 from fogar_gateway.services.scopes import (
     ALL_SCOPES,
     DEFAULT_SCOPES,
     HOUSEHOLD_CAP,
+    Scope,
     normalize_scopes,
     scope_cap,
 )
+
+
+def test_scope_type_and_all_scopes_agree():
+    assert set(get_args(Scope)) == set(ALL_SCOPES)
 
 
 def test_write_and_admin_include_their_read():
