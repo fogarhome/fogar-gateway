@@ -86,7 +86,6 @@ from fogar_gateway.services.session_registry import SessionRegistry
 from fogar_gateway.services.speech.factory import build_stt_provider, build_tts_provider
 from fogar_gateway.services.speech.registry import SpeechProviders
 from fogar_gateway.services.teardown import Teardown
-from fogar_gateway.services.tools import store as tools_store
 from fogar_gateway.services.tools.calls import ToolCalls
 from fogar_gateway.services.tools.catalog import ToolCatalog
 from fogar_gateway.services.tools.plugin_link import PluginLink
@@ -271,10 +270,7 @@ async def _lifespan_body(app: FastAPI):
         # El turno abierto de la conversación: de quién es la llamada del agente (`Actor`).
         turn_of=lambda key: getattr(channel_hub.get(key), "current_turn", None),
     )
-    tool_link = PluginLink(
-        openclaw, tool_calls, tool_catalog, conversations.index,
-        roles_of=lambda pairs: asyncio.to_thread(tools_store.owner_roles, pairs),
-    )
+    tool_link = PluginLink(openclaw, tool_calls, tool_catalog, conversations.index)
 
     def _tools_changed() -> None:
         tool_calls.catalog_changed()

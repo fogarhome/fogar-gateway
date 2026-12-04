@@ -1772,7 +1772,7 @@ connection already holds (it asks for read, write and admin). The gateway calls 
 | Method | Params | Result |
 |---|---|---|
 | `fogar.hello` | `{}` | `{"version": str, "families": {"tv": ["tv_activity", …]}}`: the families and tool names the plugin knows (they go with the plugin: its manifest `contracts.tools` has no wildcards). The gateway only accepts from a device the names of its family |
-| `fogar.catalog` | `{"tools": [{name, description, input_schema, timeout_s, level, online, visibility}], "audiences": {sessionKey: {"audience": "household" \| "person:<user_id>", "role": "owner" \| "admin" \| "member"}}}` | ignored. The live catalog, **without** the `confirm` tools, and who each conversation is. `visibility` is `household` or `person:<user_id>` (the provider device's owner). `level` is the tool's **effective** level (`read` < `operate` < `sensitive` < `manage`: the device's declared one raised to the gateway's floor for that tool, `client-protocol.md` §19 «Niveles»). `role` of an audience: `member` for a household conversation, the owner's current role for a private one (read when the catalog is built, so it can lag a role change until the next send). Sent after every good `fogar.hello` and on every change (a burst is one send, 0.2 s debounce) |
+| `fogar.catalog` | `{"tools": [{name, description, input_schema, timeout_s, level, online, visibility}], "audiences": {sessionKey: "household" \| "person:<user_id>"}}` | ignored. The live catalog, **without** the `confirm` tools, and who each conversation is. Every audience is a **string**, as in 5.3: plugin 0.1.0 rejects the whole catalog if a value is not (it ignores extra fields of a tool object, so `level` is safe). `visibility` is `household` or `person:<user_id>` (the provider device's owner). `level` is the tool's **effective** level (`read` < `operate` < `sensitive` < `manage`: the device's declared one raised to the gateway's floor for that tool, `client-protocol.md` §19 «Niveles»). The speaker's role is **not** here: it only travels in the `audience` of the `tool_call` event to the device (`client-protocol.md` §19). Sent after every good `fogar.hello` and on every change (a burst is one send, 0.2 s debounce) |
 | `fogar.nextCall` | `{"waitMs": 55000}` | `{"call": {callId, tool, args, sessionKey, agentId, runId} \| null}`: a long wait; `null` when it ran out without a call. The gateway reads those six fields only (`args` missing = `{}`; `toolCallId` is not read) |
 | `fogar.result` | `{"callId", "ok": true, "result"}` or `{"callId", "ok": false, "error", "code"?}` | ignored. `error` is one of the stable codes of `client-protocol.md` §19 |
 
@@ -1781,7 +1781,7 @@ activity in the last **7 days**, most recent first, at most **200** (a daily def
 adds one key per day, so the map is bounded on purpose). A `sessionKey` that is not in it gets no
 Fogar tools. This is a convenience filter: the gateway checks every call again, with the level of
 the tool and the agent's ceiling (`operate`: a `sensitive` or `manage` tool is never served to the
-agent, whoever `role` is), so a plugin that offers a tool above `operate` only gets `not_allowed`.
+agent, whoever speaks), so a plugin that offers a tool above `operate` only gets `not_allowed`.
 
 **What the plugin does with it** (the contract the gateway expects; written in task 11, not
 observed against a real run of the final plugin yet). Its tool factory runs every turn with the

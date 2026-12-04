@@ -103,19 +103,6 @@ def test_turn_identity_unknown_role_is_member(engine):
     assert store.turn_identity(HOME, "ana", "x")[0] == "member"
 
 
-def test_owner_roles(engine):
-    for uid in ("ana", "bea", "cai"):
-        _user(engine, uid, uid)
-    _user(engine, "baja", "Baja", active=False)
-    _role(engine, "ana", "owner")
-    _role(engine, "bea", "weird")
-    _role(engine, "baja", "admin")
-    pairs = [(HOME, u) for u in ("ana", "bea", "baja", "nadie")]
-    assert store.owner_roles(pairs) == {(HOME, "ana"): "owner", (HOME, "bea"): "member"}
-    assert store.owner_roles([("otro", "ana")]) == {}  # el hogar cuenta
-    assert store.owner_roles([]) == {}
-
-
 def test_record_and_list_calls_newest_first(engine):
     _device(engine, "tv", "Tele")
     _user(engine, "ana", "Ana")

@@ -3,7 +3,7 @@ los perfiles personales. Todo síncrono sobre `get_engine()`; las rutas lo llama
 `asyncio.to_thread`. El registro no lleva argumentos ni resultados; los `label` de los perfiles
 son de la casa y nunca van a un log a INFO o más."""
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
@@ -81,26 +81,6 @@ def turn_identity(
             scopes = effective_scopes(origin, origin_membership)
         role: Role = membership.role if membership.role in ADMIN_ROLES else MEMBER
         return role, scopes
-
-
-def owner_roles(pairs: Iterable[tuple[str, str]]) -> dict[tuple[str, str], Role]:
-    """(hogar, persona) → su rol de hoy, solo de personas activas (para el `role` de las
-    audiencias del catálogo del plugin). Quien falta, no está activo o tiene un rol que no es uno
-    de los tres, queda fuera o es `member`: nunca de más."""
-    wanted = set(pairs)
-    if not wanted:
-        return {}
-    with Session(get_engine()) as s:
-        rows = s.exec(
-            select(MembershipRecord)
-            .join(UserRecord, col(UserRecord.id) == col(MembershipRecord.user_id))
-            .where(col(MembershipRecord.user_id).in_({u for _, u in wanted}))
-            .where(col(UserRecord.is_active))
-        ).all()
-    return {
-        (m.home_id, m.user_id): (m.role if m.role in ADMIN_ROLES else MEMBER)
-        for m in rows if (m.home_id, m.user_id) in wanted
-    }
 
 
 # --- registro de llamadas ---------------------------------------------------------------

@@ -422,40 +422,13 @@ async def test_confirm_tools_not_sent(env):
             "timeout_s": 20, "level": "sensitive", "online": False, "visibility": "person:u1",
         },
     ]
-    # sin `roles_of` todos son `member` (nunca de más); cada valor es un objeto, no un texto
+    # Cada audiencia es un TEXTO, como en 5.3: el plugin 0.1.0 rechaza el catálogo entero si un
+    # valor no lo es. El rol no viaja aquí.
     assert payload["audiences"] == {
-        "agent:main:fogar-house": {"audience": "household", "role": "member"},
-        "agent:main:fogar-mine": {"audience": "person:u1", "role": "member"},
+        "agent:main:fogar-house": "household",
+        "agent:main:fogar-mine": "person:u1",
     }
-
-
-async def test_audience_roles_come_from_roles_of_and_fail_closed(env):
-    orch, _, _, _, _, link = env
-    asked: list[set] = []
-
-    async def roles_of(pairs):
-        asked.append(set(pairs))
-        return {("home", "u1"): "admin"}
-
-    link._roles_of = roles_of
-    link.start()
-    try:
-        await until(lambda: len(orch.catalogs) == 1)
-        assert asked == [{("home", "u1")}]  # solo las privadas: el hogar no se pregunta
-        assert orch.catalogs[0]["audiences"] == {
-            "agent:main:fogar-house": {"audience": "household", "role": "member"},
-            "agent:main:fogar-mine": {"audience": "person:u1", "role": "admin"},
-        }
-
-        async def boom(pairs):
-            raise RuntimeError("db")
-
-        link._roles_of = boom  # sin rol (BD caída), `member`
-        link.catalog_changed()
-        await until(lambda: len(orch.catalogs) == 2)
-        assert orch.catalogs[1]["audiences"]["agent:main:fogar-mine"]["role"] == "member"
-    finally:
-        await link.aclose()
+    assert all(isinstance(v, str) for v in payload["audiences"].values())
 
 
 def test_audiences_last_7_days_newest_first_at_most_200():
@@ -475,7 +448,7 @@ def test_audiences_last_7_days_newest_first_at_most_200():
         index.add(conv(i, timedelta(minutes=i)))
     link = PluginLink(FakeOrchestrator(), FakeCalls(), ToolCatalog(), index, now=lambda: now)
     audiences = link._catalog_payload()["audiences"]
-    assert all(a["audience"] == "household" for a in audiences.values())
+    assert all(a == "household" for a in audiences.values())
     assert link_mod.AUDIENCE_DAYS == 7 and link_mod.MAX_AUDIENCES == 200
     assert list(audiences) == [f"agent:main:fogar-c{i}" for i in (*range(3, 202), 2)]
     index.add(conv(500, timedelta(seconds=1)))  # la más reciente entra y echa a la más antigua
