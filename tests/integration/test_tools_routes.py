@@ -7,7 +7,12 @@ from datetime import UTC, datetime
 import pytest
 from sqlmodel import Session
 
-from fogar_gateway.db.models import ClientRecord, DeviceProfileRecord, ToolCallRecord
+from fogar_gateway.db.models import (
+    ClientRecord,
+    ConversationRecord,
+    DeviceProfileRecord,
+    ToolCallRecord,
+)
 from fogar_gateway.services import events as ev
 from fogar_gateway.services.auth import hash_key
 from fogar_gateway.services.tools.catalog import ToolCatalog
@@ -249,6 +254,28 @@ def test_calls_log_pages(client, owner, db_engine):
     r2 = client.get(f"/home/tools/calls?limit=2&before={rows[-1]['id']}", headers=owner)
     assert [x["tool"] for x in r2.json()] == ["t2", "t1"]
     assert len(client.get("/home/tools/calls", headers=owner).json()) == 5
+
+
+def test_calls_log_masks_the_private_conversations_of_others_like_the_audit(client, owner, db_engine):
+    ana = _add_user(db_engine, "ana-privada", "member")
+    with Session(db_engine) as s:
+        for conv_id, who in ("c-ana", ana), ("c-hogar", None):
+            s.add(ConversationRecord(
+                id=conv_id, client_id=CLIENT_ID, owner_user_id=who, agent="main",
+                session_key=f"agent:main:{conv_id}", kind="created",
+            ))
+        for conv_id in ("c-ana", "c-hogar", "c-borrada"):
+            s.add(ToolCallRecord(
+                at=datetime.now(UTC), conversation_id=conv_id, tool=conv_id, outcome="ok", ms=1,
+            ))
+        s.commit()
+    rows = {x["tool"]: x for x in client.get("/home/tools/calls", headers=owner).json()}
+    assert rows["c-hogar"]["conversation_id"] == "c-hogar" and rows["c-hogar"]["masked"] is False
+    for hidden in ("c-ana", "c-borrada"):  # la privada de otra y la que no se puede probar que no lo fuera
+        assert rows[hidden]["conversation_id"] is None and rows[hidden]["masked"] is True
+    # La máquina (el token de administración) las ve todas, como en `/home/audit`.
+    seen = client.get("/home/tools/calls", headers={"x-admin-token": ADMIN_TOKEN}).json()
+    assert {x["conversation_id"] for x in seen} == {"c-ana", "c-hogar", "c-borrada"}
 
 
 @pytest.mark.parametrize("limit", [0, 201])

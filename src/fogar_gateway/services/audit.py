@@ -21,15 +21,15 @@ import json
 import logging
 import threading
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, cast
 
 from sqlalchemy import CursorResult, and_, delete, or_
-from sqlmodel import Session, col
+from sqlmodel import Session, col, select
 
 from fogar_gateway.db.database import get_engine
-from fogar_gateway.db.models import AuditEventRecord
+from fogar_gateway.db.models import AuditEventRecord, ConversationRecord
 from fogar_gateway.services.authz import Actor, Decision
 from fogar_gateway.services.reconnection import describe_error
 
@@ -39,12 +39,18 @@ RETAIN_LONG_DAYS: Final = 180  # manage, sensitive y deny
 RETAIN_SHORT_DAYS: Final = 30  # operate/read permitido (el del agente)
 DENY_ROWS_PER_MINUTE: Final = 30
 AUDIT_PRUNE_EVERY_S: Final = 86_400
-DETAIL_KEYS: Final = frozenset({"origin", "fp", "suppressed"})
+# `role`/`was_role`/`active`/`scopes_*`: el delta de una persona o un aparato (nunca nombres);
+# `pairing_id`: el código de emparejamiento usado.
+DETAIL_KEYS: Final = frozenset({
+    "origin", "fp", "suppressed", "role", "was_role", "active", "scopes_added", "scopes_removed",
+    "pairing_id",
+})
 SUPPRESSED_ACTION: Final = "audit.deny.suppressed"
 _GATEWAY: Final = Actor("system", "owner", None, None, None, frozenset(), "http", "audit")
 _TEXT_MAX: Final = 128
 _DETAIL_VALUE_MAX: Final = 64
-_DETAIL_MAX_BYTES: Final = 512
+_DETAIL_MAX_BYTES: Final = 1024
+_SCOPES_MAX: Final = 256  # una lista de scopes cabe entera; el resto, 64
 
 # `failed`: no se pudo apuntar; `dropped_deny`: fila de deny descartada por el límite.
 counters: Counter[str] = Counter()
@@ -94,7 +100,7 @@ def _detail(detail: Mapping[str, Any] | None) -> str | None:
     if not detail:
         return None
     kept = {
-        k: (v[:_DETAIL_VALUE_MAX] if isinstance(v, str) else v)
+        k: (v[: _SCOPES_MAX if k.startswith("scopes_") else _DETAIL_VALUE_MAX] if isinstance(v, str) else v)
         for k, v in detail.items()
         if k in DETAIL_KEYS and isinstance(v, str | int | bool)
     }
@@ -174,28 +180,104 @@ def _row(
     )
 
 
-async def audit(actor: Actor, decision: Decision, **fields: Any) -> None:
-    """`record_audit` desde una ruta: en un hilo y sin que un fallo cambie la respuesta."""
+def audit_sync(actor: Actor, decision: Decision, **fields: Any) -> None:
+    """`record_audit` desde un hilo (una ruta síncrona): un fallo no cambia lo que ya se decidió."""
     try:
-        await asyncio.to_thread(record_audit, actor, decision, **fields)
+        record_audit(actor, decision, **fields)
     except Exception as e:  # noqa: BLE001 — frontera: auditar no cambia lo que ya se decidió
         counters["failed"] += 1
         logger.error("audit: no se pudo apuntar (%s)", describe_error(e))
+
+
+async def audit(actor: Actor, decision: Decision, **fields: Any) -> None:
+    """`audit_sync` desde una ruta asíncrona: en un hilo."""
+    await asyncio.to_thread(audit_sync, actor, decision, **fields)
 
 
 class AuditUnavailable(Exception):
     """No se pudo apuntar lo que no debe ejecutarse sin rastro (`audit_required`)."""
 
 
-async def audit_required(actor: Actor, decision: Decision, **fields: Any) -> None:
-    """Como `audit`, pero un fallo sube como `AuditUnavailable`: para un acto sensible, que no se
-    ejecuta si no queda apuntado antes."""
+def audit_required_sync(actor: Actor, decision: Decision, **fields: Any) -> None:
+    """Como `audit_sync`, pero un fallo sube como `AuditUnavailable`: para lo que no se ejecuta si
+    no queda apuntado antes y no tiene una transacción propia donde escribir la fila (`add_audit`)."""
     try:
-        await asyncio.to_thread(record_audit, actor, decision, **fields)
+        record_audit(actor, decision, **fields)
     except Exception as e:  # noqa: BLE001 — frontera: se cuenta y se loguea por tipo
         counters["failed"] += 1
         logger.error("audit: no se pudo apuntar (%s)", describe_error(e))
         raise AuditUnavailable from None
+
+
+async def audit_required(actor: Actor, decision: Decision, **fields: Any) -> None:
+    """`audit_required_sync` desde una ruta asíncrona (un acto sensible o `manage` sin transacción propia)."""
+    await asyncio.to_thread(audit_required_sync, actor, decision, **fields)
+
+
+def add_audit(session: Session, actor: Actor, decision: Decision, **fields: Any) -> None:
+    """La fila de un `manage` en la sesión del cambio: se confirma o se deshace con él (ADR §2.7: sin
+    rastro no hay cambio). Sube `AuditUnavailable` si no se puede preparar; si el `commit` falla, la
+    fila se va con el cambio. Síncrono: la ruta lo llama dentro de su hilo."""
+    try:
+        session.add(_row(actor, decision, now=datetime.now(UTC), **fields))
+        session.flush()
+    except Exception as e:  # noqa: BLE001 — frontera: se cuenta y se loguea por tipo
+        counters["failed"] += 1
+        logger.error("audit: no se pudo apuntar (%s)", describe_error(e))
+        raise AuditUnavailable from None
+
+
+def foreign_conversations(
+    session: Session, viewer: Actor, ids: Collection[str]
+) -> Callable[[str | None], bool]:
+    """¿Es `conversation_id` una conversación privada de otra persona (o una que ya no existe: no se
+    puede probar que no lo fuera)? Para enmascarar sus ids en lo que lee un admin (`/home/audit`,
+    `/home/tools/calls`): el mismo criterio en los dos sitios. La máquina las ve todas."""
+    owners: dict[str, str | None] = {}
+    if ids and viewer.kind != "system":
+        found = session.exec(
+            select(ConversationRecord.id, ConversationRecord.owner_user_id).where(
+                col(ConversationRecord.id).in_(ids)
+            )
+        ).all()
+        owners = dict(found)
+
+    def foreign(conversation_id: str | None) -> bool:
+        if conversation_id is None or viewer.kind == "system":
+            return False
+        return conversation_id not in owners or owners[conversation_id] not in (None, viewer.user_id)
+
+    return foreign
+
+
+def list_events(viewer: Actor, before_id: int | None, limit: int) -> list[dict[str, Any]]:
+    """La auditoría, la más nueva primero, para quien la lee (`GET /home/audit`). Privacidad (ADR
+    §2.7): un admin la ve, pero no los ids de las conversaciones privadas de otra persona (ni de una
+    que ya no existe: no se puede probar que no lo fuera); se enmascaran (`null` + `masked`). La
+    máquina las ve todas, como en `/conversations`."""
+    with Session(get_engine()) as session:
+        query = select(AuditEventRecord).order_by(col(AuditEventRecord.id).desc()).limit(limit)
+        if before_id is not None:
+            query = query.where(col(AuditEventRecord.id) < before_id)
+        rows = list(session.exec(query).all())
+        ids = {r.conversation_id for r in rows if r.conversation_id}
+        ids |= {r.resource_id for r in rows if r.resource_type == "conversation" and r.resource_id}
+        foreign = foreign_conversations(session, viewer, ids)
+
+    out = []
+    for r in rows:
+        event = r.model_dump()
+        event["ts"] = r.ts.replace(tzinfo=r.ts.tzinfo or UTC).isoformat()
+        event["detail"] = json.loads(r.detail) if r.detail else None
+        hide_conversation = foreign(r.conversation_id)
+        hide_resource = r.resource_type == "conversation" and foreign(r.resource_id)
+        if hide_conversation:
+            event["conversation_id"] = None
+        if hide_resource:
+            event["resource_id"] = None
+        event["masked"] = hide_conversation or hide_resource
+        out.append(event)
+    return out
 
 
 def prune(now: datetime) -> int:

@@ -175,7 +175,10 @@ def test_ha_blocked_entity_is_audited_with_its_reason(client, ready, owner, db_e
         "/home/ha/policies/light.salon", json={"mode": "blocked"}, headers=owner
     ).status_code == 200
     assert _act(client, owner, "light.salon", "turn_on").status_code == 403
-    [row] = _events(db_engine)
+    # La orden denegada, y antes el ajuste (un `manage`: su fila va en la transacción del cambio).
+    policy, row = _events(db_engine)
+    assert (policy.action, policy.effect, policy.target) == ("ha.policies.set", "allow", "blocked")
+    assert (policy.resource_type, policy.resource_id) == ("ha_entity", "light.salon")
     assert (row.effect, row.reason, row.level) == ("deny", "entity_blocked", "operate")
 
 
@@ -196,3 +199,32 @@ def test_ha_audit_failure_does_not_change_the_answer(client, ready, tv, db_engin
     r = _act(client, tv, "cover.garaje", "open_cover")
     assert r.status_code == 403 and r.json()["detail"]["reason"] == "delicate_requires_admin"
     assert audit.counters["failed"] == 1
+
+
+# --- PR 3: lo que antes no dejaba fila ---
+
+
+def test_an_entity_that_is_not_visible_leaves_a_not_exposed_deny(client, ready, member, db_engine):
+    # `light.taller` no está expuesta a Assist: para un `limited` no existe (404, sin sondear)...
+    r = _act(client, member, "light.taller", "turn_on")
+    assert r.status_code == 404 and r.json()["detail"] == {"code": "entity_not_found"}
+    # ...pero la auditoría guarda quién lo intentó (quien llama no lo ve).
+    [row] = [e for e in _events(db_engine) if e.action == "ha.entity.act"]
+    assert (row.effect, row.reason, row.resource_type, row.resource_id) == (
+        "deny", "not_exposed", "ha_entity", "light.taller")
+    assert row.actor_kind == "person"
+    with Session(db_engine) as s:  # y el registro de acciones sigue sin fila (no sondear 422 vs 404)
+        assert s.exec(select(HomeActionRecord)).all() == []
+
+
+def test_controls_without_home_control_answer_200_with_missing_scope_and_no_deny(
+    client, ready, admin_headers, db_engine
+):
+    r = client.post("/home/devices", json={"name": "Panel", "scopes": ["conversations:write", "home:read"]},
+                    headers=admin_headers)
+    panel = {"authorization": f"Bearer {r.json()['client_key']}"}
+    r = client.get("/home/ha/controls", headers=panel)
+    assert r.status_code == 200  # el `missing_scope` va en la respuesta: no es un acceso denegado
+    reasons = {row["reason"] for rows in r.json()["entities"].values() for row in rows}
+    assert reasons == {"missing_scope"}
+    assert [e for e in _events(db_engine) if e.effect == "deny"] == []

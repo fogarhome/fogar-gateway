@@ -60,7 +60,11 @@ async function mount(role?: Role) {
   const el = document.createElement('div')
   const pinia = createPinia()
   setActivePinia(pinia)
-  if (role) useSessionStore().user = { id: 'yo', username: 'yo', display_name: 'Yo', role }
+  if (role) {
+    useSessionStore().user = { id: 'yo', username: 'yo', display_name: 'Yo', role }
+    // Lo de admin lo da el gateway (`manage` en los niveles de /auth/me): dueño o admin con `home:admin`.
+    useSessionStore().levels = role === 'member' ? ['read', 'operate'] : ['read', 'operate', 'sensitive', 'manage']
+  }
   createApp(RouterView).use(pinia).use(router).mount(el)
   await flush()
   const boton = (texto: string) =>

@@ -26,6 +26,8 @@ from typing import Any, Literal
 
 from fogar_gateway.core.config import settings
 from fogar_gateway.models.schemas import ha_version_or_none
+from fogar_gateway.services.authz import ACTIONS
+from fogar_gateway.services.authz.declare import publishes
 from fogar_gateway.services.ha import model
 from fogar_gateway.services.ha.client import HaClient, HaError, Sender
 from fogar_gateway.services.ha.tunnel import MessageTooLarge, Reassembler
@@ -419,6 +421,7 @@ class HomeAssistantHome:
             self._last_summary = summary
             self._emit({"type": "status", **summary})
 
+    @publishes(ACTIONS["ha.home.read"])
     def _emit(self, event: dict, entity: dict | None = None) -> None:
         """`entity`: la entidad de un evento `state`; si no está expuesta a Assist, no llega a quien
         solo ve las expuestas. Un `snapshot` se recorta para ellos."""

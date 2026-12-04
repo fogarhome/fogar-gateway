@@ -2,19 +2,23 @@
 llega su push."""
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 from sqlmodel import Session, SQLModel, create_engine
 
+from fogar_gateway.api.deps import open_conversation
 from fogar_gateway.db.models import ClientRecord, MembershipRecord, UserRecord
 from fogar_gateway.services.auth import hash_key
+from fogar_gateway.services.authz import ACTIONS, Actor
 from fogar_gateway.services.channel import ConversationChannel
 from fogar_gateway.services.conversations import (
     Conversation,
-    ConversationNotFound,
     ConversationService,
     session_key_for,
 )
+from fogar_gateway.services.scopes import ALL_SCOPES
 
 HOME = "home"
 
@@ -53,15 +57,22 @@ async def test_the_owner_and_home_come_from_the_device(service):
         (("otro-hogar", "sito"), False, False),
     ],
 )
-async def test_who_can_open_what(service, viewer, sees_home, sees_sitos):
+async def test_who_can_open_what(service, viewer, sees_home, sees_sitos, monkeypatch):
+    monkeypatch.setattr("fogar_gateway.api.deps.audit", AsyncMock())  # el deny va a la BD global
     home = await service.default_for("tv", "main")
     sitos = await service.create("mac", "main")
+    home_id, user_id = viewer
+    actor = Actor(
+        "person" if user_id else "unknown", "member", home_id, user_id, "dev", ALL_SCOPES, "http", "t"
+    )
     for conv, expected in ((home, sees_home), (sitos, sees_sitos)):
         if expected:
-            assert (await service.get_visible(conv.id, *viewer)).id == conv.id
-        else:
-            with pytest.raises(ConversationNotFound):
-                await service.get_visible(conv.id, *viewer)
+            opened = await open_conversation(service, actor, ACTIONS["conversations.read"], conv.id)
+            assert opened.id == conv.id
+        else:  # el mismo 404 que una que no existe
+            with pytest.raises(HTTPException) as e:
+                await open_conversation(service, actor, ACTIONS["conversations.read"], conv.id)
+            assert e.value.status_code == 404
 
 
 async def test_the_list_is_filtered_by_who_looks(service):

@@ -24,6 +24,9 @@ from fastapi import FastAPI
 from pydantic import TypeAdapter
 
 from fogar_gateway.models.admin_schemas import ClientResponse
+from fogar_gateway.services.authz import ACTIONS
+from fogar_gateway.services.authz.declare import publishes
+from fogar_gateway.services.authz.registry import HOME_DEVICES_PERSONAL_READ
 
 _DATETIME = TypeAdapter(datetime)
 
@@ -56,6 +59,7 @@ def removed_event(client_id: str) -> dict[str, Any]:
     return {"type": "device_removed", "device_id": client_id}
 
 
+@publishes(ACTIONS["home.devices.read"], HOME_DEVICES_PERSONAL_READ)
 def publish(app: FastAPI, data: dict[str, Any], personal: bool) -> None:
     """A los `/events` que pueden leer `/home/devices`; si el aparato es `personal` (de una persona),
     solo a los que pueden leer los personales. En el event loop (desde una ruta síncrona, con

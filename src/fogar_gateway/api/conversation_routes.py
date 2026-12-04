@@ -39,7 +39,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
-from fogar_gateway.api.deps import Caller, Principal, require_scope
+from fogar_gateway.api.deps import (
+    Caller,
+    Principal,
+    current_actor,
+    gate,
+    open_conversation,
+    require_scope,
+)
 from fogar_gateway.core.agent_policy import AgentPolicyError, resolve_agent
 from fogar_gateway.core.config import settings
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
@@ -58,11 +65,11 @@ from fogar_gateway.models.admin_schemas import (
 )
 from fogar_gateway.models.schemas import ClientConfig
 from fogar_gateway.services import events as ev
+from fogar_gateway.services.authz import ACTIONS, Action, Actor
 from fogar_gateway.services.channel import ChannelSubscriber, RunInfo
 from fogar_gateway.services.conversations import (
     Conversation,
     ConversationClientMissing,
-    ConversationNotFound,
     ConversationRow,
     history_messages,
 )
@@ -75,6 +82,8 @@ from fogar_gateway.services.scopes import CONVERSATIONS_READ, CONVERSATIONS_WRIT
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/conversations")
+_READ_ACTION, _WRITE_ACTION = ACTIONS["conversations.read"], ACTIONS["conversations.write"]
+_READ, _WRITE = gate(_READ_ACTION), gate(_WRITE_ACTION)
 
 
 def _utc(value: datetime) -> datetime:
@@ -113,7 +122,7 @@ async def _caller_config(caller: Caller) -> ClientConfig:
     return config
 
 
-@router.get("", response_model=list[ConversationResponse])
+@router.get("", response_model=list[ConversationResponse], dependencies=[_READ])
 async def list_conversations(
     request: Request,
     client_id: ClientIdFilter = None,
@@ -127,7 +136,7 @@ async def list_conversations(
     return [_response(row, titles.get(row.record.session_key.lower())) for row in rows]
 
 
-@router.get("/agents", response_model=ConversationAgents)
+@router.get("/agents", response_model=ConversationAgents, dependencies=[_READ])
 async def get_conversation_agents(
     request: Request, principal: Principal = Depends(require_scope(CONVERSATIONS_READ))
 ) -> ConversationAgents:
@@ -149,18 +158,18 @@ async def get_conversation_agents(
     return ConversationAgents(agents=agents, default=default)
 
 
-@router.get("/{conversation_id}/messages", response_model=ConversationMessages)
+@router.get(
+    "/{conversation_id}/messages", response_model=ConversationMessages, dependencies=[_READ]
+)
 async def get_conversation_messages(
     conversation_id: ConversationIdPath,
     request: Request,
     limit: HistoryLimit = 200,
     before: str | None = Query(default=None, min_length=1, max_length=200),
     principal: Principal = Depends(require_scope(CONVERSATIONS_READ)),
+    actor: Actor = Depends(current_actor),
 ) -> ConversationMessages:
-    conversation = await request.app.state.conversations.get(conversation_id)
-    visible = _visible_to(principal)
-    if conversation is None or (visible is not None and not conversation.visible_to(*visible)):
-        raise HTTPException(status_code=404, detail="Conversation not found")
+    conversation = await _conversation(request, actor, _READ_ACTION, conversation_id)
     try:
         payload = await request.app.state.openclaw.request(
             "chat.history",
@@ -190,7 +199,10 @@ async def get_conversation_messages(
 _HISTORY_WINDOW = 1000  # el tope de `chat.history`
 
 
-@router.post("", response_model=ConversationResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "", response_model=ConversationResponse, status_code=status.HTTP_201_CREATED,
+    dependencies=[_WRITE],
+)
 async def create_conversation(
     body: ConversationCreate,
     request: Request,
@@ -235,20 +247,12 @@ def _device(principal: Principal) -> Caller:
     return principal
 
 
-async def _conversation(request: Request, principal: Principal, conversation_id: str) -> Conversation:
-    """La conversación si quien llama puede verla (la máquina, todas); si no, 404."""
-    service = request.app.state.conversations
-    if isinstance(principal, Caller):
-        try:
-            return await service.get_visible(
-                conversation_id, principal.device.home_id, principal.device.user_id
-            )
-        except ConversationNotFound:
-            raise HTTPException(status_code=404, detail="Conversation not found") from None
-    conversation = await service.get(conversation_id)
-    if conversation is None:
-        raise HTTPException(status_code=404, detail="Conversation not found")
-    return conversation
+async def _conversation(
+    request: Request, actor: Actor, action: Action, conversation_id: str
+) -> Conversation:
+    """La conversación si `authorize` deja a quien llama verla (la máquina, todas; `not_visible`
+    queda en la auditoría); si no, el mismo 404 que una que no existe."""
+    return await open_conversation(request.app.state.conversations, actor, action, conversation_id)
 
 
 async def _send(
@@ -298,13 +302,14 @@ async def _send(
     raise HTTPException(status_code=503, detail="not_sent")  # el canal se cerraba
 
 
-@router.get("/{conversation_id}", response_model=ConversationLive)
+@router.get("/{conversation_id}", response_model=ConversationLive, dependencies=[_READ])
 async def get_conversation(
     conversation_id: ConversationIdPath,
     request: Request,
     principal: Principal = Depends(require_scope(CONVERSATIONS_READ)),
+    actor: Actor = Depends(current_actor),
 ) -> ConversationLive:
-    conversation = await _conversation(request, principal, conversation_id)
+    conversation = await _conversation(request, actor, _READ_ACTION, conversation_id)
     row = await request.app.state.conversations.row(conversation.id)
     if row is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
@@ -329,15 +334,18 @@ async def get_conversation(
     )
 
 
-@router.post("/{conversation_id}/messages", status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/{conversation_id}/messages", status_code=status.HTTP_202_ACCEPTED, dependencies=[_WRITE]
+)
 async def post_message(
     conversation_id: ConversationIdPath,
     body: MessageCreate,
     request: Request,
     principal: Principal = Depends(require_scope(CONVERSATIONS_WRITE)),
+    actor: Actor = Depends(current_actor),
 ) -> JSONResponse:
     caller = _device(principal)
-    conversation = await _conversation(request, caller, conversation_id)
+    conversation = await _conversation(request, actor, _WRITE_ACTION, conversation_id)
     config = await _caller_config(caller)
     message_id = await _send(
         request, caller, config, conversation, body.text, interrupt=body.interrupt,
@@ -347,35 +355,38 @@ async def post_message(
 
 
 @router.delete(
-    "/{conversation_id}/messages/{message_id}", status_code=status.HTTP_204_NO_CONTENT
+    "/{conversation_id}/messages/{message_id}", status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[_WRITE],
 )
 async def withdraw_message(
     conversation_id: ConversationIdPath,
     message_id: ConversationIdPath,
     request: Request,
     principal: Principal = Depends(require_scope(CONVERSATIONS_WRITE)),
+    actor: Actor = Depends(current_actor),
 ) -> Response:
-    caller = _device(principal)
-    conversation = await _conversation(request, caller, conversation_id)
+    _device(principal)
+    conversation = await _conversation(request, actor, _WRITE_ACTION, conversation_id)
     channel = request.app.state.channel_hub.get(conversation.session_key)
     if channel is None or not await channel.withdraw(message_id):
         raise HTTPException(status_code=404, detail="not_pending")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.post("/{conversation_id}/cancel")
+@router.post("/{conversation_id}/cancel", dependencies=[_WRITE])
 async def cancel_turn(
     conversation_id: ConversationIdPath,
     request: Request,
     body: CancelTurn | None = None,
     principal: Principal = Depends(require_scope(CONVERSATIONS_WRITE)),
+    actor: Actor = Depends(current_actor),
 ) -> dict:
     """Como el `cancel` del WebSocket: el turno abierto para todos o, sin turno abierto, el
     siguiente run cuyo turno aún no empezó. `{"cancelled": false}` si no había nada. Con
     `turn_id`, solo ese turno: si ya no es el abierto, nada («Enviar ahora» no para el
     mensaje que quería enviar si el turno acabó justo antes)."""
-    caller = _device(principal)
-    conversation = await _conversation(request, caller, conversation_id)
+    _device(principal)
+    conversation = await _conversation(request, actor, _WRITE_ACTION, conversation_id)
     channel = request.app.state.channel_hub.get(conversation.session_key)
     if channel is None:
         return {"cancelled": False}
@@ -389,18 +400,19 @@ async def cancel_turn(
     return {"cancelled": await channel.cancel_head("cancelled")}
 
 
-@router.post("/{conversation_id}/messages/{message_id}/speech")
+@router.post("/{conversation_id}/messages/{message_id}/speech", dependencies=[_WRITE])
 async def message_speech(
     conversation_id: ConversationIdPath,
     message_id: ConversationIdPath,
     request: Request,
     principal: Principal = Depends(require_scope(CONVERSATIONS_WRITE)),
+    actor: Actor = Depends(current_actor),
 ) -> StreamingResponse:
     """La voz de una respuesta del agente ya terminada (5c), también del historial: el TTS se
     paga solo cuando alguien la pide. PCM16 mono a 24 kHz en streaming, como el audio de un
     turno. 404 si no es una respuesta que se pueda ver; 503 `tts_unavailable` sin TTS."""
     caller = _device(principal)  # gasta TTS: de un aparato con `conversations:write`
-    conversation = await _conversation(request, caller, conversation_id)
+    conversation = await _conversation(request, actor, _WRITE_ACTION, conversation_id)
     try:
         payload = await request.app.state.openclaw.request(
             "chat.history", {"sessionKey": conversation.session_key, "limit": _HISTORY_WINDOW}

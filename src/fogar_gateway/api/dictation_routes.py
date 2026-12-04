@@ -26,12 +26,15 @@ import logging
 import time
 from collections.abc import Callable
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
+from fogar_gateway.api.deps import declares
 from fogar_gateway.core.config import settings
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
 from fogar_gateway.models.close_codes import Close, CloseFrame, send_close
 from fogar_gateway.models.schemas import CREDENTIAL_MAX_LEN, PROTOCOL_VERSION
+from fogar_gateway.services.audit import audit
+from fogar_gateway.services.authz import ACTIONS, channel_decision, device_actor
 from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import CONVERSATIONS_WRITE
@@ -82,7 +85,10 @@ async def _handshake(websocket: WebSocket) -> str | CloseFrame:
     return token
 
 
-@router.websocket("/speech/dictation")
+_DICTATION = ACTIONS["speech.dictation"]
+
+
+@router.websocket("/speech/dictation", dependencies=[Depends(declares(_DICTATION))])
 async def dictation(websocket: WebSocket) -> None:
     await websocket.accept()
     try:
@@ -102,7 +108,10 @@ async def dictation(websocket: WebSocket) -> None:
         logger.error(f"Dictado: configuración del cliente ilegible: {describe_error(e)}")
         await send_close(websocket, Close.SETUP_FAILED)
         return
-    if CONVERSATIONS_WRITE not in client.scopes:
+    actor = device_actor(client, "ws", websocket.state.request_id)
+    decision = channel_decision(actor, _DICTATION, CONVERSATIONS_WRITE)
+    if decision.effect != "allow":
+        await audit(actor, decision)
         await send_close(websocket, Close.MISSING_SCOPE)
         return
     stt = websocket.scope["app"].state.speech.stt

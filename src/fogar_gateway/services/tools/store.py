@@ -3,7 +3,7 @@ los perfiles personales. Todo síncrono sobre `get_engine()`; las rutas lo llama
 `asyncio.to_thread`. El registro no lleva argumentos ni resultados; los `label` de los perfiles
 son de la casa y nunca van a un log a INFO o más."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
@@ -19,6 +19,8 @@ from fogar_gateway.db.models import (
     ToolCallRecord,
     UserRecord,
 )
+from fogar_gateway.services.audit import foreign_conversations
+from fogar_gateway.services.authz import Actor
 from fogar_gateway.services.db_client import effective_scopes
 from fogar_gateway.services.scopes import ADMIN_ROLES, MEMBER, Role
 from fogar_gateway.services.tools.catalog import DeviceProfile
@@ -109,9 +111,10 @@ def record_call(
         session.commit()
 
 
-def list_calls(before: int | None, limit: int) -> list[dict[str, Any]]:
+def list_calls(viewer: Actor, before: int | None, limit: int) -> list[dict[str, Any]]:
     """El registro, lo más reciente primero (`id` descendente); `before` = solo las de `id`
-    menor (la página siguiente). Con el nombre del aparato y de la persona si siguen ahí."""
+    menor (la página siguiente). Con el nombre del aparato y de la persona si siguen ahí. Como en
+    `/home/audit`, el id de la conversación privada de otra persona va enmascarado (`null` + `masked`)."""
     query = (
         select(ToolCallRecord, ClientRecord.name, UserRecord.display_name)
         .join(
@@ -124,11 +127,15 @@ def list_calls(before: int | None, limit: int) -> list[dict[str, Any]]:
         query = query.where(col(ToolCallRecord.id) < before)
     with Session(get_engine()) as session:
         rows = session.exec(query.order_by(col(ToolCallRecord.id).desc()).limit(limit)).all()
+        foreign = foreign_conversations(
+            session, viewer, {record.conversation_id for record, _, _ in rows if record.conversation_id}
+        )
         return [
             {
                 "id": record.id,
                 "at": _aware(record.at),
-                "conversation_id": record.conversation_id,
+                "conversation_id": None if foreign(record.conversation_id) else record.conversation_id,
+                "masked": foreign(record.conversation_id),
                 "tool": record.tool,
                 "outcome": record.outcome,
                 "ms": record.ms,
@@ -209,10 +216,14 @@ def list_profiles(client_id: str) -> list[dict[str, Any]]:
         ]
 
 
-def link_profile(client_id: str, profile_id: str, user_id: str | None) -> None:
+def link_profile(
+    client_id: str, profile_id: str, user_id: str | None,
+    on_change: Callable[[Session], None] | None = None,
+) -> None:
     """Enlaza el perfil con una persona (`None` = lo deja sin enlazar). `ProfileNotFound` si el
     aparato no lo tiene; `InvalidUser` si la persona no es del hogar del aparato o está de baja;
-    `ProfileConflict` si ya tiene otro perfil de la misma familia en ese aparato."""
+    `ProfileConflict` si ya tiene otro perfil de la misma familia en ese aparato. `on_change` escribe
+    la fila de auditoría en la transacción del cambio, solo si hay cambio."""
     with Session(get_engine()) as session:
         record = session.get(DeviceProfileRecord, (client_id, profile_id))
         if record is None:
@@ -238,16 +249,22 @@ def link_profile(client_id: str, profile_id: str, user_id: str | None) -> None:
                 raise ProfileConflict(profile_id)
         record.user_id = user_id
         session.add(record)
+        if on_change is not None:
+            on_change(session)
         session.commit()
 
 
-def delete_profile(client_id: str, profile_id: str) -> bool:
-    """Borra el perfil. False si no estaba."""
+def delete_profile(
+    client_id: str, profile_id: str, on_change: Callable[[Session], None] | None = None
+) -> bool:
+    """Borra el perfil. False si no estaba (y `on_change`, la fila de auditoría, no se llama)."""
     with Session(get_engine()) as session:
         record = session.get(DeviceProfileRecord, (client_id, profile_id))
         if record is None:
             return False
         session.delete(record)
+        if on_change is not None:
+            on_change(session)
         session.commit()
         return True
 

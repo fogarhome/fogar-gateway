@@ -283,6 +283,14 @@ class MeUpdate(BaseModel):
     notify_client_id: NotifyClientId | None = None
 
 
+class CurrentPassword(BaseModel):
+    """El cuerpo de `DELETE /auth/devices/{id}` de otro aparato: la contraseña actual."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: Annotated[str, StringConstraints(min_length=1, max_length=1024)]
+
+
 class PasswordSet(BaseModel):
     password: Password
 

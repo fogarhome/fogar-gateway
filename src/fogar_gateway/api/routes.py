@@ -2,8 +2,9 @@ import json
 import logging
 import time
 
-from fastapi import APIRouter, WebSocket
+from fastapi import APIRouter, Depends, HTTPException, WebSocket
 
+from fogar_gateway.api.deps import declares, open_conversation
 from fogar_gateway.api.ws_handshake import read_handshake
 from fogar_gateway.core.agent_policy import AgentPolicyError, AgentPolicyKind, resolve_agent
 from fogar_gateway.core.config import settings
@@ -13,11 +14,17 @@ from fogar_gateway.core.network import client_ip_for_log
 from fogar_gateway.core.transport import close_or_abort, drop_slow_client
 from fogar_gateway.models.close_codes import Close, CloseFrame, close_sent, send_close
 from fogar_gateway.models.schemas import PROTOCOL_VERSION, Client, ClientConfig, Handshake
+from fogar_gateway.services.audit import audit
+from fogar_gateway.services.authz import (
+    ACTIONS,
+    Actor,
+    channel_decision,
+    device_actor,
+)
 from fogar_gateway.services.bridge import FogarBridge
 from fogar_gateway.services.conversations import (
     NEW,
     ConversationClientMissing,
-    ConversationNotFound,
     ConversationService,
     SessionConversation,
     new_conversation,
@@ -34,6 +41,7 @@ from fogar_gateway.services.teardown import Teardown
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+_STREAM = ACTIONS["conversations.stream"]
 
 # Una clave por cada `AgentPolicyKind`: un tipo nuevo sin su cierre lo detectan mypy y los tests.
 AGENT_CLOSE: dict[AgentPolicyKind, CloseFrame] = {
@@ -65,6 +73,7 @@ async def _open_conversation(
     config: ClientConfig,
     handshake: Handshake,
     gateway_info: GatewayInfo | None,
+    actor: Actor,
 ) -> SessionConversation:
     """La conversación de la sesión: la pedida (`conversation`, una que pueda ver: del hogar o,
     desde un dispositivo personal, de su usuario; M20), una nueva (`"new"`) o, sin pedir, la del
@@ -72,9 +81,9 @@ async def _open_conversation(
     requested = handshake.conversation
     existing = None
     if requested is not None and requested != NEW:
-        try:
-            existing = await service.get_visible(requested, client.home_id, client.user_id)
-        except ConversationNotFound:
+        try:  # una que no existe y una que no se ve, lo mismo; la segunda queda en la auditoría
+            existing = await open_conversation(service, actor, _STREAM, requested)
+        except HTTPException:
             raise _Rejected(
                 "conversation_not_found", Close.CONVERSATION_NOT_FOUND, "conversation"
             ) from None
@@ -100,7 +109,8 @@ async def _open_conversation(
     return SessionConversation(conversation, explicit=requested is not None, service=service)
 
 
-@router.websocket("/ws/stream")
+# El handshake y la revalidación de `bridge.py` deciden con `authorize` (`channel_decision`).
+@router.websocket("/ws/stream", dependencies=[Depends(declares(_STREAM))])
 async def gateway_websocket(websocket: WebSocket):
     await websocket.accept()
 
@@ -134,10 +144,13 @@ async def gateway_websocket(websocket: WebSocket):
         logger.error(f"request_id={request_id} Configuración del cliente ilegible: {describe_error(e)}")
         await send_close(websocket, Close.SETUP_FAILED)
         return
-    if CONVERSATIONS_WRITE not in client.scopes:
+    actor = device_actor(client, "ws", request_id)
+    decision = channel_decision(actor, _STREAM, CONVERSATIONS_WRITE)
+    if decision.effect != "allow":
         # #410: la credencial vale, pero este aparato no puede conversar.
         logger.warning(f"request_id={request_id} client_id={client.id} Handshake rechazado: sin scope.")
         gateway_stats.handshake_rejected("missing_scope")
+        await audit(actor, decision)
         await send_close(websocket, Close.MISSING_SCOPE)
         return
     logger.info(f"request_id={request_id} client_id={client.id} {who} Handshake verificado.")
@@ -150,7 +163,7 @@ async def gateway_websocket(websocket: WebSocket):
     # conversación pedida (del propio cliente) o la del día.
     try:
         conversation = await _open_conversation(
-            app_state.conversations, client, config, handshake, openclaw.gateway_info
+            app_state.conversations, client, config, handshake, openclaw.gateway_info, actor
         )
     except _Rejected as e:
         logger.warning(f"[{client.id}] Handshake rechazado: {e.kind}")

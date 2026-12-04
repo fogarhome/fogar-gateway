@@ -32,6 +32,9 @@ from dataclasses import dataclass, field
 
 from fogar_gateway.core.config import settings
 from fogar_gateway.models.schemas import Client, ClientConfig
+from fogar_gateway.services.authz import ACTIONS
+from fogar_gateway.services.authz.declare import publishes
+from fogar_gateway.services.authz.registry import HOME_DEVICES_PERSONAL_READ
 from fogar_gateway.services.channel import (
     ChannelError,
     ChannelEvent,
@@ -593,6 +596,7 @@ class EventHub:
         for device in list(self._devices.values()):
             device.attach(channel)
 
+    @publishes(ACTIONS["home.devices.read"], HOME_DEVICES_PERSONAL_READ)
     def publish_home(self, data: dict, *, personal: bool) -> None:
         """Un evento del hogar (#473: los `device_*`) a cada aparato con `/events` que puede leer
         `/home/devices` (`home:read` entre sus scopes efectivos, que `home:admin` incluye); si es de

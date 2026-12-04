@@ -23,9 +23,10 @@ import re
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, WebSocket
+from fastapi import APIRouter, Depends, WebSocket
 
 from fogar_gateway._version import __version__
+from fogar_gateway.api.deps import declares
 from fogar_gateway.api.pairing_routes import gateway_name
 from fogar_gateway.api.ws_handshake import read_handshake
 from fogar_gateway.core.config import settings
@@ -38,6 +39,8 @@ from fogar_gateway.models.schemas import (
     HaHandshake,
     ha_version_or_none,
 )
+from fogar_gateway.services.audit import audit
+from fogar_gateway.services.authz import ACTIONS, channel_decision, device_actor
 from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.ha.home import HomeAssistantHome
 from fogar_gateway.services.ha_link import HaConnection, HomeAssistantLink
@@ -55,7 +58,10 @@ _TUNNEL_TYPES = frozenset({"ha_ws_opened", "ha_ws_closed", "ha_ws", "ha_ws_part"
 _CLOSE_REASONS = frozenset({"auth_invalid", "disabled", "unavailable"})
 
 
-@router.websocket("/ws/ha")
+_BRIDGE = ACTIONS["ha.bridge.connect"]
+
+
+@router.websocket("/ws/ha", dependencies=[Depends(declares(_BRIDGE))])
 async def ha_websocket(websocket: WebSocket) -> None:
     await websocket.accept()
     handshake = await read_handshake(
@@ -78,9 +84,12 @@ async def ha_websocket(websocket: WebSocket) -> None:
         await _setup_failed(websocket, fp, e)
         return
     # El scope va antes del `touch`: un aparato sin permiso que reintenta no escribe en la BD.
-    if HA_BRIDGE not in client.scopes:
+    actor = device_actor(client, "ha_bridge", websocket.state.request_id)
+    decision = channel_decision(actor, _BRIDGE, HA_BRIDGE)
+    if decision.effect != "allow":
         logger.warning(f"ha: client_id={client.id} {fp} Handshake rechazado: sin scope.")
         gateway_stats.ha_handshake_rejected("missing_scope")
+        await audit(actor, decision)
         await send_close(websocket, Close.MISSING_SCOPE)
         return
     try:
@@ -261,7 +270,10 @@ async def _revalidation_loop(websocket: WebSocket, client: Client) -> None:
             logger.warning(f"ha: client_id={client.id} Credencial revocada; se cierra el puente.")
             await send_close(websocket, Close.REVOKED)
             return
-        if HA_BRIDGE not in current.scopes:
+        actor = device_actor(current, "ha_bridge", websocket.state.request_id)
+        decision = channel_decision(actor, _BRIDGE, HA_BRIDGE)
+        if decision.effect != "allow":
             logger.warning(f"ha: client_id={client.id} Sin homeassistant:bridge; se cierra el puente.")
+            await audit(actor, decision)
             await send_close(websocket, Close.MISSING_SCOPE)
             return

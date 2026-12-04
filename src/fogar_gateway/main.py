@@ -53,7 +53,7 @@ from fogar_gateway.db.database import (
 )
 from fogar_gateway.models.schemas import PROTOCOL_VERSION
 from fogar_gateway.services import device_feed
-from fogar_gateway.services.audit import prune_audit_loop
+from fogar_gateway.services.audit import AuditUnavailable, prune_audit_loop
 from fogar_gateway.services.auth import LoginLimiter
 from fogar_gateway.services.channel import ChannelHub
 from fogar_gateway.services.conversations import ConversationService, TitleCache, note_turn_safely
@@ -401,6 +401,12 @@ async def _validation_error_handler(request: Request, exc: RequestValidationErro
         status_code=422,
         content=jsonable_encoder({"detail": _json_safe(errors)}),
     )
+
+
+@app.exception_handler(AuditUnavailable)
+async def _audit_unavailable_handler(request: Request, exc: AuditUnavailable):
+    # Un acto de `manage` que no se pudo apuntar no se hace (ADR §2.7): mismo cuerpo que `/home/ha`.
+    return JSONResponse(status_code=503, content={"detail": {"code": "audit_unavailable"}})
 
 
 app.add_middleware(RequestIdMiddleware)

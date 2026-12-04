@@ -27,7 +27,8 @@ DenyReason = Literal[
     "rate_limited",  # solo la auditoría: la fila resumen de los deny descartados
 ]
 Override = Literal["all_delicate", "blocked"]  # el ajuste de una entidad de HA
-ResourceType = Literal["ha_entity"]
+# `person`/`device`: tocar a un dueño o su aparato; `conversation`: quién la ve (`visible_to`).
+ResourceType = Literal["ha_entity", "person", "device", "conversation"]
 
 
 @dataclass(frozen=True)
@@ -64,6 +65,9 @@ class Resource:
     id: str | None = None
     exposed: bool | None = None  # ha_entity: `None` = HA no dio la lista
     override: Override | None = None  # ha_entity: el ajuste de un admin
+    owner: bool | None = None  # person/device: es (o es el aparato de) un dueño, o se le da ese rol
+    home_id: str | None = None  # conversation
+    owner_user_id: str | None = None  # conversation: su dueño; None = del hogar
 
 
 @dataclass(frozen=True)

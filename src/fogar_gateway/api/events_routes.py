@@ -22,7 +22,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, s
 from fastapi.responses import StreamingResponse
 
 from fogar_gateway.api import tools_routes
-from fogar_gateway.api.deps import Caller, Principal, current_actor, require_scope
+from fogar_gateway.api.deps import Caller, Principal, current_actor, gate, require_scope
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
 from fogar_gateway.models.schemas import PROTOCOL_VERSION
 from fogar_gateway.services import events as ev
@@ -54,7 +54,7 @@ def _last_id(value: str | None) -> int | None:
         return -1  # basura: no se puede reanudar (resync)
 
 
-@router.get("/events")
+@router.get("/events", dependencies=[gate("events.read")])
 async def get_events(
     request: Request,
     principal: Principal = Depends(require_scope(CONVERSATIONS_READ)),

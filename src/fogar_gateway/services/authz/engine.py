@@ -21,6 +21,7 @@ import logging
 from collections import Counter
 from typing import Final, get_args
 
+from fogar_gateway.models.schemas import Client
 from fogar_gateway.services.authz.model import (
     LEVELS,
     Action,
@@ -72,15 +73,22 @@ def authorize(actor: Actor, action: Action, resource: Resource | None = None) ->
     if system and level == "manage":
         return decision("allow")
 
+    ha = resource is not None and resource.type == "ha_entity"
     if resource is not None:
-        # `exposed` y `override` son reglas de HA: un tipo de recurso sin regla propia no las hereda.
-        if resource.type != "ha_entity":
+        # Cada tipo de recurso trae sus reglas; uno sin regla propia no hereda las de otro.
+        if resource.type in ("person", "device"):
+            if resource.owner is None:  # sin saber si es de un dueño, no se decide
+                return decision("deny", "policy_error")
+        elif resource.type == "conversation":
+            if not system and not _sees_conversation(actor, resource):
+                return decision("deny", "not_visible")
+        elif resource.type != "ha_entity":
             return decision("deny", "policy_error")
-        if resource.override == "blocked":
+        elif resource.override == "blocked":
             return decision("deny", "entity_blocked")
-        if resource.override not in (None, "all_delicate"):
+        elif resource.override not in (None, "all_delicate"):
             return decision("deny", "policy_error")
-        if resource.override == "all_delicate" and _rank(level) < _rank("sensitive"):
+        elif resource.override == "all_delicate" and _rank(level) < _rank("sensitive"):
             level = "sensitive"
             if actor.channel == "agent":
                 return decision("deny", "agent_ceiling")
@@ -90,15 +98,37 @@ def authorize(actor: Actor, action: Action, resource: Resource | None = None) ->
     if actor.kind == "person" and actor.role in _ROLES:
         role = actor.role
     privileged = system or (role in ADMIN_ROLES and HOME_ADMIN in actor.scopes)
-    if resource is not None and not privileged and resource.exposed is not True:
+    if ha and resource is not None and not privileged and resource.exposed is not True:
         return decision("deny", "not_exposed")
     if _rank(level) <= _rank("operate"):
         return decision("allow")
     if not privileged:
         return decision("deny", "insufficient_role" if role not in ADMIN_ROLES else "missing_scope")
+    # Tocar a un dueño o su aparato (o dar ese rol): solo un dueño o la máquina.
+    if resource is not None and resource.owner and not (system or role == OWNER):
+        return decision("deny", "owner_required")
     if level == "manage" or action.read_only:
         return decision("allow")
     return decision("confirm")  # un acto sensible: el mismo llamante repite con `confirm: true`
+
+
+def _sees_conversation(actor: Actor, resource: Resource) -> bool:
+    """`visible_to`: las del hogar las ve toda persona o aparato de ese hogar; una privada, solo su
+    dueño (ni un admin)."""
+    return (
+        actor.home_id is not None
+        and resource.home_id == actor.home_id
+        and resource.owner_user_id in (None, actor.user_id)
+    )
+
+
+def usable_levels(actor: Actor) -> list[Level]:
+    """Los niveles que `actor` puede usar por HTTP (para `/auth/me`: el panel no calcula «admin»).
+    Uno está si no se deniega: un acto sensible pide confirmar, pero se puede hacer."""
+    return [
+        level for level in LEVELS
+        if safe_authorize(actor, Action(f"probe.{level}", level)).effect != "deny"
+    ]
 
 
 def safe_authorize(actor: Actor, action: Action, resource: Resource | None = None) -> Decision:
@@ -110,6 +140,25 @@ def safe_authorize(actor: Actor, action: Action, resource: Resource | None = Non
         policy_errors[name] += 1
         logger.error("authz: la política falló (%s): se deniega", name)
         return Decision("deny", "policy_error", getattr(action, "level", "manage"), getattr(action, "id", "?"))
+
+
+def device_actor(device: Client, channel: Channel, trace_id: str) -> Actor:
+    """El `Actor` de un aparato en un WebSocket, sin leer su rol (el handshake y la revalidación
+    no lo tienen a mano): una persona o un `unknown` con rol `member`, que es lo que `authorize`
+    necesita en `read`/`operate`. Con él, `sensitive` y `manage` se deniegan: es el cierre seguro.
+    La auditoría de un corte lo anota como `member`."""
+    kind: ActorKind = "person" if device.user_id is not None else "unknown"
+    return Actor(
+        kind, MEMBER, device.home_id, device.user_id, device.id, device.scopes, channel, trace_id
+    )
+
+
+def channel_decision(actor: Actor, action: Action, scope: str) -> Decision:
+    """La decisión de un WebSocket (handshake y revalidación): el scope del canal abre la puerta
+    (deny `missing_scope`, el 4011 de siempre) y `authorize` decide la acción."""
+    if scope not in actor.scopes:
+        return Decision("deny", "missing_scope", action.level, action.id)
+    return safe_authorize(actor, action)
 
 
 def actor_from_principal(

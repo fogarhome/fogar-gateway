@@ -37,9 +37,10 @@ watch(
   async (token) => {
     if (!token) return
     try {
-      const me = await api<{ user: SessionUser; home?: { name: string } | null; scopes?: string[] }>('/auth/me')
+      const me = await api<{ user: SessionUser; home?: { name: string } | null; scopes?: string[]; levels?: string[] }>('/auth/me')
       session.setUser(me.user)
       session.setScopes(me.scopes ?? [])
+      session.setLevels(me.levels ?? [])
       nombre.value = me.home?.name
       if ((route.meta.admin && !session.isAdmin) || (route.meta.casa && !session.canSeeCasa)) await router.replace('/conversaciones')
     } catch (e) {
