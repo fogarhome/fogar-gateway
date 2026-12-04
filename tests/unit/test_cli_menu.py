@@ -108,8 +108,10 @@ def test_menu_module_import_is_light():
     import sys
     from pathlib import Path
 
-    code = ("import sys, fogar_gateway.cli.menu, fogar_gateway.cli.app; "
-            "print('HEAVY=' + ','.join(m for m in ('questionary','prompt_toolkit','rich') "
+    # `services/scopes.py` lo importa la CLI: debe seguir siendo solo stdlib (pydantic, fuera).
+    code = ("import sys, fogar_gateway.cli.menu, fogar_gateway.cli.app, fogar_gateway.cli.users, "
+            "fogar_gateway.cli.clients, fogar_gateway.cli.pair; "
+            "print('HEAVY=' + ','.join(m for m in ('questionary','prompt_toolkit','rich','pydantic') "
             "if m in sys.modules))")
     r = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[2],
                        capture_output=True, text=True, check=True)

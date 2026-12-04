@@ -80,6 +80,15 @@ def test_tools_provide_has_no_implications():
     assert "tools:provide" not in normalize_scopes({"home:admin"})
 
 
+def test_household_scopes_match_cap():
+    """Lo que ofrece `clients --scope` es exactamente el tope de un aparato del hogar `ha`."""
+    from fogar_gateway.cli.clients import HOUSEHOLD_SCOPES
+    from fogar_gateway.services.scopes import HA, household_cap
+
+    assert len(HOUSEHOLD_SCOPES) == len(set(HOUSEHOLD_SCOPES))
+    assert set(HOUSEHOLD_SCOPES) == household_cap(HA)
+
+
 def test_tools_provide_in_every_cap():
     assert "tools:provide" in scope_cap(None, None)
     for role in ("owner", "admin", "member"):
