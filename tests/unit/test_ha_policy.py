@@ -207,3 +207,12 @@ def test_unknown_values_fail_closed():
     assert safe_decide("limited", "raro", True, None).kind == "deny"  # type: ignore[arg-type]
     assert safe_decide("admin", "raro", True, None).kind != "allow"  # type: ignore[arg-type]
     assert safe_decide("admin", "everyday", True, "raro").kind != "allow"  # type: ignore[arg-type]
+
+
+def test_security_cover_tables_match_the_catalog():
+    # El suelo tiene su propia tabla (a propósito: no se fía del catálogo), pero las dos deben
+    # decir lo mismo: si una cambia sin la otra, el suelo y el catálogo divergen en silencio.
+    from fogar_gateway.services.ha import actions
+
+    assert policy._SECURITY_COVERS == actions._DELICATE_COVER_CLASSES
+    assert policy._SECURITY_COVER_ACTIONS == actions._DELICATE_COVER_ACTIONS
