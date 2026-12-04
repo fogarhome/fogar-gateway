@@ -127,6 +127,11 @@ class PairingStore:
             self._failed = 0  # «5 fallos seguidos»: un canje correcto vuelve a empezar
             return record
 
+    def used_by(self, client_id: str) -> str | None:
+        """El id del código con el que se creó `client_id` (para la auditoría de `/pair`)."""
+        with self._lock:
+            return next((i.id for i in self._items.values() if i.client_id == client_id), None)
+
     def _close(self, item: Pairing, state: State) -> None:
         item.state = state
         item.closed_at = self._clock()

@@ -3,6 +3,8 @@
 from fogar_gateway.services.authz.engine import (
     actor_from_principal,
     authorize,
+    channel_decision,
+    device_actor,
     policy_errors,
     safe_authorize,
     usable_levels,
@@ -26,6 +28,6 @@ from fogar_gateway.services.authz.registry import ACTIONS
 __all__ = [
     "ACTIONS", "LEVELS", "Action", "Actor", "ActorKind", "Caller", "Channel", "Decision",
     "DenyReason", "Effect", "Level", "Machine", "Override", "PersonalCaller", "Principal",
-    "Resource", "actor_from_principal", "authorize", "policy_errors", "safe_authorize",
-    "usable_levels",
+    "Resource", "actor_from_principal", "authorize", "channel_decision", "device_actor",
+    "policy_errors", "safe_authorize", "usable_levels",
 ]

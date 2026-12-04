@@ -40,10 +40,14 @@ _ALL: Final = (
     Action("conversations.stream", "operate"),
     Action("speech.dictation", "operate"),
     Action("ha.bridge.connect", "operate"),
-    Action("announce.say", "operate", audited=True),
+    Action("announce.say", "operate"),  # la ruta apunta su fila, con el resultado
     Action("tools.catalog.put", "operate"),
     Action("tools.result.post", "operate"),
     Action("openai.chat.write", "operate"),
+    # Emitir una credencial: `/pair` y el inicio de sesión son públicos (sin `require`), pero cada
+    # uno apunta su fila con esta acción (el fallo, sin lo que se teclee).
+    Action("pairing.redeem", "manage", audited=True),
+    Action("auth.login", "manage", audited=True),
     # Acciones propias (`/auth`, ADR §2.8): las que cambian algo quedan apuntadas.
     Action("self.me.read", "read"),
     Action("self.devices.list", "read"),

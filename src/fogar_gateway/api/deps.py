@@ -27,7 +27,8 @@ from fogar_gateway.core.logging import fingerprint_key
 from fogar_gateway.core.network import origin_class
 from fogar_gateway.db.database import get_engine
 from fogar_gateway.db.models import MembershipRecord, UserRecord
-from fogar_gateway.services.audit import audit, worth_recording
+from fogar_gateway.models.schemas import Client
+from fogar_gateway.services.audit import audit, audit_sync, worth_recording
 from fogar_gateway.services.authz import (
     Action,
     Actor,
@@ -40,6 +41,7 @@ from fogar_gateway.services.authz import (
     actor_from_principal,
     safe_authorize,
 )
+from fogar_gateway.services.authz.declare import declare
 from fogar_gateway.services.authz.registry import ADMIN_TOKEN_USE
 from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.reconnection import describe_error
@@ -90,7 +92,13 @@ async def _caller_from_bearer(authorization: str | None) -> Caller:
         # tipo en el log; la credencial no es el problema.
         logger.error(f"Bearer: configuración del cliente ilegible: {describe_error(e)}")
         raise HTTPException(status_code=500, detail="internal_error") from None
-    if device.user_id is None:  # del hogar: sin persona
+    return await caller_of(device)
+
+
+async def caller_of(device: Client) -> Caller:
+    """El `Caller` de un aparato ya autenticado: del hogar, sin persona; personal, con su persona
+    activa y su rol de ahora (si ya no la tiene, 401)."""
+    if device.user_id is None:
         return Caller(device)
     found = await asyncio.to_thread(_user_and_membership, device.user_id, device.home_id)
     if found is None:
@@ -160,17 +168,11 @@ async def current_actor(
     return actor_from_principal(principal, request_trace_id(request))
 
 
-def _declare(fn: Callable[..., Any], kind: str, *actions: Action) -> None:
-    """Lo que lee la prueba de inventario: `gate` protege la ruta, `filter` solo recorta lo que ve
-    (`sees`), `public` es la marca explícita de una ruta sin autorización."""
-    fn.authz = (kind, actions)  # type: ignore[attr-defined]
-
-
 async def _public() -> None:
     """Sin autorización a propósito (salud, identidad del gateway, emparejar, iniciar sesión, la web)."""
 
 
-_declare(_public, "public")
+declare(_public, "public")
 PUBLIC: Final = Depends(_public)
 
 
@@ -193,15 +195,36 @@ async def enforce(
     if not in_transaction and (
         worth_recording(actor, decision) or (action.audited and decision.effect == "allow")
     ):
-        await audit(actor, decision)
+        await audit(
+            actor, decision,
+            resource_type=resource.type if resource else None, resource_id=resource.id if resource else None,
+        )
     if decision.effect == "deny":
-        if decision.reason in ("missing_scope", "insufficient_role"):
-            raise missing_scope(HOME_ADMIN)  # lo único que falta a un admin es `home:admin`
-        if decision.reason == "owner_required":
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="owner_only")
-        if decision.reason == "not_visible":
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=not_found)
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=decision.reason)
+        raise _wire_error(decision, not_found)
+    return decision
+
+
+def _wire_error(decision: Decision, not_found: str) -> HTTPException:
+    if decision.reason in ("missing_scope", "insufficient_role"):
+        return missing_scope(HOME_ADMIN)  # lo único que falta a un admin es `home:admin`
+    if decision.reason == "owner_required":
+        return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="owner_only")
+    if decision.reason == "not_visible":
+        return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=not_found)
+    return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=decision.reason)
+
+
+def check(
+    actor: Actor, action: Action, resource: Resource, *, not_found: str = "Conversation not found"
+) -> Decision:
+    """`enforce` para una ruta síncrona o su hilo, que decide sobre un recurso que acaba de leer
+    (un dueño, un aparato). Un deny se apunta y se lanza como en `enforce`; un permitido vuelve sin
+    apuntar: un `manage` lo escribe la ruta con `add_audit`, en la transacción del cambio. Se llama
+    antes de escribir nada: el apunte del deny usa otra conexión."""
+    decision = safe_authorize(actor, action, resource)
+    if decision.effect == "deny":
+        audit_sync(actor, decision, resource_type=resource.type, resource_id=resource.id)
+        raise _wire_error(decision, not_found)
     return decision
 
 
@@ -226,7 +249,7 @@ def require(action: Action) -> Callable[..., Awaitable[Decision]]:
             raise confirmation_required()
         return decision
 
-    _declare(dependency, "gate", action)
+    declare(dependency, "gate", action)
     return dependency
 
 
@@ -237,7 +260,7 @@ def decides(*actions: Action) -> Callable[..., Awaitable[Actor]]:
     async def dependency(actor: Actor = Depends(current_actor)) -> Actor:
         return actor
 
-    _declare(dependency, "gate", *actions)
+    declare(dependency, "gate", *actions)
     return dependency
 
 
@@ -248,7 +271,7 @@ def declares(*actions: Action) -> Callable[..., Awaitable[None]]:
     async def dependency() -> None:
         return None
 
-    _declare(dependency, "gate", *actions)
+    declare(dependency, "gate", *actions)
     return dependency
 
 
@@ -263,7 +286,7 @@ def sees(action: Action, *, audited: bool = False) -> Callable[..., Awaitable[bo
             await audit(actor, decision)
         return decision.effect == "allow"
 
-    _declare(dependency, "filter", action)
+    declare(dependency, "filter", action)
     return dependency
 
 
@@ -315,7 +338,3 @@ def require_any_scope(*scopes: Scope) -> Callable[..., Awaitable[Principal]]:
 
     return dependency
 
-
-# `/admin`: la máquina, o un aparato con `home:admin` (solo una persona dueña o administradora
-# puede tenerlo).
-require_admin = require_scope(HOME_ADMIN)

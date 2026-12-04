@@ -21,6 +21,7 @@ import logging
 from collections import Counter
 from typing import Final, get_args
 
+from fogar_gateway.models.schemas import Client
 from fogar_gateway.services.authz.model import (
     LEVELS,
     Action,
@@ -139,6 +140,25 @@ def safe_authorize(actor: Actor, action: Action, resource: Resource | None = Non
         policy_errors[name] += 1
         logger.error("authz: la política falló (%s): se deniega", name)
         return Decision("deny", "policy_error", getattr(action, "level", "manage"), getattr(action, "id", "?"))
+
+
+def device_actor(device: Client, channel: Channel, trace_id: str) -> Actor:
+    """El `Actor` de un aparato en un WebSocket, sin leer su rol (el handshake y la revalidación
+    no lo tienen a mano): una persona o un `unknown` con rol `member`, que es lo que `authorize`
+    necesita en `read`/`operate`. Con él, `sensitive` y `manage` se deniegan: es el cierre seguro.
+    La auditoría de un corte lo anota como `member`."""
+    kind: ActorKind = "person" if device.user_id is not None else "unknown"
+    return Actor(
+        kind, MEMBER, device.home_id, device.user_id, device.id, device.scopes, channel, trace_id
+    )
+
+
+def channel_decision(actor: Actor, action: Action, scope: str) -> Decision:
+    """La decisión de un WebSocket (handshake y revalidación): el scope del canal abre la puerta
+    (deny `missing_scope`, el 4011 de siempre) y `authorize` decide la acción."""
+    if scope not in actor.scopes:
+        return Decision("deny", "missing_scope", action.level, action.id)
+    return safe_authorize(actor, action)
 
 
 def actor_from_principal(

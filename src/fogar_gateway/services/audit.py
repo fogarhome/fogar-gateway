@@ -39,12 +39,18 @@ RETAIN_LONG_DAYS: Final = 180  # manage, sensitive y deny
 RETAIN_SHORT_DAYS: Final = 30  # operate/read permitido (el del agente)
 DENY_ROWS_PER_MINUTE: Final = 30
 AUDIT_PRUNE_EVERY_S: Final = 86_400
-DETAIL_KEYS: Final = frozenset({"origin", "fp", "suppressed"})
+# `role`/`was_role`/`active`/`scopes_*`: el delta de una persona o un aparato (nunca nombres);
+# `pairing_id`: el código de emparejamiento usado.
+DETAIL_KEYS: Final = frozenset({
+    "origin", "fp", "suppressed", "role", "was_role", "active", "scopes_added", "scopes_removed",
+    "pairing_id",
+})
 SUPPRESSED_ACTION: Final = "audit.deny.suppressed"
 _GATEWAY: Final = Actor("system", "owner", None, None, None, frozenset(), "http", "audit")
 _TEXT_MAX: Final = 128
 _DETAIL_VALUE_MAX: Final = 64
-_DETAIL_MAX_BYTES: Final = 512
+_DETAIL_MAX_BYTES: Final = 1024
+_SCOPES_MAX: Final = 256  # una lista de scopes cabe entera; el resto, 64
 
 # `failed`: no se pudo apuntar; `dropped_deny`: fila de deny descartada por el límite.
 counters: Counter[str] = Counter()
@@ -94,7 +100,7 @@ def _detail(detail: Mapping[str, Any] | None) -> str | None:
     if not detail:
         return None
     kept = {
-        k: (v[:_DETAIL_VALUE_MAX] if isinstance(v, str) else v)
+        k: (v[: _SCOPES_MAX if k.startswith("scopes_") else _DETAIL_VALUE_MAX] if isinstance(v, str) else v)
         for k, v in detail.items()
         if k in DETAIL_KEYS and isinstance(v, str | int | bool)
     }
@@ -174,28 +180,38 @@ def _row(
     )
 
 
-async def audit(actor: Actor, decision: Decision, **fields: Any) -> None:
-    """`record_audit` desde una ruta: en un hilo y sin que un fallo cambie la respuesta."""
+def audit_sync(actor: Actor, decision: Decision, **fields: Any) -> None:
+    """`record_audit` desde un hilo (una ruta síncrona): un fallo no cambia lo que ya se decidió."""
     try:
-        await asyncio.to_thread(record_audit, actor, decision, **fields)
+        record_audit(actor, decision, **fields)
     except Exception as e:  # noqa: BLE001 — frontera: auditar no cambia lo que ya se decidió
         counters["failed"] += 1
         logger.error("audit: no se pudo apuntar (%s)", describe_error(e))
+
+
+async def audit(actor: Actor, decision: Decision, **fields: Any) -> None:
+    """`audit_sync` desde una ruta asíncrona: en un hilo."""
+    await asyncio.to_thread(audit_sync, actor, decision, **fields)
 
 
 class AuditUnavailable(Exception):
     """No se pudo apuntar lo que no debe ejecutarse sin rastro (`audit_required`)."""
 
 
-async def audit_required(actor: Actor, decision: Decision, **fields: Any) -> None:
-    """Como `audit`, pero un fallo sube como `AuditUnavailable`: para un acto sensible, que no se
-    ejecuta si no queda apuntado antes."""
+def audit_now(actor: Actor, decision: Decision, **fields: Any) -> None:
+    """Como `audit_sync`, pero un fallo sube como `AuditUnavailable`: para lo que no se ejecuta si
+    no queda apuntado antes y no tiene una transacción propia donde escribir la fila (`add_audit`)."""
     try:
-        await asyncio.to_thread(record_audit, actor, decision, **fields)
+        record_audit(actor, decision, **fields)
     except Exception as e:  # noqa: BLE001 — frontera: se cuenta y se loguea por tipo
         counters["failed"] += 1
         logger.error("audit: no se pudo apuntar (%s)", describe_error(e))
         raise AuditUnavailable from None
+
+
+async def audit_required(actor: Actor, decision: Decision, **fields: Any) -> None:
+    """`audit_now` desde una ruta asíncrona (un acto sensible o `manage` sin transacción propia)."""
+    await asyncio.to_thread(audit_now, actor, decision, **fields)
 
 
 def add_audit(session: Session, actor: Actor, decision: Decision, **fields: Any) -> None:
