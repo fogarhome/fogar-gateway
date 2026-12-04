@@ -99,7 +99,9 @@ def test_nobody_takes_a_live_family_from_its_owner():
     assert c.id == "a" and up
     assert t.catalog_of("b") is None
     assert t.put(a, cat(), 2.0) == []  # el dueño se redeclara sin aviso
-    t.drop("a")  # el admin retira la anterior: ahora sí
+    t.drop("a")  # desactivada o con otra clave: sigue siendo la dueña de `tv`
+    assert t.put(b, cat(), 3.0) == ["family_in_use"]
+    t.release("a")  # el admin la retira: ahora sí
     assert t.put(b, cat(), 3.0) == []
     assert t.provider_of("tv_power", 3.0)[0].id == "b"
 
@@ -254,9 +256,73 @@ def test_a_retired_owner_releases_the_household_family():
     t.put(mk("tele"), cat(), 0.0)
     t.disconnected("tele", 1.0)
     assert t.put(mk("sala"), cat(), 100.0) == ["family_in_use"]
-    t.drop("tele")  # retirada o desactivada (`close_client_sessions`)
+    t.release("tele")  # retirada (`device_retired`)
+    assert t.owner_of("tv") is None
     assert t.put(mk("sala"), cat(), 101.0) == []
     assert t.provider_of("tv_power", 101.0)[0].id == "sala"
+    assert t.owner_of("tv") == "sala"  # el primero que la declara se la queda
+
+
+def test_the_owner_of_a_household_family_survives_a_restart():
+    # Tras reiniciar el gateway, lo guardado (`load`) manda: otra pantalla que llegue antes que la
+    # tele no se la queda.
+    t = ToolCatalog()
+    t.load({"tv": "tele"}, {})
+    assert t.put(mk("sala"), cat(), 0.0) == ["family_in_use"]
+    assert t.put(mk("tele"), cat(), 1.0) == []
+    assert t.provider_of("tv_power", 1.0)[0].id == "tele"
+
+
+def test_an_admin_reassigns_a_household_family():
+    t = ToolCatalog()
+    n = []
+    t.on_change = lambda: n.append(1)
+    t.put(mk("tele"), cat(), 0.0)
+    assert t.put(mk("sala"), cat(), 1.0) == ["family_in_use"]
+    t.assign("tv", "sala")
+    assert t.provider_of("tv_power", 1.0) is None  # la anterior deja de servirla al momento
+    assert t.put(mk("tele"), cat(), 2.0) == ["family_in_use"]  # y no la recupera sola
+    assert t.put(mk("sala"), cat(), 2.0) == []
+    assert t.provider_of("tv_power", 2.0)[0].id == "sala"
+    t.assign("tv", None)  # libre: el primero que la declare
+    assert t.owner_of("tv") is None
+    assert t.provider_of("tv_power", 2.0) is None
+    assert t.put(mk("tele"), cat(), 3.0) == [] and t.owner_of("tv") == "tele"
+    assert len(n) >= 4  # cada cambio reenvía el catálogo
+
+
+def test_note_owner_never_overrides_an_admin_choice():
+    t = ToolCatalog()
+    t.assign("tv", "sala")
+    t.note_owner("tv", "tele")  # un «primero que llega» que se guardó antes que la asignación
+    assert t.owner_of("tv") == "sala"
+
+
+def test_a_disabled_tool_is_marked_but_still_listed():
+    t = ToolCatalog()
+    n = []
+    t.put(mk("tele"), cat(), 0.0)
+    t.on_change = lambda: n.append(1)
+    t.set_enabled("tele", "tv_power", False)
+    assert n == [1]  # se reenvía al plugin
+    _, spec, _ = t.provider_of("tv_power", 0.0)
+    assert spec.enabled is False
+    assert {s.name: s.enabled for _, s, _ in t.snapshot(0.0)} == {"tv_netflix": True, "tv_power": False}
+    assert {s.name: s.enabled for s in t.catalog_of("tele").tools} == {"tv_netflix": True, "tv_power": False}
+    t.put(mk("tele"), cat(), 1.0)  # redeclarar no la reactiva
+    assert t.provider_of("tv_power", 1.0)[1].enabled is False
+    t.set_enabled("tele", "tv_power", True)
+    assert t.provider_of("tv_power", 1.0)[1].enabled is True
+
+
+def test_disabled_tools_are_loaded_and_released():
+    t = ToolCatalog()
+    t.load({}, {"tele": {"tv_power"}})
+    t.put(mk("tele"), cat(), 0.0)
+    assert t.provider_of("tv_power", 0.0)[1].enabled is False
+    t.release("tele")
+    t.put(mk("tele"), cat(), 1.0)
+    assert t.provider_of("tv_power", 1.0)[1].enabled is True
 
 
 # --- level: el suelo del gateway ---

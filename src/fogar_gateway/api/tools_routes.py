@@ -33,6 +33,7 @@ from fogar_gateway.services.scopes import TOOLS_PROVIDE
 from fogar_gateway.services.tools import store
 from fogar_gateway.services.tools.calls import ToolCalls
 from fogar_gateway.services.tools.catalog import (
+    HOUSEHOLD_FAMILIES,
     TOOL_NAME,
     CatalogInvalid,
     ToolCatalog,
@@ -91,6 +92,14 @@ def drop_device(app: FastAPI, client_id: str) -> None:
         catalog.drop(client_id)
 
 
+def release_device(app: FastAPI, client_id: str) -> None:
+    """Retirado: también suelta sus familias del hogar y sus herramientas desactivadas (en la BD
+    ya lo hizo `retire_client`)."""
+    catalog = tool_catalog(app)
+    if catalog is not None:
+        catalog.release(client_id)
+
+
 def events_open(app: FastAPI, client_id: str) -> bool:
     events = getattr(app.state, "events", None)
     device = events.device(client_id) if events is not None else None
@@ -141,6 +150,14 @@ async def put_catalog(
         raise _error(409, "events_not_open")
     # Una familia que no puede ofrecer no crea perfiles; `put` la rechaza con su aviso (la decide
     # otra vez: entre medias hubo un await).
+    if (
+        catalog.family in HOUSEHOLD_FAMILIES and registry.owner_of(catalog.family) is None
+        and registry.refusal(client, catalog.family, time.monotonic()) is None
+    ):
+        # El primero que declara una familia del hogar sin dueño se la queda, y queda guardado:
+        # tras reiniciar el gateway sigue siendo suya (hasta que un admin la reasigne).
+        owner = await asyncio.to_thread(store.claim_family, client.home_id, catalog.family, client.id)
+        registry.note_owner(catalog.family, owner)
     if registry.refusal(client, catalog.family, time.monotonic()) is None:
         # Sus herramientas son las suyas de hoy: `client` lleva sus scopes efectivos de ahora.
         await asyncio.to_thread(store.sync_profiles, client.id, catalog.profiles, datetime.now(UTC))

@@ -210,6 +210,21 @@ async def test_confirm_tool_not_allowed(monkeypatch):
     assert dev.published == []
 
 
+async def test_a_tool_disabled_by_an_admin_is_not_allowed(monkeypatch):
+    env = Env(monkeypatch)
+    c = client()
+    dev = env.provide(c)
+    env.catalog.set_enabled(c.id, spec().name, False)
+    res = await env.calls.handle(call())
+    assert res.error == "not_allowed"
+    assert dev.published == []
+    env.catalog.set_enabled(c.id, spec().name, True)  # reactivada, vuelve a servirse
+    task = asyncio.create_task(env.calls.handle(call()))
+    ev = await until_published(dev)
+    env.calls.resolve(c.id, ev["call_id"], {"ok": True, "result": 1})
+    assert (await task).ok
+
+
 @pytest.mark.parametrize("args", [{"title": "x"}, ["x"], "x"])  # también los no-objeto
 async def test_invalid_args_never_reaches_device(monkeypatch, args):
     env = Env(monkeypatch)

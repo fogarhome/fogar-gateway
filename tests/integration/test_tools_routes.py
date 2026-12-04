@@ -361,7 +361,8 @@ def test_device_view_has_tools(client, tv, owner):
     tools = _with_events(client, check)
     # `tv_open` tiene suelo `sensitive` en el gateway (puede abrir cualquier URL)
     assert tools == {
-        "family": "tv", "tools": [{"name": "tv_open", "confirm": True, "level": "sensitive"}],
+        "family": "tv",
+        "tools": [{"name": "tv_open", "confirm": True, "level": "sensitive", "enabled": True}],
         "online": True,
     }
 

@@ -89,6 +89,7 @@ from fogar_gateway.services.teardown import Teardown
 from fogar_gateway.services.tools.calls import ToolCalls
 from fogar_gateway.services.tools.catalog import ToolCatalog
 from fogar_gateway.services.tools.plugin_link import PluginLink
+from fogar_gateway.services.tools.store import load_settings as load_tool_settings
 
 configure_logging(settings.LOG_FORMAT)
 logger = logging.getLogger(__name__)
@@ -265,6 +266,9 @@ async def _lifespan_body(app: FastAPI):
     # Las herramientas de los aparatos para el agente (#480): el catálogo vivo, las llamadas y el
     # enlace con el plugin Fogar de OpenClaw, y la poda diaria de su registro.
     tool_catalog = ToolCatalog()
+    # Lo que decidió un admin (familias del hogar, herramientas desactivadas): sin poder leerlo no
+    # se arranca, como sin `gateway_id` (empezar sin ello volvería a activar lo desactivado).
+    tool_catalog.load(*load_tool_settings())
     tool_calls = ToolCalls(
         tool_catalog, events, conversations.index,
         # El turno abierto de la conversación: de quién es la llamada del agente (`Actor`).

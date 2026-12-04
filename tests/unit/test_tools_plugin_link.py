@@ -431,6 +431,18 @@ async def test_confirm_tools_not_sent(env):
     assert all(isinstance(v, str) for v in payload["audiences"].values())
 
 
+async def test_tools_disabled_by_an_admin_are_not_sent(env):
+    orch, _, catalog, _, _, link = env
+    catalog.put(client("tv1"), DeviceCatalog("tv", (spec("tv_netflix"), spec("tv_power")), ()), 0.0)
+    catalog.set_enabled("tv1", "tv_power", False)
+    link.start()
+    try:
+        await until(lambda: len(orch.catalogs) == 1)
+    finally:
+        await link.aclose()
+    assert [t["name"] for t in orch.catalogs[0]["tools"]] == ["tv_netflix"]
+
+
 def test_audiences_last_7_days_newest_first_at_most_200():
     """Solo las conversaciones con actividad en los últimos 7 días, de la más reciente a la
     más antigua, como mucho 200."""

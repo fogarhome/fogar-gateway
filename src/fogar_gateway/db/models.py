@@ -266,6 +266,31 @@ class DeviceProfileRecord(SQLModel, table=True):
     user_id: str | None = Field(default=None, foreign_key="users.id", ondelete="SET NULL")
 
 
+class DisabledToolRecord(SQLModel, table=True):
+    """Una herramienta de un aparato que un admin desactivó: no se ofrece al agente ni se puede
+    llamar. Sin fila, activa. Retirar el aparato borra las suyas."""
+
+    __tablename__ = "device_disabled_tools"
+
+    client_id: str = Field(foreign_key="clients.id", primary_key=True, ondelete="CASCADE")
+    tool: str = Field(primary_key=True)
+    disabled_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class ToolFamilyRecord(SQLModel, table=True):
+    """Qué aparato del hogar tiene una familia del hogar (`tv`, `HOUSEHOLD_FAMILIES`): la que eligió
+    un admin (`assigned`) o, si nadie la eligió, el primero que la declaró. Sobrevive a reinicios;
+    retirar el aparato la libera."""
+
+    __tablename__ = "tool_families"
+
+    home_id: str = Field(foreign_key="homes.id", primary_key=True, ondelete="CASCADE")
+    family: str = Field(primary_key=True)
+    client_id: str = Field(foreign_key="clients.id", ondelete="CASCADE")
+    assigned: bool = False  # True = un admin; False = el primero que la declaró
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
 class GatewayIdentityRecord(SQLModel, table=True):
     """La identidad fija del gateway (#472): `gateway_id`, un UUID que se genera una vez y no
     cambia al reiniciar ni si cambia la IP. Lo publican `/.well-known/fogar-gateway` y el TXT del

@@ -77,8 +77,10 @@ from fogar_gateway.models.admin_schemas import (
     ClientWithKey,
     DeviceTools,
     DeviceToolSpec,
+    FamilyAssign,
     HomeUpdate,
     PasswordSet,
+    ToolSwitch,
     UserCreate,
     UserUpdate,
 )
@@ -104,6 +106,7 @@ from fogar_gateway.services.scopes import (
     to_list,
 )
 from fogar_gateway.services.tools import store as tools_store
+from fogar_gateway.services.tools.catalog import HOUSEHOLD_FAMILIES, TOOL_NAME
 
 _ROTATE_KEY_ATTEMPTS = 3
 
@@ -514,6 +517,7 @@ def device_retired(app: FastAPI, client_id: str, *, personal: bool) -> None:
     `device_removed` por `/events` (#473; `personal`: el de una persona, que solo ven quienes
     pueden leer los personales). En el event loop."""
     close_client_sessions(app, client_id)
+    tools_routes.release_device(app, client_id)  # sus familias del hogar quedan libres
     device_feed.publish(app, device_feed.removed_event(client_id), personal)
 
 
@@ -613,9 +617,82 @@ def _tools_of(app: FastAPI, client_id: str) -> DeviceTools | None:
         return None
     return DeviceTools(
         family=catalog.family,
-        tools=[DeviceToolSpec(name=t.name, confirm=t.confirm, level=t.level) for t in catalog.tools],
+        tools=[
+            DeviceToolSpec(name=t.name, confirm=t.confirm, level=t.level, enabled=t.enabled)
+            for t in catalog.tools
+        ],
         online=tools_routes.events_open(app, client_id),
     )
+
+
+@router.put("/devices/{client_id}/tools/{tool}", status_code=status.HTTP_204_NO_CONTENT,
+            dependencies=[gate("home.devices.tools.set")])
+def set_device_tool(
+    client_id: str,
+    tool: str,
+    body: ToolSwitch,
+    request: Request,
+    session: Session = Depends(get_db_session),
+    actor: Actor = Depends(current_actor),
+) -> None:
+    """Activa o desactiva una herramienta del aparato: desactivada, no se ofrece al agente ni se
+    puede llamar. Se guarda aunque el aparato aún no la declare (vale cuando la declare)."""
+    if not TOOL_NAME.fullmatch(tool):
+        raise HTTPException(status_code=422, detail={"code": "invalid_tool"})
+    _, decision = _get_device_for(session, client_id, actor, "home.devices.tools.set")
+    if tools_store.set_tool_enabled(session, client_id, tool, body.enabled):
+        add_audit(session, actor, decision, resource_type="device", resource_id=client_id,
+                  target=tool, detail={"active": body.enabled})
+        session.commit()
+    # En el loop: el espejo del catálogo y, si cambia lo que ofrece, el reenvío al plugin.
+    registry = tools_routes.tool_catalog(request.app)
+    if registry is not None:
+        from_thread.run_sync(registry.set_enabled, client_id, tool, body.enabled)
+
+
+@router.get("/tools/families", dependencies=[gate("tools.families.read")])
+def list_tool_families(actor: Actor = Depends(current_actor)) -> list[dict[str, Any]]:
+    """Las familias del hogar (`tv`) y el aparato que tiene cada una."""
+    return tools_store.list_families(actor.home_id or DEFAULT_HOME_ID)
+
+
+@router.put("/tools/families/{family}")
+def assign_tool_family(
+    family: str,
+    body: FamilyAssign,
+    request: Request,
+    session: Session = Depends(get_db_session),
+    decision: Decision = gate("tools.families.assign"),
+    actor: Actor = Depends(current_actor),
+) -> dict[str, Any]:
+    """Un admin da una familia del hogar a un aparato del hogar (o la deja libre con `null`: la
+    toma el primero que la declare). El que la tenía deja de servirla al momento; el nuevo vuelve a
+    declarar su catálogo (se le corta el `/events`)."""
+    if family not in HOUSEHOLD_FAMILIES:
+        raise HTTPException(status_code=404, detail={"code": "family_not_found"})
+    home_id = actor.home_id or DEFAULT_HOME_ID
+    if body.device_id is not None:
+        rec = _get_or_404(session, body.device_id)
+        if rec.home_id != home_id:
+            raise HTTPException(status_code=404, detail="Client not found")
+        if rec.user_id is not None:
+            raise HTTPException(status_code=422, detail={"code": "family_not_allowed"})
+    if tools_store.assign_family(session, home_id, family, body.device_id):
+        add_audit(session, actor, decision, resource_type="tool_family", resource_id=family,
+                  target=body.device_id)
+        session.commit()
+        from_thread.run_sync(_family_assigned, request.app, family, body.device_id)
+    return {"family": family, "device_id": body.device_id, "assigned": body.device_id is not None}
+
+
+def _family_assigned(app: FastAPI, family: str, device_id: str | None) -> None:
+    registry = tools_routes.tool_catalog(app)
+    if registry is None:
+        return
+    previous = registry.owner_of(family)
+    registry.assign(family, device_id)
+    if device_id is not None and device_id != previous:
+        close_client_events(app, device_id)  # que vuelva a declarar: ahora sí la registra
 
 
 @router.get("/devices/{client_id}/profiles", dependencies=[gate("home.devices.profiles.read")])
@@ -749,6 +826,7 @@ def retire_client(
     session.execute(delete(DeviceProfileRecord).where(
         col(DeviceProfileRecord.client_id) == rec.id
     ))
+    tools_store.forget_device(session, rec.id)  # libera sus familias del hogar
     rec.retired_at = datetime.now(UTC)
     rec.is_active = False
     rec.key_hash = hash_key(new_key())  # nadie conoce la clave: ya no vale

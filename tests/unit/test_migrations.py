@@ -35,7 +35,8 @@ def test_audit_events_migration_upgrades_and_downgrades(tmp_path, monkeypatch):
 
     db_path = tmp_path / "audit.db"
     _point_at(monkeypatch, db_path)
-    assert ScriptDirectory.from_config(database._alembic_config()).get_heads() == ["50a0e1f00009"]
+    # la cabeza vigente: test de tool_settings
+    assert len(ScriptDirectory.from_config(database._alembic_config()).get_heads()) == 1
     database.run_migrations()
     engine = create_engine(f"sqlite:///{db_path}")
     columns = {c["name"] for c in inspect(engine).get_columns("audit_events")}
@@ -589,3 +590,37 @@ def test_migration_agent_tools(tmp_path, monkeypatch):
     command.downgrade(cfg, "50a0e1f00007")
     with engine.connect() as c:
         assert not new & set(inspect(c).get_table_names())
+
+
+def test_migration_tool_settings(tmp_path, monkeypatch):
+    """Herramientas desactivadas y familias del hogar: subir crea las dos tablas (vacías, en
+    cascada con el aparato y el hogar), bajar las quita y vuelve a subir."""
+    from alembic import command
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import text
+
+    _point_at(monkeypatch, tmp_path / "settings.db")
+    cfg = database._alembic_config()
+    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f0000a"]
+    command.upgrade(cfg, "50a0e1f00009")
+    engine = database.get_engine()
+    new = {"device_disabled_tools", "tool_families"}
+    with engine.connect() as c:
+        assert not new & set(inspect(c).get_table_names())
+    database.run_migrations()
+    with engine.connect() as c:
+        insp = inspect(c)
+        assert new <= set(insp.get_table_names())
+        assert insp.get_pk_constraint("device_disabled_tools")["constrained_columns"] == ["client_id", "tool"]
+        assert insp.get_pk_constraint("tool_families")["constrained_columns"] == ["home_id", "family"]
+        for table in new:
+            for fk in insp.get_foreign_keys(table):
+                assert fk["options"].get("ondelete") == "CASCADE", (table, fk)
+        assert c.execute(text("SELECT count(*) FROM tool_families")).scalar() == 0
+        assert c.execute(text("PRAGMA foreign_key_check")).all() == []
+    command.downgrade(cfg, "50a0e1f00009")
+    with engine.connect() as c:
+        assert not new & set(inspect(c).get_table_names())
+    database.run_migrations()
+    with engine.connect() as c:
+        assert new <= set(inspect(c).get_table_names())

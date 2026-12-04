@@ -114,6 +114,21 @@ class DeviceToolSpec(BaseModel):
     name: str
     confirm: bool
     level: Level  # el efectivo (suelo del gateway), no el declarado
+    enabled: bool = True  # False = un admin la desactivó: ni se ofrece al agente ni se llama
+
+
+class ToolSwitch(BaseModel):
+    """`PUT /home/devices/{id}/tools/{tool}`: activar o desactivar una herramienta del aparato."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: bool
+
+
+class FamilyAssign(BaseModel):
+    """`PUT /home/tools/families/{family}`: el aparato del hogar que la tiene (null = libre)."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    device_id: str | None = Field(max_length=64)
 
 
 class DeviceTools(BaseModel):
