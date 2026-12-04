@@ -15,6 +15,7 @@ from fogar_gateway.cli import api, openclaw_access
 from fogar_gateway.cli import tools as tools_text
 from fogar_gateway.cli.access import gateway_instance_id
 from fogar_gateway.cli.output import Out
+from fogar_gateway.services.scopes import OWNER
 
 
 def _uptime(seconds: float) -> str:
@@ -189,7 +190,7 @@ def status(ctx: click.Context) -> None:
         out.json({**state, "local": local, "devices": active_devices})
         return
     people = [u for u in users if u["is_active"]]
-    owners = [u["username"] for u in people if u["role"] == "owner"]
+    owners = [u["username"] for u in people if u["role"] == OWNER]
     # .get con valores por defecto: un gateway de otra versión puede traer otra forma.
     gw, services = state.get("gateway", {}), state.get("services", {})
     uptime = gw.get("uptime_s")

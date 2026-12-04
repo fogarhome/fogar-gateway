@@ -13,6 +13,21 @@ aparatos si es de tipo `ha`). Así, bajar el rol a alguien recorta sus aparatos 
 from collections.abc import Iterable
 from typing import Final, Literal
 
+# Roles de una persona en el hogar (`memberships.role`) y tipos de aparato, con sus constantes:
+# ningún sitio compara contra una cadena suelta.
+Role = Literal["owner", "admin", "member"]
+OWNER: Final = "owner"
+ADMIN: Final = "admin"
+MEMBER: Final = "member"
+ADMIN_ROLES = frozenset({OWNER, ADMIN})
+
+# Etiqueta de aparato (`clients.client_type`). Solo se valida la ENTRADA (create/update/CLI); la
+# respuesta sigue siendo `str` para no romper la lectura de filas antiguas con valores libres (#122).
+ClientType = Literal["ha", "esp32", "web", "app", "screen"]
+HA: Final = "ha"
+SCREEN: Final = "screen"
+
+
 Scope = Literal[
     "conversations:read",
     "conversations:write",
@@ -65,10 +80,10 @@ HOUSEHOLD_CAP = frozenset(
 HA_ONLY = frozenset({HA_BRIDGE, HOME_ANNOUNCE})
 # Una persona nunca llega al puente de HA, ni siquiera owner o admin: es de un aparato del hogar.
 _PERSON_MAX = ALL_SCOPES - HA_ONLY
-_ROLE_CAP = {
-    "owner": _PERSON_MAX,
-    "admin": _PERSON_MAX,
-    "member": DEFAULT_SCOPES | {HOME_CONTROL, TOOLS_PROVIDE},
+_ROLE_CAP: dict[str, frozenset[str]] = {
+    OWNER: _PERSON_MAX,
+    ADMIN: _PERSON_MAX,
+    MEMBER: DEFAULT_SCOPES | {HOME_CONTROL, TOOLS_PROVIDE},
 }
 
 SCOPE_NOT_ALLOWED = "scope_not_allowed"
@@ -86,7 +101,7 @@ def normalize_scopes(scopes: Iterable[str]) -> frozenset[str]:
 def household_cap(client_type: str | None) -> frozenset[str]:
     """El tope de un aparato del hogar: `HOUSEHOLD_CAP`, más el puente de HA y `home:announce` si
     es de tipo `ha`."""
-    return HOUSEHOLD_CAP | HA_ONLY if client_type == "ha" else HOUSEHOLD_CAP
+    return HOUSEHOLD_CAP | HA_ONLY if client_type == HA else HOUSEHOLD_CAP
 
 
 def scope_cap(user_id: str | None, role: str | None, client_type: str | None = None) -> frozenset[str]:

@@ -1,12 +1,19 @@
 """Permisos por aparato (#410): lo que incluye cada scope y el tope de cada aparato."""
 
+from typing import get_args
+
 from fogar_gateway.services.scopes import (
     ALL_SCOPES,
     DEFAULT_SCOPES,
     HOUSEHOLD_CAP,
+    Scope,
     normalize_scopes,
     scope_cap,
 )
+
+
+def test_scope_type_and_all_scopes_agree():
+    assert set(get_args(Scope)) == set(ALL_SCOPES)
 
 
 def test_write_and_admin_include_their_read():
@@ -71,6 +78,15 @@ def test_caps_include_control():
 def test_tools_provide_has_no_implications():
     assert normalize_scopes({"tools:provide"}) == {"tools:provide"}
     assert "tools:provide" not in normalize_scopes({"home:admin"})
+
+
+def test_household_scopes_match_cap():
+    """Lo que ofrece `clients --scope` es exactamente el tope de un aparato del hogar `ha`."""
+    from fogar_gateway.cli.clients import HOUSEHOLD_SCOPES
+    from fogar_gateway.services.scopes import HA, household_cap
+
+    assert len(HOUSEHOLD_SCOPES) == len(set(HOUSEHOLD_SCOPES))
+    assert set(HOUSEHOLD_SCOPES) == household_cap(HA)
 
 
 def test_tools_provide_in_every_cap():

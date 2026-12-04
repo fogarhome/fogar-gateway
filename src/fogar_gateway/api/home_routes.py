@@ -89,8 +89,10 @@ from fogar_gateway.services.notify_device import (
 )
 from fogar_gateway.services.scopes import (
     DEFAULT_SCOPES,
+    HA,
     HA_ONLY,
     HOME_READ,
+    OWNER,
     SCOPE_NOT_ALLOWED,
     household_cap,
     normalize_scopes,
@@ -146,7 +148,7 @@ def _get(session: Session, user_id: str) -> tuple[UserRecord, MembershipRecord]:
 def _is_owner_level(principal: Principal) -> bool:
     if not isinstance(principal, Caller):
         return True  # la máquina
-    return principal.membership is not None and principal.membership.role == "owner"
+    return principal.membership is not None and principal.membership.role == OWNER
 
 
 def _require_owner_level(principal: Principal) -> None:
@@ -160,7 +162,7 @@ def _other_active_owners(session: Session, user_id: str) -> int:
         .join(UserRecord, col(UserRecord.id) == col(MembershipRecord.user_id))
         .where(
             MembershipRecord.home_id == DEFAULT_HOME_ID,
-            MembershipRecord.role == "owner",
+            MembershipRecord.role == OWNER,
             col(UserRecord.is_active).is_(True),
             MembershipRecord.user_id != user_id,
         )
@@ -170,7 +172,7 @@ def _other_active_owners(session: Session, user_id: str) -> int:
 
 def _keep_an_owner(session: Session, user: UserRecord, m: MembershipRecord) -> None:
     """Para quitarle a `user` la condición de dueño activo: 409 si es el último."""
-    if m.role == "owner" and user.is_active and _other_active_owners(session, user.id) == 0:
+    if m.role == OWNER and user.is_active and _other_active_owners(session, user.id) == 0:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="last_owner")
 
 
@@ -199,7 +201,7 @@ def list_users(request: Request) -> list[UserResponse]:
 
 @router.post("/users", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 def create_user(body: UserCreate, principal: Principal = Depends(require_admin)) -> UserResponse:
-    if body.role == "owner":
+    if body.role == OWNER:
         _require_owner_level(principal)
     password_hash = hash_password(body.password)
     with Session(get_engine()) as session:
@@ -232,9 +234,9 @@ def _update(
         raise HTTPException(status_code=422, detail="null_not_allowed")
     with Session(get_engine()) as session:
         user, m = _get(session, user_id)
-        if m.role == "owner" or patch.get("role") == "owner":
+        if m.role == OWNER or patch.get("role") == OWNER:
             _require_owner_level(principal)
-        loses_owner = (patch.get("role", "owner") != "owner") or patch.get("is_active") is False
+        loses_owner = (patch.get("role", OWNER) != OWNER) or patch.get("is_active") is False
         if loses_owner:
             _keep_an_owner(session, user, m)
         if "display_name" in patch:
@@ -274,7 +276,7 @@ def set_password(
     password_hash = hash_password(body.password)
     with Session(get_engine()) as session:
         user, m = _get(session, user_id)
-        if m.role == "owner":
+        if m.role == OWNER:
             _require_owner_level(principal)
         user.password_hash = password_hash
         session.add(user)
@@ -285,7 +287,7 @@ def _delete(user_id: str, principal: Principal) -> tuple[list[str], list[str]]:
     """Borra a la persona; devuelve (todos sus aparatos, los que no estaban retirados)."""
     with Session(get_engine()) as session:
         user, m = _get(session, user_id)
-        if m.role == "owner":
+        if m.role == OWNER:
             _require_owner_level(principal)
         _keep_an_owner(session, user, m)
         devices = _device_ids(session, user_id)
@@ -379,7 +381,7 @@ def _get_device_for(session: Session, client_id: str, principal: Principal) -> C
     rec = _get_or_404(session, client_id)
     if rec.user_id is not None:
         m = session.get(MembershipRecord, (rec.user_id, rec.home_id))
-        if m is not None and m.role == "owner":
+        if m is not None and m.role == OWNER:
             _require_owner_level(principal)
     return rec
 
@@ -602,9 +604,9 @@ def update_client(
         patch["scopes"] = json.dumps(to_list(scopes))
     elif (
         rec.user_id is None
-        and rec.client_type == "ha"
+        and rec.client_type == HA
         and "client_type" in patch
-        and patch["client_type"] != "ha"
+        and patch["client_type"] != HA
     ):
         # Un aparato del hogar que deja de ser `ha` pierde el puente (#457) y `home:announce`
         # (#471) también guardados: volver a `ha` no se los devuelve en silencio. Sigue siendo 200.

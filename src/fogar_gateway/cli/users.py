@@ -6,15 +6,16 @@ argumento (no acaban en el historial de la shell).
 """
 
 import sys
-from typing import Any
+from typing import Any, get_args
 
 import click
 
 from fogar_gateway.cli import api
 from fogar_gateway.cli.output import MUTED, Out, confirm
+from fogar_gateway.services.scopes import ADMIN, MEMBER, OWNER, Role
 
-ROLES = ("owner", "admin", "member")
-ROLE_NAMES = {"owner": "dueño", "admin": "administrador", "member": "miembro"}
+ROLES = get_args(Role)
+ROLE_NAMES = {OWNER: "dueño", ADMIN: "administrador", MEMBER: "miembro"}
 
 COLUMNS = [
     ("USUARIO", "username"),
@@ -87,7 +88,7 @@ def list_(ctx: click.Context) -> None:
 @users.command()
 @click.argument("username")
 @click.option("--name", "display_name", help="Nombre visible (por defecto, el de usuario).")
-@click.option("--role", type=click.Choice(ROLES), default="member", show_default=True)
+@click.option("--role", type=click.Choice(ROLES), default=MEMBER, show_default=True)
 @click.option("--agent", help="Agente que la atiende (por defecto, el de lo común).")
 @click.pass_context
 def add(ctx: click.Context, username: str, display_name: str | None, role: str,

@@ -40,10 +40,15 @@ def audience_for(conversation: Conversation, profile: str | None) -> Audience:
     return {"kind": "person", "user_id": conversation.owner_user_id, "profile": profile}
 
 
+def audience_name(user_id: str | None) -> str:
+    """El único sitio que da formato a la visibilidad/audiencia (se lo manda al plugin):
+    `household` o `person:<user_id>`."""
+    return "household" if user_id is None else f"person:{user_id}"
+
+
 def visibility_of(provider: Client) -> str:
-    return "household" if provider.user_id is None else f"person:{provider.user_id}"
+    return audience_name(provider.user_id)
 
 
 def audience_key(conversation: Conversation) -> str:
-    owner = conversation.owner_user_id
-    return "household" if owner is None else f"person:{owner}"
+    return audience_name(conversation.owner_user_id)

@@ -46,7 +46,13 @@ from fogar_gateway.services.ha import actions as catalog
 from fogar_gateway.services.ha import store
 from fogar_gateway.services.ha.client import HaError
 from fogar_gateway.services.ha.home import HomeAssistantHome
-from fogar_gateway.services.ha.policy import Override, actor_kind, safe_decide
+from fogar_gateway.services.ha.policy import (
+    Decision,
+    DenyReason,
+    Override,
+    actor_kind,
+    safe_decide,
+)
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import HOME_ADMIN, HOME_CONTROL, HOME_READ
 from fogar_gateway.services.stats import HaActionOutcome, gateway_stats
@@ -255,7 +261,7 @@ async def post_action(
         overrides.get(entity_id),
     )
     if decision.kind == "deny":
-        reason = decision.reason or "policy_error"
+        reason: DenyReason = decision.reason or "policy_error"
         await order.finish("denied", reason)
         raise _error(403, "action_not_allowed", reason=reason)
     if decision.kind != "allow" and not (decision.kind == "confirm" and body.confirm is True):
@@ -307,12 +313,14 @@ async def get_controls(
         rows = []
         for spec in specs:
             level = catalog.level_of(spec, entity)
-            if can_act:
-                decision = safe_decide(actor, level, exposed, override)
-                kind, reason = decision.kind, decision.reason
-            else:
-                kind, reason = "deny", MISSING_SCOPE
-            rows.append({"action": spec.action, "level": level, "decision": kind, "reason": reason})
+            decision = (
+                safe_decide(actor, level, exposed, override)
+                if can_act else Decision("deny", MISSING_SCOPE)
+            )
+            rows.append({
+                "action": spec.action, "level": level,
+                "decision": decision.kind, "reason": decision.reason,
+            })
         out[entity_id] = rows
     return {"entities": out}
 

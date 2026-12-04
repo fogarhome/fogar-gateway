@@ -16,6 +16,7 @@ import logging
 import secrets
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Final
 
 from fastapi import Depends, Header, HTTPException, status
 from sqlmodel import Session
@@ -27,11 +28,9 @@ from fogar_gateway.db.models import MembershipRecord, UserRecord
 from fogar_gateway.models.schemas import Client
 from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.reconnection import describe_error
-from fogar_gateway.services.scopes import HOME_ADMIN, Scope
+from fogar_gateway.services.scopes import ADMIN_ROLES, HOME_ADMIN, Scope
 
 logger = logging.getLogger(__name__)
-
-ADMIN_ROLES = frozenset({"owner", "admin"})
 
 _UNAUTHENTICATED = HTTPException(
     status_code=status.HTTP_401_UNAUTHORIZED,
@@ -135,7 +134,7 @@ async def current_principal(
     return await _caller_from_bearer(authorization)
 
 
-MISSING_SCOPE = "missing_scope"
+MISSING_SCOPE: Final = "missing_scope"
 
 
 def missing_scope(scope: str) -> HTTPException:

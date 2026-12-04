@@ -8,12 +8,13 @@ from sqlalchemy import (
     ForeignKey,
     ForeignKeyConstraint,
     Index,
+    String,
     UniqueConstraint,
     event,
 )
 from sqlmodel import Field, SQLModel
 
-from fogar_gateway.services.scopes import DEFAULT_SCOPES, to_list
+from fogar_gateway.services.scopes import DEFAULT_SCOPES, Role, to_list
 
 
 def _gen_uuid() -> str:
@@ -72,7 +73,9 @@ class MembershipRecord(SQLModel, table=True):
 
     user_id: str = Field(foreign_key="users.id", primary_key=True, ondelete="CASCADE")
     home_id: str = Field(foreign_key="homes.id", primary_key=True, ondelete="CASCADE")
-    role: str
+    # SQLModel no mapea Literal: la columna sigue siendo VARCHAR y no se valida al leer, así que una
+    # fila antigua puede traer otro valor; `scope_cap` lo trata como sin permisos (falla cerrado).
+    role: Role = Field(sa_type=String)
     agent: str | None = Field(default=None)
     notify_client_id: str | None = Field(
         default=None,

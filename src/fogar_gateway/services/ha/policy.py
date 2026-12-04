@@ -12,7 +12,7 @@ quien no es admin no actúa, y cualquier excepción aquí dentro es deny `policy
 
 import logging
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, get_args
 
 from fogar_gateway.api.deps import Machine, Principal
 from fogar_gateway.services.ha.actions import Level
@@ -24,12 +24,17 @@ logger = logging.getLogger(__name__)
 
 ActorKind = Literal["machine", "admin", "limited"]
 Override = Literal["all_delicate", "blocked"]
+# Los motivos de un `deny` (los ve el cliente en `reason`). `missing_scope` no sale de `decide`: lo
+# pone `/controls` cuando quien llama no tiene `home:control`.
+DenyReason = Literal[
+    "entity_blocked", "not_exposed", "delicate_requires_admin", "policy_error", "missing_scope"
+]
 
 
 @dataclass(frozen=True)
 class Decision:
     kind: Literal["allow", "confirm", "deny"]
-    reason: str | None = None  # solo en deny
+    reason: DenyReason | None = None  # solo en deny
 
 
 def actor_kind(principal: Principal) -> ActorKind:
@@ -49,7 +54,7 @@ def decide(
         return Decision("deny", "entity_blocked")
     if override not in (None, "all_delicate"):
         raise ValueError("override")
-    if actor not in ("machine", "admin", "limited"):
+    if actor not in get_args(ActorKind):
         raise ValueError("actor")
     # Lo que no es `everyday` a secas es delicado: un nivel desconocido nunca es allow.
     delicate = override == "all_delicate" or level != "everyday"

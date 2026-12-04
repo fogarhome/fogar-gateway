@@ -65,7 +65,7 @@ ERROR = "error"
 # OpenClaw 2026.11.13 contesta así a un método que nadie registró; `fogar.hello` no lleva
 # parámetros, así que no tiene otra causa: el plugin no está.
 _UNKNOWN_METHOD = "INVALID_REQUEST"
-_DROP_CODES = frozenset({"orchestrator_unavailable", "orchestrator_disconnected"})
+_DROP_CODES = frozenset({"orchestrator_unavailable", ORCHESTRATOR_DISCONNECTED})
 
 
 class _Orchestrator(Protocol):

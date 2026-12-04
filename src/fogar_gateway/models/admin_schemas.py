@@ -17,14 +17,10 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from fogar_gateway.core.session_key import AGENT_ID_PATTERN
 from fogar_gateway.db.models import ClientRecord
 from fogar_gateway.models.schemas import CREDENTIAL_MAX_LEN, Capabilities, OutputMode
-from fogar_gateway.services.scopes import Scope
+from fogar_gateway.services.scopes import MEMBER, ClientType, Role, Scope
 
 # Scopes pedidos o concedidos (#410): sin repetir de más; `write`/`admin` incluyen su `read`.
 Scopes = Annotated[list[Scope], Field(max_length=8)]
-
-# Etiqueta de cliente. Solo se valida la ENTRADA (create/update/CLI); la respuesta
-# sigue siendo `str` para no romper la lectura de filas antiguas con valores libres (#122).
-ClientType = Literal["ha", "esp32", "web", "app", "screen"]
 
 
 # Tipos acotados solo para la ENTRADA (#217 / G-28). Los topes superiores evitan
@@ -235,7 +231,6 @@ class PairRequest(BaseModel):
 # Sesión de usuario (M20)
 # ---------------------------------------------------------------------------
 
-Role = Literal["owner", "admin", "member"]
 Username = Annotated[
     str, StringConstraints(strip_whitespace=True, to_lower=True, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 ]
@@ -247,7 +242,7 @@ class UserCreate(BaseModel):
     username: Username
     display_name: _Name
     password: Password
-    role: Role = "member"
+    role: Role = MEMBER
     agent: AgentName | None = None
 
 
