@@ -290,6 +290,14 @@ class ToolCalls:
         if self._generation != generation:
             # `fail_all` pasó mientras esperaba (gracia o perfil): se cierra igual, sin mandarla.
             return CallResult(False, error=self._fail_outcome), provider, decision
+        # La herramienta como está ahora: un admin pudo desactivarla (o reasignar la familia)
+        # durante los await de arriba.
+        now_found = self._catalog.provider_of(call.tool, self._clock())
+        if now_found is None or now_found[0].id != provider.id:
+            return CallResult(False, error=DEVICE_OFFLINE), provider, decision
+        decision = decide(conversation, provider, now_found[1], actor)
+        if decision.effect != "allow":
+            return CallResult(False, error=NOT_ALLOWED), provider, decision
         if self._in_flight.get(provider.id, 0) >= MAX_IN_FLIGHT:
             return CallResult(False, error=DEVICE_BUSY), provider, decision
         call_id = uuid.uuid4().hex

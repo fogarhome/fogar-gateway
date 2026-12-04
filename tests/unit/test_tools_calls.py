@@ -226,6 +226,21 @@ async def test_a_tool_disabled_by_an_admin_is_not_allowed(monkeypatch):
     assert (await task).ok
 
 
+async def test_a_tool_disabled_during_the_call_never_reaches_the_device(monkeypatch):
+    env = Env(monkeypatch)
+    c = client()
+    dev = env.provide(c)
+
+    async def profile_while_an_admin_disables_it(cid, uid):
+        env.catalog.set_enabled(c.id, spec().name, False)  # entre la decisión y la publicación
+        return None
+
+    monkeypatch.setattr(env.calls, "_profile", profile_while_an_admin_disables_it)
+    res = await env.calls.handle(call(sk=MINE_SK))
+    assert res.error == "not_allowed" and dev.published == []
+    assert env.records[0]["outcome"] == "not_allowed"
+
+
 @pytest.mark.parametrize("args", [{"title": "x"}, ["x"], "x"])  # también los no-objeto
 async def test_invalid_args_never_reaches_device(monkeypatch, args):
     env = Env(monkeypatch)
