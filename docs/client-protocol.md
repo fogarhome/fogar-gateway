@@ -183,12 +183,22 @@ Content-Type: application/json
 
 | Respuesta | Qué significa |
 |-----------|---------------|
-| `201 {"client_id", "token", "scopes", "user": {"id", "username", "display_name", "role"}, "home": {"id", "name"}}` | Dentro. `token` es la credencial de este aparato: **solo llega aquí, una vez**. Guárdalo como una contraseña (en el Llavero, nunca en un log) y úsalo como `token` en el handshake (§1) y como `Authorization: Bearer` en HTTP. `scopes`, los permisos concedidos (ver «Permisos») |
+| `201 {"client_id", "token", "scopes", "levels", "user": {"id", "username", "display_name", "role"}, "home": {"id", "name"}}` | Dentro. `token` es la credencial de este aparato: **solo llega aquí, una vez**. Guárdalo como una contraseña (en el Llavero, nunca en un log) y úsalo como `token` en el handshake (§1) y como `Authorization: Bearer` en HTTP. `scopes`, los permisos concedidos (ver «Permisos»); `levels`, los niveles de acceso que puede usar (ver `GET /auth/me`) |
 | `401 {"detail": "invalid_credentials"}` | Usuario o contraseña incorrectos, o cuenta desactivada (siempre el mismo) |
 | `403 {"detail": "insecure_transport"}` | Por HTTP desde la red de casa la contraseña iría en claro: el gateway solo la acepta por HTTPS, o por HTTP desde su propia máquina o la tailnet. Usa la URL `https://` del gateway |
 | `429 {"detail": "too_many_attempts"}` + `Retry-After` | Demasiados fallos seguidos (por IP o por cuenta): espera esos segundos |
 
-**El token no caduca ni se refresca:** vale hasta que se retira. `GET /auth/me` (con Bearer) dice quién eres, tu rol y los `scopes` efectivos de este aparato; `POST /auth/logout` retira este aparato (al cerrar sesión, **borra también lo que tengas en caché de esa persona**: un iPad puede ser compartido); `GET /auth/devices` y `DELETE /auth/devices/{id}`, los aparatos de la persona; `PATCH /auth/me` con `{"notify_client_id"}` elige su dispositivo de avisos, uno de sus aparatos personales activos (`422 invalid_notify_device` si no). Una contraseña nunca va en el handshake ni se guarda en el cliente.
+**El token no caduca ni se refresca:** vale hasta que se retira. `/auth/*` son **acciones propias** (`self.*`): solo de la persona de ese aparato (la máquina y un aparato del hogar reciben `401 not_authenticated`), sin pedir ningún scope; las que cambian algo quedan en la auditoría.
+
+| Ruta | Qué hace |
+|---|---|
+| `GET /auth/me` | quién eres, tu rol, tu hogar, este aparato, sus `scopes` efectivos y **`levels`**: los niveles de acceso que puedes usar con este aparato, de menor a mayor (`["read", "operate"]`, o `["read", "operate", "sensitive", "manage"]` si eres owner/admin **y** el aparato tiene `home:admin`). Un cliente (el panel web) decide qué enseñar con `levels`, no calculando «admin» por el rol: `manage` = lo del hogar entero. Es lo mismo que contestará el gateway, pero **el gateway decide siempre** |
+| `PATCH /auth/me` | `{"notify_client_id"}` elige tu dispositivo de avisos, uno de tus aparatos personales activos (`422 invalid_notify_device` si no). `{"password", "current_password"}` cambia tu contraseña (`password`: 8–1024 caracteres): **exige la actual** (ver abajo) |
+| `GET /auth/devices` | tus aparatos con sesión |
+| `DELETE /auth/devices/{id}` | retira uno de los tuyos. Si **no es el de esta petición**, exige `{"current_password"}` en el cuerpo (quitarle el acceso a otro aparato con solo un token robado no se puede). Retirar el de esta petición no pide nada. `404` si no es tuyo |
+| `POST /auth/logout` | retira este aparato (al cerrar sesión, **borra también lo que tengas en caché de esa persona**: un iPad puede ser compartido) |
+
+**La contraseña actual** (`PATCH /auth/me` con `password`, y `DELETE /auth/devices/{id}` de otro aparato) usa el mismo limitador que el login (mismas llaves por IP y por cuenta: los fallos de uno cuentan para el otro): `422 {"detail": "current_password_required"}` si falta, `403 {"detail": "invalid_current_password"}` si no es la actual (queda un deny `invalid_credential` en la auditoría, sin lo que se tecleó) y `429 {"detail": "too_many_attempts"}` + `Retry-After` tras demasiados fallos. **Cambio de contrato (5.3):** antes, `DELETE /auth/devices/{id}` de otro aparato propio devolvía 204 sin cuerpo; ahora, sin `current_password`, `422`. Una contraseña nunca va en el handshake ni se guarda en el cliente.
 
 ### Permisos (scopes, 5.0)
 
@@ -226,6 +236,16 @@ Lo que cambia para un aparato del hogar con `home:read` (la tele, Home Assistant
 | `/events`: `device_added/updated/removed/connected/disconnected` de un aparato personal | los recibía | no los recibe (los del hogar, sí) |
 
 Quien es admin/owner **y** tiene `home:admin` en el aparato lo ve todo, y queda auditado. Un admin cuyo aparato solo pidió `home:read` recibe `403 {"detail": "missing_scope"}` (con `scope="home:admin"`): el aparato manda. Integraciones: la de Home Assistant sigue listando los aparatos del hogar para `fogar.announce`; deja de ver los aparatos personales (y sus sensores de conexión).
+
+**Cada punto de entrada declara su acción** (5.3, PR 3): las rutas HTTP, los WebSocket (`/ws/stream`, `/speech/dictation`, `/ws/ha`: el handshake y la revalidación deciden con `authorize`, con los mismos cierres 4011 y 4200) y los publicadores de eventos; las únicas sin autorización son `GET /healthz`, `GET /ready`, `GET /.well-known/fogar-gateway`, `POST /pair`, `POST /auth/login` y la web. Los códigos de error no cambian: lo que fallaría por un motivo fino (`insufficient_role`, `owner_required`, `not_visible`…) sale con el código de siempre (`missing_scope` con su cabecera, `owner_only`, `404`); el motivo fino va solo a la auditoría.
+
+**Tocar a un dueño** (crear uno o dar ese rol, cambiar, borrar, cambiar su contraseña, o editar, retirar o rotar la clave de un aparato personal suyo) es de un owner o de la máquina: `403 {"detail": "owner_only"}` para un admin.
+
+**Auditoría de lo que cambia** (`manage`): la fila de `audit_events` va **en la misma transacción** que el cambio (personas, aparatos, `PATCH /home`, ajustes de entidades de HA); si no se puede escribir, no se hace y la respuesta es `503 {"detail": {"code": "audit_unavailable"}}` (se puede repetir). Abrir o cancelar un código de emparejamiento y reconectar OpenClaw (no tienen transacción propia) y retirar o enlazar un perfil de aparato escriben la fila **justo antes** y se rechazan igual. La fila lleva quién (`actor_kind`, `user_id`, `role`, `device_id`, `channel`, `trace_id`), la acción, el recurso (solo ids) y un `detail` acotado: el delta de rol y de scopes (`role`, `was_role`, `active`, `scopes_added`, `scopes_removed`), el id del código de emparejamiento usado (`pairing_id`) y el origen (`loopback`/`lan`/`other`/`unattributed`); nunca nombres, contraseñas, claves, códigos ni texto. También dejan fila: el inicio de sesión (el fallo, sin lo tecleado) y `POST /pair` (con el código usado), `POST /home/devices/{id}/say` (con su resultado, nunca el texto), las acciones propias de `/auth/*` que cambian algo, todo `deny` (un scope que falta en la puerta del canal incluido, la entidad de HA no expuesta que da 404 y el `missing_scope` de `/home/ha/controls`) y la lectura de la propia auditoría.
+
+**`GET /home/audit?before=&limit=`** (`manage`: owner/admin con `home:admin`, o la máquina): `{"events": [...]}`, lo más nuevo primero (`limit` 1–200, 50 por defecto; `before` = un `id` para paginar). Cada evento trae las columnas de `audit_events` con `detail` ya como objeto. **Privacidad:** un admin no ve los ids de las conversaciones privadas de otra persona (ni de una que ya no existe): `conversation_id` (y `resource_id` si el recurso es una conversación) salen `null` y el evento lleva `"masked": true`. La máquina las ve todas, como en `/conversations`.
+
+**`/system/state/stream`** se corta al cambiar el rol de la persona o los scopes del aparato (como `/events` y `/home/ha/stream`): reconecta y vuelve a abrirse con los permisos de ahora, sin esperar a su plazo.
 
 ### Cuando la clave deja de valer
 
