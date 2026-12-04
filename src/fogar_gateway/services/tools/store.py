@@ -3,7 +3,7 @@ los perfiles personales. Todo síncrono sobre `get_engine()`; las rutas lo llama
 `asyncio.to_thread`. El registro no lleva argumentos ni resultados; los `label` de los perfiles
 son de la casa y nunca van a un log a INFO o más."""
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
@@ -19,6 +19,8 @@ from fogar_gateway.db.models import (
     ToolCallRecord,
     UserRecord,
 )
+from fogar_gateway.services.db_client import effective_scopes
+from fogar_gateway.services.scopes import ADMIN_ROLES, MEMBER, Role
 from fogar_gateway.services.tools.catalog import DeviceProfile
 
 # Retención del registro: lo que llegue antes.
@@ -53,6 +55,52 @@ def _who(record_id: str | None, name: str | None) -> dict[str, str] | None:
 def _family(profile_id: str) -> str:
     """La familia de un perfil: el prefijo antes de `:` (todo el id si no lo tiene)."""
     return profile_id.partition(":")[0]
+
+
+# --- identidad del turno -----------------------------------------------------------------
+
+
+def turn_identity(
+    home_id: str, owner_user_id: str, origin_client_id: str
+) -> tuple[Role, frozenset[str]] | None:
+    """Lo que se lee EN LA LLAMADA para el `Actor` de un turno en una conversación privada: el rol
+    de su dueño hoy y los scopes efectivos del aparato que originó el turno. None si el dueño ya
+    no está activo o no es del hogar. Un aparato de origen que ya no existe o está inactivo no
+    tiene scopes (nunca de más); un rol que no es uno de los tres es `member`."""
+    with Session(get_engine()) as s:
+        user = s.get(UserRecord, owner_user_id)
+        membership = s.get(MembershipRecord, (owner_user_id, home_id))
+        if user is None or not user.is_active or membership is None:
+            return None
+        origin = s.get(ClientRecord, origin_client_id)
+        scopes: frozenset[str] = frozenset()
+        if origin is not None and origin.is_active and origin.home_id == home_id:
+            origin_membership = (
+                s.get(MembershipRecord, (origin.user_id, origin.home_id)) if origin.user_id else None
+            )
+            scopes = effective_scopes(origin, origin_membership)
+        role: Role = membership.role if membership.role in ADMIN_ROLES else MEMBER
+        return role, scopes
+
+
+def owner_roles(pairs: Iterable[tuple[str, str]]) -> dict[tuple[str, str], Role]:
+    """(hogar, persona) → su rol de hoy, solo de personas activas (para el `role` de las
+    audiencias del catálogo del plugin). Quien falta, no está activo o tiene un rol que no es uno
+    de los tres, queda fuera o es `member`: nunca de más."""
+    wanted = set(pairs)
+    if not wanted:
+        return {}
+    with Session(get_engine()) as s:
+        rows = s.exec(
+            select(MembershipRecord)
+            .join(UserRecord, col(UserRecord.id) == col(MembershipRecord.user_id))
+            .where(col(MembershipRecord.user_id).in_({u for _, u in wanted}))
+            .where(col(UserRecord.is_active))
+        ).all()
+    return {
+        (m.home_id, m.user_id): (m.role if m.role in ADMIN_ROLES else MEMBER)
+        for m in rows if (m.home_id, m.user_id) in wanted
+    }
 
 
 # --- registro de llamadas ---------------------------------------------------------------

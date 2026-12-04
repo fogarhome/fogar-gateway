@@ -5,8 +5,10 @@ cuatro métodos que el plugin registra en OpenClaw (`PLUGIN_METHODS`):
 
 - `fogar.hello` `{}` → `{"version", "families": {"tv": ["tv_activity", …]}}`: qué familias y
   herramientas conoce el plugin (`known()`, lo que acepta `parse_catalog`).
-- `fogar.catalog` `{"tools": [...], "audiences": {sessionKey: "household" | "person:<id>"}}`:
-  el catálogo vivo (sin las herramientas `confirm`) y el público de las conversaciones con
+- `fogar.catalog` `{"tools": [...], "audiences": {sessionKey: {"audience": "household" |
+  "person:<id>", "role": "owner" | "admin" | "member"}}}`: el catálogo vivo (sin las herramientas
+  `confirm`, cada una con su `level` efectivo) y el público, con el rol efectivo de quien habla
+  (el hogar, `member`; una privada, el rol de su dueño al enviarlo), de las conversaciones con
   actividad en los últimos `AUDIENCE_DAYS` días, la más reciente primero, como mucho
   `MAX_AUDIENCES`. Coalescido: una ráfaga de cambios es un solo envío.
 - `fogar.nextCall` `{"waitMs": 55000}` → `{"call": {...} | null}`: espera larga; hay siempre
@@ -34,6 +36,7 @@ from typing import Any, Protocol
 from fogar_gateway.services.conversations import Conversation
 from fogar_gateway.services.openclaw.client import OrchestratorRequestError
 from fogar_gateway.services.reconnection import describe_error
+from fogar_gateway.services.scopes import MEMBER
 from fogar_gateway.services.teardown import Teardown, retrieve_outcome
 from fogar_gateway.services.tools.calls import (
     ORCHESTRATOR_DISCONNECTED,
@@ -109,8 +112,13 @@ class PluginLink:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         debounce_s: float = 0.2,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        roles_of: Callable[[Iterable[tuple[str, str]]], Awaitable[Mapping[tuple[str, str], str]]]
+        | None = None,
     ) -> None:
         self._orchestrator = orchestrator
+        # (hogar, persona) → su rol de ahora, para los `role` de las audiencias; sin él o ante un
+        # fallo, todos `member` (nunca de más).
+        self._roles_of = roles_of
         self._calls = calls
         self._catalog = catalog
         self._conversations = conversations
@@ -370,30 +378,53 @@ class PluginLink:
                 return  # el próximo hello bueno lo manda
             await self._push_catalog()
 
-    def _catalog_payload(self) -> dict[str, Any]:
-        tools = [
-            {
-                "name": spec.name,
-                "description": spec.description,
-                "input_schema": spec.input_schema,
-                "timeout_s": spec.timeout_s,
-                "online": online,
-                "visibility": visibility_of(provider),
-            }
-            for provider, spec, online in self._catalog.snapshot(self._clock())
-            if not spec.confirm
-        ]
+    def _active(self) -> list[Conversation]:
+        """Las conversaciones con actividad en los últimos `AUDIENCE_DAYS` días, la más reciente
+        primero, como mucho `MAX_AUDIENCES`."""
         since = self._now() - timedelta(days=AUDIENCE_DAYS)
         active = sorted(
             (c for c in self._conversations if c.active_at is not None and c.active_at >= since),
             key=lambda c: c.active_at or since,
             reverse=True,
         )
-        audiences = {c.session_key: audience_key(c) for c in active[:MAX_AUDIENCES]}
+        return active[:MAX_AUDIENCES]
+
+    async def _roles(self) -> Mapping[tuple[str, str], str]:
+        pairs = {(c.home_id, c.owner_user_id) for c in self._active() if c.owner_user_id}
+        if not pairs or self._roles_of is None:
+            return {}
+        try:
+            return await self._roles_of(pairs)
+        except Exception as e:  # noqa: BLE001 — frontera con la BD: sin rol, `member`
+            logger.warning("tools: roles de las audiencias no disponibles: %s", describe_error(e))
+            return {}
+
+    def _catalog_payload(self, roles: Mapping[tuple[str, str], str] | None = None) -> dict[str, Any]:
+        roles = roles or {}
+        tools = [
+            {
+                "name": spec.name,
+                "description": spec.description,
+                "input_schema": spec.input_schema,
+                "timeout_s": spec.timeout_s,
+                "level": spec.level,  # el efectivo (suelo del gateway), no el declarado
+                "online": online,
+                "visibility": visibility_of(provider),
+            }
+            for provider, spec, online in self._catalog.snapshot(self._clock())
+            if not spec.confirm
+        ]
+        audiences = {
+            c.session_key: {
+                "audience": audience_key(c),
+                "role": roles.get((c.home_id, c.owner_user_id), MEMBER) if c.owner_user_id else MEMBER,
+            }
+            for c in self._active()
+        }
         return {"tools": tools, "audiences": audiences}
 
     async def _push_catalog(self) -> None:
-        payload = self._catalog_payload()
+        payload = self._catalog_payload(await self._roles())
         try:
             await self._orchestrator.request("fogar.catalog", payload, REQUEST_TIMEOUT_S)
         except OrchestratorRequestError as e:

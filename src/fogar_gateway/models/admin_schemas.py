@@ -112,6 +112,7 @@ class ClientUpdate(BaseModel):
 class DeviceToolSpec(BaseModel):
     name: str
     confirm: bool
+    level: str  # el efectivo (suelo del gateway), no el declarado
 
 
 class DeviceTools(BaseModel):

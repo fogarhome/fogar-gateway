@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Final
 
-from fogar_gateway.services.authz.model import Action
+from fogar_gateway.services.authz.model import LEVELS, Action
 
 _ALL: Final = (
     # Home Assistant: `delicate` del catálogo (`services/ha/actions.py`) es `sensitive`.
@@ -20,6 +20,12 @@ _ALL: Final = (
     # Todo uso de la `X-Admin-Token` (§2.7). Es `manage` (retención de 180 días en la auditoría)
     # aunque sea una lectura: la puerta de recuperación es lo que más importa poder reconstruir.
     Action("system.admin_token.use", "manage"),
+    # Herramientas de los aparatos (§2.6): una acción por nivel; el nivel efectivo de la
+    # herramienta (`services/tools/catalog.py`) elige cuál. Son actos, no lecturas.
+    Action("tools.call.read", "read"),
+    Action("tools.call.operate", "operate"),
+    Action("tools.call.sensitive", "sensitive"),
+    Action("tools.call.manage", "manage"),
 )
 ACTIONS: Final[Mapping[str, Action]] = MappingProxyType({a.id: a for a in _ALL})
 
@@ -30,3 +36,6 @@ HOME_DEVICES_PERSONAL_READ: Final = ACTIONS["home.devices.personal.read"]
 SYSTEM_SESSIONS_READ: Final = ACTIONS["system.sessions.read"]
 SYSTEM_ACCESS_READ: Final = ACTIONS["system.access.read"]
 ADMIN_TOKEN_USE: Final = ACTIONS["system.admin_token.use"]
+TOOLS_CALL: Final[Mapping[str, Action]] = MappingProxyType(
+    {level: ACTIONS[f"tools.call.{level}"] for level in LEVELS}
+)

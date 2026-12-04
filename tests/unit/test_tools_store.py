@@ -57,6 +57,65 @@ def _call_at(engine, at: datetime, tool: str = "tv_play") -> None:
         s.commit()
 
 
+def _role(engine, user_id: str, role: str) -> None:
+    with Session(engine) as s:
+        m = s.get(MembershipRecord, (user_id, HOME))
+        m.role = role
+        s.add(m)
+        s.commit()
+
+
+def _origin(engine, client_id: str, scopes: str, *, user_id: str | None = None, active: bool = True):
+    with Session(engine) as s:
+        s.add(ClientRecord(
+            id=client_id, name=client_id, key_hash=f"h-{client_id}", user_id=user_id,
+            scopes=scopes, is_active=active,
+        ))
+        s.commit()
+
+
+def test_turn_identity_reads_the_role_of_now_and_the_origin_scopes(engine):
+    _user(engine, "ana", "Ana")
+    _role(engine, "ana", "admin")
+    _origin(engine, "phone", '["conversations:write", "home:admin", "tools:provide"]', user_id="ana")
+    role, scopes = store.turn_identity(HOME, "ana", "phone")
+    assert role == "admin" and "home:admin" in scopes
+    _role(engine, "ana", "member")  # le bajan el rol: se ve en la siguiente lectura
+    role, scopes = store.turn_identity(HOME, "ana", "phone")
+    assert role == "member" and "home:admin" not in scopes  # y el tope recorta sus aparatos
+
+
+def test_turn_identity_without_an_owner_or_with_a_dead_origin(engine):
+    _user(engine, "ana", "Ana")
+    _user(engine, "baja", "Baja", active=False)
+    _user(engine, "fuera", "Fuera", member=False)
+    _origin(engine, "off", '["home:admin"]', active=False)
+    assert store.turn_identity(HOME, "baja", "x") is None  # inactiva
+    assert store.turn_identity(HOME, "fuera", "x") is None  # no es del hogar
+    assert store.turn_identity(HOME, "nadie", "x") is None
+    assert store.turn_identity(HOME, "ana", "no-existe") == ("member", frozenset())
+    assert store.turn_identity(HOME, "ana", "off") == ("member", frozenset())  # sin scopes, nunca de más
+
+
+def test_turn_identity_unknown_role_is_member(engine):
+    _user(engine, "ana", "Ana")
+    _role(engine, "ana", "superuser")
+    assert store.turn_identity(HOME, "ana", "x")[0] == "member"
+
+
+def test_owner_roles(engine):
+    for uid in ("ana", "bea", "cai"):
+        _user(engine, uid, uid)
+    _user(engine, "baja", "Baja", active=False)
+    _role(engine, "ana", "owner")
+    _role(engine, "bea", "weird")
+    _role(engine, "baja", "admin")
+    pairs = [(HOME, u) for u in ("ana", "bea", "baja", "nadie")]
+    assert store.owner_roles(pairs) == {(HOME, "ana"): "owner", (HOME, "bea"): "member"}
+    assert store.owner_roles([("otro", "ana")]) == {}  # el hogar cuenta
+    assert store.owner_roles([]) == {}
+
+
 def test_record_and_list_calls_newest_first(engine):
     _device(engine, "tv", "Tele")
     _user(engine, "ana", "Ana")
