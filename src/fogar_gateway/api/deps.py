@@ -15,20 +15,31 @@ import asyncio
 import logging
 import secrets
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
 from typing import Final
+from uuid import uuid4
 
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, Request, status
 from sqlmodel import Session
 
 from fogar_gateway.core.config import settings
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
 from fogar_gateway.db.database import get_engine
 from fogar_gateway.db.models import MembershipRecord, UserRecord
-from fogar_gateway.models.schemas import Client
+from fogar_gateway.services.authz import (
+    Actor,
+    Caller,
+    Machine,
+    PersonalCaller,
+    Principal,
+    actor_from_principal,
+)
 from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.reconnection import describe_error
-from fogar_gateway.services.scopes import ADMIN_ROLES, HOME_ADMIN, Scope
+from fogar_gateway.services.scopes import HOME_ADMIN, Scope
+
+# `Machine`, `Caller` y `PersonalCaller` viven en `services/authz` (la autorización no importa de
+# `api/`); aquí se reexportan.
+__all__ = ["Caller", "Machine", "PersonalCaller", "Principal"]
 
 logger = logging.getLogger(__name__)
 
@@ -47,28 +58,6 @@ def admin_token_matches(given: str) -> bool:
     # G-30 (#216): tiempo constante. Bytes porque compare_digest(str, str) lanza
     # TypeError con caracteres no ASCII (eso sería un 500 en vez de un 401).
     return secrets.compare_digest(given.encode("utf-8"), settings.ADMIN_TOKEN.encode("utf-8"))
-
-
-@dataclass(frozen=True)
-class Caller:
-    """Quien llama con el token de un aparato. Uno del hogar no tiene persona (`user` y
-    `membership` None)."""
-
-    device: Client
-    user: UserRecord | None = None
-    membership: MembershipRecord | None = None
-
-    @property
-    def is_admin(self) -> bool:
-        return self.membership is not None and self.membership.role in ADMIN_ROLES
-
-
-@dataclass(frozen=True)
-class PersonalCaller(Caller):
-    """Un aparato personal: siempre con su persona activa y su membresía (`/auth`)."""
-
-    user: UserRecord
-    membership: MembershipRecord
 
 
 def _user_and_membership(user_id: str, home_id: str) -> tuple[UserRecord, MembershipRecord] | None:
@@ -110,14 +99,6 @@ async def current_caller(authorization: str | None = Header(default=None)) -> Pe
     return caller
 
 
-@dataclass(frozen=True)
-class Machine:
-    """La CLI o la recuperación con `ADMIN_TOKEN`, en la máquina del gateway."""
-
-
-Principal = Machine | Caller
-
-
 async def current_principal(
     x_admin_token: str | None = Header(default=None),
     authorization: str | None = Header(default=None),
@@ -132,6 +113,15 @@ async def current_principal(
             raise HTTPException(status_code=401, detail="Invalid admin token")
         return Machine()
     return await _caller_from_bearer(authorization)
+
+
+async def current_actor(
+    request: Request, principal: Principal = Depends(current_principal)
+) -> Actor:
+    """El `Actor` de esta petición (ADR de autorización): el principal con el rol leído ahora y
+    el `request_id` como `trace_id`."""
+    trace_id = request.scope.get("state", {}).get("request_id") or str(uuid4())
+    return actor_from_principal(principal, trace_id)
 
 
 MISSING_SCOPE: Final = "missing_scope"
