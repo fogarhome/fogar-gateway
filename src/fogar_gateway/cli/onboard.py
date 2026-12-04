@@ -490,7 +490,8 @@ def _read_answers(path: Path) -> Any:
 
     from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-    from fogar_gateway.models.admin_schemas import ClientType, _Name
+    from fogar_gateway.models.admin_schemas import _Name
+    from fogar_gateway.services.scopes import ClientType
 
     try:
         with open(path, "rb") as f:

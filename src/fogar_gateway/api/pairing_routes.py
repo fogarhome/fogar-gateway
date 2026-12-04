@@ -52,7 +52,9 @@ from fogar_gateway.services.auth import new_key
 from fogar_gateway.services.pairing import InvalidCode, Pairing, PairingFull, PairingStore
 from fogar_gateway.services.scopes import (
     DEFAULT_SCOPES,
+    HA,
     HA_BRIDGE,
+    SCREEN,
     SCREEN_PAIRING_SCOPES,
     normalize_scopes,
     to_list,
@@ -80,7 +82,7 @@ def _retire_previous_ha(session: Session, new: ClientRecord) -> list[str]:
     old = session.exec(
         select(ClientRecord).where(
             ClientRecord.home_id == new.home_id,
-            ClientRecord.client_type == "ha",
+            ClientRecord.client_type == HA,
             ClientRecord.user_id.is_(None),  # type: ignore[union-attr]
             ClientRecord.retired_at.is_(None),  # type: ignore[union-attr]
             ClientRecord.id != new.id,
@@ -133,7 +135,7 @@ def pair(
         asked = template.get("scopes")
         if asked is not None:
             approved = normalize_scopes(asked)
-        elif template.get("client_type") == "screen":
+        elif template.get("client_type") == SCREEN:
             approved = SCREEN_PAIRING_SCOPES  # una pantalla ofrece herramientas (#480)
         else:
             approved = DEFAULT_SCOPES
@@ -143,7 +145,7 @@ def pair(
         record = create_client_record(session, ClientCreate(**{**fields, "client_key": key}))
         # Solo si el tipo `ha` lo fijó el administrador y el aparato nuevo recibe de verdad el
         # puente: quien canjea un código sin tipo, o pide scopes sin él, no echa al HA vivo.
-        if template.get("client_type") == "ha" and HA_BRIDGE in granted:
+        if template.get("client_type") == HA and HA_BRIDGE in granted:
             replaced.extend(_retire_previous_ha(session, record))
         return record
 

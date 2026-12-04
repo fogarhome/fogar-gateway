@@ -89,6 +89,7 @@ from fogar_gateway.services.notify_device import (
 )
 from fogar_gateway.services.scopes import (
     DEFAULT_SCOPES,
+    HA,
     HA_ONLY,
     HOME_READ,
     OWNER,
@@ -603,9 +604,9 @@ def update_client(
         patch["scopes"] = json.dumps(to_list(scopes))
     elif (
         rec.user_id is None
-        and rec.client_type == "ha"
+        and rec.client_type == HA
         and "client_type" in patch
-        and patch["client_type"] != "ha"
+        and patch["client_type"] != HA
     ):
         # Un aparato del hogar que deja de ser `ha` pierde el puente (#457) y `home:announce`
         # (#471) también guardados: volver a `ha` no se los devuelve en silencio. Sigue siendo 200.
