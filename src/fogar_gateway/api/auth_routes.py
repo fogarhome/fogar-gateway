@@ -13,8 +13,7 @@ cada petición busca el token en la BD, así que retirar el dispositivo lo corta
                                      scopes efectivos), los `levels` que puedo usar y mi
                                      dispositivo de avisos
   PATCH  /auth/me                  — elige mi dispositivo de avisos: uno de mis aparatos
-                                     personales activos (`null` lo quita); cambia mi contraseña
-                                     (`password` + `current_password`)
+                                     personales activos (`null` lo quita)
   GET    /auth/devices             — mis dispositivos con sesión
   DELETE /auth/devices/{id}        — retira uno de los míos; si no es el de esta petición, con
                                      `{"current_password"}` en el cuerpo
@@ -63,7 +62,6 @@ from fogar_gateway.services.audit import add_audit, audit, audit_sync
 from fogar_gateway.services.auth import (
     DUMMY_PASSWORD_HASH,
     LoginLimiter,
-    hash_password,
     login_transport_ok,
     new_key,
     verify_password,
@@ -256,7 +254,6 @@ async def _check_current_password(
         )
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="invalid_current_password")
     limiter.succeeded(*keys)
-    limiter.succeeded(*keys)
 
 
 @router.get("/me")
@@ -269,37 +266,19 @@ def me(
 
 
 @router.patch("/me")
-async def update_me(
+def update_me(
     body: MeUpdate,
-    request: Request,
     actor: Actor = Depends(current_actor),
     caller: PersonalCaller = Depends(current_caller),
     decision: Decision = _gate("self.me.update"),
 ) -> dict[str, Any]:
     """El dispositivo de avisos de la persona (#407): solo uno de sus aparatos personales activos;
-    un aviso privado nunca suena en un aparato del hogar ni de otra persona. Y su contraseña: la
-    nueva (`password`) exige la actual (`current_password`)."""
+    un aviso privado nunca suena en un aparato del hogar ni de otra persona."""
     patch = body.model_dump(exclude_unset=True)
-    new_hash = None
-    if (new_password := patch.get("password")) is not None:
-        await _check_current_password(
-            request, caller, actor, "self.me.update", patch.get("current_password")
-        )
-        new_hash = await asyncio.to_thread(hash_password, new_password)
-    await asyncio.to_thread(_update_me, caller, patch, new_hash)
-    # Lo que cambió, sin su valor: la contraseña es una credencial; el aviso, una elección.
-    await audit(
-        actor, decision, resource_type="user", resource_id=caller.user.id, outcome="ok",
-        target="password" if new_hash is not None else "notify_device",
-    )
-    return await asyncio.to_thread(_me, caller, list(usable_levels(actor)))
-
-
-def _update_me(caller: PersonalCaller, patch: dict[str, Any], new_hash: str | None) -> None:
-    with Session(get_engine()) as session:
-        if "notify_client_id" in patch:
-            notify = patch["notify_client_id"]
-            home_id = caller.device.home_id
+    if "notify_client_id" in patch:
+        notify = patch["notify_client_id"]
+        home_id = caller.device.home_id
+        with Session(get_engine()) as session:
             if notify is not None and not personal_device_ok(
                 session, caller.user.id, home_id, notify
             ):
@@ -309,13 +288,13 @@ def _update_me(caller: PersonalCaller, patch: dict[str, Any], new_hash: str | No
                 raise HTTPException(status_code=401, detail="not_authenticated")
             membership.notify_client_id = notify
             session.add(membership)
-        if new_hash is not None:
-            user = session.get(UserRecord, caller.user.id)
-            if user is None:  # dada de baja entre la auth y aquí
-                raise HTTPException(status_code=401, detail="not_authenticated")
-            user.password_hash = new_hash
-            session.add(user)
-        session.commit()
+            session.commit()
+        # Lo que cambió, sin su valor: una elección, no un dato. Un cuerpo vacío no cambia nada.
+        audit_sync(
+            actor, decision, resource_type="user", resource_id=caller.user.id, outcome="ok",
+            target="notify_device",
+        )
+    return _me(caller, list(usable_levels(actor)))
 
 
 @router.get("/devices")

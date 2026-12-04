@@ -322,6 +322,28 @@ def test_the_current_password_shares_the_login_limiter(http):
     assert _login(http).status_code == 429  # mismas llaves: el login de esa persona también espera
 
 
+def test_patch_me_does_not_change_the_password(http):
+    me = _bearer(_login(http).json()["token"])
+    r = http.patch("/auth/me", json={"password": "una frase nueva y larga", "current_password": PASSWORD}, headers=me)
+    assert r.status_code == 422  # el cambio de contraseña propio no es de /auth/me
+    assert _login(http, password=PASSWORD).status_code == 201
+    assert http.patch("/auth/me", json={"notify_client_id": None}, headers=me).status_code == 200
+
+
+def test_the_current_password_only_travels_over_a_secure_transport(
+    mock_services, mock_registry, monkeypatch, users
+):
+    with _http(mock_registry, monkeypatch) as local:
+        mine = _login(local).json()
+        other = _login(local, device_name="iPad").json()
+    with _http(mock_registry, monkeypatch, peer="192.168.1.30") as lan:  # el mismo token, desde la LAN
+        r = retire(lan, other["client_id"], mine["token"])
+        assert r.status_code == 403 and r.json()["detail"] == "insecure_transport"
+        assert lan.get("/auth/me", headers=_bearer(other["token"])).status_code == 200  # sigue vivo
+        # Cerrar esta sesión no lleva contraseña: sigue valiendo desde la LAN.
+        assert lan.delete(f"/auth/devices/{mine['client_id']}", headers=_bearer(mine["token"])).status_code == 204
+
+
 def test_concurrent_wrong_passwords_do_not_all_get_verified(http, monkeypatch):
     """El intento cuenta antes del scrypt: veinte peticiones a la vez no son veinte intentos gratis."""
     mine = _login(http).json()
@@ -340,37 +362,6 @@ def test_concurrent_wrong_passwords_do_not_all_get_verified(http, monkeypatch):
         ))
     assert len(verified) <= 6  # 5 gratis + el que ya espera, como el login en serie
     assert codes.count(403) == len(verified) and codes.count(429) == 20 - len(verified)
-
-
-def test_the_current_password_only_travels_over_a_secure_transport(
-    mock_services, mock_registry, monkeypatch, users
-):
-    with _http(mock_registry, monkeypatch) as local:
-        mine = _login(local).json()
-        other = _login(local, device_name="iPad").json()
-    with _http(mock_registry, monkeypatch, peer="192.168.1.30") as lan:  # el mismo token, desde la LAN
-        r = retire(lan, other["client_id"], mine["token"])
-        assert r.status_code == 403 and r.json()["detail"] == "insecure_transport"
-        assert lan.get("/auth/me", headers=_bearer(other["token"])).status_code == 200  # sigue vivo
-        # Cerrar esta sesión no lleva contraseña: sigue valiendo desde la LAN.
-        assert lan.delete(f"/auth/devices/{mine['client_id']}", headers=_bearer(mine["token"])).status_code == 204
-
-
-def test_changing_my_password_needs_the_current_one(http):
-    mine = _login(http).json()
-    me = _bearer(mine["token"])
-    new = "una frase nueva y larga"
-    r = http.patch("/auth/me", json={"password": new}, headers=me)
-    assert r.status_code == 422 and r.json()["detail"] == "current_password_required"
-    r = http.patch("/auth/me", json={"password": new, "current_password": "mala y larga"}, headers=me)
-    assert r.status_code == 403 and r.json()["detail"] == "invalid_current_password"
-    assert _login(http, password=new).status_code == 401  # no cambió
-    r = http.patch("/auth/me", json={"password": new, "current_password": PASSWORD}, headers=me)
-    assert r.status_code == 200
-    assert _login(http, password=PASSWORD).status_code == 401
-    assert _login(http, password=new).status_code == 201
-    # Elegir el aparato de avisos no pide la contraseña (no es una credencial).
-    assert http.patch("/auth/me", json={"notify_client_id": None}, headers=me).status_code == 200
 
 
 def test_self_actions_are_audited_and_reads_are_not(http, db_engine):
