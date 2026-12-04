@@ -73,6 +73,7 @@ class _Turn(Protocol):
     id: str
     ended: bool
     by_client_id: str | None  # el aparato que lo originó; None en un push
+    run_id: str | None  # el run de OpenClaw del turno, cuando ya se conoce
 
 
 # Sin conversación ni herramienta resuelta no hay nivel: se apunta como el más alto (falla cerrado).
@@ -189,7 +190,10 @@ class ToolCalls:
                 turn = self._turn_of(call.session_key)
         except Exception as e:  # noqa: BLE001 — frontera: sin turno, `unknown`
             logger.warning("tools: turno no disponible: %s", describe_error(e))
-        live = turn is not None and not turn.ended
+        # Una llamada de otro run que el del turno abierto (una tarea programada que coincide con
+        # un turno de su dueño) no es de ese turno: sin turno, `unknown`.
+        other_run = turn is not None and turn.run_id and call.run_id and turn.run_id != call.run_id
+        live = turn is not None and not turn.ended and not other_run
         origin = turn.by_client_id if turn is not None and live else None
         trace = turn.id if turn is not None and live else call.call_id
         unknown = Actor(

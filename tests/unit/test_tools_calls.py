@@ -117,8 +117,13 @@ class Env:
         dev = self.hub.devices.setdefault(c.id, FakeDevice())
         return dev
 
-    def turn(self, session_key: str, by: str | None = "phone", ended: bool = False) -> None:
-        self.turns[session_key] = SimpleNamespace(id="turn-1", ended=ended, by_client_id=by)
+    def turn(
+        self, session_key: str, by: str | None = "phone", ended: bool = False,
+        run_id: str | None = None,
+    ) -> None:
+        self.turns[session_key] = SimpleNamespace(
+            id="turn-1", ended=ended, by_client_id=by, run_id=run_id
+        )
 
 
 def call(tool: str = "tv_netflix", args: dict | None = None, sk: str | None = HOUSE_SK):
@@ -684,6 +689,24 @@ async def test_an_ended_turn_is_no_turn(monkeypatch):
     env.calls.resolve("tv1", ev["call_id"], {"ok": True})
     await task
     assert env.audits[0][0].kind == "unknown" and env.audits[0][0].trace_id == "plugin-1"
+
+
+@pytest.mark.parametrize("turn_run, same", [("r1", True), (None, True), ("otro", False)])
+async def test_a_call_of_another_run_is_not_the_owners_turn(monkeypatch, turn_run, same):
+    env = Env(monkeypatch)
+    dev = env.provide(client())
+    env.turn(MINE_SK, run_id=turn_run)  # la llamada trae run_id="r1"
+    task = asyncio.create_task(env.calls.handle(call(sk=MINE_SK)))
+    ev = await until_published(dev)
+    env.calls.resolve("tv1", ev["call_id"], {"ok": True})
+    await task
+    actor = env.audits[0][0]
+    if same:  # mismo run, o el turno aún no conoce el suyo: es del dueño
+        assert (actor.kind, actor.user_id) == ("person", "u1")
+    else:  # otro run: ni identidad, ni rol, ni aparato de origen, ni el id del turno
+        assert (actor.kind, actor.role, actor.user_id, actor.device_id) == ("unknown", "member", None, None)
+        assert actor.trace_id == "plugin-1" and env.identity_reads == []
+        assert ev["audience"]["role"] == "member"
 
 
 async def test_a_session_key_without_a_conversation_is_denied_and_audited(monkeypatch):
