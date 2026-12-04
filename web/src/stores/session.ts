@@ -20,6 +20,9 @@ interface Stored {
   user: SessionUser
   /** Los scopes efectivos de este aparato (de /auth/login y /auth/me); falta en una sesión de antes. */
   scopes?: string[]
+  /** Los niveles de acceso que puede usar (`read`, `operate`, `sensitive`, `manage`; de /auth/login y
+   * /auth/me); falta en una sesión de antes: hasta que conteste /auth/me no se enseña lo de admin. */
+  levels?: string[]
 }
 
 const KEY = 'fogar.session'
@@ -63,6 +66,7 @@ export const useSessionStore = defineStore('session', () => {
   const user = ref<SessionUser | null>(stored?.user ?? null)
   const deviceId = ref<string | null>(stored?.deviceId ?? null)
   const scopes = ref<string[]>(Array.isArray(stored?.scopes) ? stored.scopes.filter((s) => typeof s === 'string') : [])
+  const levels = ref<string[]>(Array.isArray(stored?.levels) ? stored.levels.filter((s) => typeof s === 'string') : [])
   let remembered = (() => {
     try {
       return localStorage.getItem(KEY) !== null
@@ -71,22 +75,32 @@ export const useSessionStore = defineStore('session', () => {
     }
   })()
 
-  // Dueño o administrador: el hogar entero. Un miembro, lo suyo y lo común.
-  const isAdmin = computed(() => user.value?.role === 'owner' || user.value?.role === 'admin')
+  // El hogar entero: lo decide el gateway (`manage` entre los niveles que ESTE aparato puede usar: su
+  // persona es dueña o administradora y el aparato tiene `home:admin`), la web no lo calcula por el rol.
+  // Un miembro, lo suyo y lo común.
+  const isAdmin = computed(() => levels.value.includes('manage'))
 
   // La casa de Home Assistant (#464): quien cuida del hogar, o un aparato que puede verla o controlarla.
   const canSeeCasa = computed(() => isAdmin.value || scopes.value.includes('home:read') || scopes.value.includes('home:control'))
 
   function save(): void {
     if (token.value && deviceId.value && user.value)
-      write({ token: token.value, deviceId: deviceId.value, user: user.value, scopes: scopes.value }, remembered)
+      write({ token: token.value, deviceId: deviceId.value, user: user.value, scopes: scopes.value, levels: levels.value }, remembered)
   }
 
-  function signIn(newToken: string, newDeviceId: string, newUser: SessionUser, remember: boolean, newScopes: string[] = []): void {
+  function signIn(
+    newToken: string,
+    newDeviceId: string,
+    newUser: SessionUser,
+    remember: boolean,
+    newScopes: string[] = [],
+    newLevels: string[] = [],
+  ): void {
     token.value = newToken
     deviceId.value = newDeviceId
     user.value = newUser
     scopes.value = [...newScopes]
+    levels.value = [...newLevels]
     remembered = remember
     save()
   }
@@ -103,13 +117,20 @@ export const useSessionStore = defineStore('session', () => {
     save()
   }
 
+  /** Los niveles que puede usar, como los dé /auth/me (un cambio de rol los recorta). */
+  function setLevels(newLevels: string[]): void {
+    levels.value = [...newLevels]
+    save()
+  }
+
   function signOut(): void {
     token.value = null
     deviceId.value = null
     user.value = null
     scopes.value = []
+    levels.value = []
     forget()
   }
 
-  return { token, deviceId, user, scopes, isAdmin, canSeeCasa, signIn, setUser, setScopes, signOut }
+  return { token, deviceId, user, scopes, levels, isAdmin, canSeeCasa, signIn, setUser, setScopes, setLevels, signOut }
 })

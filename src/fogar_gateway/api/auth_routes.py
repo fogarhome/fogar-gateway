@@ -156,6 +156,13 @@ def login(body: LoginRequest, request: Request) -> dict[str, Any]:
         # Lo pedido ∩ el tope del rol (#410); sin pedir, lo mínimo para conversar.
         asked = normalize_scopes(body.scopes) if body.scopes is not None else DEFAULT_SCOPES
         granted = asked & scope_cap(user.id, membership.role)
+
+        def person(rec: ClientRecord) -> Actor:  # quien inicia sesión, con lo que se le concede
+            return Actor(
+                "person", membership.role, rec.home_id, user.id, rec.id, granted, "http",  # type: ignore[arg-type]
+                request_trace_id(request),
+            )
+
         device = create_client_record(
             session,
             ClientCreate(
@@ -168,12 +175,7 @@ def login(body: LoginRequest, request: Request) -> dict[str, Any]:
             capabilities=body.capabilities,
             # La fila del inicio de sesión va con el aparato que crea (la credencial que se emite).
             on_add=lambda s, rec: add_audit(
-                s,
-                Actor(
-                    "person", membership.role, rec.home_id, user.id, rec.id, granted, "http",  # type: ignore[arg-type]
-                    request_trace_id(request),
-                ),
-                Decision("allow", None, _LOGIN.level, _LOGIN.id),
+                s, person(rec), Decision("allow", None, _LOGIN.level, _LOGIN.id),
                 resource_type="device", resource_id=rec.id,
                 detail={"origin": origin_class(request), "scopes_added": ",".join(sorted(granted))},
             ),
@@ -192,6 +194,7 @@ def login(body: LoginRequest, request: Request) -> dict[str, Any]:
             "client_id": device.id,
             "token": key,
             "scopes": to_list(granted),
+            "levels": list(usable_levels(person(device))),  # lo que la web enseña (como /auth/me)
             "user": _user_view(user, membership),
             "home": {"id": home.id, "name": home.name} if home else None,
         }

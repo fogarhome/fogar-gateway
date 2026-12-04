@@ -271,6 +271,8 @@ def _audit(db_engine, *actions: str) -> list[AuditEventRecord]:
 def test_me_says_which_levels_the_actor_may_use_so_the_panel_does_not_compute_admin(http):
     owner = _login(http).json()  # pidió home:admin y su rol lo concede
     ana = _login(http, "ana").json()  # pidió home:admin, pero su rol (member) no
+    # El login ya los trae (la web decide con ellos antes de que conteste /auth/me).
+    assert owner["levels"] == ["read", "operate", "sensitive", "manage"] and ana["levels"] == ["read", "operate"]
     assert http.get("/auth/me", headers=_bearer(owner["token"])).json()["levels"] == [
         "read", "operate", "sensitive", "manage"]
     me = http.get("/auth/me", headers=_bearer(ana["token"])).json()

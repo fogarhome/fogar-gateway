@@ -370,6 +370,8 @@ export interface Me {
   device: MyDevice | null
   /** Los scopes efectivos de este aparato (#410). */
   scopes?: string[]
+  /** Los niveles de acceso que puedo usar con este aparato: `read` < `operate` < `sensitive` < `manage`. */
+  levels?: string[]
   /** Mi dispositivo de avisos (uno de mis aparatos personales); `null`, ninguno. */
   notify_client_id: string | null
 }
