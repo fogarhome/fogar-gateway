@@ -57,12 +57,12 @@ def test_detail_only_keeps_whitelisted_short_scalars(db_engine):
         _actor(), decision,
         detail={
             "password": "hunter2", "token": "secreto", "args": {"a": 1}, "text": "hola",
-            "origin": "x" * 500, "method": "GET", "route": ["no", "es", "un", "escalar"],
+            "origin": "x" * 500, "fp": 12345, "method": "GET", "route": ["no", "escalar"],
         },
     )
     [row] = _rows(db_engine)
     stored = json.loads(row.detail or "")
-    assert set(stored) == {"origin", "method"} and stored["method"] == "GET"
+    assert set(stored) == {"origin", "fp"} and stored["fp"] == 12345
     assert len(stored["origin"]) == 64
     assert "hunter2" not in (row.detail or "") and "secreto" not in (row.detail or "")
 

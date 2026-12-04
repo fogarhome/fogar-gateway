@@ -38,10 +38,14 @@ from fogar_gateway.api.deps import (
     MISSING_SCOPE,
     Caller,
     Principal,
+    current_actor,
     require_any_scope,
     require_scope,
 )
 from fogar_gateway.db.models import DEFAULT_HOME_ID
+from fogar_gateway.services.audit import audit, worth_recording
+from fogar_gateway.services.authz import Actor
+from fogar_gateway.services.authz import Decision as AuthzDecision
 from fogar_gateway.services.ha import actions as catalog
 from fogar_gateway.services.ha import store
 from fogar_gateway.services.ha.client import HaError
@@ -50,6 +54,7 @@ from fogar_gateway.services.ha.policy import (
     Decision,
     DenyReason,
     Override,
+    action_of,
     actor_kind,
     safe_decide,
 )
@@ -165,8 +170,10 @@ def _visible_entity(home: HomeAssistantHome, entity_id: str, principal: Principa
 class _Order:
     """Una orden desde que se conocen su entidad y su acción: quién, sobre qué, y cómo acaba."""
 
-    def __init__(self, principal: Principal, entity_id: str, action: str) -> None:
+    def __init__(self, principal: Principal, who: Actor, entity_id: str, action: str) -> None:
         self.started = time.monotonic()
+        self.who = who  # la identidad completa, para la auditoría
+        self.decision: AuthzDecision | None = None  # la de la política, en cuanto se conoce
         device = principal.device if isinstance(principal, Caller) else None
         self.home_id = _home_id(principal)
         self.actor: store.Actor = "device" if device else "machine"
@@ -198,6 +205,11 @@ class _Order:
         )
         if not record:
             return
+        if self.decision is not None and worth_recording(self.who, self.decision):
+            await audit(
+                self.who, self.decision, resource_type="ha_entity", resource_id=self.entity_id,
+                outcome=outcome, duration_ms=ms, target=f"{self.domain}.{self.action}",
+            )
         global _recorded_since_prune
         try:
             await asyncio.to_thread(
@@ -235,6 +247,7 @@ async def post_action(
     entity_id: str,
     request: Request,
     principal: Principal = Depends(require_scope(HOME_CONTROL)),
+    who: Actor = Depends(current_actor),
 ) -> dict:
     # 1. Un id con forma rara no llega ni a la copia, ni a la BD, ni a HA.
     if not _ENTITY_ID.fullmatch(entity_id):
@@ -246,7 +259,7 @@ async def post_action(
     # 2 y 3. La copia lista y la entidad en ella (para un `limited`, solo si está expuesta).
     entity = _visible_entity(home, entity_id, principal)
     body = _parse(ActionRequest, raw)
-    order = _Order(principal, entity_id, body.action)
+    order = _Order(principal, who, entity_id, body.action)
     # 4. El catálogo: la acción existe para esta entidad y sus parámetros valen.
     await _resolve(order, entity, body)
     # 5. La política. Leer el ajuste es un `await`: después se vuelve a mirar la copia, para
@@ -259,6 +272,10 @@ async def post_action(
         catalog.level_of(spec, entity),
         _exposed(entity),
         overrides.get(entity_id),
+    )
+    # El motivo fino va a la auditoría; si la política falló, un deny `policy_error`.
+    order.decision = decision.fine or AuthzDecision(
+        "deny", "policy_error", "sensitive", action_of("delicate").id
     )
     if decision.kind == "deny":
         reason: DenyReason = decision.reason or "policy_error"

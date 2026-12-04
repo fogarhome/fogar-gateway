@@ -13,11 +13,12 @@ quien no es admin no actúa, y cualquier excepción aquí dentro es deny `policy
 
 import logging
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Final, Literal, get_args
 
 from fogar_gateway.services.authz import (
     ACTIONS,
+    Action,
     Actor,
     Machine,
     Override,
@@ -26,6 +27,7 @@ from fogar_gateway.services.authz import (
     authorize,
 )
 from fogar_gateway.services.authz import ActorKind as AuthzActorKind
+from fogar_gateway.services.authz import Decision as AuthzDecision
 from fogar_gateway.services.ha.actions import Level
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import ALL_SCOPES, HOME_ADMIN, MEMBER, Role
@@ -34,7 +36,10 @@ from fogar_gateway.services.stats import gateway_stats
 logger = logging.getLogger(__name__)
 
 ActorKind = Literal["machine", "admin", "limited"]
-__all__ = ["ActorKind", "Decision", "DenyReason", "Override", "actor_kind", "decide", "safe_decide"]
+__all__ = [
+    "ActorKind", "Decision", "DenyReason", "Override", "action_of", "actor_kind", "decide",
+    "safe_decide",
+]
 # Los motivos de un `deny` (los ve el cliente en `reason`). `missing_scope` no sale de `decide`: lo
 # pone `/controls` cuando quien llama no tiene `home:control`.
 DenyReason = Literal[
@@ -46,6 +51,9 @@ DenyReason = Literal[
 class Decision:
     kind: Literal["allow", "confirm", "deny"]
     reason: DenyReason | None = None  # solo en deny
+    # La decisión de `authorize` de la que sale (con el motivo fino, que va a la auditoría); None si
+    # la política falló. No cuenta para la igualdad: el cable es `kind` y `reason`.
+    fine: AuthzDecision | None = field(default=None, compare=False, repr=False)
 
 
 def _who(kind: AuthzActorKind, role: Role, scopes: Iterable[str]) -> Actor:
@@ -90,11 +98,15 @@ def decide(
     if actor not in get_args(ActorKind):
         raise ValueError("actor")
     # Lo que no es `everyday` a secas es delicado: un nivel desconocido nunca es allow.
-    action = _OPERATE if level == "everyday" else _DELICATE
-    d = authorize(_ACTORS[actor], action, Resource("ha_entity", None, exposed, override))
+    d = authorize(_ACTORS[actor], action_of(level), Resource("ha_entity", None, exposed, override))
     if d.effect != "deny":
-        return Decision(d.effect)
-    return Decision("deny", _WIRE.get(d.reason or "", "policy_error"))
+        return Decision(d.effect, fine=d)
+    return Decision("deny", _WIRE.get(d.reason or "", "policy_error"), fine=d)
+
+
+def action_of(level: Level) -> Action:
+    """La acción de `authorize` de un nivel del catálogo (lo que no es `everyday` es delicado)."""
+    return _OPERATE if level == "everyday" else _DELICATE
 
 
 def safe_decide(

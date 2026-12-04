@@ -23,11 +23,16 @@ from sqlmodel import Session
 
 from fogar_gateway.core.config import settings
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
+from fogar_gateway.core.logging import fingerprint_key
+from fogar_gateway.core.network import origin_class
 from fogar_gateway.db.database import get_engine
 from fogar_gateway.db.models import MembershipRecord, UserRecord
+from fogar_gateway.services.audit import audit
 from fogar_gateway.services.authz import (
+    ACTIONS,
     Actor,
     Caller,
+    Decision,
     Machine,
     PersonalCaller,
     Principal,
@@ -36,6 +41,8 @@ from fogar_gateway.services.authz import (
 from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import HOME_ADMIN, Scope
+
+ADMIN_TOKEN_USE = ACTIONS["system.admin_token.use"]
 
 # `Machine`, `Caller` y `PersonalCaller` viven en `services/authz` (la autorización no importa de
 # `api/`); aquí se reexportan.
@@ -99,7 +106,27 @@ async def current_caller(authorization: str | None = Header(default=None)) -> Pe
     return caller
 
 
+def request_trace_id(request: Request) -> str:
+    """El `request_id` de la petición (`core/request_id.py`), que es su `trace_id`; sin el middleware
+    (un test) se crea uno y se queda en la petición."""
+    return str(request.scope.setdefault("state", {}).setdefault("request_id", str(uuid4())))
+
+
+async def _audit_admin_token(request: Request, token: str) -> None:
+    """Todo uso de la `X-Admin-Token` queda auditado (ADR §2.7): la ruta, el origen (loopback, LAN
+    u otro; `unattributed` detrás de un proxy) y la huella del token, nunca el token. Un fallo al
+    auditar no cierra la puerta de recuperación: se cuenta y se loguea."""
+    route = getattr(request.scope.get("route"), "path", "?")
+    await audit(
+        actor_from_principal(Machine(), request_trace_id(request)),
+        Decision("allow", None, ADMIN_TOKEN_USE.level, ADMIN_TOKEN_USE.id),
+        resource_type="route", resource_id=f"{request.method} {route}",
+        detail={"origin": origin_class(request), "fp": fingerprint_key(token)},
+    )
+
+
 async def current_principal(
+    request: Request,
     x_admin_token: str | None = Header(default=None),
     authorization: str | None = Header(default=None),
 ) -> Principal:
@@ -111,6 +138,7 @@ async def current_principal(
             raise HTTPException(status_code=503, detail="Admin API not configured")
         if not admin_token_matches(x_admin_token):
             raise HTTPException(status_code=401, detail="Invalid admin token")
+        await _audit_admin_token(request, x_admin_token)
         return Machine()
     return await _caller_from_bearer(authorization)
 
@@ -120,8 +148,7 @@ async def current_actor(
 ) -> Actor:
     """El `Actor` de esta petición (ADR de autorización): el principal con el rol leído ahora y
     el `request_id` como `trace_id`."""
-    trace_id = request.scope.get("state", {}).get("request_id") or str(uuid4())
-    return actor_from_principal(principal, trace_id)
+    return actor_from_principal(principal, request_trace_id(request))
 
 
 MISSING_SCOPE: Final = "missing_scope"
