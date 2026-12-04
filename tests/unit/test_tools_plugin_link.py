@@ -104,8 +104,8 @@ def client(cid: str = "tv1", user: str | None = None) -> Client:
     return Client(id=cid, key_hash="h", is_active=True, user_id=user, home_id="home")
 
 
-def spec(name: str, *, confirm: bool = False) -> ToolSpec:
-    return ToolSpec(name, f"{name} desc", SCHEMA, confirm, 20)
+def spec(name: str, *, confirm: bool = False, level: str = "operate") -> ToolSpec:
+    return ToolSpec(name, f"{name} desc", SCHEMA, confirm, 20, level)  # type: ignore[arg-type]
 
 
 def wire_call(call_id: str = "p1", tool: str = "tv_netflix") -> dict:
@@ -401,7 +401,10 @@ async def test_confirm_tools_not_sent(env):
         DeviceCatalog("tv", (spec("tv_netflix"), spec("tv_off", confirm=True)), ()),
         0.0,
     )
-    catalog.put(client("phone", user="u1"), DeviceCatalog("phone", (spec("ph_ring"),), ()), 0.0)
+    catalog.put(
+        client("phone", user="u1"),
+        DeviceCatalog("phone", (spec("ph_ring", level="sensitive"),), ()), 0.0,
+    )
     catalog.disconnected("phone", time.monotonic())  # en su gracia: sale como offline
     link.start()
     try:
@@ -412,17 +415,20 @@ async def test_confirm_tools_not_sent(env):
     assert payload["tools"] == [
         {
             "name": "tv_netflix", "description": "tv_netflix desc", "input_schema": SCHEMA,
-            "timeout_s": 20, "online": True, "visibility": "household",
+            "timeout_s": 20, "level": "operate", "online": True, "visibility": "household",
         },
         {
             "name": "ph_ring", "description": "ph_ring desc", "input_schema": SCHEMA,
-            "timeout_s": 20, "online": False, "visibility": "person:u1",
+            "timeout_s": 20, "level": "sensitive", "online": False, "visibility": "person:u1",
         },
     ]
+    # Cada audiencia es un TEXTO, como en 5.3: el plugin 0.1.0 rechaza el catálogo entero si un
+    # valor no lo es. El rol no viaja aquí.
     assert payload["audiences"] == {
         "agent:main:fogar-house": "household",
         "agent:main:fogar-mine": "person:u1",
     }
+    assert all(isinstance(v, str) for v in payload["audiences"].values())
 
 
 def test_audiences_last_7_days_newest_first_at_most_200():
@@ -442,6 +448,7 @@ def test_audiences_last_7_days_newest_first_at_most_200():
         index.add(conv(i, timedelta(minutes=i)))
     link = PluginLink(FakeOrchestrator(), FakeCalls(), ToolCatalog(), index, now=lambda: now)
     audiences = link._catalog_payload()["audiences"]
+    assert all(a == "household" for a in audiences.values())
     assert link_mod.AUDIENCE_DAYS == 7 and link_mod.MAX_AUDIENCES == 200
     assert list(audiences) == [f"agent:main:fogar-c{i}" for i in (*range(3, 202), 2)]
     index.add(conv(500, timedelta(seconds=1)))  # la más reciente entra y echa a la más antigua

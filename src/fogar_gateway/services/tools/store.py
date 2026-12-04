@@ -19,6 +19,8 @@ from fogar_gateway.db.models import (
     ToolCallRecord,
     UserRecord,
 )
+from fogar_gateway.services.db_client import effective_scopes
+from fogar_gateway.services.scopes import ADMIN_ROLES, MEMBER, Role
 from fogar_gateway.services.tools.catalog import DeviceProfile
 
 # Retención del registro: lo que llegue antes.
@@ -53,6 +55,38 @@ def _who(record_id: str | None, name: str | None) -> dict[str, str] | None:
 def _family(profile_id: str) -> str:
     """La familia de un perfil: el prefijo antes de `:` (todo el id si no lo tiene)."""
     return profile_id.partition(":")[0]
+
+
+# --- identidad del turno -----------------------------------------------------------------
+
+
+def turn_identity(
+    home_id: str, owner_user_id: str, origin_client_id: str
+) -> tuple[Role, frozenset[str]] | None:
+    """Lo que se lee EN LA LLAMADA para el `Actor` de un turno en una conversación privada: el rol
+    de su dueño hoy y los scopes efectivos del aparato que originó el turno. None si el dueño ya
+    no está activo o no es del hogar. Un aparato de origen que ya no existe o está inactivo no
+    tiene scopes (nunca de más), como el personal de otra persona; un rol que no es uno de los
+    tres es `member`."""
+    with Session(get_engine()) as s:
+        user = s.get(UserRecord, owner_user_id)
+        membership = s.get(MembershipRecord, (owner_user_id, home_id))
+        if user is None or not user.is_active or membership is None:
+            return None
+        origin = s.get(ClientRecord, origin_client_id)
+        scopes: frozenset[str] = frozenset()
+        # Un aparato personal solo vale si es del propio dueño (ya comprobado activo arriba): el
+        # de otra persona no presta sus scopes a una conversación ajena. Uno del hogar, sí.
+        if (
+            origin is not None and origin.is_active and origin.home_id == home_id
+            and origin.user_id in (None, owner_user_id)
+        ):
+            origin_membership = (
+                s.get(MembershipRecord, (origin.user_id, origin.home_id)) if origin.user_id else None
+            )
+            scopes = effective_scopes(origin, origin_membership)
+        role: Role = membership.role if membership.role in ADMIN_ROLES else MEMBER
+        return role, scopes
 
 
 # --- registro de llamadas ---------------------------------------------------------------

@@ -265,7 +265,11 @@ async def _lifespan_body(app: FastAPI):
     # Las herramientas de los aparatos para el agente (#480): el catálogo vivo, las llamadas y el
     # enlace con el plugin Fogar de OpenClaw, y la poda diaria de su registro.
     tool_catalog = ToolCatalog()
-    tool_calls = ToolCalls(tool_catalog, events, conversations.index)
+    tool_calls = ToolCalls(
+        tool_catalog, events, conversations.index,
+        # El turno abierto de la conversación: de quién es la llamada del agente (`Actor`).
+        turn_of=lambda key: getattr(channel_hub.get(key), "current_turn", None),
+    )
     tool_link = PluginLink(openclaw, tool_calls, tool_catalog, conversations.index)
 
     def _tools_changed() -> None:

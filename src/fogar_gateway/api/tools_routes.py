@@ -16,7 +16,6 @@ Ni argumentos, ni resultados, ni etiquetas de perfil llegan a un log.
 
 import asyncio
 import logging
-import re
 import time
 from asyncio import sleep as _sleep
 from collections.abc import Callable, Mapping
@@ -32,7 +31,12 @@ from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import TOOLS_PROVIDE
 from fogar_gateway.services.tools import store
 from fogar_gateway.services.tools.calls import ToolCalls
-from fogar_gateway.services.tools.catalog import CatalogInvalid, ToolCatalog, parse_catalog
+from fogar_gateway.services.tools.catalog import (
+    TOOL_NAME,
+    CatalogInvalid,
+    ToolCatalog,
+    parse_catalog,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["tools"])
@@ -41,7 +45,6 @@ CALLS_LIMIT_DEFAULT = 50
 CALLS_LIMIT_MAX = 200
 CALLS_PRUNE_EVERY_S = 86_400
 # Un nombre que un aparato declaró puede llegar a `status` y `doctor`: solo con forma de herramienta.
-_TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 
 
 def tool_catalog(app: FastAPI) -> ToolCatalog | None:
@@ -69,7 +72,7 @@ def _note_unknown(app: FastAPI, body: dict[str, Any], known: Mapping[str, frozen
     link.note_unknown(
         n for t in raw
         if isinstance(t, dict) and isinstance(n := t.get("name"), str)
-        and _TOOL_NAME.fullmatch(n) and n not in names
+        and TOOL_NAME.fullmatch(n) and n not in names
     )
 
 
@@ -135,14 +138,16 @@ async def put_catalog(
         raise _error(503, "tools_unavailable")
     if not events_open(request.app, client.id):
         raise _error(409, "events_not_open")
-    # Sus herramientas son las suyas de hoy: `client` lleva sus scopes efectivos de ahora.
-    await asyncio.to_thread(store.sync_profiles, client.id, catalog.profiles, datetime.now(UTC))
-    # Otra vez, sin await hasta `put`: si su `/events` se cerró durante el await, su
-    # `mark_disconnected` no encontró entrada y esta quedaría en línea para siempre.
-    if not events_open(request.app, client.id):
-        raise _error(409, "events_not_open")
-    warnings = registry.put(client, catalog, time.monotonic())
-    return {"warnings": warnings}
+    # Una familia que no puede ofrecer no crea perfiles; `put` la rechaza con su aviso (la decide
+    # otra vez: entre medias hubo un await).
+    if registry.refusal(client, catalog.family, time.monotonic()) is None:
+        # Sus herramientas son las suyas de hoy: `client` lleva sus scopes efectivos de ahora.
+        await asyncio.to_thread(store.sync_profiles, client.id, catalog.profiles, datetime.now(UTC))
+        # Otra vez, sin await hasta `put`: si su `/events` se cerró durante el await, su
+        # `mark_disconnected` no encontró entrada y esta quedaría en línea para siempre.
+        if not events_open(request.app, client.id):
+            raise _error(409, "events_not_open")
+    return {"warnings": registry.put(client, catalog, time.monotonic())}
 
 
 @router.post("/tools/calls/{call_id}", status_code=status.HTTP_204_NO_CONTENT)

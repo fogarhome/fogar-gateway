@@ -130,6 +130,55 @@ def test_safe_decide_fails_closed(monkeypatch, caplog):
     assert "texto que no debe salir" not in caplog.text
 
 
+def _physical_security_actions():
+    """Abrir una cerradura, desarmar la alarma, abrir un garaje, una cancela o una puerta: lo que
+    el catálogo ya marca `delicate` (ADR §2.4, suelo `sensitive` de seguridad física)."""
+    from fogar_gateway.services.ha.actions import CATALOG, level_of
+
+    def ent(entity_id, device_class=None):
+        return {"entity_id": entity_id, "domain": entity_id.split(".")[0], "device_class": device_class}
+
+    rows = [
+        (CATALOG["lock"]["unlock"], ent("lock.puerta")),
+        (CATALOG["lock"]["open"], ent("lock.puerta")),
+        (CATALOG["alarm_control_panel"]["alarm_disarm"], ent("alarm_control_panel.casa")),
+    ]
+    for cls in ("garage", "gate", "door"):
+        for action in ("open_cover", "set_cover_position"):
+            rows.append((CATALOG["cover"][action], ent("cover.x", cls)))
+    return [(spec, entity, level_of(spec, entity)) for spec, entity in rows]
+
+
+def test_locks_alarm_and_garage_have_a_sensitive_floor_that_no_override_lowers():
+    rows = _physical_security_actions()
+    assert len(rows) == 9
+    for spec, _entity, level in rows:
+        assert level == "delicate", (spec.domain, spec.action)
+    for (spec, _entity, level), exposed, override in product(rows, EXPOSED, OVERRIDES):
+        # Un override solo sube a delicado o bloquea; nunca baja de `delicate`.
+        for actor in ACTORS:
+            d = decide(actor, level, exposed, override)
+            assert d.kind != "allow", (spec.domain, spec.action, actor, exposed, override)
+            if actor == "limited":
+                assert d.kind == "deny"  # un miembro o un aparato del hogar, nunca
+            elif override != "blocked":
+                assert d.kind == "confirm"  # admin/máquina: con confirmación expresa
+            else:
+                assert d == Decision("deny", "entity_blocked")
+
+
+def test_the_only_overrides_are_all_delicate_and_blocked():
+    # No existe un valor que baje un nivel: cualquier otro es un error que no abre nada.
+    from typing import get_args
+
+    from fogar_gateway.services.authz import Override
+
+    assert set(get_args(Override)) == {"all_delicate", "blocked"}
+    for weird in ("everyday", "allow", "none", ""):
+        assert safe_decide("admin", "delicate", True, weird).kind != "allow"  # type: ignore[arg-type]
+        assert safe_decide("limited", "delicate", True, weird).kind == "deny"  # type: ignore[arg-type]
+
+
 def test_unknown_values_fail_closed():
     # Un valor fuera de los literales nunca acaba en allow.
     assert safe_decide("otro", "everyday", True, None).kind == "deny"  # type: ignore[arg-type]

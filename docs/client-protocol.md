@@ -1578,7 +1578,7 @@ PUT /tools/catalog
 {
   "family": "tv",
   "tools": [
-    {"name": "tv_netflix", "description": "…", "input_schema": {"type": "object", "properties": {}}, "confirm": false, "timeout_s": 20}
+    {"name": "tv_netflix", "description": "…", "input_schema": {"type": "object", "properties": {}}, "confirm": false, "timeout_s": 20, "level": "operate"}
   ],
   "profiles": [{"id": "netflix:carmen", "label": "Netflix · Carmen"}]
 }
@@ -1592,13 +1592,14 @@ PUT /tools/catalog
 | `tools[].input_schema` | ✓ | JSON Schema (2020-12) de tipo `object`, de hasta 16 KiB; sin `$ref` ni `$dynamicRef` que no sean locales (`#…`) |
 | `tools[].confirm` | — | `false` por defecto. Una herramienta `confirm: true` queda en el catálogo pero **nunca se ofrece al agente**; si una llamada llegase, el gateway responde `not_allowed` |
 | `tools[].timeout_s` | — | Entero de 1 a 60; 20 por defecto. Es lo que espera el gateway al aparato |
+| `tools[].level` | — | `read`, `operate`, `sensitive` o `manage` (ver «Niveles»). Opcional: un aparato 5.3 que no lo manda sigue funcionando (sus herramientas conocidas valen su mínimo). El aparato **no decide su nivel**: el efectivo es el más alto entre el declarado y el mínimo que el gateway tiene para esa herramienta. Un valor que no es uno de los cuatro (también un tipo que no es texto) la deja en `sensitive`; `null` cuenta como no declarado |
 | `profiles` | — | Hasta 32 perfiles personales del aparato (Netflix…), `id` con la forma `[a-z0-9:_-]{1,64}` y `label` de 1 a 64 caracteres; sin `id` repetidos. Ver «Visibilidad y perfiles» |
 
 Hasta 64 herramientas por catálogo (`MAX_TOOLS`). Un campo que no se conoce se ignora.
 
 | Respuesta | Qué significa |
 |---|---|
-| `200 {"warnings": []}` | Aceptado. `warnings` lleva `"family_taken_over"` si otro aparato tenía esa familia (ver abajo) |
+| `200 {"warnings": []}` | Aceptado. `warnings` lleva `"family_in_use"` o `"family_not_allowed"` si la familia no se registró (ver «Una familia por aparato»): el 200 es del `PUT`, no de que el catálogo valga. Con `family_in_use` no hace falta reintentar en bucle: reinténtalo en tu próxima reconexión (quien la tiene puede retirarse o desactivarse) |
 | `401 {"detail": "not_authenticated"}` | Retirado o desactivado entre la autenticación y la petición; la clave ya no vale (§0, «Cuando la clave deja de valer») |
 | `403` `missing_scope` / `device_required` | Sin `tools:provide` / no es un aparato |
 | `422 {"detail": {"code": "invalid_body"}}` | El cuerpo no es un objeto JSON |
@@ -1606,23 +1607,46 @@ Hasta 64 herramientas por catálogo (`MAX_TOOLS`). Un campo que no se conoce se 
 | `409 {"detail": {"code": "events_not_open"}}` | El aparato no tiene un `/events` abierto: nadie recibiría las llamadas. Ábrelo (espera su `ready`, §16) y vuelve a declarar |
 | `503 {"detail": {"code": "tools_unavailable"}}` | El gateway arrancó sin el registro de herramientas |
 
+**Carrera conocida en el `PUT`.** El gateway comprueba la familia antes de sincronizar los perfiles y la vuelve a decidir al registrar: si otro aparato la toma entre medias, el `PUT` devuelve `family_in_use` pero los perfiles del rechazado ya se han añadido (sin enlazar, nunca se borran) y se limpian cuando el aparato se retira. No cambia lo que se sirve.
+
 **Disponibilidad.** Las herramientas de un aparato valen **mientras su `/events` está abierto**. Al cerrarse el último stream siguen en el catálogo, marcadas como desconectadas, **5 s** (el hueco de la reconexión de cada ~25 s): una llamada en ese hueco espera hasta 3 s a que el aparato vuelva; pasados los 5 s se pierde el catálogo y hay que volver a hacer el `PUT`. Un aparato retirado, desactivado o con la clave rotada lo pierde al momento, sin gracia; otro cambio de su configuración le corta el `/events` (§16) y cuenta como una desconexión normal.
 
-**Una familia por aparato.** Para cada familia vale **el último aparato que la declaró**: su `PUT` quita la familia al anterior, que no recibe aviso (su catálogo desaparece hasta que vuelva a declararlo, y entonces la quita al otro). Quien la toma recibe `warnings: ["family_taken_over"]` y el gateway lo apunta como aviso (solo la familia y los ids de aparato). Con dos teles, la última en abrir `/events` gana.
+**Una familia por aparato, y nadie se la quita a otro.** Cada familia la tiene **un solo aparato**, el primero que la declaró y sigue vivo (conectado o en la gracia de 5 s). Cambia respecto a 5.3, donde el último en declararla desplazaba al anterior:
+
+- Si otro aparato vivo ya la tiene, el `PUT` no registra nada: `200` con `warnings: ["family_in_use"]`. La conserva el que la tenía, que no se entera. No se sincronizan los perfiles del rechazado. El gateway lo apunta como aviso (solo la familia y el id del aparato).
+- Una familia **del hogar** (hoy `tv`) no la ofrece un aparato **personal**: `200` con `warnings: ["family_not_allowed"]`, sin registrar. Un aparato personal sigue pudiendo ofrecer otras familias en el privado de su dueño.
+- **Cambiar de tele:** el administrador retira (o desactiva) la anterior desde el panel o con `fogar-gw clients remove`; sin ella, la nueva declara su catálogo y la recibe. Una tele que simplemente se reinicia o reconecta (mismo aparato) la mantiene. Para una familia del hogar la reserva **sobrevive a la gracia**: la tele apagada una noche sigue siendo la dueña de `tv` y otra pantalla del hogar recibe `family_in_use` (sus herramientas no se sirven mientras está caída: `device_offline`); solo la libera retirarla o desactivarla. La reserva está en memoria: tras reiniciar el gateway vuelve a ser «el primero que llega». Una familia personal que lleva más de 5 s sin `/events` ya no bloquea. La asignación explícita por un admin (panel o endpoint) llega más adelante; hoy basta con que no se pueda robar.
+
+### Niveles y el techo del agente
+
+Cada herramienta tiene un **nivel** (`read` < `operate` < `sensitive` < `manage`), el mismo vocabulario que el resto del gateway (§0, «Quién ve qué»). El efectivo es `max(declarado, mínimo del gateway)`; sin `level` vale el mínimo y, sin mínimo (una herramienta nueva que el gateway aún no conoce), `sensitive`: hasta que se le dé un mínimo, el agente no la usa. Un `confirm: true` la deja desactivada siempre, con o sin `level`.
+
+| Mínimo del gateway (familia `tv`) | Herramientas | Por qué |
+|---|---|---|
+| `read` | `tv_state`, `tv_events`, `tv_activity`, `tv_links` | solo cuentan el estado de la tele |
+| `sensitive` | `tv_screenshot`, `tv_show_html`, `tv_type`, `tv_click_at`, `tv_click_text`, `tv_open` | ven o actúan sobre la pantalla, también en sesiones de cuentas ya abiertas (capturas, teclear, pulsar, abrir una URL cualquiera, pintar HTML propio) |
+| `manage` | `tv_admin_link` | da acceso de administración a la tele |
+| `operate` | las demás (`tv_channel`, `tv_close`, `tv_idle`, `tv_key`, `tv_media`, `tv_nav`, `tv_netflix`, `tv_open_app`, `tv_power`, `tv_present`, `tv_source`, `tv_spotify`, `tv_toast`, `tv_update`, `tv_volume`, `tv_youtube`) | mando cotidiano y reversible; los datos personales de Netflix los protege el `audience`/`profile` |
+
+La tabla es una constante del gateway (`TOOL_FLOORS`); que un admin la edite llega más adelante. Una herramienta nueva se añade a ella con su nivel.
+
+**El agente tiene un techo: `operate`.** El gateway decide cada llamada con `authorize` y un actor del canal `agent`: `read` y `operate` se sirven; `sensitive` y `manage` **no** (`not_allowed`, y la fila de auditoría con `agent_ceiling`), tampoco a un owner en su conversación privada, hasta que exista una confirmación humana fuera del modelo. Hoy eso deja fuera del agente las herramientas `sensitive`/`manage` de la tele. El actor es **quien habla**, no el aparato que da la herramienta: una conversación del hogar, una llamada sin turno abierto (una tarea programada) o de otro run que el del turno abierto es `unknown` (member); una privada con turno, su dueño con el rol **que tiene en ese momento**, y como mucho lo que permiten los scopes del aparato que originó el turno. Las reglas de visibilidad de abajo siguen aplicándose.
+
+**Se revalida en la llamada** que el aparato siga activo, no retirado y con `tools:provide` (no basta con que lo tuviera al declarar): si no, `not_allowed`.
 
 ### Una llamada: `tool_call` y `POST /tools/calls/{call_id}`
 
 Cuando el agente usa una herramienta del aparato, le llega por su `/events` (§16) un evento **en vivo, sin `id` y sin búfer**: como el audio, nunca se repite al reconectar. Si el aparato no estaba conectado, esa llamada ya falló.
 
 ```json
-{"type": "tool_call", "call_id": "9f3c…", "tool": "tv_netflix", "args": {"action": "watching"}, "audience": {"kind": "person", "user_id": "u1", "profile": "netflix:carmen"}, "conversation": "c1", "deadline_ms": 1796312345678}
+{"type": "tool_call", "call_id": "9f3c…", "tool": "tv_netflix", "args": {"action": "watching"}, "audience": {"kind": "person", "user_id": "u1", "profile": "netflix:carmen", "role": "member"}, "conversation": "c1", "deadline_ms": 1796312345678}
 ```
 
 | Campo | Qué es |
 |---|---|
 | `call_id` | Id de esta llamada (el del gateway); con él se contesta |
 | `tool`, `args` | La herramienta y sus argumentos: un objeto que ya cumple su `input_schema` (el gateway lo valida antes de mandarlo, hasta 64 KiB) |
-| `audience` | Para quién es: `{"kind": "household"}` en una conversación del hogar, o `{"kind": "person", "user_id", "profile"}` en una privada, con el `id` del perfil del aparato enlazado a esa persona o `null` |
+| `audience` | Para quién es: `{"kind": "household", "role"}` en una conversación del hogar, o `{"kind": "person", "user_id", "profile", "role"}` en una privada, con el `id` del perfil del aparato enlazado a esa persona o `null`. `role` (`owner`, `admin` o `member`; **nuevo, opcional: un aparato 5.3 lo ignora**) es el rol efectivo de quien habla: `member` en el hogar o sin turno abierto, y en una privada el de su dueño en ese momento, acotado: `admin`/`owner` solo si el aparato que originó el turno tiene `home:admin`, si no `member`. Es una segunda barrera para la tele; el gateway ya ha decidido la llamada |
 | `conversation` | La conversación de Fogar |
 | `deadline_ms` | Hora límite (epoch en milisegundos): `timeout_s` de la herramienta desde que salió |
 
@@ -1660,7 +1684,7 @@ Los **perfiles** son del aparato (`profiles` del catálogo); el gateway añade l
 | `PUT /home/devices/{id}/profiles/{profile_id}` `{"user_id": "…" \| null}` | `204` (`null` lo deja sin enlazar); `404 profile_not_found`, `422 invalid_user` (la persona no existe, está de baja o no es del hogar), `409 profile_conflict` (ya tiene otro perfil de esa familia en el aparato) |
 | `DELETE /home/devices/{id}/profiles/{profile_id}` | `204`; `404 profile_not_found` |
 
-Si la persona se borra, su perfil queda sin enlazar; si el aparato se retira, se borran sus perfiles. En ambos casos el `audience` pasa a `profile: null`. `GET /home/devices/{id}` (`home:read`) trae además `tools`: `{"family", "tools": [{"name", "confirm"}], "online"}`, o `null` si el aparato no declaró nada o caducó; `online` es si tiene un `/events` abierto.
+Si la persona se borra, su perfil queda sin enlazar; si el aparato se retira, se borran sus perfiles. En ambos casos el `audience` pasa a `profile: null`. `GET /home/devices/{id}` (`home:read`) trae además `tools`: `{"family", "tools": [{"name", "confirm", "level"}], "online"}` (`level` es el efectivo), o `null` si el aparato no declaró nada o caducó; `online` es si tiene un `/events` abierto.
 
 ### Qué recibe el agente
 
@@ -1668,7 +1692,7 @@ El plugin devuelve al agente, como texto JSON, `{"ok": true, "result": …}` o `
 
 | `error` | Cuándo |
 |---|---|
-| `not_allowed` | Los permisos no lo dejan: conversación desconocida, herramienta `confirm`, otro hogar o aparato personal de otra persona |
+| `not_allowed` | Los permisos no lo dejan: conversación desconocida, herramienta `confirm`, otro hogar, aparato personal de otra persona, herramienta `sensitive`/`manage` (techo `operate` del agente) o un aparato que ya no está activo o no tiene `tools:provide` |
 | `device_offline` | Ningún aparato conectado la ofrece (o no volvió en los 3 s de la gracia) |
 | `invalid_args` | Los argumentos no cumplen el `input_schema` (o no son un objeto, o pasan de 64 KiB) |
 | `device_busy` | El aparato ya tiene 8 llamadas en vuelo |
@@ -1695,4 +1719,5 @@ En el registro (abajo) cada llamada acaba con `ok` o uno de estos códigos; solo
 
 - `GET /home/tools/calls?before=&limit=` (`home:admin`): el registro, lo más reciente primero (`limit` 1–200, 50 por defecto; `before` = solo los `id` menores). Cada fila: `id`, `at`, `conversation_id`, `tool`, `outcome`, `ms`, `device` y `user` (`{"id", "name"}` o `null`). **Sin argumentos ni resultados.** Se guarda 90 días o 10 000 filas.
 - `/system/state` trae el bloque `tools`: `status` (`ok`, `missing` = plugin no instalado, `unknown` = OpenClaw sin conexión, `error`), `version`, `families`, `unknown_tools` (lo que un aparato declaró y el plugin no conoce) y `devices`; `gateway_stats` cuenta las llamadas por `outcome` (`tools.calls`). `fogar-gw status` y `fogar-gw doctor` lo dicen en una frase.
+- **Auditoría:** cada llamada del agente deja además una fila en `audit_events` (canal `agent`): actor (`unknown` o la persona), `conversation_id`, `provider_device_id`, `target` (la herramienta), `call_id` (el del plugin), `run_id`, `agent_id`, `trace_id` (el id del turno, o el de la llamada sin turno), efecto, motivo (`agent_ceiling`, `not_visible`, `missing_scope`…), `outcome` y duración. Una llamada sin conversación del gateway ni herramienta resuelta no tiene nivel y se apunta como `tools.call.manage` (el más alto, falla cerrado). Nunca argumentos ni resultados. `tool_calls` (el registro de arriba) se sigue escribiendo igual.
 - Los argumentos, los resultados y las etiquetas de perfil **nunca van a un log** del gateway (a DEBUG, solo longitudes).

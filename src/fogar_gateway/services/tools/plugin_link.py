@@ -5,10 +5,13 @@ cuatro métodos que el plugin registra en OpenClaw (`PLUGIN_METHODS`):
 
 - `fogar.hello` `{}` → `{"version", "families": {"tv": ["tv_activity", …]}}`: qué familias y
   herramientas conoce el plugin (`known()`, lo que acepta `parse_catalog`).
-- `fogar.catalog` `{"tools": [...], "audiences": {sessionKey: "household" | "person:<id>"}}`:
-  el catálogo vivo (sin las herramientas `confirm`) y el público de las conversaciones con
-  actividad en los últimos `AUDIENCE_DAYS` días, la más reciente primero, como mucho
-  `MAX_AUDIENCES`. Coalescido: una ráfaga de cambios es un solo envío.
+- `fogar.catalog` `{"tools": [...], "audiences": {sessionKey: "household" | "person:<id>"}}`: el
+  catálogo vivo (sin las herramientas `confirm`, cada una con su `level` efectivo) y el público
+  de las conversaciones con actividad en los últimos `AUDIENCE_DAYS` días, la más reciente
+  primero, como mucho `MAX_AUDIENCES`. Cada audiencia es un texto: el plugin 0.1.0 rechaza el
+  catálogo entero si un valor no lo es (un campo extra en una herramienta, como `level`, sí lo
+  ignora). El rol de quien habla va solo en la `audience` del `tool_call` al aparato.
+  Coalescido: una ráfaga de cambios es un solo envío.
 - `fogar.nextCall` `{"waitMs": 55000}` → `{"call": {...} | null}`: espera larga; hay siempre
   dos abiertas y cada llamada recibida se atiende en su propia tarea.
 - `fogar.result` `{"callId", "ok", "result"?, "error"?, "code"?}`: la respuesta de una llamada.
@@ -357,7 +360,7 @@ class PluginLink:
             # El plugin la dará por vencida en su plazo.
             logger.warning(
                 "tools: fogar.result no llegó tool=%s (%s, code=%s)",
-                call.tool, e, e.upstream_code,
+                call.tool_label, e, e.upstream_code,
             )
 
     # --- el catálogo -----------------------------------------------------------------------
@@ -370,6 +373,17 @@ class PluginLink:
                 return  # el próximo hello bueno lo manda
             await self._push_catalog()
 
+    def _active(self) -> list[Conversation]:
+        """Las conversaciones con actividad en los últimos `AUDIENCE_DAYS` días, la más reciente
+        primero, como mucho `MAX_AUDIENCES`."""
+        since = self._now() - timedelta(days=AUDIENCE_DAYS)
+        active = sorted(
+            (c for c in self._conversations if c.active_at is not None and c.active_at >= since),
+            key=lambda c: c.active_at or since,
+            reverse=True,
+        )
+        return active[:MAX_AUDIENCES]
+
     def _catalog_payload(self) -> dict[str, Any]:
         tools = [
             {
@@ -377,19 +391,14 @@ class PluginLink:
                 "description": spec.description,
                 "input_schema": spec.input_schema,
                 "timeout_s": spec.timeout_s,
+                "level": spec.level,  # el efectivo (suelo del gateway), no el declarado
                 "online": online,
                 "visibility": visibility_of(provider),
             }
             for provider, spec, online in self._catalog.snapshot(self._clock())
             if not spec.confirm
         ]
-        since = self._now() - timedelta(days=AUDIENCE_DAYS)
-        active = sorted(
-            (c for c in self._conversations if c.active_at is not None and c.active_at >= since),
-            key=lambda c: c.active_at or since,
-            reverse=True,
-        )
-        audiences = {c.session_key: audience_key(c) for c in active[:MAX_AUDIENCES]}
+        audiences = {c.session_key: audience_key(c) for c in self._active()}
         return {"tools": tools, "audiences": audiences}
 
     async def _push_catalog(self) -> None:

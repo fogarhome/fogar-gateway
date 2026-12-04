@@ -182,18 +182,37 @@ def test_catalog_inactive_device_refused_and_creates_no_profiles(client, tv, db_
     assert _profiles(db_engine) == []
 
 
-def test_takeover_warns(client, tv, db_engine):
-    other = "other"
+def _second_device(db_engine, user_id: str | None = None) -> dict:
     with Session(db_engine) as s:
-        s.add(ClientRecord(id=other, name="Otra", key_hash=hash_key("k2"),
+        s.add(ClientRecord(id="other", name="Otra", key_hash=hash_key("k2"), user_id=user_id,
                            scopes=json.dumps(TOOLS_SCOPES)))
         s.commit()
-    assert _with_events(client, lambda: _put(client)).status_code == 200
-    h2 = {"authorization": "Bearer k2"}
-    with client.stream("GET", "/events", headers=h2) as stream:
+    return {"authorization": "Bearer k2"}
+
+
+def _put_with_events(client, headers, body=None):
+    with client.stream("GET", "/events", headers=headers) as stream:
         _read(stream.iter_lines(), until=lambda e: e["type"] == "ready")
-        r = _put(client, headers=h2)
-    assert r.json() == {"warnings": ["family_taken_over"]}
+        return _put(client, body, headers=headers)
+
+
+def test_nobody_takes_the_family_and_no_profiles_are_synced(client, tv, db_engine):
+    h2 = _second_device(db_engine)
+    assert _with_events(client, lambda: _put(client)).status_code == 200
+    r = _put_with_events(client, h2, _body(profiles=[{"id": "tv:eve", "label": "Eve"}]))
+    assert r.status_code == 200 and r.json() == {"warnings": ["family_in_use"]}
+    registry = client.app.state.tool_catalog
+    assert registry.catalog_of(CLIENT_ID) is not None  # sigue siendo suya (en la gracia)
+    assert registry.catalog_of("other") is None
+    assert [p.profile_id for p in _profiles(db_engine)] == ["tv:ana"]  # los del rechazado, no
+
+
+def test_a_personal_device_cannot_declare_a_household_family(client, tv, db_engine):
+    user = _add_user(db_engine, "ana")
+    r = _put_with_events(client, _second_device(db_engine, user))
+    assert r.status_code == 200 and r.json() == {"warnings": ["family_not_allowed"]}
+    assert client.app.state.tool_catalog.catalog_of("other") is None
+    assert _profiles(db_engine) == []
 
 
 # ---------------------------------------------------------------- POST /tools/calls/{id}
@@ -313,7 +332,11 @@ def test_device_view_has_tools(client, tv, owner):
         return client.get(f"/home/devices/{CLIENT_ID}", headers=owner).json()["tools"]
 
     tools = _with_events(client, check)
-    assert tools == {"family": "tv", "tools": [{"name": "tv_open", "confirm": True}], "online": True}
+    # `tv_open` tiene suelo `sensitive` en el gateway (puede abrir cualquier URL)
+    assert tools == {
+        "family": "tv", "tools": [{"name": "tv_open", "confirm": True, "level": "sensitive"}],
+        "online": True,
+    }
 
 
 # ---------------------------------------------------------------- ciclo de vida

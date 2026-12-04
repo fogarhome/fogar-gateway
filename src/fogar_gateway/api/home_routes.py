@@ -552,7 +552,7 @@ def _tools_of(app: FastAPI, client_id: str) -> DeviceTools | None:
         return None
     return DeviceTools(
         family=catalog.family,
-        tools=[DeviceToolSpec(name=t.name, confirm=t.confirm) for t in catalog.tools],
+        tools=[DeviceToolSpec(name=t.name, confirm=t.confirm, level=t.level) for t in catalog.tools],
         online=tools_routes.events_open(app, client_id),
     )
 
