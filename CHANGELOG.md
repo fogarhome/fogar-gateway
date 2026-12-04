@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.3.0](https://github.com/fogarhome/fogar-gateway/compare/v5.2.1...v5.3.0) (2026-12-04)
+
+### Features
+
+* **tools:** herramientas de los aparatos para el agente de OpenClaw ([#480](https://github.com/fogarhome/fogar-gateway/issues/480)) ([#486](https://github.com/fogarhome/fogar-gateway/issues/486)) ([859c0c1](https://github.com/fogarhome/fogar-gateway/commit/859c0c143ae0c7502aa05e73490a68af5f6c3180))
+
 ## [5.2.1](https://github.com/fogarhome/fogar-gateway/compare/v5.2.0...v5.2.1) (2026-12-03)
 
 ### Bug Fixes
