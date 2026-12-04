@@ -243,7 +243,8 @@ async def _lifespan_body(app: FastAPI):
     app.state.presence = presence
     # Cada conexión o desconexión de un aparato, por /events a quien puede leer /home/devices.
     presence.on_change = lambda client_id, connected, since: events.publish_home(
-        device_feed.presence_event(client_id, connected, since)
+        device_feed.presence_event(client_id, connected, since),
+        personal=presence.is_personal(client_id),
     )
     # El dispositivo de avisos puede escuchar por /events?audio=1 (5c): sus adaptadores cuentan.
     channel_hub.sessions_of = lambda client_id: [

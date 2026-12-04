@@ -122,7 +122,8 @@ async def ha_websocket(websocket: WebSocket) -> None:
         connected = True
         presence = getattr(websocket.scope["app"].state, "presence", None)
         if presence is not None:
-            presence.connect(client.id, conn)  # #473: el puente cuenta como conexión del aparato
+            # #473: el puente cuenta como conexión del aparato (del hogar: nunca de una persona).
+            presence.connect(client.id, conn, personal=False)
         logger.info(
             f"ha: client_id={client.id} {fp} Puente de Home Assistant conectado "
             f"(ha_version={handshake.ha_version}, integration_version={handshake.integration_version})."

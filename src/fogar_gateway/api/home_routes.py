@@ -41,6 +41,7 @@ import asyncio
 import json
 import time
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, Literal
 
 from anyio import from_thread
@@ -54,9 +55,12 @@ from fogar_gateway.api import dictation_routes, tools_routes
 from fogar_gateway.api.deps import (
     Caller,
     Principal,
+    current_actor,
     current_principal,
+    require,
     require_admin,
     require_scope,
+    sees,
 )
 from fogar_gateway.core.config import settings
 from fogar_gateway.db.database import get_db_session, get_engine
@@ -81,7 +85,10 @@ from fogar_gateway.models.admin_schemas import (
     UserUpdate,
 )
 from fogar_gateway.services import device_feed
+from fogar_gateway.services.audit import audit
 from fogar_gateway.services.auth import hash_key, hash_password, new_key
+from fogar_gateway.services.authz import Actor, safe_authorize
+from fogar_gateway.services.authz.registry import HOME_DEVICES_PERSONAL_READ, HOME_USERS_LIST
 from fogar_gateway.services.notify_device import (
     INVALID_NOTIFY_DEVICE,
     clear_notify_device,
@@ -180,7 +187,11 @@ def _device_ids(session: Session, user_id: str) -> list[str]:
     return list(session.exec(select(ClientRecord.id).where(ClientRecord.user_id == user_id)).all())
 
 
-@router.get("/users", response_model=list[UserResponse])
+# Personas y roles: una lectura sensible (admin/owner); un aparato del hogar con `home:read` no
+# las ve (el desconocido es member).
+@router.get(
+    "/users", response_model=list[UserResponse], dependencies=[Depends(require(HOME_USERS_LIST))]
+)
 def list_users(request: Request) -> list[UserResponse]:
     with Session(get_engine()) as session:
         rows = session.exec(
@@ -313,7 +324,7 @@ async def delete_user(
     for device_id in devices:
         close_client_sessions(request.app, device_id)
     for device_id in live:  # borrados con su persona; los ya retirados ya se anunciaron
-        device_feed.publish(request.app, device_feed.removed_event(device_id))
+        device_feed.publish(request.app, device_feed.removed_event(device_id), personal=True)
     conversations = getattr(request.app.state, "conversations", None)
     if conversations is not None:
         await conversations.load()  # el índice de push ya no debe ver las que se fueron
@@ -421,9 +432,19 @@ def _lists_to_json(data: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+# Los aparatos personales (de una persona) son una lectura sensible: quien no puede verlos (el
+# desconocido) solo ve los del hogar, tanto en la lista como en el detalle (404, como si no existiera).
+_PERSONAL_DEVICES = Depends(sees(HOME_DEVICES_PERSONAL_READ, audited=True))
+
+
 @router.get("/devices", response_model=list[ClientResponse])
-def list_clients(request: Request, session: Session = Depends(get_db_session)) -> list[ClientResponse]:
+def list_clients(
+    request: Request,
+    session: Session = Depends(get_db_session),
+    personal_ok: bool = _PERSONAL_DEVICES,
+) -> list[ClientResponse]:
     records = session.exec(select(ClientRecord).where(ClientRecord.retired_at.is_(None))).all()  # type: ignore[union-attr]
+    records = [r for r in records if personal_ok or r.user_id is None]
     # #473: quién está conectado ahora, leído en el event loop (la presencia vive allí).
     live = from_thread.run_sync(device_feed.presence_snapshot, request.app)
     return [device_feed.with_presence(ClientResponse.from_record(r), live.get(r.id)) for r in records]
@@ -438,14 +459,17 @@ def device_view(app: FastAPI, rec: ClientRecord) -> ClientResponse:
 
 def publish_device(app: FastAPI, kind: Literal["device_added", "device_updated"], view: ClientResponse) -> None:
     """El `device_added`/`device_updated` de `/events` (#473). Desde una ruta síncrona."""
-    from_thread.run_sync(device_feed.publish, app, device_feed.device_event(kind, view))
+    from_thread.run_sync(
+        device_feed.publish, app, device_feed.device_event(kind, view), view.user_id is not None
+    )
 
 
-def device_retired(app: FastAPI, client_id: str) -> None:
+def device_retired(app: FastAPI, client_id: str, *, personal: bool) -> None:
     """Un aparato retirado (o borrado con su persona): fuera sus sesiones vivas (4200) y
-    `device_removed` por `/events` (#473). En el event loop."""
+    `device_removed` por `/events` (#473; `personal`: el de una persona, que solo ven quienes
+    pueden leer los personales). En el event loop."""
     close_client_sessions(app, client_id)
-    device_feed.publish(app, device_feed.removed_event(client_id))
+    device_feed.publish(app, device_feed.removed_event(client_id), personal)
 
 
 def create_client_record(
@@ -505,8 +529,17 @@ def get_client(
     client_id: str,
     request: Request,
     session: Session = Depends(get_db_session),
+    actor: Actor = Depends(current_actor),
 ) -> ClientResponse:
-    view = device_view(request.app, _get_or_404(session, client_id))
+    rec = _get_or_404(session, client_id)
+    if rec.user_id is not None:  # el personal de alguien: lectura sensible, audita el permitido
+        decision = safe_authorize(actor, HOME_DEVICES_PERSONAL_READ)
+        if decision.effect != "allow":
+            raise HTTPException(status_code=404, detail="Client not found")
+        from_thread.run(
+            partial(audit, actor, decision, resource_type="device", resource_id=client_id)
+        )
+    view = device_view(request.app, rec)
     view.tools = _tools_of(request.app, client_id)
     return view
 
@@ -675,17 +708,21 @@ def close_client_events(app: FastAPI, client_id: str) -> None:
     tools_routes.mark_disconnected(app, client_id)
 
 
-def _retire_client_record(client_id: str, principal: Principal) -> None:
+def _retire_client_record(client_id: str, principal: Principal) -> bool:
+    """Retira el aparato; True si era el de una persona."""
     with Session(get_engine()) as session:
-        retire_client(session, _get_device_for(session, client_id, principal))
+        rec = _get_device_for(session, client_id, principal)
+        personal = rec.user_id is not None
+        retire_client(session, rec)
+        return personal
 
 
 @router.delete("/devices/{client_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_client(
     client_id: str, request: Request, principal: Principal = Depends(require_admin)
 ) -> None:
-    await asyncio.to_thread(_retire_client_record, client_id, principal)
-    device_retired(request.app, client_id)
+    personal = await asyncio.to_thread(_retire_client_record, client_id, principal)
+    device_retired(request.app, client_id, personal=personal)
 
 
 @router.post("/devices/{client_id}/rotate-key", response_model=ClientWithKey)

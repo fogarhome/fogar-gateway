@@ -370,12 +370,21 @@ class DeviceEvents:
     """Los eventos de un aparato: sus adaptadores, su búfer y sus streams abiertos."""
 
     def __init__(
-        self, hub: "EventHub", client: Client, config: ClientConfig, *, audio: bool = False
+        self,
+        hub: "EventHub",
+        client: Client,
+        config: ClientConfig,
+        *,
+        audio: bool = False,
+        personal_ok: bool = False,
     ) -> None:
         self._hub = hub
         self.client = client
         self.config = config
         self.audio = audio  # `/events?audio=1`: los avisos suenan aquí
+        # Puede leer lo de los aparatos personales (`home.devices.personal.read`, decidido al
+        # abrir el stream): los `device_*` de un aparato personal no llegan a quien no.
+        self.personal_ok = personal_ok
         # runIds de sus mensajes con `speak` cuyo turno aún no empezó (acotado).
         self.speak: OrderedDict[str, None] = OrderedDict()
         self._tasks: set[asyncio.Task] = set()
@@ -554,17 +563,21 @@ class EventHub:
     def device(self, client_id: str) -> DeviceEvents | None:
         return self._devices.get(client_id)
 
-    def open(self, client: Client, config: ClientConfig, *, audio: bool = False) -> DeviceEvents:
+    def open(
+        self, client: Client, config: ClientConfig, *, audio: bool = False, personal_ok: bool = False
+    ) -> DeviceEvents:
         """El de este aparato (el que siga vivo, con su búfer, o uno nuevo adjunto a los
-        canales vivos que puede ver). Su configuración y `audio`, los de esta petición."""
+        canales vivos que puede ver). Su configuración, `audio` y `personal_ok`, los de esta
+        petición (sin `personal_ok`, no recibe nada de los aparatos personales)."""
         device = self._devices.get(client.id)
         if device is None or device.closed:
-            device = DeviceEvents(self, client, config, audio=audio)
+            device = DeviceEvents(self, client, config, audio=audio, personal_ok=personal_ok)
             self._devices[client.id] = device
             for channel in self.channel_hub.channels():
                 device.attach(channel)
         else:
             device.client, device.config, device.audio = client, config, audio
+            device.personal_ok = personal_ok
         return device
 
     def sessions_of(self, client_id: str) -> list[ChannelSubscriber]:
@@ -580,15 +593,22 @@ class EventHub:
         for device in list(self._devices.values()):
             device.attach(channel)
 
-    def publish_home(self, data: dict) -> None:
+    def publish_home(self, data: dict, *, personal: bool) -> None:
         """Un evento del hogar (#473: los `device_*`) a cada aparato con `/events` que puede leer
-        `/home/devices` (`home:read` entre sus scopes efectivos, que `home:admin` incluye). Con id
-        y en su búfer, como los demás: se reenvía al reanudar. Síncrono, en el event loop.
+        `/home/devices` (`home:read` entre sus scopes efectivos, que `home:admin` incluye); si es de
+        un aparato `personal`, solo a quien puede leerlos (`personal_ok`: admin/owner con
+        `home:admin`; un aparato del hogar, no). Con id y en su búfer, como los demás: se
+        reenvía al reanudar. Síncrono, en el event loop.
 
-        Los scopes son los de la última vez que abrió su stream (como mucho `STREAM_MAX_S`
-        atrás); un cambio del aparato en `/home/devices` le corta el stream al momento."""
+        Los scopes y `personal_ok` son los de la última vez que abrió su stream (como mucho
+        `STREAM_MAX_S` atrás); un cambio del aparato en `/home/devices` le corta el stream al
+        momento."""
         for device in list(self._devices.values()):
-            if not device.closed and HOME_READ in device.client.scopes:
+            if (
+                not device.closed
+                and HOME_READ in device.client.scopes
+                and (device.personal_ok or not personal)
+            ):
                 device.publish(data)
 
     def close_device(self, client_id: str) -> None:

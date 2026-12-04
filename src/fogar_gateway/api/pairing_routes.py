@@ -25,6 +25,7 @@ clave van a los logs.
 import logging
 import secrets
 import socket
+from functools import partial
 from typing import Any
 
 from anyio import from_thread
@@ -163,7 +164,7 @@ def pair(
     )
     for old_id in replaced:  # el puente viejo se cierra con 4200 y el nuevo entra
         logger.info("Emparejamiento: Home Assistant %s sustituido por %s", old_id, record.id)
-        from_thread.run_sync(device_retired, request.app, old_id)
+        from_thread.run_sync(partial(device_retired, request.app, old_id, personal=False))
     publish_device(request.app, "device_added", device_view(request.app, record))  # #473
     return {
         "client_id": record.id,

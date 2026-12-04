@@ -179,12 +179,17 @@ def test_bearer_with_unreadable_config_is_500_not_401(client, db_engine, caplog)
 
 
 def test_household_device_with_home_read_sees_but_cannot_write(http, admin_headers):
-    # 5.0 (#411): una tablet del hogar con home:read ve el hogar y el sistema, nunca escribe.
+    # 5.0 (#411): una tablet del hogar con home:read ve el hogar y el sistema, nunca escribe. Desde
+    # la autorización centralizada (A5) es un desconocido = member: no ve personas, sesiones ni
+    # accesos (ver test_authz_unknown_reads.py).
     tablet = _bearer(http.post("/home/devices", json={"name": "Tablet", "scopes": ["home:read"]},
                                headers=admin_headers).json()["client_key"])
-    for path in ("/home", "/home/users", "/home/devices", "/system/state", "/system/sessions",
+    for path in ("/home", "/home/devices", "/system/state",
                  "/system/services/orchestrator", "/system/speech"):
         assert http.get(path, headers=tablet).status_code == 200, path
+    for path in ("/home/users", "/system/sessions", "/system/access"):
+        r = http.get(path, headers=tablet)
+        assert r.status_code == 403 and r.json()["detail"] == "insufficient_role", path
     assert all("client_key" not in d for d in http.get("/home/devices", headers=tablet).json())
     for method, path, body in (
         ("POST", "/home/devices", {"name": "X"}),

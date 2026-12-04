@@ -26,7 +26,8 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from fogar_gateway._version import __version__
-from fogar_gateway.api.deps import require_admin, require_scope
+from fogar_gateway.api.deps import require, require_admin, require_scope, sees
+from fogar_gateway.services.authz.registry import SYSTEM_ACCESS_READ, SYSTEM_SESSIONS_READ
 from fogar_gateway.services.openclaw.models import OrchestratorAccess, access_texts
 from fogar_gateway.services.reconnection import ServiceStatus
 from fogar_gateway.services.scopes import (
@@ -120,7 +121,9 @@ def _session_detail(record) -> dict:
     }
 
 
-@router.get("/sessions")
+# Las sesiones de todos los aparatos (quién habla y cuándo, también de las personas): lectura
+# sensible, solo admin/owner.
+@router.get("/sessions", dependencies=[Depends(require(SYSTEM_SESSIONS_READ))])
 async def list_sessions(request: Request) -> dict:
     registry = request.app.state.session_registry
     sessions = registry.get_all()
@@ -132,7 +135,7 @@ async def list_sessions(request: Request) -> dict:
     }
 
 
-@router.get("/sessions/{session_id}")
+@router.get("/sessions/{session_id}", dependencies=[Depends(require(SYSTEM_SESSIONS_READ))])
 async def get_session(session_id: str, request: Request) -> dict:
     registry = request.app.state.session_registry
     record = registry.get(session_id)
@@ -239,11 +242,14 @@ def _service_state(s: ServiceStatus) -> dict[str, Any]:
     return {"state": s.state.value, "last_error": s.last_error}
 
 
-def _build_state(app: FastAPI) -> dict[str, Any]:
+def _build_state(app: FastAPI, with_sessions: bool = True) -> dict[str, Any]:
+    """`with_sessions=False` para quien no puede leer las sesiones (`system.sessions.read`): el
+    recuento va en `totals`, pero no quién está conectado ni qué hace."""
     speech = app.state.speech
     access = getattr(app.state, "openclaw_access", OrchestratorAccess()).as_dict()
-    sessions = []
-    for bridge in app.state.client_registry.bridges():
+    bridges = app.state.client_registry.bridges()
+    sessions: list[dict[str, Any]] = []
+    for bridge in bridges if with_sessions else ():
         try:
             row = bridge.snapshot()
             record = app.state.session_registry.get(row["session_id"])
@@ -272,7 +278,10 @@ def _build_state(app: FastAPI) -> dict[str, Any]:
             "stt": {"provider": speech.stt.name, **_service_state(speech.stt.status())},
             "tts": {"provider": speech.tts.name, **_service_state(speech.tts.status())},
         },
-        "totals": {**gateway_stats.snapshot(), "sessions_active": len(sessions)},
+        "totals": {
+            **gateway_stats.snapshot(),
+            "sessions_active": len(sessions) if with_sessions else len(bridges),
+        },
         "sessions": sessions,
         "home_assistant": _home_assistant(app),
         # El anuncio mDNS (#472); un app sin él (tests sin lifespan) no lo manda.
@@ -305,19 +314,23 @@ def _home_assistant(app: FastAPI) -> dict[str, Any]:
 
 
 @router.get("/state")
-async def get_state(request: Request) -> dict:
-    return _build_state(request.app)
+async def get_state(
+    request: Request, with_sessions: bool = Depends(sees(SYSTEM_SESSIONS_READ))
+) -> dict:
+    return _build_state(request.app, with_sessions)
 
 
 @router.get("/state/stream")
-async def get_state_stream(request: Request) -> StreamingResponse:
+async def get_state_stream(
+    request: Request, with_sessions: bool = Depends(sees(SYSTEM_SESSIONS_READ))
+) -> StreamingResponse:
     async def state_stream():
         global _open_streams
         _open_streams += 1
         try:
             deadline = time.monotonic() + STATE_STREAM_MAX_S
             while time.monotonic() < deadline and not await request.is_disconnected():
-                yield f"data: {json.dumps(_build_state(request.app))}\n\n"
+                yield f"data: {json.dumps(_build_state(request.app, with_sessions))}\n\n"
                 await asyncio.sleep(STATE_STREAM_INTERVAL_S)
         finally:
             _open_streams -= 1
@@ -334,7 +347,7 @@ _ACCESS_TTL_S = 15.0
 _access_cache: tuple[float, dict] | None = None  # (monotonic, respuesta)
 
 
-@router.get("/access")
+@router.get("/access", dependencies=[Depends(require(SYSTEM_ACCESS_READ))])
 async def get_access() -> dict:
     """Vías de acceso verificadas; `collect` abre sockets y subprocesos, va a un hilo."""
     global _access_cache

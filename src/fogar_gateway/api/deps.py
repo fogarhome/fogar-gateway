@@ -27,16 +27,19 @@ from fogar_gateway.core.logging import fingerprint_key
 from fogar_gateway.core.network import origin_class
 from fogar_gateway.db.database import get_engine
 from fogar_gateway.db.models import MembershipRecord, UserRecord
-from fogar_gateway.services.audit import audit
+from fogar_gateway.services.audit import audit, worth_recording
 from fogar_gateway.services.authz import (
     ACTIONS,
+    Action,
     Actor,
     Caller,
     Decision,
     Machine,
     PersonalCaller,
     Principal,
+    Resource,
     actor_from_principal,
+    safe_authorize,
 )
 from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.reconnection import describe_error
@@ -149,6 +152,45 @@ async def current_actor(
     """El `Actor` de esta petición (ADR de autorización): el principal con el rol leído ahora y
     el `request_id` como `trace_id`."""
     return actor_from_principal(principal, request_trace_id(request))
+
+
+async def enforce(actor: Actor, action: Action, resource: Resource | None = None) -> Decision:
+    """`authorize` + auditoría + el 403: un deny se audita y se lanza; `allow`/`confirm` vuelven al
+    llamante. `missing_scope` conserva su cabecera (RFC 6750); el resto va como su motivo."""
+    decision = safe_authorize(actor, action, resource)
+    if worth_recording(actor, decision):
+        await audit(actor, decision)
+    if decision.effect == "deny":
+        if decision.reason == "missing_scope":
+            raise missing_scope(HOME_ADMIN)  # lo único que falta a un admin es `home:admin`
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=decision.reason)
+    return decision
+
+
+def require(action: Action) -> Callable[..., Awaitable[Decision]]:
+    """La dependencia de una ruta que exige `action` (ADR de autorización): el 403 con su motivo y la
+    fila de auditoría. `authz_action` es lo que lee la prueba de inventario."""
+
+    async def dependency(actor: Actor = Depends(current_actor)) -> Decision:
+        return await enforce(actor, action)
+
+    dependency.authz_action = action  # type: ignore[attr-defined]
+    return dependency
+
+
+def sees(action: Action, *, audited: bool = False) -> Callable[..., Awaitable[bool]]:
+    """Como `require`, pero para filtrar: devuelve si `action` está permitida, sin 403 (la ruta
+    recorta lo que no puede ver). Un permitido que importa se audita si `audited`; lo que se recorta
+    no deja fila (un aparato del hogar que lista cada pocos minutos llenaría la auditoría)."""
+
+    async def dependency(actor: Actor = Depends(current_actor)) -> bool:
+        decision = safe_authorize(actor, action)
+        if audited and decision.effect == "allow" and worth_recording(actor, decision):
+            await audit(actor, decision)
+        return decision.effect == "allow"
+
+    dependency.authz_action = action  # type: ignore[attr-defined]
+    return dependency
 
 
 MISSING_SCOPE: Final = "missing_scope"
