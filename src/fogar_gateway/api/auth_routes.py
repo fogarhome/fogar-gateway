@@ -227,9 +227,12 @@ def _gate(action_id: str) -> Any:
 async def _check_current_password(
     request: Request, caller: PersonalCaller, actor: Actor, action_id: str, given: str | None
 ) -> None:
-    """La contraseña actual, con el limitador y las llaves del login (un fallo cuenta contra los dos).
-    Una equivocada deja un deny `invalid_credential` en la auditoría (alguien con un token robado
-    probando contraseñas), sin lo que se teclee."""
+    """La contraseña actual: solo por un transporte que no la lleve en claro (como el login), con el
+    limitador y las llaves del login (un fallo cuenta contra los dos). Una equivocada deja un deny
+    `invalid_credential` en la auditoría (alguien con un token robado probando contraseñas), sin lo
+    que se teclee."""
+    if not login_transport_ok(request):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="insecure_transport")
     if given is None:
         raise HTTPException(status_code=422, detail="current_password_required")
     limiter = _limiter(request)

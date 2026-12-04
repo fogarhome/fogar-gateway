@@ -320,6 +320,20 @@ def test_the_current_password_shares_the_login_limiter(http):
     assert _login(http).status_code == 429  # mismas llaves: el login de esa persona también espera
 
 
+def test_the_current_password_only_travels_over_a_secure_transport(
+    mock_services, mock_registry, monkeypatch, users
+):
+    with _http(mock_registry, monkeypatch) as local:
+        mine = _login(local).json()
+        other = _login(local, device_name="iPad").json()
+    with _http(mock_registry, monkeypatch, peer="192.168.1.30") as lan:  # el mismo token, desde la LAN
+        r = retire(lan, other["client_id"], mine["token"])
+        assert r.status_code == 403 and r.json()["detail"] == "insecure_transport"
+        assert lan.get("/auth/me", headers=_bearer(other["token"])).status_code == 200  # sigue vivo
+        # Cerrar esta sesión no lleva contraseña: sigue valiendo desde la LAN.
+        assert lan.delete(f"/auth/devices/{mine['client_id']}", headers=_bearer(mine["token"])).status_code == 204
+
+
 def test_changing_my_password_needs_the_current_one(http):
     mine = _login(http).json()
     me = _bearer(mine["token"])
