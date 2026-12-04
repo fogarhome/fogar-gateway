@@ -1,6 +1,8 @@
 """/auth (M20): cada inicio de sesión es un dispositivo personal con su token."""
 
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from sqlmodel import Session, select
@@ -318,6 +320,26 @@ def test_the_current_password_shares_the_login_limiter(http):
     assert r.status_code == 429 and r.json()["detail"] == "too_many_attempts"
     assert int(r.headers["retry-after"]) >= 1
     assert _login(http).status_code == 429  # mismas llaves: el login de esa persona también espera
+
+
+def test_concurrent_wrong_passwords_do_not_all_get_verified(http, monkeypatch):
+    """El intento cuenta antes del scrypt: veinte peticiones a la vez no son veinte intentos gratis."""
+    mine = _login(http).json()
+    other = _login(http, device_name="iPad").json()
+    verified = []
+
+    def slow_wrong(given, stored):
+        verified.append(given)
+        time.sleep(0.05)  # el scrypt de verdad: tiempo para que las demás lleguen mientras
+        return False
+
+    monkeypatch.setattr("fogar_gateway.api.auth_routes.verify_password", slow_wrong)
+    with ThreadPoolExecutor(20) as pool:
+        codes = list(pool.map(
+            lambda _: retire(http, other["client_id"], mine["token"], "mala y larga").status_code, range(20)
+        ))
+    assert len(verified) <= 6  # 5 gratis + el que ya espera, como el login en serie
+    assert codes.count(403) == len(verified) and codes.count(429) == 20 - len(verified)
 
 
 def test_the_current_password_only_travels_over_a_secure_transport(

@@ -245,15 +245,17 @@ async def _check_current_password(
             detail="too_many_attempts",
             headers={"Retry-After": str(math.ceil(wait))},
         )
-    # Siempre un scrypt, en un hilo: no bloquea el event loop.
+    # El intento cuenta antes de verificar (sin un `await` entre mirar la espera y contarlo): el scrypt
+    # va en un hilo y, si no, las peticiones concurrentes pasarían todas con la cuenta a cero.
+    limiter.failed(*keys)
     if not await asyncio.to_thread(verify_password, given, caller.user.password_hash):
-        limiter.failed(*keys)
         act = ACTIONS[action_id]
         await audit(
             actor, Decision("deny", "invalid_credential", act.level, act.id),
             resource_type="user", resource_id=caller.user.id, detail={"origin": origin_class(request)},
         )
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="invalid_current_password")
+    limiter.succeeded(*keys)
     limiter.succeeded(*keys)
 
 
