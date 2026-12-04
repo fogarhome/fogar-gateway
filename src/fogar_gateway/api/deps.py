@@ -16,6 +16,7 @@ import logging
 import secrets
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Final
 
 from fastapi import Depends, Header, HTTPException, status
 from sqlmodel import Session
@@ -133,7 +134,7 @@ async def current_principal(
     return await _caller_from_bearer(authorization)
 
 
-MISSING_SCOPE = "missing_scope"
+MISSING_SCOPE: Final = "missing_scope"
 
 
 def missing_scope(scope: str) -> HTTPException:
