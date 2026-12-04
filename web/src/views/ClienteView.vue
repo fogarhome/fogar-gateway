@@ -50,8 +50,19 @@ watch(id, () => void cargar(), { immediate: true })
 // guardar no debe esconder lo que el aparato ofrece.
 const conTools = (r: ClientResponse): ClientResponse => ({ ...r, tools: cliente.value?.tools })
 // Un interruptor de herramienta guardado: el resto de la ficha no cambia.
-function ponerTools(tools: DeviceTools): void {
+function ponerTools(tools: DeviceTools | null | undefined): void {
   if (cliente.value) cliente.value = { ...cliente.value, tools }
+}
+// Tras asignar o dejar libre una familia, lo que ofrece el aparato cambia: se relee (solo `tools`,
+// para no pisar lo que se esté editando). Si falla, la ficha se queda como estaba.
+async function releerTools(): Promise<void> {
+  const pedido = id.value
+  try {
+    const r = await getClient(pedido)
+    if (pedido === id.value) ponerTools(r.tools)
+  } catch {
+    // nada: el próximo cargar() la pondrá al día
+  }
 }
 
 // #441: un administrador no toca el aparato personal de un dueño (el gateway responde 403
@@ -319,7 +330,11 @@ frenarRecarga(() => rotando.value)
           @update:tools="ponerTools"
         />
         <!-- Solo un aparato del hogar que ofrece herramientas puede tener una familia del hogar. -->
-        <FamiliasAparato v-if="session.isAdmin && !cliente.user_id && cliente.scopes?.includes('tools:provide')" :client-id="cliente.id" />
+        <FamiliasAparato
+          v-if="session.isAdmin && !cliente.user_id && cliente.scopes?.includes('tools:provide')"
+          :client-id="cliente.id"
+          @cambiada="releerTools"
+        />
         <PerfilesAparato v-if="session.isAdmin && !dueno" :client-id="cliente.id" :personas="personas" />
 
         <section v-if="!dueno" aria-labelledby="h-acceso" class="acceso">

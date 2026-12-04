@@ -28,11 +28,13 @@ beforeEach(() => {
 })
 
 describe('FamiliasAparato', () => {
-  it('libre: se la puede dar a este aparato', async () => {
+  it('sin aparato: se la puede dar a este aparato', async () => {
     getFamilies.mockResolvedValue([tv({})])
     const el = await mount()
     expect(el.querySelector('h2')?.textContent).toBe('Familias del hogar')
-    expect(el.textContent).toContain('Libre')
+    expect(el.textContent).toContain('Sin aparato')
+    expect(el.textContent).toContain('hasta que un admin se la dé a uno') // qué es «Dejarla libre»
+    expect(el.textContent).toContain('sus herramientas empiezan activadas') // interruptores por aparato
     expect(botones(el)).toEqual(['Dársela a este aparato'])
     el.querySelector('button')!.click()
     await flush()

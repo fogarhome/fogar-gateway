@@ -5,9 +5,11 @@ import type { ToolFamily } from '@/api/types'
 import FgBoton from './FgBoton.vue'
 
 // Familias del hogar (`tv`, solo admins): qué aparato del hogar ofrece cada una al agente. La elige un
-// admin o, si nadie la eligió, el primero que la declara; se guarda y sobrevive a reinicios. Lo que se
-// ve es lo guardado: tras cada cambio se relee.
+// admin o, si nunca la tuvo nadie, el primero que la declara; se guarda y sobrevive a reinicios. La que
+// pierde su aparato (retirado, o «Dejarla libre») queda vacante hasta que un admin la asigne. Lo que se
+// ve es lo guardado: tras cada cambio se relee, y la ficha relee el aparato (`cambiada`).
 const props = defineProps<{ clientId: string }>()
+const emit = defineEmits<{ cambiada: [] }>()
 
 const familias = shallowRef<ToolFamily[]>([])
 const ocupado = ref(false)
@@ -30,6 +32,7 @@ async function asignar(family: string, deviceId: string | null): Promise<void> {
   error.value = false
   try {
     await assignFamily(family, deviceId)
+    emit('cambiada')
   } catch {
     error.value = true
   } finally {
@@ -39,7 +42,7 @@ async function asignar(family: string, deviceId: string | null): Promise<void> {
 }
 
 function estado(f: ToolFamily): string {
-  if (f.device_id === null) return 'Libre: la tendrá el primer aparato del hogar que la ofrezca.'
+  if (f.device_id === null) return 'Sin aparato: ninguno la ofrece hasta que se la des a uno.'
   if (f.device_id !== props.clientId) return 'La tiene otro aparato del hogar.'
   return f.assigned ? 'La tiene este aparato: la asignó un admin.' : 'La tiene este aparato: fue el primero en ofrecerla.'
 }
@@ -48,7 +51,8 @@ function estado(f: ToolFamily): string {
 <template>
   <section v-if="familias.length || falloCarga" class="familias" aria-labelledby="h-familias">
     <h2 id="h-familias" class="fg-h2">Familias del hogar</h2>
-    <p class="fg-meta">Cada familia la ofrece al agente un solo aparato del hogar. Darla a otro se la quita al que la tenía.</p>
+    <p class="fg-meta">Cada familia la ofrece al agente un solo aparato del hogar. Darla a otro se la quita al que la tenía. «Dejarla libre» no se la da a nadie: este aparato deja de recibir esas herramientas, y ningún otro las ofrece, hasta que un admin se la dé a uno.</p>
+    <p class="fg-meta">Activar o desactivar herramientas va por aparato: al darle la familia a otro, sus herramientas empiezan activadas.</p>
     <ul class="lista">
       <li v-for="f in familias" :key="f.family">
         <span class="nombre"><b>{{ f.family }}</b> <span class="fg-meta">{{ estado(f) }}</span></span>

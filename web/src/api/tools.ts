@@ -24,7 +24,8 @@ export const setToolEnabled = (clientId: string, tool: string, enabled: boolean)
 
 /** Las familias del hogar y su aparato (solo admin). */
 export const getFamilies = () => api<ToolFamily[]>('/home/tools/families')
-/** Da la familia a un aparato del hogar (`null`: libre). 422 `family_not_allowed` (aparato personal). */
+/** Da la familia a un aparato del hogar (`null`: vacante hasta que un admin la asigne). 422 `family_not_allowed`
+ * (aparato personal) o `device_cannot_provide` (desactivado o sin `tools:provide`). */
 export const assignFamily = (family: string, deviceId: string | null) =>
   api<ToolFamily>(`/home/tools/families/${enc(family)}`, { method: 'PUT', body: JSON.stringify({ device_id: deviceId }) })
 
