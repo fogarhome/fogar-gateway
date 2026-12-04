@@ -7,7 +7,8 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, delete, func, update
+from sqlalchemy import CursorResult, delete, exists, func, insert, literal, update
+from sqlalchemy import select as sa_select
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
@@ -200,21 +201,29 @@ def set_tool_enabled(session: Session, client_id: str, tool: str, enabled: bool)
     return True
 
 
-def claim_family(home_id: str, family: str, client_id: str) -> str | None:
-    """El primero que declara una familia del hogar que nunca tuvo dueño se la queda, guardado.
-    Devuelve el dueño que queda (otro si alguien se adelantó; None si está vacante)."""
+def claim_family(home_id: str, family: str, client_id: str) -> tuple[bool, str | None]:
+    """El primero que declara una familia del hogar que nunca tuvo dueño se la queda, guardado, y
+    solo si sigue activo y sin retirar (en el mismo INSERT: un retiro a la vez no la deja a un
+    retirado). Devuelve lo que hay en la BD después: (hay fila, su aparato; None = vacante)."""
+    claimable = sa_select(
+        literal(home_id), literal(family), literal(client_id), literal(False),
+        literal(datetime.now(UTC), ToolFamilyRecord.__table__.c.updated_at.type),  # type: ignore[attr-defined]
+    ).where(
+        exists().where(
+            col(ClientRecord.id) == client_id, col(ClientRecord.home_id) == home_id,
+            col(ClientRecord.is_active), col(ClientRecord.retired_at).is_(None),
+        )
+    )
+    columns = ("home_id", "family", "client_id", "assigned", "updated_at")
     with Session(get_engine()) as session:
-        record = session.get(ToolFamilyRecord, (home_id, family))
-        if record is not None:
-            return record.client_id
-        session.add(ToolFamilyRecord(home_id=home_id, family=family, client_id=client_id))
-        try:
-            session.commit()
-        except IntegrityError:  # otro hilo la guardó entre medias: la suya
-            session.rollback()
-            record = session.get(ToolFamilyRecord, (home_id, family))
-            return record.client_id if record is not None else client_id
-        return client_id
+        if session.get(ToolFamilyRecord, (home_id, family)) is None:
+            try:
+                session.execute(insert(ToolFamilyRecord).from_select(columns, claimable))
+                session.commit()
+            except IntegrityError:  # otro hilo la guardó entre medias: manda la suya
+                session.rollback()
+        record = session.get(ToolFamilyRecord, (home_id, family), populate_existing=True)
+        return (False, None) if record is None else (True, record.client_id)
 
 
 def assign_family(session: Session, home_id: str, family: str, client_id: str | None) -> bool:

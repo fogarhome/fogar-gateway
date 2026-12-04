@@ -90,8 +90,31 @@ def cat():
     return parse_catalog(body(), KNOWN)
 
 
-def test_nobody_takes_a_live_family_from_its_owner():
+def owned(cid: str) -> ToolCatalog:
+    """Un catálogo donde `tv` ya es de `cid` (lo que deja la ruta tras `claim_family`)."""
     t = ToolCatalog()
+    t.note_owner("tv", cid)
+    return t
+
+
+def test_put_never_takes_a_household_family_by_itself():
+    # El «primero que la declara» lo guarda la ruta (`claim_family` → `note_owner`); `put` solo
+    # registra al dueño que ya consta, nunca se la queda por llegar.
+    t = ToolCatalog()
+    assert t.put(mk("tele"), cat(), 0.0) == ["family_in_use"]
+    assert t.owner_of("tv") is None and t.owners() == {} and t.catalog_of("tele") is None
+    t.note_owner("tv", "tele")
+    assert t.put(mk("tele"), cat(), 1.0) == []
+
+
+def test_note_owner_reflects_what_the_db_has():
+    t = ToolCatalog()
+    t.note_owner("tv", None)  # la BD dice vacante (p. ej. se retiró la dueña entre medias)
+    assert t.put(mk("tele"), cat(), 0.0) == ["family_in_use"] and t.owners() == {"tv": None}
+
+
+def test_nobody_takes_a_live_family_from_its_owner():
+    t = owned("a")
     a, b = mk("a"), mk("b")
     assert t.put(a, cat(), 0.0) == []
     assert t.put(b, cat(), 1.0) == ["family_in_use"]  # antes la desplazaba
@@ -114,11 +137,12 @@ def test_a_personal_device_never_owns_a_household_family():
     assert t.refusal(phone, "tv", 0.0) == "family_not_allowed"
     assert t.put(phone, cat(), 0.0) == ["family_not_allowed"]
     assert t.provider_of("tv_power", 0.0) is None and t.device_count(0.0) == 0
+    t.note_owner("tv", "tele")
     assert t.put(mk("tele"), cat(), 1.0) == []  # y no estorba al del hogar
 
 
 def test_refusal_logs_family_and_client_id_only(caplog):
-    t = ToolCatalog()
+    t = owned("dev-a")
     t.put(mk("dev-a"), cat(), 0.0)
     with caplog.at_level("WARNING", logger="fogar_gateway.services.tools.catalog"):
         t.put(mk("dev-b"), cat(), 1.0)
@@ -133,7 +157,7 @@ def test_refusal_logs_family_and_client_id_only(caplog):
 
 
 def test_grace_window():
-    t = ToolCatalog()
+    t = owned("c1")
     t.put(mk(), cat(), 0.0)
     t.disconnected("c1", 10.0)
     c, spec, up = t.provider_of("tv_netflix", 14.9)
@@ -146,7 +170,7 @@ def test_grace_window():
 
 
 def test_device_count_ignores_expired_entries():
-    t = ToolCatalog()
+    t = owned("a")
     assert t.device_count(0.0) == 0
     t.put(mk("a"), cat(), 0.0)
     t.put(mk("b"), DeviceCatalog("other", (), ()), 0.0)  # sin herramientas: sigue siendo un aparato
@@ -157,7 +181,7 @@ def test_device_count_ignores_expired_entries():
 
 
 def test_on_change_called():
-    t = ToolCatalog()
+    t = owned("c1")
     n = []
     t.on_change = lambda: n.append(1)
     t.put(mk(), cat(), 0.0)
@@ -168,7 +192,7 @@ def test_on_change_called():
 
 
 def test_on_change_failure_does_not_break():
-    t = ToolCatalog()
+    t = owned("c1")
 
     def boom():
         raise RuntimeError("x")
@@ -193,7 +217,7 @@ def test_validate_args_recursion_error_is_false():
 
 
 def test_snapshot_mixes_live_grace_expired():
-    t = ToolCatalog()
+    t = owned("live")
     tv = parse_catalog({"family": "tv", "tools": [tool("tv_power")]}, KNOWN)
     k = {"tv": frozenset({"tv_power"}), "tx": frozenset({"tx_a"}), "ty": frozenset({"ty_a"})}
     tx = parse_catalog({"family": "tx", "tools": [tool("tx_a")]}, k)
@@ -238,7 +262,7 @@ def test_expired_device_does_not_block_a_personal_family():
 
 
 def test_a_household_family_stays_reserved_for_its_last_owner_after_the_grace():
-    t = ToolCatalog()
+    t = owned("tele")
     t.put(mk("tele"), cat(), 0.0)
     t.disconnected("tele", 1.0)
     # pasada la gracia (y mucho después: una noche) otra pantalla del hogar no se la queda
@@ -254,7 +278,7 @@ def test_a_household_family_stays_reserved_for_its_last_owner_after_the_grace():
 
 
 def test_a_retired_owner_leaves_the_household_family_vacant():
-    t = ToolCatalog()
+    t = owned("tele")
     t.put(mk("tele"), cat(), 0.0)
     t.disconnected("tele", 1.0)
     assert t.put(mk("sala"), cat(), 100.0) == ["family_in_use"]
@@ -281,7 +305,7 @@ def test_the_owner_of_a_household_family_survives_a_restart():
 
 
 def test_an_admin_reassigns_a_household_family():
-    t = ToolCatalog()
+    t = owned("tele")
     n = []
     t.on_change = lambda: n.append(1)
     t.put(mk("tele"), cat(), 0.0)
@@ -306,7 +330,7 @@ def test_note_owner_never_overrides_an_admin_choice():
 
 
 def test_a_disabled_tool_is_marked_but_still_listed():
-    t = ToolCatalog()
+    t = owned("tele")
     n = []
     t.put(mk("tele"), cat(), 0.0)
     t.on_change = lambda: n.append(1)
@@ -324,7 +348,7 @@ def test_a_disabled_tool_is_marked_but_still_listed():
 
 def test_disabled_tools_are_loaded_and_released():
     t = ToolCatalog()
-    t.load({}, {"tele": {"tv_power"}})
+    t.load({"tv": "tele"}, {"tele": {"tv_power"}})
     t.put(mk("tele"), cat(), 0.0)
     assert t.provider_of("tv_power", 0.0)[1].enabled is False
     t.release("tele")

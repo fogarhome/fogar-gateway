@@ -139,6 +139,31 @@ def test_an_admin_reassigns_the_household_family(client, tv, owner, db_engine, s
     assert _families(db_engine) == [("tv", None, False)]
 
 
+def test_only_an_active_unretired_device_claims_a_family(db_engine, sala):
+    from datetime import UTC, datetime
+
+    def set_sala(**values):
+        with Session(db_engine) as s:
+            rec = s.get(ClientRecord, "sala")
+            for k, v in values.items():
+                setattr(rec, k, v)
+            s.add(rec)
+            s.commit()
+
+    # El INSERT del reclamo comprueba el aparato en la misma sentencia: retirado o desactivado
+    # (entre la ruta y el reclamo) no deja fila.
+    set_sala(is_active=False, retired_at=datetime.now(UTC))
+    assert tools_store.claim_family("home", "tv", "sala") == (False, None)
+    set_sala(retired_at=None)
+    assert tools_store.claim_family("home", "tv", "sala") == (False, None)
+    assert _families(db_engine) == []
+    set_sala(is_active=True)
+    assert tools_store.claim_family("home", "tv", "sala") == (True, "sala")
+    # Quien llega después recibe lo que hay en la BD, no a sí mismo.
+    assert tools_store.claim_family("home", "tv", CLIENT_ID) == (True, "sala")
+    assert _families(db_engine) == [("tv", "sala", False)]
+
+
 def test_family_assignment_rules(client, tv, owner, member, db_engine):
     assert client.put("/home/tools/families/tv", json={"device_id": CLIENT_ID}, headers=member).status_code == 403
     assert client.get("/home/tools/families", headers=member).status_code == 403

@@ -136,6 +136,7 @@ def env():
     orch = FakeOrchestrator()
     calls = FakeCalls()
     catalog = ToolCatalog()
+    catalog.note_owner("tv", "tv1")  # `tv` es de la tele `tv1` (lo que guarda `claim_family`)
     index = ConversationIndex()
     now = datetime.now(UTC)
     index.add(Conversation("house", "panel", "main", "agent:main:fogar-house", "panel", None, "home", None, now))

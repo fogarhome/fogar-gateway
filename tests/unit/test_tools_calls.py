@@ -112,6 +112,7 @@ class Env:
     def provide(self, c: Client, *tools: ToolSpec) -> FakeDevice:
         # una familia del hogar (`tv`) no la ofrece un aparato personal: el suyo es otra
         family = "tv" if c.user_id is None else "notes"
+        self.catalog.note_owner("tv", c.id)  # lo que guarda la ruta (`claim_family`): el primero
         self.catalog.put(c, DeviceCatalog(family, tools or (spec(),), ()), self.clock())
         self.fresh[c.key_hash] = c
         dev = self.hub.devices.setdefault(c.id, FakeDevice())

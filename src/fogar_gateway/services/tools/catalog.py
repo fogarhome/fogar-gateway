@@ -256,8 +256,9 @@ class ToolCatalog:
         return dict(self._owners)
 
     def note_owner(self, family: str, client_id: str | None) -> None:
-        """El primero que declaró una familia del hogar ya quedó guardado: si entre medias un admin
-        la asignó (`assign`), gana la del admin."""
+        """La única vía del «primero que la declara»: `client_id` es lo que la BD tiene tras
+        `claim_family` (re-leído, no supuesto). Si entre medias un admin la asignó o la dejó
+        vacante (`assign`, `release`) en memoria, eso es más nuevo y se queda."""
         self._owners.setdefault(family, client_id)
 
     def assign(self, family: str, client_id: str | None) -> None:
@@ -326,6 +327,9 @@ class ToolCatalog:
         for cid in [c for c, e in self._entries.items() if self._live(e, now) is None]:
             del self._entries[cid]
         warning = self.refusal(client, catalog.family, now)
+        if catalog.family in HOUSEHOLD_FAMILIES and self._owners.get(catalog.family) != client.id:
+            # Solo la registra su dueño guardado (`note_owner`/`assign`/`load`), nunca por llegar.
+            warning = warning or "family_in_use"
         if warning is not None:
             # Solo familia e id de aparato: nunca herramientas, argumentos ni datos.
             logger.warning(
@@ -333,9 +337,6 @@ class ToolCatalog:
                 catalog.family, warning, client.id,
             )
             return [warning]
-        if catalog.family in HOUSEHOLD_FAMILIES:
-            # Sin dueño: el primero que la declara (la ruta ya lo guardó en la BD, `claim_family`).
-            self._owners.setdefault(catalog.family, client.id)
         self._entries[client.id] = _Entry(client, catalog)
         self._changed()
         return []

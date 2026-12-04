@@ -156,8 +156,11 @@ async def put_catalog(
     ):
         # El primero que declara una familia del hogar que nunca tuvo dueño se la queda (una
         # vacante ya la rechazó `refusal`), y queda guardado: tras reiniciar sigue siendo suya.
-        owner = await asyncio.to_thread(store.claim_family, client.home_id, catalog.family, client.id)
-        registry.note_owner(catalog.family, owner)
+        stored, owner = await asyncio.to_thread(
+            store.claim_family, client.home_id, catalog.family, client.id
+        )
+        if stored:  # sin fila: lo retiraron o desactivaron entre medias y `put` lo rechaza
+            registry.note_owner(catalog.family, owner)
     if registry.refusal(client, catalog.family, time.monotonic()) is None:
         # Sus herramientas son las suyas de hoy: `client` lleva sus scopes efectivos de ahora.
         await asyncio.to_thread(store.sync_profiles, client.id, catalog.profiles, datetime.now(UTC))
