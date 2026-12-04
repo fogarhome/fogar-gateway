@@ -164,6 +164,26 @@ def test_only_an_active_unretired_device_claims_a_family(db_engine, sala):
     assert _families(db_engine) == [("tv", "sala", False)]
 
 
+def test_assigning_retries_once_when_a_device_claimed_it_meanwhile(
+    client, tv, owner, db_engine, sala, monkeypatch
+):
+    real = tools_store.assign_family
+    calls = []
+
+    def racing(session, home_id, family, device_id):
+        changed = real(session, home_id, family, device_id)
+        if not calls:  # la tele la reclama entre la lectura del admin y su escritura
+            assert tools_store.claim_family(home_id, family, CLIENT_ID) == (True, CLIENT_ID)
+        calls.append(device_id)
+        return changed
+
+    monkeypatch.setattr(tools_store, "assign_family", racing)
+    r = client.put("/home/tools/families/tv", json={"device_id": sala}, headers=owner)
+    assert r.status_code == 200, r.text
+    assert calls == [sala, sala] and _families(db_engine) == [("tv", "sala", True)]
+    assert len(_audit(db_engine, "tools.families.assign")) == 1
+
+
 def test_family_assignment_rules(client, tv, owner, member, db_engine):
     assert client.put("/home/tools/families/tv", json={"device_id": CLIENT_ID}, headers=member).status_code == 403
     assert client.get("/home/tools/families", headers=member).status_code == 403
