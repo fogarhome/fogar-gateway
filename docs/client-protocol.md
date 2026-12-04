@@ -1391,6 +1391,7 @@ Desde la I3 (#464) Fogar también **actúa** sobre Home Assistant: el panel (vis
 | Parámetros inválidos | 422 `invalid_params` + `field` (el nombre del parámetro, o `params`) y `error` (`missing`, `unknown`, `type`, `range` o `choice`); nunca el valor |
 | La política deniega | 403 `action_not_allowed` + `reason` (`delicate_requires_admin`, `entity_blocked` o `policy_error`; `not_exposed` ya no sale en este `POST`: lo no expuesto es 404 para quien no es admin, y la política sigue denegándolo por si acaso) |
 | La política pide confirmación y no llega `confirm: true` | 409 `confirmation_required` (no se manda nada a HA) |
+| Un acto delicado (`sensitive`) confirmado, y el gateway no puede apuntarlo en la auditoría antes de mandarlo | 503 `audit_unavailable` (no se manda nada a HA; se puede repetir) |
 | HA no contesta en `HA_WS_REQUEST_TIMEOUT_S` (10 s) | 504 `ha_timeout` |
 | El túnel se cerró, se reabrió o se resincronizó con la orden en vuelo (o la copia dejó de estar lista justo antes de mandarla) | 503 `ha_unavailable` + `status`, enseguida, sin esperar el plazo |
 | HA devuelve un error | 502 `ha_action_failed`, con `ha_code` solo si el código de HA tiene la forma `[a-z_]{1,64}`; el mensaje de HA nunca sale |
@@ -1426,7 +1427,7 @@ Solo aparecen las entidades con alguna acción del catálogo que soporten, y de 
 ```
 
 - `limit`: por defecto 50; se recorta a 1–200 (no entero → `422 invalid_params`). `before`: el `id` de la última fila recibida, para la página siguiente (solo las de `id` menor; no es un entero positivo → `422 invalid_params`).
-- `outcome`: `ok`, `denied` (con su `reason`), `confirmation_required`, `ha_timeout`, `ha_unavailable` o `ha_action_failed` (`reason` = el `ha_code`, si lo hubo). `actor` dice quién dio la orden: `"machine"` (la máquina, `X-Admin-Token`) o `"device"` (un aparato). `device` y `user` son `{id, name}` o `null`: los dos son `null` para la máquina, `user` es `null` en un aparato del hogar, y los dos pasan a `null` cuando se borra a la persona (que se lleva sus aparatos personales). Por eso «fue la máquina» se lee solo de `actor`: una fila con `actor: "device"` y `device: null` es de un aparato que ya no existe.
+- `outcome`: `ok`, `denied` (con su `reason`), `confirmation_required`, `ha_timeout`, `ha_unavailable`, `audit_unavailable` (el acto delicado no se mandó: no se pudo auditar) o `ha_action_failed` (`reason` = el `ha_code`, si lo hubo). `actor` dice quién dio la orden: `"machine"` (la máquina, `X-Admin-Token`) o `"device"` (un aparato). `device` y `user` son `{id, name}` o `null`: los dos son `null` para la máquina, `user` es `null` en un aparato del hogar, y los dos pasan a `null` cuando se borra a la persona (que se lleva sus aparatos personales). Por eso «fue la máquina» se lee solo de `actor`: una fila con `actor: "device"` y `device: null` es de un aparato que ya no existe.
 - **Solo se apunta lo que llega a la política** (entidad y acción válidas): un 401, un 403 por permiso, un 404 o un 422 no dejan fila, y tampoco un `503 ha_unavailable` anterior a la política (la copia dejó de estar lista justo antes de decidir y mandar); el `503` de una orden ya enviada sí se apunta (`ha_unavailable`). **Sin parámetros**, nunca.
 - Se guarda 90 días o 10 000 filas, lo que llegue antes (se poda al arrancar y una vez al día).
 

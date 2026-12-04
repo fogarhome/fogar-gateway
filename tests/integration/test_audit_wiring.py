@@ -2,6 +2,8 @@
 """La auditoría en las dos puertas que se cablean en la PR 1: las decisiones de HA y todo uso de la
 `X-Admin-Token` (ADR de autorización, §2.7)."""
 
+from datetime import datetime
+
 from sqlmodel import Session, select
 
 from fogar_gateway.core.logging import fingerprint_key
@@ -10,6 +12,7 @@ from fogar_gateway.services import audit
 from tests.integration.conftest import ADMIN_TOKEN
 from tests.integration.test_ha_control_api import (  # noqa: F401 — fixtures de HA
     _act,
+    _calls,
     house,
     member,
     owner,
@@ -76,7 +79,13 @@ def test_a_wrong_token_is_a_deny_row_without_anything_of_the_attempt(client, db_
     assert fingerprint_key("secreto-que-no-vale") not in _everything(row)
 
 
-def test_wrong_tokens_count_against_the_deny_limit(client, db_engine):
+def test_wrong_tokens_count_against_the_deny_limit(client, db_engine, monkeypatch):
+    class _Fixed(datetime):  # un minuto fijo: sin que el reloj parta la prueba en dos minutos
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 4, 12, 0, 30, tzinfo=tz)
+
+    monkeypatch.setattr(audit, "datetime", _Fixed)
     for _ in range(audit.DENY_ROWS_PER_MINUTE + 5):
         assert client.get("/home", headers={"X-Admin-Token": "otro"}).status_code == 401
     assert len(_events(db_engine)) == audit.DENY_ROWS_PER_MINUTE
@@ -124,8 +133,11 @@ def test_ha_sensitive_act_and_denials_are_audited_operate_allowed_is_not(
     # El admin: sin confirmar, y confirmando.
     assert _act(client, owner, "cover.garaje", "open_cover").status_code == 409
     assert _act(client, owner, "cover.garaje", "open_cover", confirm=True).status_code == 200
-    asked, done = _events(db_engine)[1:]
+    # Confirmado: una fila `executing` ANTES de mandarlo a HA y otra con el resultado.
+    asked, executing, done = _events(db_engine)[1:]
     assert (asked.effect, asked.reason, asked.outcome) == ("confirm", None, "confirmation_required")
+    assert (executing.effect, executing.outcome) == ("confirm", "executing")
+    assert executing.trace_id == done.trace_id
     assert (done.effect, done.outcome, done.actor_kind, done.role) == ("confirm", "ok", "person", "owner")
     assert done.device_id == "movil-sito" and done.user_id
     assert len({r.trace_id for r in _events(db_engine)}) == 3  # una traza por petición
@@ -134,11 +146,28 @@ def test_ha_sensitive_act_and_denials_are_audited_operate_allowed_is_not(
 def test_ha_decision_by_the_machine_shares_the_trace_with_its_token_row(client, ready, db_engine):
     r = _act(client, {"X-Admin-Token": ADMIN_TOKEN}, "cover.garaje", "open_cover", confirm=True)
     assert r.status_code == 200
-    token_row, act_row = _events(db_engine)
+    token_row, executing, act_row = _events(db_engine)
+    assert executing.outcome == "executing" and executing.trace_id == token_row.trace_id
     assert token_row.action == "system.admin_token.use" and act_row.action == "ha.entity.act.delicate"
     assert token_row.trace_id == act_row.trace_id
     assert token_row.resource_id == "POST /home/ha/entities/{entity_id:path}/actions"  # la plantilla
     assert (act_row.actor_kind, act_row.effect, act_row.outcome) == ("system", "confirm", "ok")
+
+
+def test_a_sensitive_act_is_audited_before_it_runs_and_not_run_if_it_cannot_be(
+    client, ready, owner, monkeypatch
+):
+    def boom(*_a, **_k):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(audit, "record_audit", boom)
+    r = _act(client, owner, "cover.garaje", "open_cover", confirm=True)
+    assert r.status_code == 503 and r.json()["detail"] == {"code": "audit_unavailable"}
+    assert _calls(ready) == []  # HA no recibió la orden
+    assert audit.counters["failed"] >= 1
+    # Lo que no es sensible no depende de la auditoría: se ejecuta aunque falle.
+    assert _act(client, owner, "light.salon", "turn_on").status_code == 200
+    assert len(_calls(ready)) == 1
 
 
 def test_ha_blocked_entity_is_audited_with_its_reason(client, ready, owner, db_engine):

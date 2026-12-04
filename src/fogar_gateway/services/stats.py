@@ -25,6 +25,7 @@ HaActionOutcome = Literal[
     "ha_timeout",
     "ha_action_failed",
     "ha_unavailable",
+    "audit_unavailable",  # un acto sensible que no se pudo auditar antes: no se mandó
     "invalid",
 ]
 

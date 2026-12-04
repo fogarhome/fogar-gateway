@@ -9,7 +9,8 @@ ha_control_routes.py
   404 `entity_not_found` (también un `entity_id` con forma rara, sin tocar la BD ni HA, y para
   quien no es admin una entidad no expuesta a Assist: no existe para él),
   503 `ha_unavailable`, 422 `unsupported_action` / `invalid_params`, 403 `action_not_allowed`
-  (+ `reason`), 409 `confirmation_required`, 504 `ha_timeout`, 502 `ha_action_failed`
+  (+ `reason`), 409 `confirmation_required`, 503 `audit_unavailable` (un acto sensible que no se
+  pudo apuntar antes: no se manda a HA), 504 `ha_timeout`, 502 `ha_action_failed`
   (+ `ha_code`), 200 `{"ok": true}`.
 - `GET /home/ha/controls` (`home:read` o `home:control`): para quien llama, las acciones de
   cada entidad con su decisión. Es lo que pinta el panel.
@@ -43,7 +44,7 @@ from fogar_gateway.api.deps import (
     require_scope,
 )
 from fogar_gateway.db.models import DEFAULT_HOME_ID
-from fogar_gateway.services.audit import audit, worth_recording
+from fogar_gateway.services.audit import AuditUnavailable, audit, audit_required, worth_recording
 from fogar_gateway.services.authz import Actor
 from fogar_gateway.services.authz import Decision as AuthzDecision
 from fogar_gateway.services.ha import actions as catalog
@@ -284,7 +285,18 @@ async def post_action(
     if decision.kind != "allow" and not (decision.kind == "confirm" and body.confirm is True):
         await order.finish("confirmation_required")
         raise _error(409, "confirmation_required")
-    # 6. HA. `call_service` comprueba el túnel antes de su primer `await`.
+    # 6. Un acto sensible queda apuntado ANTES de mandarlo (fila `executing`; `finish` apunta el
+    # resultado en una segunda): si no se puede apuntar, no se manda (503, sin tocar HA).
+    if order.decision.level == "sensitive":
+        try:
+            await audit_required(
+                order.who, order.decision, resource_type="ha_entity", resource_id=entity_id,
+                outcome="executing", target=f"{order.domain}.{order.action}",
+            )
+        except AuditUnavailable:
+            await order.finish("audit_unavailable")
+            raise _error(503, "audit_unavailable") from None
+    # HA. `call_service` comprueba el túnel antes de su primer `await`.
     try:
         await home.call_service(spec.domain, spec.service, data, entity_id)
     except HaError as e:
@@ -297,7 +309,6 @@ async def post_action(
         ha_code = e.code if e.code != "error" and _HA_CODE.fullmatch(e.code) else None
         await order.finish("ha_action_failed", ha_code)
         raise _error(502, "ha_action_failed", **({"ha_code": ha_code} if ha_code else {})) from None
-    # 7.
     await order.finish("ok")
     return {"ok": True}
 

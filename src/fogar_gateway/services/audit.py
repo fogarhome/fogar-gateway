@@ -183,6 +183,21 @@ async def audit(actor: Actor, decision: Decision, **fields: Any) -> None:
         logger.error("audit: no se pudo apuntar (%s)", describe_error(e))
 
 
+class AuditUnavailable(Exception):
+    """No se pudo apuntar lo que no debe ejecutarse sin rastro (`audit_required`)."""
+
+
+async def audit_required(actor: Actor, decision: Decision, **fields: Any) -> None:
+    """Como `audit`, pero un fallo sube como `AuditUnavailable`: para un acto sensible, que no se
+    ejecuta si no queda apuntado antes."""
+    try:
+        await asyncio.to_thread(record_audit, actor, decision, **fields)
+    except Exception as e:  # noqa: BLE001 — frontera: se cuenta y se loguea por tipo
+        counters["failed"] += 1
+        logger.error("audit: no se pudo apuntar (%s)", describe_error(e))
+        raise AuditUnavailable from None
+
+
 def prune(now: datetime) -> int:
     """Poda por edad: fuera lo de más de 180 días y lo permitido (`read`/`operate`) de más de 30.
     Devuelve cuántas filas borró."""
