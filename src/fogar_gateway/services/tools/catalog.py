@@ -9,11 +9,13 @@ import logging
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from types import MappingProxyType
+from typing import Any, Final
 
 from jsonschema import Draft202012Validator
 
 from fogar_gateway.models.schemas import Client
+from fogar_gateway.services.authz import LEVELS, Level
 from fogar_gateway.services.reconnection import describe_error
 
 logger = logging.getLogger(__name__)
@@ -27,6 +29,31 @@ DEFAULT_TIMEOUT_S = 20
 MIN_TIMEOUT_S, MAX_TIMEOUT_S = 1, 60
 GRACE_S = 5.0
 _PROFILE_ID = re.compile(r"[a-z0-9:_-]{1,64}")
+
+# Familias del hogar: solo un aparato del hogar las ofrece (un aparato personal que las declara no
+# registra nada). Qué aparato del hogar la tiene lo decide quien llegó primero; la asignación por
+# un admin llega con el panel (PR 3/4).
+HOUSEHOLD_FAMILIES: Final = frozenset({"tv"})
+
+# El suelo de nivel de cada herramienta conocida (ADR 2026-12-04 §2.6): el aparato no decide su
+# propio nivel, el efectivo es `max(declarado, suelo)`. Una herramienta nueva de la tele se añade
+# aquí con su nivel; sin entrada ni `level` queda en `operate`. Persistencia editable: PR 4.
+TOOL_FLOORS: Final[Mapping[str, Level]] = MappingProxyType({
+    # Solo leen el estado de la tele.
+    "tv_state": "read", "tv_events": "read", "tv_activity": "read", "tv_links": "read",
+    # Ven o actúan sobre lo que haya en pantalla, también en sesiones de cuentas ya abiertas
+    # (capturas, teclear, pulsar, abrir una URL cualquiera, pintar HTML propio).
+    "tv_screenshot": "sensitive", "tv_show_html": "sensitive", "tv_type": "sensitive",
+    "tv_click_at": "sensitive", "tv_click_text": "sensitive", "tv_open": "sensitive",
+    # Da acceso de administración a la tele.
+    "tv_admin_link": "manage",
+    # El resto del mando (volumen, reproducir, apps, canales, avisos…): cotidiano y reversible.
+    **dict.fromkeys((
+        "tv_channel", "tv_close", "tv_idle", "tv_key", "tv_media", "tv_nav", "tv_netflix",
+        "tv_open_app", "tv_power", "tv_present", "tv_source", "tv_spotify", "tv_toast",
+        "tv_update", "tv_volume", "tv_youtube",
+    ), "operate"),
+})
 
 
 class CatalogInvalid(Exception):
@@ -43,6 +70,7 @@ class ToolSpec:
     input_schema: dict[str, Any]
     confirm: bool
     timeout_s: int
+    level: Level = "operate"  # el efectivo (`effective_level`), nunca solo lo que dice el aparato
 
 
 @dataclass(frozen=True)
@@ -104,6 +132,16 @@ def _check_schema(schema: object, field: str) -> dict[str, Any]:
     return schema
 
 
+def effective_level(name: str, declared: object = None) -> Level:
+    """`max(declarado, suelo del gateway)`. Sin `level` (o `null`: una tele 5.3) y sin suelo,
+    `operate`; un `level` que no es uno de los cuatro, `sensitive`. Nunca baja del suelo."""
+    floor = TOOL_FLOORS.get(name)
+    if declared is None:
+        return floor or "operate"
+    level: Level = declared if isinstance(declared, str) and declared in LEVELS else "sensitive"  # type: ignore[assignment]
+    return level if floor is None else max(level, floor, key=LEVELS.index)
+
+
 def _parse_tool(raw: object, i: int, names: frozenset[str]) -> ToolSpec:
     p = f"tools[{i}]"
     if not isinstance(raw, dict):
@@ -127,7 +165,7 @@ def _parse_tool(raw: object, i: int, names: frozenset[str]) -> ToolSpec:
         or not MIN_TIMEOUT_S <= timeout <= MAX_TIMEOUT_S
     ):
         raise CatalogInvalid(f"{p}.timeout_s", "out_of_range")
-    return ToolSpec(name, desc, schema, confirm, timeout)
+    return ToolSpec(name, desc, schema, confirm, timeout, effective_level(name, raw.get("level")))
 
 
 def _parse_profile(raw: object, i: int) -> DeviceProfile:
@@ -210,27 +248,32 @@ class ToolCatalog:
             return True
         return False if now - e.gone_at <= GRACE_S else None
 
+    def refusal(self, client: Client, family: str, now: float) -> str | None:
+        """Por qué `client` no puede ofrecer `family` (el aviso del 200), o None. Una familia del
+        hogar no la ofrece un aparato personal; una que ya tiene otro aparato vivo (conectado o en
+        la gracia) no se la lleva nadie: la conserva el que la tenía. Para cambiar de aparato, el
+        admin retira el anterior (`drop`)."""
+        if client.user_id is not None and family in HOUSEHOLD_FAMILIES:
+            return "family_not_allowed"
+        for cid, e in self._entries.items():
+            if cid != client.id and e.catalog.family == family and self._live(e, now) is not None:
+                return "family_in_use"
+        return None
+
     def put(self, client: Client, catalog: DeviceCatalog, now: float) -> list[str]:
         for cid in [c for c, e in self._entries.items() if self._live(e, now) is None]:
             del self._entries[cid]
-        warnings: list[str] = []
-        displaced = [
-            c
-            for c, e in self._entries.items()
-            if c != client.id and e.catalog.family == catalog.family
-        ]
-        if displaced:
-            warnings.append("family_taken_over")
-            # Solo familia e ids de aparato: nunca herramientas, argumentos ni datos.
+        warning = self.refusal(client, catalog.family, now)
+        if warning is not None:
+            # Solo familia e id de aparato: nunca herramientas, argumentos ni datos.
             logger.warning(
-                "tool catalog: family=%s taken over by client_id=%s from client_id=%s",
-                catalog.family, client.id, ",".join(displaced),
+                "tool catalog: family=%s refused (%s) to client_id=%s",
+                catalog.family, warning, client.id,
             )
-        for cid in displaced:
-            del self._entries[cid]
+            return [warning]
         self._entries[client.id] = _Entry(client, catalog)
         self._changed()
-        return warnings
+        return []
 
     def disconnected(self, client_id: str, now: float) -> None:
         e = self._entries.get(client_id)

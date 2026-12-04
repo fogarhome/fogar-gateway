@@ -135,14 +135,16 @@ async def put_catalog(
         raise _error(503, "tools_unavailable")
     if not events_open(request.app, client.id):
         raise _error(409, "events_not_open")
-    # Sus herramientas son las suyas de hoy: `client` lleva sus scopes efectivos de ahora.
-    await asyncio.to_thread(store.sync_profiles, client.id, catalog.profiles, datetime.now(UTC))
-    # Otra vez, sin await hasta `put`: si su `/events` se cerró durante el await, su
-    # `mark_disconnected` no encontró entrada y esta quedaría en línea para siempre.
-    if not events_open(request.app, client.id):
-        raise _error(409, "events_not_open")
-    warnings = registry.put(client, catalog, time.monotonic())
-    return {"warnings": warnings}
+    # Una familia que no puede ofrecer no crea perfiles; `put` la rechaza con su aviso (la decide
+    # otra vez: entre medias hubo un await).
+    if registry.refusal(client, catalog.family, time.monotonic()) is None:
+        # Sus herramientas son las suyas de hoy: `client` lleva sus scopes efectivos de ahora.
+        await asyncio.to_thread(store.sync_profiles, client.id, catalog.profiles, datetime.now(UTC))
+        # Otra vez, sin await hasta `put`: si su `/events` se cerró durante el await, su
+        # `mark_disconnected` no encontró entrada y esta quedaría en línea para siempre.
+        if not events_open(request.app, client.id):
+            raise _error(409, "events_not_open")
+    return {"warnings": registry.put(client, catalog, time.monotonic())}
 
 
 @router.post("/tools/calls/{call_id}", status_code=status.HTTP_204_NO_CONTENT)
