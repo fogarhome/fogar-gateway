@@ -22,11 +22,11 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, s
 from fastapi.responses import StreamingResponse
 
 from fogar_gateway.api import tools_routes
-from fogar_gateway.api.deps import Caller, Principal, current_actor, require_scope
+from fogar_gateway.api.deps import Caller, Principal, current_actor, require, require_scope
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
 from fogar_gateway.models.schemas import PROTOCOL_VERSION
 from fogar_gateway.services import events as ev
-from fogar_gateway.services.authz import Actor, safe_authorize
+from fogar_gateway.services.authz import ACTIONS, Actor, safe_authorize
 from fogar_gateway.services.authz.registry import HOME_DEVICES_PERSONAL_READ
 from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.presence import EVENTS_GRACE_S, DevicePresence
@@ -54,7 +54,7 @@ def _last_id(value: str | None) -> int | None:
         return -1  # basura: no se puede reanudar (resync)
 
 
-@router.get("/events")
+@router.get("/events", dependencies=[Depends(require(ACTIONS["events.read"]))])
 async def get_events(
     request: Request,
     principal: Principal = Depends(require_scope(CONVERSATIONS_READ)),

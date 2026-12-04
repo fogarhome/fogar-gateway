@@ -2,14 +2,19 @@ import asyncio
 import json
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-from fogar_gateway.api.deps import missing_scope
+from fogar_gateway.api.deps import (
+    caller_of,
+    enforce,
+    missing_scope,
+    request_trace_id,
+)
 from fogar_gateway.core.agent_policy import (
     MODEL_ALIAS,
     AgentPolicyError,
@@ -18,6 +23,16 @@ from fogar_gateway.core.agent_policy import (
 )
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
 from fogar_gateway.models.schemas import Client, ClientConfig
+from fogar_gateway.services.audit import audit
+from fogar_gateway.services.authz import (
+    ACTIONS,
+    Action,
+    Actor,
+    Resource,
+    actor_from_principal,
+    safe_authorize,
+)
+from fogar_gateway.services.authz.declare import declare
 from fogar_gateway.services.channel import ChannelEvent, ChannelToken, ConversationChannel
 from fogar_gateway.services.conversations import (
     Conversation,
@@ -74,6 +89,7 @@ class V1Caller:
 
     client: Client
     config: ClientConfig
+    actor: Actor  # canal `v1`: la persona del aparato (o el hogar) con su rol de ahora
 
 
 async def resolve_v1_caller(request: Request) -> V1Caller:
@@ -94,11 +110,30 @@ async def resolve_v1_caller(request: Request) -> V1Caller:
         raise HTTPException(status_code=500, detail="internal_error") from None
     if CONVERSATIONS_WRITE not in client.scopes:  # #410: hablar por /v1 es escribir
         raise missing_scope(CONVERSATIONS_WRITE)
-    return V1Caller(client=client, config=config)
+    try:
+        principal = await caller_of(client)
+    except HTTPException:  # su persona ya no está activa: como un token que no vale
+        raise HTTPException(status_code=401, detail="authentication required") from None
+    actor = actor_from_principal(principal, request_trace_id(request), channel="v1")
+    return V1Caller(client=client, config=config, actor=actor)
+
+
+def _v1(action: Action) -> Callable[..., Awaitable[V1Caller]]:
+    """`resolve_v1_caller` + `authorize` de la acción de la ruta (declarada para el inventario)."""
+
+    async def dependency(request: Request) -> V1Caller:
+        caller = await resolve_v1_caller(request)
+        await enforce(caller.actor, action)
+        return caller
+
+    declare(dependency, "gate", action)
+    return dependency
 
 
 @router.get("/models")
-async def list_models(request: Request, caller: V1Caller = Depends(resolve_v1_caller)):
+async def list_models(
+    request: Request, caller: V1Caller = Depends(_v1(ACTIONS["openai.models.read"]))
+):
     # Alias first, then the roster agents (#234). The roster is whatever OpenClaw announced
     # (`agents.list`); without it only the alias is advertised. An authenticated client with
     # an explicit `allowed_agents` list only sees the agents it may actually use.
@@ -134,7 +169,7 @@ def _make_http_tracker(session_id: str, registry, client_id: str) -> PipelineTra
 async def chat_completions(
     request: Request,
     body: _ChatCompletionRequest,
-    caller: V1Caller = Depends(resolve_v1_caller),
+    caller: V1Caller = Depends(_v1(ACTIONS["openai.chat.write"])),
 ):
     text = _extract_last_user_message(body.messages)
     if not text.strip():
@@ -156,9 +191,20 @@ async def chat_completions(
         try:
             if not 0 < len(chosen) <= _CONVERSATION_ID_MAX:
                 raise ConversationNotFound()
-            existing = await conversations.get_visible(
-                chosen, caller.client.home_id, caller.client.user_id
+            existing = await conversations.get(chosen)
+            if existing is None:
+                raise ConversationNotFound()
+            seen = Resource(
+                "conversation", existing.id,
+                home_id=existing.home_id, owner_user_id=existing.owner_user_id,
             )
+            decision = safe_authorize(caller.actor, ACTIONS["openai.chat.write"], seen)
+            if decision.effect != "allow":  # `not_visible`: queda en la auditoría, no en la respuesta
+                await audit(
+                    caller.actor, decision, resource_type="conversation", resource_id=existing.id
+                )
+                raise ConversationNotFound()
+            conversations.index.add(existing)  # como `get_visible`
         except ConversationNotFound:
             return JSONResponse({"error": "conversation_not_found"}, status_code=404)
         if requested and requested.strip().lower() != existing.agent.lower():
