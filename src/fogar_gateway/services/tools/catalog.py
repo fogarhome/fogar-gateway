@@ -240,6 +240,9 @@ class ToolCatalog:
         # (`load`) y al día en el event loop: quién tiene cada familia del hogar y qué herramientas
         # desactivó un admin en cada aparato. Quien cambia la BD llama al método que le toca.
         # `_owners`: familia → aparato; None = vacante; sin clave = nunca tuvo dueño.
+        # shortcut: la clave es solo `family` porque hoy hay un hogar (`DEFAULT_HOME_ID`) y la BD
+        # ya la guarda por (`home_id`, `family`); con multihogar, la clave pasa a ser (hogar,
+        # familia) aquí, en `load_settings`, `refusal`/`put` (el hogar del `client`) y `assign`.
         self._owners: dict[str, str | None] = {}
         self._disabled: dict[str, frozenset[str]] = {}
         self.on_change: Callable[[], None] | None = None
