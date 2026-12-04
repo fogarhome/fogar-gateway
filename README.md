@@ -132,6 +132,8 @@ Las personas se gestionan desde la web (Personas) o con `fogar-gw users`. **Si e
 | `/tools/calls/{call_id}` | POST | Con `tools:provide` (solo el aparato al que se mandó la llamada): su resultado, `{"ok": true, "result"}` o `{"ok": false, "error"}`; `204`, o `404 call_not_found`. La llamada le llega por `/events` como `tool_call` |
 | `/home/devices/{id}/profiles` | GET | Con `home:admin`: los perfiles personales que declaró el aparato y a qué persona enlaza cada uno |
 | `/home/devices/{id}/profiles/{profile_id}` | PUT, DELETE | Con `home:admin`: enlaza el perfil a una persona (`PUT {"user_id"}`; `404 profile_not_found`, `409 profile_conflict`, `422 invalid_user`) o lo borra (`DELETE`) |
+| `/home/devices/{id}/tools/{tool}` | PUT | Con `home:admin`: activa o desactiva una herramienta del aparato (`{"enabled": bool}` → `204`); desactivada, el agente no la ve ni la puede usar. `422 invalid_tool` |
+| `/home/tools/families[/{family}]` | GET, PUT | Con `home:admin`: qué aparato del hogar tiene cada familia del hogar (`tv`) y, con `PUT {"device_id"}`, dársela a otro (`null` = libre). `404 family_not_found`, `422 family_not_allowed` (aparato personal) |
 | `/home/tools/calls` | GET | Con `home:admin`: el registro de llamadas a herramientas (herramienta, aparato, persona, resultado y `ms`; sin argumentos ni resultados), lo más reciente primero, `?limit=` (1–200, 50 por defecto) y `?before=<id>`. Se guarda 90 días o 10 000 filas |
 | `/home/pairing` | POST | Abrir un código de emparejamiento con la plantilla del cliente (los campos de `POST /home/devices`, nombre opcional y sin clave). La respuesta trae el código, la única vez que se ve. Como mucho 5 abiertos (409) |
 | `/home/pairing` | GET | Códigos abiertos (sin el código) |
