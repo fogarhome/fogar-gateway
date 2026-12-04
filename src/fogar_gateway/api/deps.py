@@ -167,12 +167,26 @@ async def enforce(actor: Actor, action: Action, resource: Resource | None = None
     return decision
 
 
+def confirmation_required() -> HTTPException:
+    """409 `confirmation_required`: la misma forma que `/home/ha` (`{"code": …}`)."""
+    return HTTPException(status_code=409, detail={"code": "confirmation_required"})
+
+
 def require(action: Action) -> Callable[..., Awaitable[Decision]]:
     """La dependencia de una ruta que exige `action` (ADR de autorización): el 403 con su motivo y la
-    fila de auditoría. `authz_action` es lo que lee la prueba de inventario."""
+    fila de auditoría. `authz_action` es lo que lee la prueba de inventario.
+
+    `require` es para lo que se decide sin preguntar: un `confirm` nunca pasa como allow (409
+    `confirmation_required`), y un acto `sensitive` no se registra aquí: su ruta usa `enforce` y
+    trata el `confirm` ella misma (como `ha_control_routes`)."""
+    if action.level == "sensitive" and not action.read_only:
+        raise ValueError(f"{action.id}: un acto sensible usa `enforce` y trata el confirm")
 
     async def dependency(actor: Actor = Depends(current_actor)) -> Decision:
-        return await enforce(actor, action)
+        decision = await enforce(actor, action)
+        if decision.effect != "allow":
+            raise confirmation_required()
+        return decision
 
     dependency.authz_action = action  # type: ignore[attr-defined]
     return dependency
