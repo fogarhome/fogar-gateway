@@ -213,6 +213,16 @@ def test_family_assignment_rules(client, tv, owner, member, db_engine):
     r = client.put("/home/tools/families/tv", json={"device_id": "owner-dev"}, headers=owner)
     assert r.status_code == 422 and r.json()["detail"] == {"code": "family_not_allowed"}  # personal
     assert client.put("/home/tools/families/tv", json={"device_id": "nadie"}, headers=owner).status_code == 404
+    # Un aparato que no podría servirla: desactivado o sin `tools:provide`.
+    with Session(db_engine) as s:
+        s.add(ClientRecord(id="mudo", name="Mudo", key_hash=hash_key("key-mudo"),
+                           scopes=json.dumps(["conversations:read"])))
+        s.add(ClientRecord(id="apagado", name="Apagado", key_hash=hash_key("key-apagado"),
+                           is_active=False, scopes=json.dumps(TOOLS_SCOPES)))
+        s.commit()
+    for device in ("mudo", "apagado"):
+        r = client.put("/home/tools/families/tv", json={"device_id": device}, headers=owner)
+        assert r.status_code == 422 and r.json()["detail"] == {"code": "device_cannot_provide"}
     assert client.put("/home/tools/families/tv", json={}, headers=owner).status_code == 422
     assert _families(db_engine) == [] and _audit(db_engine, "tools.families.assign") == []
 

@@ -90,6 +90,7 @@ from fogar_gateway.services.audit import add_audit, audit, list_events
 from fogar_gateway.services.auth import hash_key, hash_password, new_key
 from fogar_gateway.services.authz import ACTIONS, Actor, Decision, Resource, safe_authorize
 from fogar_gateway.services.authz.registry import HOME_DEVICES_PERSONAL_READ, HOME_USERS_LIST
+from fogar_gateway.services.db_client import effective_scopes
 from fogar_gateway.services.notify_device import (
     INVALID_NOTIFY_DEVICE,
     clear_notify_device,
@@ -102,6 +103,7 @@ from fogar_gateway.services.scopes import (
     HOME_READ,
     OWNER,
     SCOPE_NOT_ALLOWED,
+    TOOLS_PROVIDE,
     household_cap,
     normalize_scopes,
     to_list,
@@ -681,6 +683,9 @@ def assign_tool_family(
             raise HTTPException(status_code=404, detail="Client not found")
         if rec.user_id is not None:
             raise HTTPException(status_code=422, detail={"code": "family_not_allowed"})
+        if not rec.is_active or TOOLS_PROVIDE not in effective_scopes(rec, None):
+            # No podría servirla: la familia quedaría reservada a un aparato que no la ofrece.
+            raise HTTPException(status_code=422, detail={"code": "device_cannot_provide"})
     for retry in (False, True):
         changed = tools_store.assign_family(session, home_id, family, body.device_id)
         if not changed:
