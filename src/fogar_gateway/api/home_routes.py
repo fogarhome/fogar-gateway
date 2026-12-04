@@ -66,6 +66,7 @@ from fogar_gateway.db.models import (
     DEFAULT_HOME_ID,
     ClientRecord,
     DeviceProfileRecord,
+    DisabledToolRecord,
     HomeRecord,
     MembershipRecord,
     UserRecord,
@@ -644,10 +645,13 @@ def set_device_tool(
         add_audit(session, actor, decision, resource_type="device", resource_id=client_id,
                   target=tool, detail={"active": body.enabled})
         session.commit()
-    # En el loop: el espejo del catálogo y, si cambia lo que ofrece, el reenvío al plugin.
+    # En el loop: el espejo del catálogo y, si cambia lo que ofrece, el reenvío al plugin. Con lo
+    # que hay en la BD tras el commit, no con lo pedido: otro admin pudo cambiarlo justo después y
+    # su `set_enabled` llegar antes que este.
+    enabled = session.get(DisabledToolRecord, (client_id, tool), populate_existing=True) is None
     registry = tools_routes.tool_catalog(request.app)
     if registry is not None:
-        from_thread.run_sync(registry.set_enabled, client_id, tool, body.enabled)
+        from_thread.run_sync(registry.set_enabled, client_id, tool, enabled)
 
 
 @router.get("/tools/families", dependencies=[gate("tools.families.read")])

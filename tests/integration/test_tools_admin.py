@@ -88,6 +88,27 @@ def test_an_admin_disables_a_tool_and_it_is_not_offered(client, tv, owner, db_en
     assert all(s.enabled for _, s, _ in catalog.snapshot(0.0))
 
 
+def test_tool_switch_mirrors_the_db_after_its_commit(client, tv, owner, db_engine, monkeypatch):
+    from sqlalchemy import event
+
+    real = tools_store.set_tool_enabled
+
+    def other_admin_right_after(session, client_id, tool, enabled):
+        def flip(_):  # otro admin la vuelve a activar justo después de nuestro commit
+            with Session(db_engine) as s:
+                real(s, client_id, tool, True)
+                s.commit()
+        event.listen(session, "after_commit", flip, once=True)
+        return real(session, client_id, tool, enabled)
+
+    monkeypatch.setattr(tools_store, "set_tool_enabled", other_admin_right_after)
+    _with_events(client, lambda: _put(client, _body(tools=[_tool()])))
+    assert _switch(client, owner).status_code == 204
+    assert _disabled(db_engine) == set()  # ganó el otro admin
+    catalog = client.app.state.tool_catalog
+    assert [s.enabled for _, s, _ in catalog.snapshot(0.0)] == [True]  # y la memoria lo refleja
+
+
 def test_tool_switch_is_admin_only_and_validated(client, tv, owner, member, db_engine):
     r = _switch(client, member)
     assert r.status_code == 403 and r.json()["detail"] == "missing_scope"
