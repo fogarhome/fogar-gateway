@@ -103,3 +103,4 @@ python_version = "3.12"
 files = ["src"]
 exclude = ["src/fogar_gateway/migrations/versions/"]  # generadas por Alembic, como en ruff
 ignore_missing_imports = true
+strict_equality = true
