@@ -222,7 +222,7 @@ Lo que cambia para un aparato del hogar con `home:read` (la tele, Home Assistant
 | `GET /home/devices` | todos los aparatos, también los personales | solo los **del hogar** (`user_id: null`) |
 | `GET /home/devices/{id}` de un aparato personal | 200 | `404 {"detail": "Client not found"}`, como si no existiera |
 | `GET /system/sessions`, `GET /system/sessions/{id}`, `GET /system/access` | 200 | `403 {"detail": "missing_scope"}` (con `WWW-Authenticate`, `scope="home:admin"`) |
-| `GET /system/state` y `/system/state/stream` | con `sessions` | `sessions` vacío (el recuento sigue en `totals.sessions_active`) |
+| `GET /system/state` y `/system/state/stream` | con `sessions`, el acceso del gateway a OpenClaw y el anuncio mDNS | `sessions` vacío (el recuento sigue en `totals.sessions_active`); `services.orchestrator` solo con `state` y `last_error` (sin `scopes`, `admin`, `auth_method`, `pairing`, `pairing_request_id`, `identity_error`, `device_id`, `approve_command` ni `identity_error_text`) y sin el bloque `mdns`. `home_assistant`, `tools` y los demás servicios siguen |
 | `/events`: `device_added/updated/removed/connected/disconnected` de un aparato personal | los recibía | no los recibe (los del hogar, sí) |
 
 Quien es admin/owner **y** tiene `home:admin` en el aparato lo ve todo, y queda auditado. Un admin cuyo aparato solo pidió `home:read` recibe `403 {"detail": "missing_scope"}` (con `scope="home:admin"`): el aparato manda. Integraciones: la de Home Assistant sigue listando los aparatos del hogar para `fogar.announce`; deja de ver los aparatos personales (y sus sensores de conexión).

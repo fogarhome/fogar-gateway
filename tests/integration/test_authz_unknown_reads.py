@@ -138,8 +138,8 @@ def test_state_hides_who_is_connected_from_unknown_but_keeps_the_count(client, w
     assert [s["client_id"] for s in owner["sessions"]] == [CLIENT_ID] == [
         s["client_id"] for s in machine["sessions"]]
     assert owner["totals"]["sessions_active"] == 1
-    # El resto de la instantánea sigue para todos.
-    assert set(unknown) == set(owner)
+    # El resto de la instantánea sigue para todos, salvo el mDNS (acceso, test de abajo).
+    assert set(unknown) - {"mdns"} == set(owner) - {"mdns"}
 
 
 def test_state_stream_hides_sessions_from_unknown(client, world, admin_headers):
@@ -232,3 +232,71 @@ def test_household_device_events_still_reach_the_tele(client, world, db_engine):
         with client.stream("GET", "/events", headers=world["speaker"]):
             got = _events(lines, lambda e: e.get("device_id") == "altavoz")
     assert got[-1]["type"] == "device_connected"
+
+
+# --- /system/state: el acceso al orquestador y el mDNS solo para quien lee el acceso ---
+
+ACCESS_KEYS = {"scopes", "admin", "auth_method", "pairing", "pairing_request_id", "identity_error",
+               "device_id", "approve_command", "identity_error_text"}
+
+
+class _FakeMdns:
+    def snapshot(self):
+        return {"state": "announced", "addresses": ["192.168.1.19"], "port": 8004}
+
+    async def aclose(self):  # el lifespan lo cierra al apagar
+        return None
+
+
+@pytest.fixture
+def state_world(client, world, monkeypatch):
+    from fogar_gateway.services.openclaw.models import OrchestratorAccess
+
+    access = OrchestratorAccess(scopes=["operator.admin"], auth_method="token", pairing="paired",
+                                device_id="dev-1")
+    monkeypatch.setattr(client.app.state, "openclaw_access", access, raising=False)
+    monkeypatch.setattr(client.app.state, "mdns", _FakeMdns(), raising=False)
+    return world
+
+
+def _state_by(client, headers, stream):
+    """El cuerpo de /system/state (o el primer evento del stream), o el status si no es 200."""
+    if not stream:
+        r = client.get("/system/state", headers=headers)
+        return r.json() if r.status_code == 200 else r.status_code
+    with client.stream("GET", "/system/state/stream", headers=headers) as r:
+        if r.status_code != 200:
+            return r.status_code
+        line = next(x for x in r.iter_lines() if x.startswith("data: "))
+        return json.loads(line[6:])
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["state", "stream"])
+def test_state_access_and_mdns_only_for_who_reads_access(client, state_world, stream):
+    with client.websocket_connect("/ws/stream") as ws:
+        ws.send_json({"token": VALID_KEY, "protocol": 5, "input_mode": "text", "output_mode": ["text"]})
+        assert ws.receive_json()["type"] == "ready"
+        got = {who: _state_by(client, state_world[who], stream) for who in ("unknown", "member", "owner")}
+
+    # b) una persona member: su tope no tiene home:read, /system/state no es para ella.
+    assert got["member"] == 403
+
+    # a) el aparato del hogar: el estado del orquestador sí, su acceso no; ni sesiones ni mDNS.
+    unknown = got["unknown"]
+    assert set(unknown["services"]["orchestrator"]) == {"state", "last_error"}
+    assert unknown["sessions"] == [] and "mdns" not in unknown
+    assert "home_assistant" in unknown  # lectura normal: el estado del puente de la casa
+
+    # c) la dueña con home:admin en su aparato: todo.
+    owner = got["owner"]
+    assert set(owner["services"]["orchestrator"]) >= ACCESS_KEYS
+    assert owner["services"]["orchestrator"]["scopes"] == ["operator.admin"]
+    assert [s["client_id"] for s in owner["sessions"]] == [CLIENT_ID]
+    assert owner["mdns"]["addresses"] == ["192.168.1.19"]
+    assert "home_assistant" in owner
+
+
+def test_state_an_admin_whose_device_lacks_home_admin_sees_no_access(client, state_world):
+    body = client.get("/system/state", headers=state_world["admin_no_scope"]).json()
+    assert set(body["services"]["orchestrator"]) == {"state", "last_error"}
+    assert "mdns" not in body and body["sessions"] == []

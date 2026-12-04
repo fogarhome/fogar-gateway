@@ -242,9 +242,14 @@ def _service_state(s: ServiceStatus) -> dict[str, Any]:
     return {"state": s.state.value, "last_error": s.last_error}
 
 
-def _build_state(app: FastAPI, with_sessions: bool = True) -> dict[str, Any]:
+def _build_state(
+    app: FastAPI, with_sessions: bool = True, with_access: bool = True
+) -> dict[str, Any]:
     """`with_sessions=False` para quien no puede leer las sesiones (`system.sessions.read`): el
-    recuento va en `totals`, pero no quién está conectado ni qué hace."""
+    recuento va en `totals`, pero no quién está conectado ni qué hace. `with_access=False` para
+    quien no puede leer el acceso (`system.access.read`): el orquestador solo con `state` y
+    `last_error` (sin permisos concedidos, token ni emparejamiento) y sin el bloque `mdns`
+    (direcciones de red, lo mismo que `/system/access`)."""
     speech = app.state.speech
     access = getattr(app.state, "openclaw_access", OrchestratorAccess()).as_dict()
     bridges = app.state.client_registry.bridges()
@@ -271,9 +276,9 @@ def _build_state(app: FastAPI, with_sessions: bool = True) -> dict[str, Any]:
         "services": {
             "orchestrator": {
                 **_service_state(app.state.openclaw.status()),
-                # Permisos concedidos, admin, token en uso y emparejamiento (M19); sin secretos.
-                **access,
-                **access_texts(access),
+                # Permisos concedidos, admin, token en uso y emparejamiento (M19); sin secretos,
+                # pero es la postura de seguridad: solo para quien lee el acceso.
+                **({**access, **access_texts(access)} if with_access else {}),
             },
             "stt": {"provider": speech.stt.name, **_service_state(speech.stt.status())},
             "tts": {"provider": speech.tts.name, **_service_state(speech.tts.status())},
@@ -285,7 +290,11 @@ def _build_state(app: FastAPI, with_sessions: bool = True) -> dict[str, Any]:
         "sessions": sessions,
         "home_assistant": _home_assistant(app),
         # El anuncio mDNS (#472); un app sin él (tests sin lifespan) no lo manda.
-        **({"mdns": app.state.mdns.snapshot()} if hasattr(app.state, "mdns") else {}),
+        **(
+            {"mdns": app.state.mdns.snapshot()}
+            if with_access and hasattr(app.state, "mdns")
+            else {}
+        ),
         # Las herramientas de los aparatos (#480); sin lifespan, sin bloque.
         **({"tools": _tools(app)} if hasattr(app.state, "tool_link") else {}),
     }
@@ -315,14 +324,18 @@ def _home_assistant(app: FastAPI) -> dict[str, Any]:
 
 @router.get("/state")
 async def get_state(
-    request: Request, with_sessions: bool = Depends(sees(SYSTEM_SESSIONS_READ))
+    request: Request,
+    with_sessions: bool = Depends(sees(SYSTEM_SESSIONS_READ)),
+    with_access: bool = Depends(sees(SYSTEM_ACCESS_READ)),
 ) -> dict:
-    return _build_state(request.app, with_sessions)
+    return _build_state(request.app, with_sessions, with_access)
 
 
 @router.get("/state/stream")
 async def get_state_stream(
-    request: Request, with_sessions: bool = Depends(sees(SYSTEM_SESSIONS_READ))
+    request: Request,
+    with_sessions: bool = Depends(sees(SYSTEM_SESSIONS_READ)),
+    with_access: bool = Depends(sees(SYSTEM_ACCESS_READ)),
 ) -> StreamingResponse:
     async def state_stream():
         global _open_streams
@@ -330,7 +343,8 @@ async def get_state_stream(
         try:
             deadline = time.monotonic() + STATE_STREAM_MAX_S
             while time.monotonic() < deadline and not await request.is_disconnected():
-                yield f"data: {json.dumps(_build_state(request.app, with_sessions))}\n\n"
+                body = _build_state(request.app, with_sessions, with_access)
+                yield f"data: {json.dumps(body)}\n\n"
                 await asyncio.sleep(STATE_STREAM_INTERVAL_S)
         finally:
             _open_streams -= 1
