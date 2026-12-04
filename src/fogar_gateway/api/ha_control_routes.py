@@ -9,7 +9,8 @@ ha_control_routes.py
   404 `entity_not_found` (también un `entity_id` con forma rara, sin tocar la BD ni HA, y para
   quien no es admin una entidad no expuesta a Assist: no existe para él),
   503 `ha_unavailable`, 422 `unsupported_action` / `invalid_params`, 403 `action_not_allowed`
-  (+ `reason`), 409 `confirmation_required`, 504 `ha_timeout`, 502 `ha_action_failed`
+  (+ `reason`), 409 `confirmation_required`, 503 `audit_unavailable` (un acto sensible que no se
+  pudo apuntar antes: no se manda a HA), 504 `ha_timeout`, 502 `ha_action_failed`
   (+ `ha_code`), 200 `{"ok": true}`.
 - `GET /home/ha/controls` (`home:read` o `home:control`): para quien llama, las acciones de
   cada entidad con su decisión. Es lo que pinta el panel.
@@ -38,10 +39,14 @@ from fogar_gateway.api.deps import (
     MISSING_SCOPE,
     Caller,
     Principal,
+    current_actor,
     require_any_scope,
     require_scope,
 )
 from fogar_gateway.db.models import DEFAULT_HOME_ID
+from fogar_gateway.services.audit import AuditUnavailable, audit, audit_required, worth_recording
+from fogar_gateway.services.authz import Actor
+from fogar_gateway.services.authz import Decision as AuthzDecision
 from fogar_gateway.services.ha import actions as catalog
 from fogar_gateway.services.ha import store
 from fogar_gateway.services.ha.client import HaError
@@ -50,6 +55,7 @@ from fogar_gateway.services.ha.policy import (
     Decision,
     DenyReason,
     Override,
+    action_of,
     actor_kind,
     safe_decide,
 )
@@ -165,8 +171,10 @@ def _visible_entity(home: HomeAssistantHome, entity_id: str, principal: Principa
 class _Order:
     """Una orden desde que se conocen su entidad y su acción: quién, sobre qué, y cómo acaba."""
 
-    def __init__(self, principal: Principal, entity_id: str, action: str) -> None:
+    def __init__(self, principal: Principal, who: Actor, entity_id: str, action: str) -> None:
         self.started = time.monotonic()
+        self.who = who  # la identidad completa, para la auditoría
+        self.decision: AuthzDecision | None = None  # la de la política, en cuanto se conoce
         device = principal.device if isinstance(principal, Caller) else None
         self.home_id = _home_id(principal)
         self.actor: store.Actor = "device" if device else "machine"
@@ -198,6 +206,11 @@ class _Order:
         )
         if not record:
             return
+        if self.decision is not None and worth_recording(self.who, self.decision):
+            await audit(
+                self.who, self.decision, resource_type="ha_entity", resource_id=self.entity_id,
+                outcome=outcome, duration_ms=ms, target=f"{self.domain}.{self.action}",
+            )
         global _recorded_since_prune
         try:
             await asyncio.to_thread(
@@ -235,6 +248,7 @@ async def post_action(
     entity_id: str,
     request: Request,
     principal: Principal = Depends(require_scope(HOME_CONTROL)),
+    who: Actor = Depends(current_actor),
 ) -> dict:
     # 1. Un id con forma rara no llega ni a la copia, ni a la BD, ni a HA.
     if not _ENTITY_ID.fullmatch(entity_id):
@@ -246,7 +260,7 @@ async def post_action(
     # 2 y 3. La copia lista y la entidad en ella (para un `limited`, solo si está expuesta).
     entity = _visible_entity(home, entity_id, principal)
     body = _parse(ActionRequest, raw)
-    order = _Order(principal, entity_id, body.action)
+    order = _Order(principal, who, entity_id, body.action)
     # 4. El catálogo: la acción existe para esta entidad y sus parámetros valen.
     await _resolve(order, entity, body)
     # 5. La política. Leer el ajuste es un `await`: después se vuelve a mirar la copia, para
@@ -260,6 +274,10 @@ async def post_action(
         _exposed(entity),
         overrides.get(entity_id),
     )
+    # El motivo fino va a la auditoría; si la política falló, un deny `policy_error`.
+    order.decision = decision.fine or AuthzDecision(
+        "deny", "policy_error", "sensitive", action_of("delicate").id
+    )
     if decision.kind == "deny":
         reason: DenyReason = decision.reason or "policy_error"
         await order.finish("denied", reason)
@@ -267,7 +285,18 @@ async def post_action(
     if decision.kind != "allow" and not (decision.kind == "confirm" and body.confirm is True):
         await order.finish("confirmation_required")
         raise _error(409, "confirmation_required")
-    # 6. HA. `call_service` comprueba el túnel antes de su primer `await`.
+    # 6. Un acto sensible queda apuntado ANTES de mandarlo (fila `executing`; `finish` apunta el
+    # resultado en una segunda): si no se puede apuntar, no se manda (503, sin tocar HA).
+    if order.decision.level == "sensitive":
+        try:
+            await audit_required(
+                order.who, order.decision, resource_type="ha_entity", resource_id=entity_id,
+                outcome="executing", target=f"{order.domain}.{order.action}",
+            )
+        except AuditUnavailable:
+            await order.finish("audit_unavailable")
+            raise _error(503, "audit_unavailable") from None
+    # HA. `call_service` comprueba el túnel antes de su primer `await`.
     try:
         await home.call_service(spec.domain, spec.service, data, entity_id)
     except HaError as e:
@@ -280,7 +309,6 @@ async def post_action(
         ha_code = e.code if e.code != "error" and _HA_CODE.fullmatch(e.code) else None
         await order.finish("ha_action_failed", ha_code)
         raise _error(502, "ha_action_failed", **({"ha_code": ha_code} if ha_code else {})) from None
-    # 7.
     await order.finish("ok")
     return {"ok": True}
 

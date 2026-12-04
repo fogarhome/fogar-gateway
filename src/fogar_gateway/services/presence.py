@@ -44,13 +44,17 @@ class DevicePresence:
         self._live: dict[str, list[object]] = {}  # client_id -> sus conexiones (identidad)
         self._since: dict[str, datetime] = {}  # client_id -> principio de la racha
         self._leaving: dict[str, asyncio.TimerHandle] = {}  # client_id -> desconexión aplazada
+        self._personal: dict[str, bool] = {}  # client_id -> es de una persona (lo dice quien conecta)
         # (client_id, conectado, desde): la app lo conecta a `/events`. Una excepción aquí nunca
         # rompe la conexión que lo provoca.
         self.on_change: Callable[[str, bool, datetime | None], None] | None = None
 
-    def connect(self, client_id: str, handle: object) -> bool:
+    def connect(self, client_id: str, handle: object, *, personal: bool = True) -> bool:
         """Registra una conexión. True si el aparato pasa de desconectado a conectado (una racha
-        nueva); una conexión dentro del margen de una que se fue no lo es."""
+        nueva); una conexión dentro del margen de una que se fue no lo es. `personal`: es el aparato
+        de una persona (por defecto sí: lo que no se sabe no se enseña a quien no puede ver
+        personales, ver `is_personal`)."""
+        self._personal[client_id] = personal
         live = self._live.setdefault(client_id, [])
         if any(h is handle for h in live):
             return False
@@ -91,6 +95,11 @@ class DevicePresence:
             return  # volvió entre medias
         if self._since.pop(client_id, None) is not None:
             self._notify(client_id, False, None)
+        self._personal.pop(client_id, None)
+
+    def is_personal(self, client_id: str) -> bool:
+        """Si es el aparato de una persona; uno que no se conoce, sí (falla cerrado)."""
+        return self._personal.get(client_id, True)
 
     def connected_since(self, client_id: str) -> datetime | None:
         """Desde cuándo está conectado, o None si no lo está."""

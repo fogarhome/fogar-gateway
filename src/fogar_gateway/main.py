@@ -53,6 +53,7 @@ from fogar_gateway.db.database import (
 )
 from fogar_gateway.models.schemas import PROTOCOL_VERSION
 from fogar_gateway.services import device_feed
+from fogar_gateway.services.audit import prune_audit_loop
 from fogar_gateway.services.auth import LoginLimiter
 from fogar_gateway.services.channel import ChannelHub
 from fogar_gateway.services.conversations import ConversationService, TitleCache, note_turn_safely
@@ -242,7 +243,8 @@ async def _lifespan_body(app: FastAPI):
     app.state.presence = presence
     # Cada conexión o desconexión de un aparato, por /events a quien puede leer /home/devices.
     presence.on_change = lambda client_id, connected, since: events.publish_home(
-        device_feed.presence_event(client_id, connected, since)
+        device_feed.presence_event(client_id, connected, since),
+        personal=presence.is_personal(client_id),
     )
     # El dispositivo de avisos puede escuchar por /events?audio=1 (5c): sus adaptadores cuentan.
     channel_hub.sessions_of = lambda client_id: [
@@ -258,6 +260,8 @@ async def _lifespan_body(app: FastAPI):
     app.state.ha_actions_prune = asyncio.create_task(
         prune_actions_loop(), name="ha-actions-prune"
     )
+    # La auditoría unificada de la autorización: se poda al arrancar y una vez al día.
+    app.state.audit_prune = asyncio.create_task(prune_audit_loop(), name="audit-prune")
     # Las herramientas de los aparatos para el agente (#480): el catálogo vivo, las llamadas y el
     # enlace con el plugin Fogar de OpenClaw, y la poda diaria de su registro.
     tool_catalog = ToolCatalog()
@@ -317,6 +321,7 @@ async def _lifespan_body(app: FastAPI):
             await td.step(app.state.ha_home.aclose(), "copia de la casa de Home Assistant")
             await td.cancel(app.state.ha_actions_prune, "poda del registro de la casa")
             await td.cancel(app.state.tools_prune, "poda del registro de herramientas")
+            await td.cancel(app.state.audit_prune, "poda de la auditoría")
             # Antes que OpenClaw: sus llamadas en vuelo se cierran y se registran.
             await td.step(tool_link.aclose(), "enlace con el plugin Fogar")
             # Los turnos que siguen en los canales (sin nadie adjunto) antes que OpenClaw.

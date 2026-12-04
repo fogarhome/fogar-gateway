@@ -25,6 +25,7 @@ HaActionOutcome = Literal[
     "ha_timeout",
     "ha_action_failed",
     "ha_unavailable",
+    "audit_unavailable",  # un acto sensible que no se pudo auditar antes: no se mandó
     "invalid",
 ]
 
@@ -128,7 +129,17 @@ class GatewayStats:
         self._tool_calls[outcome] += 1
 
     def snapshot(self) -> dict:
+        # Lo de la auditoría y la autorización vive en sus módulos (contadores de proceso); import
+        # local para que `stats` siga siendo una hoja que nadie arrastra en un ciclo.
+        from fogar_gateway.services import audit
+        from fogar_gateway.services.authz import policy_errors
+
         return {
+            "audit": {
+                "failed": audit.counters["failed"],
+                "dropped_deny": audit.counters["dropped_deny"],
+            },
+            "authz": {"policy_errors": dict(policy_errors)},
             "sessions_opened": self._sessions_opened,
             "sessions_closed": dict(self._sessions_closed),
             "handshake_rejected": dict(self._handshake_rejected),

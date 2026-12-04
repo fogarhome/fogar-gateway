@@ -15,20 +15,39 @@ import asyncio
 import logging
 import secrets
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
 from typing import Final
+from uuid import uuid4
 
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, Request, status
 from sqlmodel import Session
 
 from fogar_gateway.core.config import settings
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
+from fogar_gateway.core.logging import fingerprint_key
+from fogar_gateway.core.network import origin_class
 from fogar_gateway.db.database import get_engine
 from fogar_gateway.db.models import MembershipRecord, UserRecord
-from fogar_gateway.models.schemas import Client
+from fogar_gateway.services.audit import audit, worth_recording
+from fogar_gateway.services.authz import (
+    Action,
+    Actor,
+    Caller,
+    Decision,
+    Machine,
+    PersonalCaller,
+    Principal,
+    Resource,
+    actor_from_principal,
+    safe_authorize,
+)
+from fogar_gateway.services.authz.registry import ADMIN_TOKEN_USE
 from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.reconnection import describe_error
-from fogar_gateway.services.scopes import ADMIN_ROLES, HOME_ADMIN, Scope
+from fogar_gateway.services.scopes import HOME_ADMIN, MEMBER, Scope
+
+# `Machine`, `Caller` y `PersonalCaller` viven en `services/authz` (la autorización no importa de
+# `api/`); aquí se reexportan.
+__all__ = ["Caller", "Machine", "PersonalCaller", "Principal"]
 
 logger = logging.getLogger(__name__)
 
@@ -47,28 +66,6 @@ def admin_token_matches(given: str) -> bool:
     # G-30 (#216): tiempo constante. Bytes porque compare_digest(str, str) lanza
     # TypeError con caracteres no ASCII (eso sería un 500 en vez de un 401).
     return secrets.compare_digest(given.encode("utf-8"), settings.ADMIN_TOKEN.encode("utf-8"))
-
-
-@dataclass(frozen=True)
-class Caller:
-    """Quien llama con el token de un aparato. Uno del hogar no tiene persona (`user` y
-    `membership` None)."""
-
-    device: Client
-    user: UserRecord | None = None
-    membership: MembershipRecord | None = None
-
-    @property
-    def is_admin(self) -> bool:
-        return self.membership is not None and self.membership.role in ADMIN_ROLES
-
-
-@dataclass(frozen=True)
-class PersonalCaller(Caller):
-    """Un aparato personal: siempre con su persona activa y su membresía (`/auth`)."""
-
-    user: UserRecord
-    membership: MembershipRecord
 
 
 def _user_and_membership(user_id: str, home_id: str) -> tuple[UserRecord, MembershipRecord] | None:
@@ -110,15 +107,34 @@ async def current_caller(authorization: str | None = Header(default=None)) -> Pe
     return caller
 
 
-@dataclass(frozen=True)
-class Machine:
-    """La CLI o la recuperación con `ADMIN_TOKEN`, en la máquina del gateway."""
+def request_trace_id(request: Request) -> str:
+    """El `request_id` de la petición (`core/request_id.py`), que es su `trace_id`; sin el middleware
+    (un test) se crea uno y se queda en la petición."""
+    return str(request.scope.setdefault("state", {}).setdefault("request_id", str(uuid4())))
 
 
-Principal = Machine | Caller
+async def _audit_admin_token(request: Request, token: str | None) -> None:
+    """Todo uso de la `X-Admin-Token` queda auditado (ADR §2.7): la ruta, el origen (loopback, LAN
+    u otro; `unattributed` detrás de un proxy) y la huella del token, nunca el token. Con `token=None`
+    es un intento con un token que no vale: deny de un `unknown` sin nada, con el origen y **sin
+    huella** (de un intento fallido no se guarda nada suyo; entra en el límite de deny). Un fallo al
+    auditar no cierra la puerta de recuperación: se cuenta y se loguea."""
+    route = getattr(request.scope.get("route"), "path", "?")
+    detail: dict[str, str] = {"origin": origin_class(request)}
+    if token is None:
+        actor = Actor("unknown", MEMBER, None, None, None, frozenset(), "http", request_trace_id(request))
+        decision = Decision("deny", "invalid_credential", ADMIN_TOKEN_USE.level, ADMIN_TOKEN_USE.id)
+    else:
+        actor = actor_from_principal(Machine(), request_trace_id(request))
+        decision = Decision("allow", None, ADMIN_TOKEN_USE.level, ADMIN_TOKEN_USE.id)
+        detail["fp"] = fingerprint_key(token)
+    await audit(
+        actor, decision, resource_type="route", resource_id=f"{request.method} {route}", detail=detail
+    )
 
 
 async def current_principal(
+    request: Request,
     x_admin_token: str | None = Header(default=None),
     authorization: str | None = Header(default=None),
 ) -> Principal:
@@ -129,9 +145,73 @@ async def current_principal(
             # 503 si ADMIN_TOKEN no está configurado (evita exponerlo por accidente).
             raise HTTPException(status_code=503, detail="Admin API not configured")
         if not admin_token_matches(x_admin_token):
+            await _audit_admin_token(request, None)
             raise HTTPException(status_code=401, detail="Invalid admin token")
+        await _audit_admin_token(request, x_admin_token)
         return Machine()
     return await _caller_from_bearer(authorization)
+
+
+async def current_actor(
+    request: Request, principal: Principal = Depends(current_principal)
+) -> Actor:
+    """El `Actor` de esta petición (ADR de autorización): el principal con el rol leído ahora y
+    el `request_id` como `trace_id`."""
+    return actor_from_principal(principal, request_trace_id(request))
+
+
+async def enforce(actor: Actor, action: Action, resource: Resource | None = None) -> Decision:
+    """`authorize` + auditoría + el 403: un deny se audita y se lanza; `allow`/`confirm` vuelven al
+    llamante. En el cable se conservan los códigos de hoy (ADR §2.5): `missing_scope` con su
+    cabecera (RFC 6750) también para `insufficient_role`, que solo es el motivo fino de la auditoría."""
+    decision = safe_authorize(actor, action, resource)
+    if worth_recording(actor, decision):
+        await audit(actor, decision)
+    if decision.effect == "deny":
+        if decision.reason in ("missing_scope", "insufficient_role"):
+            raise missing_scope(HOME_ADMIN)  # lo único que falta a un admin es `home:admin`
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=decision.reason)
+    return decision
+
+
+def confirmation_required() -> HTTPException:
+    """409 `confirmation_required`: la misma forma que `/home/ha` (`{"code": …}`)."""
+    return HTTPException(status_code=409, detail={"code": "confirmation_required"})
+
+
+def require(action: Action) -> Callable[..., Awaitable[Decision]]:
+    """La dependencia de una ruta que exige `action` (ADR de autorización): el 403 con su motivo y la
+    fila de auditoría. `authz_action` es lo que lee la prueba de inventario.
+
+    `require` es para lo que se decide sin preguntar: un `confirm` nunca pasa como allow (409
+    `confirmation_required`), y un acto `sensitive` no se registra aquí: su ruta usa `enforce` y
+    trata el `confirm` ella misma (como `ha_control_routes`)."""
+    if action.level == "sensitive" and not action.read_only:
+        raise ValueError(f"{action.id}: un acto sensible usa `enforce` y trata el confirm")
+
+    async def dependency(actor: Actor = Depends(current_actor)) -> Decision:
+        decision = await enforce(actor, action)
+        if decision.effect != "allow":
+            raise confirmation_required()
+        return decision
+
+    dependency.authz_action = action  # type: ignore[attr-defined]
+    return dependency
+
+
+def sees(action: Action, *, audited: bool = False) -> Callable[..., Awaitable[bool]]:
+    """Como `require`, pero para filtrar: devuelve si `action` está permitida, sin 403 (la ruta
+    recorta lo que no puede ver). Un permitido que importa se audita si `audited`; lo que se recorta
+    no deja fila (un aparato del hogar que lista cada pocos minutos llenaría la auditoría)."""
+
+    async def dependency(actor: Actor = Depends(current_actor)) -> bool:
+        decision = safe_authorize(actor, action)
+        if audited and decision.effect == "allow" and worth_recording(actor, decision):
+            await audit(actor, decision)
+        return decision.effect == "allow"
+
+    dependency.authz_action = action  # type: ignore[attr-defined]
+    return dependency
 
 
 MISSING_SCOPE: Final = "missing_scope"

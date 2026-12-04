@@ -143,7 +143,10 @@ class ClientRegistry:
         if not any(b is bridge for b in live):
             live.append(bridge)
             if self.presence is not None:
-                self.presence.connect(client_id, bridge)
+                client = getattr(bridge, "client", None)
+                self.presence.connect(
+                    client_id, bridge, personal=client is None or client.user_id is not None
+                )
         if conversation is not None:
             self.index.add(conversation)
 

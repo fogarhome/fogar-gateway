@@ -10,6 +10,7 @@ from fogar_gateway.core.network import (
     _parsed,
     client_ip_for_log,
     is_trusted_proxy,
+    origin_class,
     resolve_client_ip,
     warn_if_open_proxy_config,
     wide_entries,
@@ -246,6 +247,26 @@ def test_loopback_x_real_ip_from_remote_proxy_is_not_loopback(monkeypatch, real_
     request = _FakeRequest("192.168.1.10", headers={"x-real-ip": real_ip})
     assert resolve_client_ip(request) == NO_REAL_IP
     assert resolve_client_ip(request) == NO_REAL_IP
+
+
+@pytest.mark.parametrize(
+    ("host", "headers", "expected"),
+    [
+        ("127.0.0.1", {}, "loopback"),  # la CLI en el mismo host
+        ("::1", {}, "loopback"),
+        ("192.168.1.20", {}, "lan"),  # directo desde la LAN
+        ("169.254.1.2", {}, "lan"),
+        ("93.184.216.34", {}, "other"),
+        ("127.0.0.1", {"x-real-ip": "192.168.1.50"}, "lan"),  # tras un proxy de confianza
+        ("127.0.0.1", {"x-real-ip": "8.8.8.8"}, "other"),
+        ("127.0.0.1", {"x-forwarded-for": "8.8.8.8"}, "unattributed"),  # proxy sin X-Real-IP
+        ("127.0.0.1", {"tailscale-user-login": "a@b"}, "unattributed"),
+        ("127.0.0.1", {"x-real-ip": "basura"}, "unattributed"),
+        ("testclient", {}, "unattributed"),
+    ],
+)
+def test_origin_class(host, headers, expected):
+    assert origin_class(_FakeRequest(host, headers)) == expected
 
 
 @pytest.mark.parametrize("wide", ["0.0.0.0/1,128.0.0.0/1", "10.0.0.0/7", "::ffff:0:0/96"])

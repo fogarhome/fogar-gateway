@@ -1,0 +1,32 @@
+"""El registro de acciones: id estable y nivel (ADR §2.5). Una acción nueva se registra aquí;
+las que ya existen no cambian de id. `authorize` recibe la `Action` ya resuelta, así que
+`system` + `manage` no depende de este registro."""
+
+from collections.abc import Mapping
+from types import MappingProxyType
+from typing import Final
+
+from fogar_gateway.services.authz.model import Action
+
+_ALL: Final = (
+    # Home Assistant: `delicate` del catálogo (`services/ha/actions.py`) es `sensitive`.
+    Action("ha.entity.act", "operate"),
+    Action("ha.entity.act.delicate", "sensitive"),
+    # Lecturas sensibles (§2.4): admin/owner las ven sin confirmar y queda su rastro.
+    Action("home.users.list", "sensitive", read_only=True),
+    Action("home.devices.personal.read", "sensitive", read_only=True),
+    Action("system.sessions.read", "sensitive", read_only=True),
+    Action("system.access.read", "sensitive", read_only=True),
+    # Todo uso de la `X-Admin-Token` (§2.7). Es `manage` (retención de 180 días en la auditoría)
+    # aunque sea una lectura: la puerta de recuperación es lo que más importa poder reconstruir.
+    Action("system.admin_token.use", "manage"),
+)
+ACTIONS: Final[Mapping[str, Action]] = MappingProxyType({a.id: a for a in _ALL})
+
+HA_ENTITY_ACT: Final = ACTIONS["ha.entity.act"]
+HA_ENTITY_ACT_DELICATE: Final = ACTIONS["ha.entity.act.delicate"]
+HOME_USERS_LIST: Final = ACTIONS["home.users.list"]
+HOME_DEVICES_PERSONAL_READ: Final = ACTIONS["home.devices.personal.read"]
+SYSTEM_SESSIONS_READ: Final = ACTIONS["system.sessions.read"]
+SYSTEM_ACCESS_READ: Final = ACTIONS["system.access.read"]
+ADMIN_TOKEN_USE: Final = ACTIONS["system.admin_token.use"]

@@ -229,12 +229,12 @@ async def retire_my_device(
 ) -> None:
     if not await asyncio.to_thread(_retire_own, caller.user.id, device_id):
         raise HTTPException(status_code=404, detail="Device not found")  # ajeno o inexistente
-    device_retired(request.app, device_id)
+    device_retired(request.app, device_id, personal=True)
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 async def logout(request: Request, caller: PersonalCaller = Depends(current_caller)) -> None:
     if await asyncio.to_thread(_retire_own, caller.user.id, caller.device.id):
-        device_retired(request.app, caller.device.id)
+        device_retired(request.app, caller.device.id, personal=True)
     else:
         close_client_sessions(request.app, caller.device.id)

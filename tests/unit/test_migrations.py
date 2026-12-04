@@ -29,6 +29,33 @@ def test_fresh_db_upgrades_from_scratch(tmp_path, monkeypatch):
     assert {"homes", "users", "memberships", "conversations"} <= set(tables)
 
 
+def test_audit_events_migration_upgrades_and_downgrades(tmp_path, monkeypatch):
+    from alembic import command
+    from alembic.script import ScriptDirectory
+
+    db_path = tmp_path / "audit.db"
+    _point_at(monkeypatch, db_path)
+    assert ScriptDirectory.from_config(database._alembic_config()).get_heads() == ["50a0e1f00009"]
+    database.run_migrations()
+    engine = create_engine(f"sqlite:///{db_path}")
+    columns = {c["name"] for c in inspect(engine).get_columns("audit_events")}
+    assert {
+        "id", "ts", "trace_id", "home_id", "actor_kind", "user_id", "role", "device_id", "channel",
+        "agent_id", "run_id", "action", "level", "resource_type", "resource_id", "effect", "reason",
+        "outcome", "duration_ms", "conversation_id", "provider_device_id", "target", "call_id",
+        "detail",
+    } == columns
+    assert "ix_audit_events_ts" in {i["name"] for i in inspect(engine).get_indexes("audit_events")}
+
+    command.downgrade(database._alembic_config(), "50a0e1f00008")
+    assert "audit_events" not in inspect(create_engine(f"sqlite:///{db_path}")).get_table_names()
+    assert {"home_actions", "tool_calls"} <= set(
+        inspect(create_engine(f"sqlite:///{db_path}")).get_table_names()
+    )  # las dos tablas viejas siguen
+    database.run_migrations()  # y vuelve a subir
+    assert "audit_events" in inspect(create_engine(f"sqlite:///{db_path}")).get_table_names()
+
+
 def test_already_versioned_db_is_a_clean_noop(tmp_path, monkeypatch):
     db_path = tmp_path / "versioned.db"
     _point_at(monkeypatch, db_path)
@@ -533,7 +560,7 @@ def test_load_gateway_id_creates_the_row_if_missing(tmp_path):
 
 
 def test_migration_agent_tools(tmp_path, monkeypatch):
-    """#480: una sola cabeza (50a0e1f00008); subir crea `tool_calls` y `device_profiles` con
+    """#480: subir crea `tool_calls` y `device_profiles` con
     `ON DELETE SET NULL` en la persona; bajar las quita."""
     from alembic import command
     from alembic.script import ScriptDirectory
@@ -541,7 +568,7 @@ def test_migration_agent_tools(tmp_path, monkeypatch):
 
     _point_at(monkeypatch, tmp_path / "tools.db")
     cfg = database._alembic_config()
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f00008"]
+    assert len(ScriptDirectory.from_config(cfg).get_heads()) == 1  # la cabeza vigente: test de audit_events
     command.upgrade(cfg, "50a0e1f00007")
     engine = database.get_engine()
     new = {"tool_calls", "device_profiles"}
