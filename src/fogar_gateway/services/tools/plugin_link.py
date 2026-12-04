@@ -360,7 +360,7 @@ class PluginLink:
             # El plugin la dará por vencida en su plazo.
             logger.warning(
                 "tools: fogar.result no llegó tool=%s (%s, code=%s)",
-                call.tool, e, e.upstream_code,
+                call.tool_label, e, e.upstream_code,
             )
 
     # --- el catálogo -----------------------------------------------------------------------

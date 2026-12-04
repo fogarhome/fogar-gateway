@@ -35,7 +35,7 @@ from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import MEMBER, TOOLS_PROVIDE
 from fogar_gateway.services.stats import gateway_stats
 from fogar_gateway.services.tools import store
-from fogar_gateway.services.tools.catalog import ToolCatalog, ToolSpec, validate_args
+from fogar_gateway.services.tools.catalog import TOOL_NAME, ToolCatalog, ToolSpec, validate_args
 from fogar_gateway.services.tools.policy import audience_for, audience_role, decide
 
 logger = logging.getLogger(__name__)
@@ -45,6 +45,7 @@ GRACE_WAIT_S = 3.0  # lo que espera una llamada a un aparato en su gracia de rec
 MAX_RESULT_BYTES = 64 * 1024
 _GRACE_POLL_S = 0.25  # respaldo si nadie avisa de un cambio del catálogo
 _ERROR_CODE = re.compile(r"[a-z_]{1,64}")
+_CALL_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")  # el `callId` del plugin que vale para logs y auditoría
 
 OK = "ok"
 NOT_ALLOWED = "not_allowed"
@@ -88,6 +89,16 @@ class PluginCall:
     session_key: str | None
     agent_id: str | None
     run_id: str | None
+
+    # Lo que va a un log, al registro o a la auditoría: `tool` y `callId` vienen del plugin y
+    # son texto libre; lo que no encaja en su forma se apunta como `?` (nunca el valor).
+    @property
+    def tool_label(self) -> str:
+        return self.tool if TOOL_NAME.fullmatch(self.tool) else "?"
+
+    @property
+    def call_label(self) -> str:
+        return self.call_id if _CALL_ID.fullmatch(self.call_id) else "?"
 
 
 @dataclass
@@ -172,7 +183,7 @@ class ToolCalls:
             result, provider, decision = await self._run(call, conversation, actor)
         except asyncio.CancelledError:
             # Cancelada desde fuera: `_run` ya limpió; no se registra ni se traga.
-            logger.debug("tools: llamada cancelada tool=%s", call.tool)
+            logger.debug("tools: llamada cancelada tool=%s", call.tool_label)
             raise
         ms = int((self._clock() - started) * 1000)
         await self._record(call, conversation, provider, actor, decision, result.outcome, ms)
@@ -195,7 +206,7 @@ class ToolCalls:
         other_run = turn is not None and turn.run_id and call.run_id and turn.run_id != call.run_id
         live = turn is not None and not turn.ended and not other_run
         origin = turn.by_client_id if turn is not None and live else None
-        trace = turn.id if turn is not None and live else call.call_id
+        trace = turn.id if turn is not None and live else call.call_label
         unknown = Actor(
             "unknown", MEMBER, home, None, origin, frozenset(), "agent", trace[:128],
             call.agent_id, call.run_id,
@@ -299,7 +310,7 @@ class ToolCalls:
             if logger.isEnabledFor(logging.DEBUG):
                 logger.debug(
                     "tools: tool_call enviado tool=%s provider=%s args_len=%d",
-                    call.tool, provider.id, _result_size(call.args),
+                    call.tool_label, provider.id, _result_size(call.args),
                 )
             try:
                 result = await asyncio.wait_for(future, tool.timeout_s)
@@ -351,7 +362,7 @@ class ToolCalls:
         outcome: str,
         ms: int,
     ) -> None:
-        tool = call.tool
+        tool = call.tool_label
         gateway_stats.tool_call(outcome)
         logger.info(
             "tools: llamada tool=%s provider=%s outcome=%s ms=%d",
@@ -375,7 +386,7 @@ class ToolCalls:
             outcome=outcome, duration_ms=ms,
             conversation_id=conversation.id if conversation is not None else None,
             provider_device_id=provider.id if provider is not None else None,
-            call_id=call.call_id,
+            call_id=call.call_label,
         )
 
     # --- la respuesta del aparato ----------------------------------------------------------

@@ -29,6 +29,8 @@ DEFAULT_TIMEOUT_S = 20
 MIN_TIMEOUT_S, MAX_TIMEOUT_S = 1, 60
 GRACE_S = 5.0
 _PROFILE_ID = re.compile(r"[a-z0-9:_-]{1,64}")
+# Un nombre de herramienta que vale para logs y auditoría (lo que no encaja se apunta como `?`).
+TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 
 # Familias del hogar: solo un aparato del hogar las ofrece (un aparato personal que las declara no
 # registra nada). Qué aparato del hogar la tiene lo decide quien llegó primero; la asignación por

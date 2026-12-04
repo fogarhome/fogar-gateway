@@ -783,6 +783,41 @@ async def test_every_call_leaves_an_audit_row_with_ids_only(monkeypatch):
     assert len(env.records) == 1  # `tool_calls` se sigue escribiendo igual
 
 
+@pytest.mark.parametrize(
+    "tool, call_id",
+    [
+        ("tv_x\nFAKE LOG LINE", "ok-id_1"),
+        ("a" * 65, "ok-id_1"),
+        ("tv_netflix", "id con espacios"),
+        ("tv_netflix", "x" * 129),
+        ("tv_netflix", "\x1b[31mrojo"),
+    ],
+)
+async def test_a_tool_or_call_id_that_does_not_fit_is_logged_and_audited_as_a_question_mark(
+    monkeypatch, caplog, tool, call_id
+):
+    env = Env(monkeypatch)
+    env.provide(client())
+    plugin_call = PluginCall(call_id, tool, {}, HOUSE_SK, "main", "r1")
+    with caplog.at_level("DEBUG", logger="fogar_gateway.services.tools.calls"):
+        await env.calls.handle(plugin_call)
+    (_, _, fields), = env.audits
+    (rec,) = env.records
+    bad = [tool, call_id]
+    shown = "|".join([rec["tool"], fields["target"], fields["resource_id"], fields["call_id"], caplog.text])
+    assert not any(b in shown for b in bad if b not in ("tv_netflix", "ok-id_1"))
+    assert fields["call_id"] == ("?" if call_id != "ok-id_1" else "ok-id_1")
+    assert fields["target"] == fields["resource_id"] == rec["tool"] == ("?" if tool != "tv_netflix" else "tv_netflix")
+
+
+async def test_a_valid_tool_and_call_id_are_kept_as_they_are(monkeypatch):
+    env = Env(monkeypatch)
+    env.provide(client())
+    await env.calls.handle(PluginCall("call_01-AZ", "tv_nav", {}, HOUSE_SK, "main", "r1"))
+    (_, _, fields), = env.audits
+    assert (fields["call_id"], fields["target"]) == ("call_01-AZ", "tv_nav")
+
+
 async def test_failures_are_audited_with_their_outcome(monkeypatch):
     env = Env(monkeypatch)
     assert (await env.calls.handle(call())).error == "device_offline"  # nadie ofrece la herramienta
