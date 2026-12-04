@@ -22,6 +22,7 @@ from fogar_gateway import paths
 from fogar_gateway.cli import api
 from fogar_gateway.cli import config as cfg
 from fogar_gateway.cli.output import ERROR, MUTED, OK, WARN, Out
+from fogar_gateway.services.scopes import OWNER
 
 MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations" / "versions"
 TCP_TIMEOUT_S = 2.0
@@ -243,7 +244,7 @@ def _check_owner(path: Path | None) -> Check | None:
         try:
             owners = con.execute(
                 "SELECT count(*) FROM memberships m JOIN users u ON u.id = m.user_id "
-                "WHERE m.role = 'owner' AND u.is_active"
+                "WHERE m.role = ? AND u.is_active", (OWNER,)
             ).fetchone()[0]
         finally:
             con.close()

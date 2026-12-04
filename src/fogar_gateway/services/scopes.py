@@ -13,6 +13,15 @@ aparatos si es de tipo `ha`). Así, bajar el rol a alguien recorta sus aparatos 
 from collections.abc import Iterable
 from typing import Final, Literal
 
+# Roles de una persona en el hogar (`memberships.role`), con sus constantes: ningún sitio compara
+# contra una cadena suelta.
+Role = Literal["owner", "admin", "member"]
+OWNER: Final = "owner"
+ADMIN: Final = "admin"
+MEMBER: Final = "member"
+ADMIN_ROLES = frozenset({OWNER, ADMIN})
+
+
 Scope = Literal[
     "conversations:read",
     "conversations:write",
@@ -65,10 +74,10 @@ HOUSEHOLD_CAP = frozenset(
 HA_ONLY = frozenset({HA_BRIDGE, HOME_ANNOUNCE})
 # Una persona nunca llega al puente de HA, ni siquiera owner o admin: es de un aparato del hogar.
 _PERSON_MAX = ALL_SCOPES - HA_ONLY
-_ROLE_CAP = {
-    "owner": _PERSON_MAX,
-    "admin": _PERSON_MAX,
-    "member": DEFAULT_SCOPES | {HOME_CONTROL, TOOLS_PROVIDE},
+_ROLE_CAP: dict[str, frozenset[str]] = {
+    OWNER: _PERSON_MAX,
+    ADMIN: _PERSON_MAX,
+    MEMBER: DEFAULT_SCOPES | {HOME_CONTROL, TOOLS_PROVIDE},
 }
 
 SCOPE_NOT_ALLOWED = "scope_not_allowed"

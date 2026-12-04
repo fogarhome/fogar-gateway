@@ -27,11 +27,9 @@ from fogar_gateway.db.models import MembershipRecord, UserRecord
 from fogar_gateway.models.schemas import Client
 from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.reconnection import describe_error
-from fogar_gateway.services.scopes import HOME_ADMIN, Scope
+from fogar_gateway.services.scopes import ADMIN_ROLES, HOME_ADMIN, Scope
 
 logger = logging.getLogger(__name__)
-
-ADMIN_ROLES = frozenset({"owner", "admin"})
 
 _UNAUTHENTICATED = HTTPException(
     status_code=status.HTTP_401_UNAUTHORIZED,
