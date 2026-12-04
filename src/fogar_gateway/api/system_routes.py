@@ -27,9 +27,9 @@ from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
 from fogar_gateway._version import __version__
-from fogar_gateway.api.deps import current_actor, require, require_scope, sees
+from fogar_gateway.api.deps import current_actor, gate, require_scope, sees
 from fogar_gateway.services.audit import audit_required
-from fogar_gateway.services.authz import ACTIONS, Actor, Decision
+from fogar_gateway.services.authz import Actor, Decision
 from fogar_gateway.services.authz.registry import SYSTEM_ACCESS_READ, SYSTEM_SESSIONS_READ
 from fogar_gateway.services.openclaw.models import OrchestratorAccess, access_texts
 from fogar_gateway.services.reconnection import ConnectionState, ServiceStatus
@@ -50,8 +50,8 @@ logger = logging.getLogger(__name__)
 
 # Leer es `home:read`; reconectar OpenClaw, `home:admin` (5.0, #411).
 router = APIRouter(prefix="/system", dependencies=[Depends(require_scope(HOME_READ))])
-_STATE_READ = Depends(require(ACTIONS["system.state.read"]))
-_SERVICES_READ = Depends(require(ACTIONS["system.services.read"]))
+_STATE_READ = gate("system.state.read")
+_SERVICES_READ = gate("system.services.read")
 
 
 # ---------------------------------------------------------------------------
@@ -128,7 +128,7 @@ def _session_detail(record) -> dict:
 
 # Las sesiones de todos los aparatos (quién habla y cuándo, también de las personas): lectura
 # sensible, solo admin/owner.
-@router.get("/sessions", dependencies=[Depends(require(SYSTEM_SESSIONS_READ))])
+@router.get("/sessions", dependencies=[gate(SYSTEM_SESSIONS_READ)])
 async def list_sessions(request: Request) -> dict:
     registry = request.app.state.session_registry
     sessions = registry.get_all()
@@ -140,7 +140,7 @@ async def list_sessions(request: Request) -> dict:
     }
 
 
-@router.get("/sessions/{session_id}", dependencies=[Depends(require(SYSTEM_SESSIONS_READ))])
+@router.get("/sessions/{session_id}", dependencies=[gate(SYSTEM_SESSIONS_READ)])
 async def get_session(session_id: str, request: Request) -> dict:
     registry = request.app.state.session_registry
     record = registry.get(session_id)
@@ -169,7 +169,7 @@ async def get_orchestrator_status(request: Request) -> dict:
 @router.post("/services/orchestrator/reconnect", status_code=202)
 async def post_orchestrator_reconnect(
     request: Request,
-    decision: Decision = Depends(require(ACTIONS["system.orchestrator.reconnect"])),
+    decision: Decision = gate("system.orchestrator.reconnect"),
     actor: Actor = Depends(current_actor),
 ) -> dict:
     """Retry now: cuts the reconnect loop's wait short (#272). Does not block on the handshake.
@@ -407,7 +407,7 @@ _ACCESS_TTL_S = 15.0
 _access_cache: tuple[float, dict] | None = None  # (monotonic, respuesta)
 
 
-@router.get("/access", dependencies=[Depends(require(SYSTEM_ACCESS_READ))])
+@router.get("/access", dependencies=[gate(SYSTEM_ACCESS_READ)])
 async def get_access() -> dict:
     """Vías de acceso verificadas; `collect` abre sockets y subprocesos, va a un hilo."""
     global _access_cache

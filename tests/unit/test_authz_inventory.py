@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, FastAPI
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute, APIWebSocketRoute
 
+import fogar_gateway.api.deps
 import fogar_gateway.services
 from fogar_gateway.api.deps import PUBLIC, require, sees
 from fogar_gateway.main import app
@@ -153,6 +154,19 @@ def test_only_the_expected_routes_are_public():
 def test_a_public_route_has_no_gate_and_a_gated_one_is_not_public():
     for name, actions in inventory().items():
         assert not ("public" in actions and len(actions) > 1), name  # o una cosa o la otra
+
+
+def test_routes_protect_themselves_with_the_one_gate_helper():
+    # `gate("accion.id")` es el único modo: ni `Depends(require(...))` suelto ni un `_manage`/`_gate` por módulo.
+    import re
+    from pathlib import Path
+
+    api = Path(inspect.getfile(fogar_gateway.api.deps)).parent
+    for path in api.glob("*.py"):
+        text = path.read_text()
+        if path.name != "deps.py":
+            assert "Depends(require(" not in text, path.name
+        assert not re.search(r"def (_manage|_gate)\(", text), path.name
 
 
 def test_a_filter_alone_does_not_protect_a_route():

@@ -56,7 +56,7 @@ from fogar_gateway.api import dictation_routes, system_routes, tools_routes
 from fogar_gateway.api.deps import (
     check,
     current_actor,
-    require,
+    gate,
     require_scope,
     sees,
 )
@@ -106,12 +106,6 @@ from fogar_gateway.services.scopes import (
 from fogar_gateway.services.tools import store as tools_store
 
 _ROTATE_KEY_ATTEMPTS = 3
-
-
-def _manage(action_id: str) -> Any:
-    """La dependencia de una ruta `manage` de este módulo (`require`: el rol y el scope antes de
-    tocar nada; la fila de auditoría la escribe la ruta con `add_audit`, en su transacción)."""
-    return Depends(require(ACTIONS[action_id]))
 
 
 def _scopes_delta(old: frozenset[str], new: frozenset[str]) -> dict[str, str]:
@@ -189,7 +183,7 @@ def _device_ids(session: Session, user_id: str) -> list[str]:
 # Personas y roles: una lectura sensible (admin/owner); un aparato del hogar con `home:read` no
 # las ve (el desconocido es member).
 @router.get(
-    "/users", response_model=list[UserResponse], dependencies=[Depends(require(HOME_USERS_LIST))]
+    "/users", response_model=list[UserResponse], dependencies=[gate(HOME_USERS_LIST)]
 )
 def list_users(request: Request) -> list[UserResponse]:
     with Session(get_engine()) as session:
@@ -211,7 +205,7 @@ def list_users(request: Request) -> list[UserResponse]:
 
 @router.post(
     "/users", response_model=UserResponse, status_code=status.HTTP_201_CREATED,
-    dependencies=[_manage("home.users.create")],
+    dependencies=[gate("home.users.create")],
 )
 def create_user(body: UserCreate, actor: Actor = Depends(current_actor)) -> UserResponse:
     # Dar el rol de dueño: solo un dueño o la máquina (`owner_required`, 403 `owner_only`).
@@ -284,7 +278,7 @@ def _update(
 
 
 @router.patch(
-    "/users/{user_id}", response_model=UserResponse, dependencies=[_manage("home.users.update")]
+    "/users/{user_id}", response_model=UserResponse, dependencies=[gate("home.users.update")]
 )
 async def update_user(
     user_id: str, body: UserUpdate, request: Request, actor: Actor = Depends(current_actor)
@@ -297,7 +291,7 @@ async def update_user(
 
 @router.put(
     "/users/{user_id}/password", status_code=status.HTTP_204_NO_CONTENT,
-    dependencies=[_manage("home.users.password.set")],
+    dependencies=[gate("home.users.password.set")],
 )
 def set_password(
     user_id: str, body: PasswordSet, actor: Actor = Depends(current_actor)
@@ -342,7 +336,7 @@ def _delete(user_id: str, actor: Actor) -> tuple[list[str], list[str]]:
 
 @router.delete(
     "/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT,
-    dependencies=[_manage("home.users.delete")],
+    dependencies=[gate("home.users.delete")],
 )
 async def delete_user(
     user_id: str, request: Request, actor: Actor = Depends(current_actor)
@@ -373,7 +367,7 @@ def _home_view(home: HomeRecord) -> HomeResponse:
 
 
 @router.get(
-    "", response_model=HomeResponse, dependencies=[Depends(require(ACTIONS["home.read"]))]
+    "", response_model=HomeResponse, dependencies=[gate("home.read")]
 )
 def get_home() -> HomeResponse:
     with Session(get_engine()) as session:
@@ -386,7 +380,7 @@ def get_home() -> HomeResponse:
 @router.patch("", response_model=HomeResponse)
 def update_home(
     body: HomeUpdate,
-    decision: Decision = _manage("home.update"),
+    decision: Decision = gate("home.update"),
     actor: Actor = Depends(current_actor),
 ) -> HomeResponse:
     patch = body.model_dump(exclude_unset=True)
@@ -408,7 +402,7 @@ def update_home(
         return _home_view(home)
 
 
-@router.get("/audit", dependencies=[_manage("audit.read")])
+@router.get("/audit", dependencies=[gate("audit.read")])
 async def get_audit(
     before: int | None = Query(default=None, ge=1),
     limit: int = Query(default=50, ge=1, le=200),
@@ -487,7 +481,7 @@ _PERSONAL_DEVICES = Depends(sees(HOME_DEVICES_PERSONAL_READ, audited=True))
 
 @router.get(
     "/devices", response_model=list[ClientResponse],
-    dependencies=[Depends(require(ACTIONS["home.devices.read"]))],
+    dependencies=[gate("home.devices.read")],
 )
 def list_clients(
     request: Request,
@@ -572,7 +566,7 @@ def create_client(
     body: ClientCreate,
     request: Request,
     session: Session = Depends(get_db_session),
-    decision: Decision = _manage("home.devices.create"),
+    decision: Decision = gate("home.devices.create"),
     actor: Actor = Depends(current_actor),
 ) -> ClientWithKey:
     key = body.client_key or new_key()
@@ -590,7 +584,7 @@ def create_client(
 
 @router.get(
     "/devices/{client_id}", response_model=ClientResponse,
-    dependencies=[Depends(require(ACTIONS["home.devices.read"]))],
+    dependencies=[gate("home.devices.read")],
 )
 def get_client(
     client_id: str,
@@ -624,7 +618,7 @@ def _tools_of(app: FastAPI, client_id: str) -> DeviceTools | None:
     )
 
 
-@router.get("/devices/{client_id}/profiles", dependencies=[_manage("home.devices.profiles.read")])
+@router.get("/devices/{client_id}/profiles", dependencies=[gate("home.devices.profiles.read")])
 def list_device_profiles(
     client_id: str,
     session: Session = Depends(get_db_session),
@@ -641,7 +635,7 @@ class ProfileLink(BaseModel):
 
 
 @router.put("/devices/{client_id}/profiles/{profile_id}", status_code=status.HTTP_204_NO_CONTENT,
-            dependencies=[_manage("home.devices.profiles.link")])
+            dependencies=[gate("home.devices.profiles.link")])
 def link_device_profile(
     client_id: str,
     profile_id: str,
@@ -666,7 +660,7 @@ def link_device_profile(
 
 
 @router.delete("/devices/{client_id}/profiles/{profile_id}", status_code=status.HTTP_204_NO_CONTENT,
-               dependencies=[_manage("home.devices.profiles.delete")])
+               dependencies=[gate("home.devices.profiles.delete")])
 def delete_device_profile(
     client_id: str,
     profile_id: str,
@@ -683,7 +677,7 @@ def delete_device_profile(
 
 @router.patch(
     "/devices/{client_id}", response_model=ClientResponse,
-    dependencies=[_manage("home.devices.update")],
+    dependencies=[gate("home.devices.update")],
 )
 def update_client(
     client_id: str,
@@ -812,7 +806,7 @@ def _retire_client_record(client_id: str, actor: Actor) -> bool:
 
 @router.delete(
     "/devices/{client_id}", status_code=status.HTTP_204_NO_CONTENT,
-    dependencies=[_manage("home.devices.delete")],
+    dependencies=[gate("home.devices.delete")],
 )
 async def delete_client(
     client_id: str, request: Request, actor: Actor = Depends(current_actor)
@@ -823,7 +817,7 @@ async def delete_client(
 
 @router.post(
     "/devices/{client_id}/rotate-key", response_model=ClientWithKey,
-    dependencies=[_manage("home.devices.rotate_key")],
+    dependencies=[gate("home.devices.rotate_key")],
 )
 def rotate_client_key(
     client_id: str,

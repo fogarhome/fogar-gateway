@@ -41,8 +41,8 @@ from fogar_gateway.api.deps import (
     Principal,
     current_actor,
     current_principal,
-    decides,
-    require,
+    declares,
+    gate,
     require_any_scope,
     require_scope,
 )
@@ -265,7 +265,7 @@ async def _resolve(
 @router.post(
     "/entities/{entity_id:path}/actions",
     dependencies=[
-        Depends(decides(ACTIONS["ha.entity.act"], ACTIONS["ha.entity.act.delicate"]))
+        Depends(declares(ACTIONS["ha.entity.act"], ACTIONS["ha.entity.act.delicate"]))
     ],
 )
 async def post_action(
@@ -337,7 +337,7 @@ async def post_action(
     return {"ok": True}
 
 
-@router.get("/controls", dependencies=[Depends(require(ACTIONS["ha.home.read"]))])
+@router.get("/controls", dependencies=[gate("ha.home.read")])
 async def get_controls(
     request: Request,
     principal: Principal = Depends(require_any_scope(HOME_READ, HOME_CONTROL)),
@@ -378,7 +378,7 @@ async def get_controls(
     return {"entities": out}
 
 
-@router.get("/policies", dependencies=[Depends(require(ACTIONS["ha.policies.read"]))])
+@router.get("/policies", dependencies=[gate("ha.policies.read")])
 async def get_policies(principal: Principal = Depends(current_principal)) -> dict:
     rows = await asyncio.to_thread(store.list_overrides, _home_id(principal))
     # `mode` es lo guardado tal cual; `known: false` = un valor fuera del contrato (la política
@@ -391,8 +391,8 @@ async def put_policy(
     entity_id: str,
     request: Request,
     principal: Principal = Depends(current_principal),
-    actor_: Actor = Depends(current_actor),
-    decision: AuthzDecision = Depends(require(ACTIONS["ha.policies.set"])),
+    actor: Actor = Depends(current_actor),
+    decision: AuthzDecision = gate("ha.policies.set"),
 ) -> dict:
     if not _ENTITY_ID.fullmatch(entity_id):
         raise _error(404, "entity_not_found")
@@ -403,11 +403,11 @@ async def put_policy(
     if body.mode not in _MODES:
         raise _invalid("mode", "choice")
     by = principal.device.id if isinstance(principal, Caller) else None
-    actor: store.Actor = "device" if by else "machine"
+    by_kind: store.Actor = "device" if by else "machine"
     await asyncio.to_thread(
-        store.set_override, _home_id(principal), entity_id, cast(Override, body.mode), actor, by,
+        store.set_override, _home_id(principal), entity_id, cast(Override, body.mode), by_kind, by,
         lambda s: add_audit(  # `manage`: la fila va en la transacción del ajuste
-            s, actor_, decision, resource_type="ha_entity", resource_id=entity_id, target=body.mode
+            s, actor, decision, resource_type="ha_entity", resource_id=entity_id, target=body.mode
         ),
     )
     logger.info("ha: ajuste de entidad puesto client_id=%s mode=%s", by or "machine", body.mode)
@@ -418,13 +418,13 @@ async def put_policy(
 async def delete_policy(
     entity_id: str,
     principal: Principal = Depends(current_principal),
-    actor_: Actor = Depends(current_actor),
-    decision: AuthzDecision = Depends(require(ACTIONS["ha.policies.delete"])),
+    actor: Actor = Depends(current_actor),
+    decision: AuthzDecision = gate("ha.policies.delete"),
 ) -> dict:
     # No mira la copia: la fila de una entidad que ya no está en HA se puede borrar.
     if not _ENTITY_ID.fullmatch(entity_id) or not await asyncio.to_thread(
         store.delete_override, _home_id(principal), entity_id,
-        lambda s: add_audit(s, actor_, decision, resource_type="ha_entity", resource_id=entity_id),
+        lambda s: add_audit(s, actor, decision, resource_type="ha_entity", resource_id=entity_id),
     ):
         raise _error(404, "entity_not_found")
     by = principal.device.id if isinstance(principal, Caller) else None
@@ -438,7 +438,7 @@ def _positive_int(field: str, value: str) -> int:
     return int(value)
 
 
-@router.get("/actions", dependencies=[Depends(require(ACTIONS["ha.actions.read"]))])
+@router.get("/actions", dependencies=[gate("ha.actions.read")])
 async def get_actions(
     before: str | None = None,
     limit: str | None = None,

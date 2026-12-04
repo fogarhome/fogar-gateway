@@ -198,7 +198,7 @@ class AuditUnavailable(Exception):
     """No se pudo apuntar lo que no debe ejecutarse sin rastro (`audit_required`)."""
 
 
-def audit_now(actor: Actor, decision: Decision, **fields: Any) -> None:
+def audit_required_sync(actor: Actor, decision: Decision, **fields: Any) -> None:
     """Como `audit_sync`, pero un fallo sube como `AuditUnavailable`: para lo que no se ejecuta si
     no queda apuntado antes y no tiene una transacción propia donde escribir la fila (`add_audit`)."""
     try:
@@ -210,8 +210,8 @@ def audit_now(actor: Actor, decision: Decision, **fields: Any) -> None:
 
 
 async def audit_required(actor: Actor, decision: Decision, **fields: Any) -> None:
-    """`audit_now` desde una ruta asíncrona (un acto sensible o `manage` sin transacción propia)."""
-    await asyncio.to_thread(audit_now, actor, decision, **fields)
+    """`audit_required_sync` desde una ruta asíncrona (un acto sensible o `manage` sin transacción propia)."""
+    await asyncio.to_thread(audit_required_sync, actor, decision, **fields)
 
 
 def add_audit(session: Session, actor: Actor, decision: Decision, **fields: Any) -> None:

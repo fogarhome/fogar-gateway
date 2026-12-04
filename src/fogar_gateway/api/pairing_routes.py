@@ -33,7 +33,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlmodel import Session, select
 
 from fogar_gateway._version import __version__
-from fogar_gateway.api.deps import PUBLIC, current_actor, request_trace_id, require
+from fogar_gateway.api.deps import PUBLIC, current_actor, gate, request_trace_id
 from fogar_gateway.api.home_routes import (
     _check_agent_consistency,
     check_household_scopes,
@@ -49,7 +49,7 @@ from fogar_gateway.core.network import client_ip_for_log, origin_class
 from fogar_gateway.db.database import get_db_session
 from fogar_gateway.db.models import ClientRecord
 from fogar_gateway.models.admin_schemas import ClientCreate, PairingCreate, PairRequest
-from fogar_gateway.services.audit import AuditUnavailable, add_audit, audit, audit_now
+from fogar_gateway.services.audit import AuditUnavailable, add_audit, audit, audit_required_sync
 from fogar_gateway.services.auth import new_key
 from fogar_gateway.services.authz import ACTIONS, Actor, Decision
 from fogar_gateway.services.pairing import InvalidCode, Pairing, PairingFull, PairingStore
@@ -72,10 +72,6 @@ INSTANCE_ID: str = secrets.token_hex(8)
 public_router = APIRouter(dependencies=[PUBLIC])
 admin_router = APIRouter(prefix="/home/pairing")
 _REDEEM = ACTIONS["pairing.redeem"]
-
-
-def _manage(action_id: str) -> Any:
-    return Depends(require(ACTIONS[action_id]))
 
 
 def gateway_name() -> str:
@@ -225,7 +221,7 @@ def _summary(item: Pairing) -> dict[str, Any]:
 def open_pairing(
     body: PairingCreate,
     request: Request,
-    decision: Decision = _manage("pairing.open"),
+    decision: Decision = gate("pairing.open"),
     actor: Actor = Depends(current_actor),
 ) -> dict[str, Any]:
     # Se valida aquí y no al canjear: un error tiene que salir en la CLI, no en la tele.
@@ -239,7 +235,7 @@ def open_pairing(
     except PairingFull:
         raise HTTPException(status_code=409, detail="too many open pairing codes") from None
     try:  # un código es la puerta de un aparato nuevo: sin rastro de quién lo abrió, no se abre
-        audit_now(actor, decision, resource_type="pairing", resource_id=item.id)
+        audit_required_sync(actor, decision, resource_type="pairing", resource_id=item.id)
     except AuditUnavailable:
         _store(request).cancel(item.id)
         raise
@@ -247,12 +243,12 @@ def open_pairing(
     return {**_summary(item), "code": item.code}
 
 
-@admin_router.get("", dependencies=[_manage("pairing.list")])
+@admin_router.get("", dependencies=[gate("pairing.list")])
 def list_pairings(request: Request) -> list[dict[str, Any]]:
     return [_summary(p) for p in _store(request).list_open()]
 
 
-@admin_router.get("/{pairing_id}", dependencies=[_manage("pairing.read")])
+@admin_router.get("/{pairing_id}", dependencies=[gate("pairing.read")])
 def get_pairing(pairing_id: str, request: Request) -> dict[str, Any]:
     item = _store(request).get(pairing_id)
     if item is None:
@@ -264,13 +260,13 @@ def get_pairing(pairing_id: str, request: Request) -> dict[str, Any]:
 def cancel_pairing(
     pairing_id: str,
     request: Request,
-    decision: Decision = _manage("pairing.cancel"),
+    decision: Decision = gate("pairing.cancel"),
     actor: Actor = Depends(current_actor),
 ) -> Response:
     item = _store(request).get(pairing_id)
     if item is None or item.state != "open":  # nada que cancelar: sin cambio, sin fila
         raise HTTPException(status_code=404, detail="Pairing not found or not open")
-    audit_now(actor, decision, resource_type="pairing", resource_id=pairing_id)
+    audit_required_sync(actor, decision, resource_type="pairing", resource_id=pairing_id)
     if not _store(request).cancel(pairing_id):
         raise HTTPException(status_code=404, detail="Pairing not found or not open")
     return Response(status_code=status.HTTP_204_NO_CONTENT)

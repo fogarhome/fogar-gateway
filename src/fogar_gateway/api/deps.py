@@ -15,7 +15,7 @@ import asyncio
 import logging
 import secrets
 from collections.abc import Awaitable, Callable
-from typing import Final, NoReturn
+from typing import Any, Final, NoReturn
 from uuid import uuid4
 
 from fastapi import Depends, Header, HTTPException, Request, status
@@ -30,6 +30,7 @@ from fogar_gateway.db.models import MembershipRecord, UserRecord
 from fogar_gateway.models.schemas import Client
 from fogar_gateway.services.audit import audit, audit_sync, worth_recording
 from fogar_gateway.services.authz import (
+    ACTIONS,
     Action,
     Actor,
     Caller,
@@ -271,20 +272,16 @@ def require(action: Action) -> Callable[..., Awaitable[Decision]]:
     return dependency
 
 
-def decides(*actions: Action) -> Callable[..., Awaitable[Actor]]:
-    """Para la ruta que decide ella misma con `enforce`/`authorize` (un `confirm`, un recurso, una
-    política por entidad): declara sus acciones y le da el `Actor`."""
-
-    async def dependency(actor: Actor = Depends(current_actor)) -> Actor:
-        return actor
-
-    declare(dependency, "gate", *actions)
-    return dependency
+def gate(action: str | Action) -> Any:
+    """`Depends(require(...))` de una ruta, con el id de la acción (o la acción): el único modo de
+    proteger una ruta con `authorize`, igual en todas (un `manage` lo escribe la ruta con `add_audit`)."""
+    return Depends(require(ACTIONS[action] if isinstance(action, str) else action))
 
 
 def declares(*actions: Action) -> Callable[..., Awaitable[None]]:
-    """Solo la declaración, para un WebSocket: su handshake llama a `authorize` con estas acciones
-    (no hay `Request` donde construir un `Actor` como dependencia)."""
+    """Solo la declaración: para un WebSocket (su handshake llama a `authorize` con estas acciones; no
+    hay `Request` donde construir un `Actor` como dependencia) y para la ruta que decide ella misma
+    con `enforce`/`authorize` (un `confirm`, una política por entidad)."""
 
     async def dependency() -> None:
         return None

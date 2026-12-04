@@ -43,8 +43,8 @@ from fogar_gateway.api.deps import (
     Caller,
     Principal,
     current_actor,
+    gate,
     open_conversation,
-    require,
     require_scope,
 )
 from fogar_gateway.core.agent_policy import AgentPolicyError, resolve_agent
@@ -83,7 +83,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/conversations")
 _READ_ACTION, _WRITE_ACTION = ACTIONS["conversations.read"], ACTIONS["conversations.write"]
-_READ, _WRITE = Depends(require(_READ_ACTION)), Depends(require(_WRITE_ACTION))
+_READ, _WRITE = gate(_READ_ACTION), gate(_WRITE_ACTION)
 
 
 def _utc(value: datetime) -> datetime:

@@ -42,8 +42,8 @@ from fogar_gateway.api.deps import (
     PersonalCaller,
     current_actor,
     current_caller,
+    gate,
     request_trace_id,
-    require,
 )
 from fogar_gateway.api.home_routes import (
     close_client_sessions,
@@ -216,12 +216,6 @@ def _me(caller: PersonalCaller, levels: list[str]) -> dict[str, Any]:
     }
 
 
-def _gate(action_id: str) -> Any:
-    """La acción propia (`self.*`) de una ruta. Va después de `current_caller` en la firma: sin
-    cuenta, 401 antes de que la acción deje fila."""
-    return Depends(require(ACTIONS[action_id]))
-
-
 async def _check_current_password(
     request: Request, caller: PersonalCaller, actor: Actor, action_id: str, given: str | None
 ) -> None:
@@ -260,7 +254,7 @@ async def _check_current_password(
 def me(
     actor: Actor = Depends(current_actor),
     caller: PersonalCaller = Depends(current_caller),
-    _: Decision = _gate("self.me.read"),
+    _: Decision = gate("self.me.read"),
 ) -> dict[str, Any]:
     return _me(caller, list(usable_levels(actor)))
 
@@ -270,7 +264,7 @@ def update_me(
     body: MeUpdate,
     actor: Actor = Depends(current_actor),
     caller: PersonalCaller = Depends(current_caller),
-    decision: Decision = _gate("self.me.update"),
+    decision: Decision = gate("self.me.update"),
 ) -> dict[str, Any]:
     """El dispositivo de avisos de la persona (#407): solo uno de sus aparatos personales activos;
     un aviso privado nunca suena en un aparato del hogar ni de otra persona."""
@@ -299,7 +293,7 @@ def update_me(
 
 @router.get("/devices")
 def my_devices(
-    caller: PersonalCaller = Depends(current_caller), _: Decision = _gate("self.devices.list")
+    caller: PersonalCaller = Depends(current_caller), _: Decision = gate("self.devices.list")
 ) -> list[dict[str, Any]]:
     with Session(get_engine()) as session:
         rows = session.exec(
@@ -327,7 +321,7 @@ async def retire_my_device(
     body: CurrentPassword | None = None,
     actor: Actor = Depends(current_actor),
     caller: PersonalCaller = Depends(current_caller),
-    decision: Decision = _gate("self.devices.retire"),
+    decision: Decision = gate("self.devices.retire"),
 ) -> None:
     # Retirar el de esta petición es cerrar sesión; retirar otro aparato (quitarle el acceso) exige
     # la contraseña actual: con solo un token robado no se echa a su dueño.
@@ -346,7 +340,7 @@ async def logout(
     request: Request,
     actor: Actor = Depends(current_actor),
     caller: PersonalCaller = Depends(current_caller),
-    decision: Decision = _gate("self.logout"),
+    decision: Decision = gate("self.logout"),
 ) -> None:
     if await asyncio.to_thread(_retire_own, caller.user.id, caller.device.id):
         device_retired(request.app, caller.device.id, personal=True)
