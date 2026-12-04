@@ -59,7 +59,9 @@ def _audit(db_engine) -> list[AuditEventRecord]:
 
 def test_unknown_does_not_see_the_people(client, world, admin_headers):
     r = client.get("/home/users", headers=world["unknown"])
-    assert r.status_code == 403 and r.json()["detail"] == "insufficient_role"
+    # En el cable, el código de siempre (con su cabecera); `insufficient_role` solo va a la auditoría.
+    assert r.status_code == 403 and r.json()["detail"] == "missing_scope"
+    assert 'scope="home:admin"' in r.headers["www-authenticate"]
     assert "duena" not in r.text
 
 
@@ -119,7 +121,7 @@ def test_unknown_does_not_see_sessions_or_access(client, world, admin_headers, m
     monkeypatch.setattr(access_mod, "collect", lambda *a, **k: [])
     for path in ("/system/sessions", "/system/sessions/x", "/system/access"):
         r = client.get(path, headers=world["unknown"])
-        assert r.status_code == 403 and r.json()["detail"] == "insufficient_role", path
+        assert r.status_code == 403 and r.json()["detail"] == "missing_scope", path
         assert client.get(path, headers=world["owner"]).status_code in (200, 404), path  # 404: sesión que no existe
         assert client.get(path, headers=admin_headers).status_code in (200, 404), path
     system_routes._access_cache = None

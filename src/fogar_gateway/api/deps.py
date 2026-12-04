@@ -156,12 +156,13 @@ async def current_actor(
 
 async def enforce(actor: Actor, action: Action, resource: Resource | None = None) -> Decision:
     """`authorize` + auditoría + el 403: un deny se audita y se lanza; `allow`/`confirm` vuelven al
-    llamante. `missing_scope` conserva su cabecera (RFC 6750); el resto va como su motivo."""
+    llamante. En el cable se conservan los códigos de hoy (ADR §2.5): `missing_scope` con su
+    cabecera (RFC 6750) también para `insufficient_role`, que solo es el motivo fino de la auditoría."""
     decision = safe_authorize(actor, action, resource)
     if worth_recording(actor, decision):
         await audit(actor, decision)
     if decision.effect == "deny":
-        if decision.reason == "missing_scope":
+        if decision.reason in ("missing_scope", "insufficient_role"):
             raise missing_scope(HOME_ADMIN)  # lo único que falta a un admin es `home:admin`
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=decision.reason)
     return decision

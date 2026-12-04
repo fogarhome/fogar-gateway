@@ -189,7 +189,7 @@ def test_household_device_with_home_read_sees_but_cannot_write(http, admin_heade
         assert http.get(path, headers=tablet).status_code == 200, path
     for path in ("/home/users", "/system/sessions", "/system/access"):
         r = http.get(path, headers=tablet)
-        assert r.status_code == 403 and r.json()["detail"] == "insufficient_role", path
+        assert r.status_code == 403 and r.json()["detail"] == "missing_scope", path
     assert all("client_key" not in d for d in http.get("/home/devices", headers=tablet).json())
     for method, path, body in (
         ("POST", "/home/devices", {"name": "X"}),

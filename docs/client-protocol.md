@@ -218,10 +218,10 @@ Lo que cambia para un aparato del hogar con `home:read` (la tele, Home Assistant
 
 | Ruta | Antes | Ahora |
 |---|---|---|
-| `GET /home/users` | lista de personas, roles y agentes | `403 {"detail": "insufficient_role"}` |
+| `GET /home/users` | lista de personas, roles y agentes | `403 {"detail": "missing_scope"}` (con `WWW-Authenticate`, `scope="home:admin"`) |
 | `GET /home/devices` | todos los aparatos, también los personales | solo los **del hogar** (`user_id: null`) |
 | `GET /home/devices/{id}` de un aparato personal | 200 | `404 {"detail": "Client not found"}`, como si no existiera |
-| `GET /system/sessions`, `GET /system/sessions/{id}`, `GET /system/access` | 200 | `403 {"detail": "insufficient_role"}` |
+| `GET /system/sessions`, `GET /system/sessions/{id}`, `GET /system/access` | 200 | `403 {"detail": "missing_scope"}` (con `WWW-Authenticate`, `scope="home:admin"`) |
 | `GET /system/state` y `/system/state/stream` | con `sessions` | `sessions` vacío (el recuento sigue en `totals.sessions_active`) |
 | `/events`: `device_added/updated/removed/connected/disconnected` de un aparato personal | los recibía | no los recibe (los del hogar, sí) |
 
