@@ -47,6 +47,9 @@ from fogar_gateway.services.channel import (
 from fogar_gateway.services.pacing import AudioPacer
 from fogar_gateway.services.pipeline_tracker import PipelineTracker
 from fogar_gateway.services.reconnection import describe_error
+from fogar_gateway.services.authz import ACTIONS
+from fogar_gateway.services.authz.declare import publishes
+from fogar_gateway.services.authz.registry import HOME_DEVICES_PERSONAL_READ
 from fogar_gateway.services.scopes import HOME_READ
 from fogar_gateway.services.speech.ports import TextToSpeechProvider, TtsStream
 from fogar_gateway.services.turns import EndReason, _tool_call_message
@@ -593,6 +596,7 @@ class EventHub:
         for device in list(self._devices.values()):
             device.attach(channel)
 
+    @publishes(ACTIONS["home.devices.read"], HOME_DEVICES_PERSONAL_READ)
     def publish_home(self, data: dict, *, personal: bool) -> None:
         """Un evento del hogar (#473: los `device_*`) a cada aparato con `/events` que puede leer
         `/home/devices` (`home:read` entre sus scopes efectivos, que `home:admin` incluye); si es de

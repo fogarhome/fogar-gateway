@@ -1,20 +1,46 @@
-"""Inventario de puntos de entrada (ADR de autorización, §2.5): recorre todas las rutas de la app y
-los WebSocket y dice cuáles no declaran una acción que las proteja.
+"""Inventario de puntos de entrada (ADR de autorización, §2.5): recorre todas las rutas de la app, los
+WebSocket y los publicadores de eventos, y dice cuáles no declaran una acción que los proteja.
 
-Una ruta está declarada si lleva un *gate* (`require`/`decides`: protege) o la marca `PUBLIC`. Un
-*filtro* (`sees`) solo recorta lo que ve: no cuenta. Un WebSocket decide con `authorize` en su
-handshake y lo declara con `declares`. `STRICT`: una ruta nueva sin acción ni marca pública rompe
-este test (con `STRICT = False` solo informa: `pytest -s tests/unit/test_authz_inventory.py`)."""
+Una ruta está declarada si lleva un *gate* (`require`/`decides`/`declares`: protege) o la marca
+`PUBLIC`. Un *filtro* (`sees`) solo recorta lo que ve: no cuenta. Un publicador de eventos declara
+con `@publishes(...)` las acciones que debe poder usar quien recibe lo que publica. Un WebSocket
+decide con `authorize` en su handshake y lo declara con `declares`. `STRICT`: un punto de entrada
+nuevo sin acción ni marca pública rompe este test (con `STRICT = False` solo informa:
+`pytest -s tests/unit/test_authz_inventory.py`)."""
 
+import importlib
+import inspect
+import pkgutil
 from collections import Counter
 
+from fastapi import APIRouter, Depends, FastAPI
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute, APIWebSocketRoute
 
+import fogar_gateway.services
+from fogar_gateway.api.deps import PUBLIC, require, sees
 from fogar_gateway.main import app
 from fogar_gateway.services.authz import ACTIONS
+from fogar_gateway.services.authz.declare import PUBLISHERS
 
-STRICT = False
+STRICT = True
+
+# Públicos a propósito: sin autorización (salud, identidad del gateway, emparejar, iniciar sesión,
+# la web). Si esta lista cambia, que sea una decisión con su revisión.
+PUBLIC_ROUTES = {
+    "GET /healthz", "GET /ready", "GET /.well-known/fogar-gateway", "POST /pair",
+    "POST /auth/login", "GET /{path:path}",
+}
+# Publicadores que ya van dirigidos a un destinatario o no llevan datos del hogar: no deciden a
+# quién llega nada (el motivo, al lado).
+EXEMPT_PUBLISHERS = {
+    "fogar_gateway.services.events.DeviceEvents.publish": "ya va a un solo aparato, elegido antes",
+    "fogar_gateway.services.events.DeviceEvents.publish_live": "ya va a un solo aparato",
+    "fogar_gateway.services.tools.calls._LiveDevice.publish_live": "protocolo: lo implementa DeviceEvents",
+    "fogar_gateway.services.openclaw.registry.ClientRegistry.broadcast_status": (
+        "el estado de un servicio a las sesiones propias de /ws/stream: sin datos del hogar"
+    ),
+}
 
 
 def _declarations(dependant: Dependant) -> list[tuple[str, tuple]]:
@@ -29,7 +55,7 @@ def _declarations(dependant: Dependant) -> list[tuple[str, tuple]]:
 
 
 def _declared(dependant: Dependant) -> list:
-    """Las acciones que protegen la ruta (gates; una pública no tiene) o `"public"`."""
+    """Las acciones que protegen la ruta (gates) o `"public"`; un filtro no cuenta."""
     found: list = []
     for kind, actions in _declarations(dependant):
         if kind == "public":
@@ -51,10 +77,10 @@ def _flatten(routes, prefix=""):
             yield prefix, route
 
 
-def inventory() -> tuple[list[str], list[str]]:
-    """(declaran acción, no la declaran): `MÉTODO ruta` o `WS ruta`."""
-    declared, undeclared = [], []
-    for prefix, route in _flatten(app.routes):
+def inventory(routes=None) -> dict[str, list]:
+    """`MÉTODO ruta` o `WS ruta` → lo que declara (vacío = sin declarar)."""
+    out: dict[str, list] = {}
+    for prefix, route in _flatten(app.routes if routes is None else routes):
         path = prefix + getattr(route, "path", "?")
         if isinstance(route, APIRoute):
             names = [f"{m} {path}" for m in sorted(route.methods - {"HEAD", "OPTIONS"})]
@@ -63,8 +89,25 @@ def inventory() -> tuple[list[str], list[str]]:
             names, actions = [f"WS {path}"], _declared(route.dependant)
         else:  # montajes y rutas sueltas (la web estática)
             names, actions = [f"{type(route).__name__} {path}"], []
-        (declared if actions else undeclared).extend(names)
-    return declared, undeclared
+        for name in names:
+            out[name] = actions
+    return out
+
+
+def _publishers():
+    """Todo lo público que se llama `publish*`/`broadcast*` en `services/` (funciones y métodos)."""
+    for info in pkgutil.walk_packages(fogar_gateway.services.__path__, "fogar_gateway.services."):
+        if info.name.startswith("fogar_gateway.services.authz"):
+            continue  # la propia capa (`publishes` es el decorador, no un publicador)
+        module = importlib.import_module(info.name)
+        for name, obj in vars(module).items():
+            if inspect.isfunction(obj) and obj.__module__ == module.__name__:
+                if name.startswith(("publish", "broadcast")):
+                    yield f"{module.__name__}.{name}", obj
+            elif inspect.isclass(obj) and obj.__module__ == module.__name__:
+                for member, fn in vars(obj).items():
+                    if inspect.isfunction(fn) and member.startswith(("publish", "broadcast")):
+                        yield f"{module.__name__}.{name}.{member}", fn
 
 
 def test_fastapi_internal_structure_is_the_one_flatten_expects():
@@ -86,13 +129,66 @@ def test_declared_actions_are_in_the_registry():
 
 
 def test_inventory_report():
-    declared, undeclared = inventory()
-    by_prefix = Counter("/" + n.split(" ", 1)[1].split("/")[1] for n in undeclared)
-    print(f"\nINVENTARIO authz: {len(declared)} con acción, {len(undeclared)} sin acción")
-    print("  con acción:", ", ".join(sorted(declared)))
-    print("  sin acción (por familia):", dict(sorted(by_prefix.items())))
-    for name in sorted(undeclared):
-        print("   -", name)
-    assert declared, "las rutas de la PR 1 (A5) deben declarar su acción"
+    found = inventory()
+    declared = {n: a for n, a in found.items() if a}
+    undeclared = sorted(n for n, a in found.items() if not a)
+    by_action = Counter(
+        "public" if a == "public" else a.id for actions in declared.values() for a in actions
+    )
+    print(f"\nINVENTARIO authz: {len(declared)} con acción o pública, {len(undeclared)} sin ella")
+    for key, count in sorted(by_action.items()):
+        print(f"  {key}: {count}")
+    for name in undeclared:
+        print("   - sin acción:", name)
+    assert declared, "las rutas deben declarar su acción"
     if STRICT:
         assert undeclared == [], f"rutas sin acción ni marca pública: {undeclared}"
+
+
+def test_only_the_expected_routes_are_public():
+    public = {n for n, a in inventory().items() if "public" in a}
+    assert public == PUBLIC_ROUTES  # una ruta nueva sin permiso no se cuela como pública
+
+
+def test_a_public_route_has_no_gate_and_a_gated_one_is_not_public():
+    for name, actions in inventory().items():
+        assert not ("public" in actions and len(actions) > 1), name  # o una cosa o la otra
+
+
+def test_a_filter_alone_does_not_protect_a_route():
+    # `sees` solo recorta lo que se ve: una ruta con solo un filtro sigue sin protección.
+    mini = FastAPI()
+    router = APIRouter()
+    read = ACTIONS["system.state.read"]
+
+    @router.get("/solo-filtro")
+    def only_filter(_: bool = Depends(sees(read))): ...
+
+    @router.get("/con-gate")
+    def gated(_: object = Depends(require(read))): ...
+
+    @router.get("/publica", dependencies=[PUBLIC])
+    def public(): ...
+
+    @router.get("/nada")
+    def nothing(): ...
+
+    mini.include_router(router)
+    found = inventory(mini.routes)
+    assert found["GET /solo-filtro"] == [] and found["GET /nada"] == []
+    assert found["GET /con-gate"] == [read] and found["GET /publica"] == ["public"]
+
+
+def test_every_event_publisher_declares_its_action():
+    # Quien decide a quién llega un evento (`publish*`/`broadcast*` de `services/`) declara qué
+    # acción debe poder usar el destinatario; si no, está en la lista de excepciones con su motivo.
+    seen = dict(_publishers())
+    missing = sorted(
+        name for name, fn in seen.items()
+        if not getattr(fn, "authz", None) and name not in EXEMPT_PUBLISHERS
+    )
+    assert missing == [], f"publicadores sin `@publishes(...)` ni excepción: {missing}"
+    assert set(EXEMPT_PUBLISHERS) <= set(seen), "una excepción de publicador ya no existe: quítala"
+    for fn in PUBLISHERS:
+        _kind, actions = fn.authz
+        assert actions and all(ACTIONS.get(a.id) == a for a in actions), fn
