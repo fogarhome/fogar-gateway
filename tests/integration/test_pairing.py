@@ -255,7 +255,7 @@ def test_create_failure_keeps_code_open(http, monkeypatch, db_engine):
     item = _open(http)
     calls = []
 
-    def boom(session, body):
+    def boom(session, body, **_kw):
         calls.append(body)
         raise HTTPException(status_code=409, detail="client_key already exists")
 
