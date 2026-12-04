@@ -21,7 +21,7 @@ import json
 import logging
 import threading
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, cast
 
@@ -227,6 +227,29 @@ def add_audit(session: Session, actor: Actor, decision: Decision, **fields: Any)
         raise AuditUnavailable from None
 
 
+def foreign_conversations(
+    session: Session, viewer: Actor, ids: Collection[str]
+) -> Callable[[str | None], bool]:
+    """¿Es `conversation_id` una conversación privada de otra persona (o una que ya no existe: no se
+    puede probar que no lo fuera)? Para enmascarar sus ids en lo que lee un admin (`/home/audit`,
+    `/home/tools/calls`): el mismo criterio en los dos sitios. La máquina las ve todas."""
+    owners: dict[str, str | None] = {}
+    if ids and viewer.kind != "system":
+        found = session.exec(
+            select(ConversationRecord.id, ConversationRecord.owner_user_id).where(
+                col(ConversationRecord.id).in_(ids)
+            )
+        ).all()
+        owners = dict(found)
+
+    def foreign(conversation_id: str | None) -> bool:
+        if conversation_id is None or viewer.kind == "system":
+            return False
+        return conversation_id not in owners or owners[conversation_id] not in (None, viewer.user_id)
+
+    return foreign
+
+
 def list_events(viewer: Actor, before_id: int | None, limit: int) -> list[dict[str, Any]]:
     """La auditoría, la más nueva primero, para quien la lee (`GET /home/audit`). Privacidad (ADR
     §2.7): un admin la ve, pero no los ids de las conversaciones privadas de otra persona (ni de una
@@ -239,33 +262,20 @@ def list_events(viewer: Actor, before_id: int | None, limit: int) -> list[dict[s
         rows = list(session.exec(query).all())
         ids = {r.conversation_id for r in rows if r.conversation_id}
         ids |= {r.resource_id for r in rows if r.resource_type == "conversation" and r.resource_id}
-        owners: dict[str, str | None] = {}
-        if ids and viewer.kind != "system":
-            found = session.exec(
-                select(ConversationRecord.id, ConversationRecord.owner_user_id).where(
-                    col(ConversationRecord.id).in_(ids)
-                )
-            ).all()
-            owners = dict(found)
-
-    def foreign(conversation_id: str | None) -> bool:
-        if conversation_id is None or viewer.kind == "system":
-            return False
-        return conversation_id not in owners or owners[conversation_id] not in (None, viewer.user_id)
+        foreign = foreign_conversations(session, viewer, ids)
 
     out = []
     for r in rows:
         event = r.model_dump()
         event["ts"] = r.ts.replace(tzinfo=r.ts.tzinfo or UTC).isoformat()
         event["detail"] = json.loads(r.detail) if r.detail else None
-        masked = foreign(r.conversation_id) or (
-            r.resource_type == "conversation" and foreign(r.resource_id)
-        )
-        if foreign(r.conversation_id):
+        hide_conversation = foreign(r.conversation_id)
+        hide_resource = r.resource_type == "conversation" and foreign(r.resource_id)
+        if hide_conversation:
             event["conversation_id"] = None
-        if r.resource_type == "conversation" and foreign(r.resource_id):
+        if hide_resource:
             event["resource_id"] = None
-        event["masked"] = masked
+        event["masked"] = hide_conversation or hide_resource
         out.append(event)
     return out
 

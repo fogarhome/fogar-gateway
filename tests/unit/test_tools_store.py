@@ -16,11 +16,13 @@ from fogar_gateway.db.models import (
     ToolCallRecord,
     UserRecord,
 )
+from fogar_gateway.services.authz import Actor
 from fogar_gateway.services.tools import store
 from fogar_gateway.services.tools.catalog import DeviceProfile
 
 HOME = DEFAULT_HOME_ID
 NOW = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+SYSTEM = Actor("system", "owner", None, None, None, frozenset(), "http", "t")  # ve todos los ids
 
 
 @pytest.fixture()
@@ -131,27 +133,27 @@ def test_record_and_list_calls_newest_first(engine):
         conversation_id=None, user_id=None, provider_client_id=None, tool="tv_stop",
         outcome="device_offline", ms=None,
     )
-    rows = store.list_calls(None, 10)
+    rows = store.list_calls(SYSTEM, None, 10)
     assert [r["tool"] for r in rows] == ["tv_stop", "tv_play"]
     assert rows[1]["device"] == {"id": "tv", "name": "Tele"}
     assert rows[1]["user"] == {"id": "ana", "name": "Ana"}
     assert rows[1]["ms"] == 120 and rows[1]["at"].tzinfo is not None
     assert rows[0]["device"] is None and rows[0]["user"] is None
-    page = store.list_calls(rows[0]["id"], 10)
+    page = store.list_calls(SYSTEM, rows[0]["id"], 10)
     assert [r["tool"] for r in page] == ["tv_play"]
-    assert len(store.list_calls(None, 1)) == 1
+    assert len(store.list_calls(SYSTEM, None, 1)) == 1
 
 
 def test_prune_days_and_rows(engine, monkeypatch):
     _call_at(engine, NOW - timedelta(days=store.CALLS_KEEP_DAYS + 1), "old")
     _call_at(engine, NOW - timedelta(days=1), "new")
     assert store.prune(NOW) == 1
-    assert [r["tool"] for r in store.list_calls(None, 10)] == ["new"]
+    assert [r["tool"] for r in store.list_calls(SYSTEM, None, 10)] == ["new"]
     monkeypatch.setattr(store, "CALLS_KEEP_ROWS", 2)
     for i in range(4):
         _call_at(engine, NOW, f"t{i}")
     assert store.prune(NOW) == 3
-    assert [r["tool"] for r in store.list_calls(None, 10)] == ["t3", "t2"]
+    assert [r["tool"] for r in store.list_calls(SYSTEM, None, 10)] == ["t3", "t2"]
 
 
 def test_sync_keeps_missing_profiles(engine):

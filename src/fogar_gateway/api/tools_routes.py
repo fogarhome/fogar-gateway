@@ -24,9 +24,9 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response, status
 
-from fogar_gateway.api.deps import Caller, Principal, require, require_scope
+from fogar_gateway.api.deps import Caller, Principal, current_actor, require, require_scope
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
-from fogar_gateway.services.authz import ACTIONS
+from fogar_gateway.services.authz import ACTIONS, Actor
 from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import TOOLS_PROVIDE
@@ -170,8 +170,9 @@ async def post_call_result(
 def list_calls(
     before: int | None = Query(default=None, ge=0),
     limit: int = Query(default=CALLS_LIMIT_DEFAULT, ge=1, le=CALLS_LIMIT_MAX),
+    actor: Actor = Depends(current_actor),
 ) -> list[dict[str, Any]]:
-    return store.list_calls(before, limit)
+    return store.list_calls(actor, before, limit)
 
 
 async def prune_calls_loop() -> None:

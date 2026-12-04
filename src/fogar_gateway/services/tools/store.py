@@ -19,6 +19,8 @@ from fogar_gateway.db.models import (
     ToolCallRecord,
     UserRecord,
 )
+from fogar_gateway.services.audit import foreign_conversations
+from fogar_gateway.services.authz import Actor
 from fogar_gateway.services.db_client import effective_scopes
 from fogar_gateway.services.scopes import ADMIN_ROLES, MEMBER, Role
 from fogar_gateway.services.tools.catalog import DeviceProfile
@@ -109,9 +111,10 @@ def record_call(
         session.commit()
 
 
-def list_calls(before: int | None, limit: int) -> list[dict[str, Any]]:
+def list_calls(viewer: Actor, before: int | None, limit: int) -> list[dict[str, Any]]:
     """El registro, lo más reciente primero (`id` descendente); `before` = solo las de `id`
-    menor (la página siguiente). Con el nombre del aparato y de la persona si siguen ahí."""
+    menor (la página siguiente). Con el nombre del aparato y de la persona si siguen ahí. Como en
+    `/home/audit`, el id de la conversación privada de otra persona va enmascarado (`null` + `masked`)."""
     query = (
         select(ToolCallRecord, ClientRecord.name, UserRecord.display_name)
         .join(
@@ -124,11 +127,15 @@ def list_calls(before: int | None, limit: int) -> list[dict[str, Any]]:
         query = query.where(col(ToolCallRecord.id) < before)
     with Session(get_engine()) as session:
         rows = session.exec(query.order_by(col(ToolCallRecord.id).desc()).limit(limit)).all()
+        foreign = foreign_conversations(
+            session, viewer, {record.conversation_id for record, _, _ in rows if record.conversation_id}
+        )
         return [
             {
                 "id": record.id,
                 "at": _aware(record.at),
-                "conversation_id": record.conversation_id,
+                "conversation_id": None if foreign(record.conversation_id) else record.conversation_id,
+                "masked": foreign(record.conversation_id),
                 "tool": record.tool,
                 "outcome": record.outcome,
                 "ms": record.ms,
