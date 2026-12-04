@@ -1,0 +1,111 @@
+# ruff: noqa: F811 — los fixtures de HA se importan de test_ha_control_api
+"""Toda ruta `manage` que cambia algo deja su fila en la auditoría (ADR de autorización, §2.7).
+
+La lista sale del inventario de rutas: una ruta `manage` de escritura nueva sin su prueba en `PROBES`
+rompe `test_every_manage_write_route_has_a_probe` (hay que escribir su petición válida aquí)."""
+
+import pytest
+from sqlmodel import Session, select
+
+from fogar_gateway.db.models import AuditEventRecord, DeviceProfileRecord
+from fogar_gateway.services.reconnection import ConnectionState, ServiceStatus
+from tests.integration.test_auth import PASSWORD, _add_user
+from tests.integration.test_ha_control_api import (  # noqa: F401 — fixtures de HA
+    house,
+    owner,
+    ready,
+)
+from tests.unit.test_authz_inventory import inventory
+
+# MÉTODO ruta → (cliente, cabeceras de la dueña, contexto) → respuesta. Peticiones válidas que cambian algo.
+PROBES = {
+    "DELETE /home/devices/{client_id}": lambda c, h, x: c.delete(f"/home/devices/{x['device']}", headers=h),
+    "DELETE /home/devices/{client_id}/profiles/{profile_id}": lambda c, h, x: c.delete(
+        f"/home/devices/{x['device']}/profiles/tv:ana", headers=h),
+    "DELETE /home/ha/policies/{entity_id:path}": lambda c, h, x: c.delete(
+        "/home/ha/policies/light.salon", headers=h),
+    "DELETE /home/pairing/{pairing_id}": lambda c, h, x: c.delete(f"/home/pairing/{x['pairing']}", headers=h),
+    "DELETE /home/users/{user_id}": lambda c, h, x: c.delete(f"/home/users/{x['user']}", headers=h),
+    "PATCH /home": lambda c, h, x: c.patch("/home", json={"name": "Casa nueva"}, headers=h),
+    "PATCH /home/devices/{client_id}": lambda c, h, x: c.patch(
+        f"/home/devices/{x['device']}", json={"name": "Otro nombre"}, headers=h),
+    "PATCH /home/users/{user_id}": lambda c, h, x: c.patch(
+        f"/home/users/{x['user']}", json={"display_name": "Cambiada"}, headers=h),
+    "POST /home/devices": lambda c, h, x: c.post("/home/devices", json={"name": "Nuevo"}, headers=h),
+    "POST /home/devices/{client_id}/rotate-key": lambda c, h, x: c.post(
+        f"/home/devices/{x['device']}/rotate-key", headers=h),
+    "POST /home/pairing": lambda c, h, x: c.post("/home/pairing", json={}, headers=h),
+    "POST /home/users": lambda c, h, x: c.post(
+        "/home/users", json={"username": "tercera", "display_name": "T", "password": PASSWORD}, headers=h),
+    "POST /system/services/orchestrator/reconnect": lambda c, h, x: c.post(
+        "/system/services/orchestrator/reconnect", headers=x["machine"]),
+    "PUT /home/devices/{client_id}/profiles/{profile_id}": lambda c, h, x: c.put(
+        f"/home/devices/{x['device']}/profiles/tv:ana", json={"user_id": x["user"]}, headers=h),
+    "PUT /home/ha/policies/{entity_id:path}": lambda c, h, x: c.put(
+        "/home/ha/policies/light.salon", json={"mode": "blocked"}, headers=h),
+    "PUT /home/users/{user_id}/password": lambda c, h, x: c.put(
+        f"/home/users/{x['user']}/password", json={"password": "otra frase larga"}, headers=h),
+}
+
+
+def _manage_writes() -> dict[str, str]:
+    """`MÉTODO ruta` → id de la acción `manage` que no es de solo lectura, según el inventario."""
+    return {
+        name: action.id
+        for name, actions in inventory().items()
+        for action in actions
+        if action != "public" and action.level == "manage" and not action.read_only
+    }
+
+
+def test_every_manage_write_route_has_a_probe():
+    assert set(_manage_writes()) == set(PROBES), (
+        "una ruta `manage` de escritura sin su prueba (o una prueba de una ruta que ya no es "
+        "`manage`): añádela/quítala en PROBES"
+    )
+
+
+@pytest.fixture
+def context(client, owner, ready, db_engine, mock_registry, admin_headers):
+    device = client.post("/home/devices", json={"name": "Aparato"}, headers=owner).json()["id"]
+    with Session(db_engine) as s:
+        s.add(DeviceProfileRecord(client_id=device, profile_id="tv:ana", label="Ana"))
+        s.commit()
+    # Para reconectar hace falta que OpenClaw no esté conectado (si no, no hay nada que hacer).
+    mock_registry.status.return_value = ServiceStatus(
+        name="openclaw", state=ConnectionState.RECONNECTING, connected_at=None,
+        reconnect_attempts=1, last_error=None,
+    )
+    pairing = client.post("/home/pairing", json={}, headers=owner).json()["id"]
+    client.put("/home/ha/policies/light.salon", json={"mode": "all_delicate"}, headers=owner)  # que borrar
+    return {
+        "device": device, "pairing": pairing, "machine": admin_headers,
+        "user": _add_user(db_engine, "otra"),
+    }
+
+
+def _count(db_engine, action: str) -> int:
+    with Session(db_engine) as s:
+        return len(s.exec(select(AuditEventRecord).where(
+            AuditEventRecord.action == action, AuditEventRecord.effect == "allow")).all())
+
+
+@pytest.mark.parametrize("route", sorted(PROBES))
+def test_a_manage_write_leaves_its_row(client, owner, context, db_engine, route):
+    action = _manage_writes()[route]
+    before = _count(db_engine, action)
+    r = PROBES[route](client, owner, context)
+    assert r.status_code < 300, (route, r.status_code, r.text)
+    assert _count(db_engine, action) == before + 1, f"{route} no dejó su fila `{action}`"
+
+
+def test_the_probe_notices_a_route_that_leaves_no_row(client, owner, context, db_engine, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from fogar_gateway.api import system_routes
+
+    route = "POST /system/services/orchestrator/reconnect"
+    monkeypatch.setattr(system_routes, "audit_required", AsyncMock())  # la ruta ya no apunta
+    before = _count(db_engine, _manage_writes()[route])
+    assert PROBES[route](client, owner, context).status_code < 300
+    assert _count(db_engine, _manage_writes()[route]) == before  # y el recuento lo ve
