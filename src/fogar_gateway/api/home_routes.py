@@ -83,7 +83,7 @@ from fogar_gateway.models.admin_schemas import (
     UserUpdate,
 )
 from fogar_gateway.services import device_feed
-from fogar_gateway.services.audit import add_audit, audit, audit_now, list_events
+from fogar_gateway.services.audit import add_audit, audit, list_events
 from fogar_gateway.services.auth import hash_key, hash_password, new_key
 from fogar_gateway.services.authz import ACTIONS, Actor, Decision, Resource, safe_authorize
 from fogar_gateway.services.authz.registry import HOME_DEVICES_PERSONAL_READ, HOME_USERS_LIST
