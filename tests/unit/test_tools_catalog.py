@@ -287,12 +287,12 @@ def test_every_tool_of_the_tv_plugin_has_a_floor():
     # `sensitive` y la tele dejaría de funcionar para el agente.
     from fogar_gateway.services.tools.catalog import TOOL_FLOORS
 
-    plugin_tv = (
-        "tv_state tv_open tv_open_app tv_netflix tv_youtube tv_nav tv_media tv_volume tv_power "
-        "tv_source tv_channel tv_spotify tv_key tv_type tv_links tv_click_text tv_click_at "
-        "tv_screenshot tv_present tv_show_html tv_update tv_close tv_toast tv_activity tv_idle "
-        "tv_admin_link tv_events"
-    ).split()
+    plugin_tv = [
+        "tv_state", "tv_open", "tv_open_app", "tv_netflix", "tv_youtube", "tv_nav", "tv_media",
+        "tv_volume", "tv_power", "tv_source", "tv_channel", "tv_spotify", "tv_key", "tv_type",
+        "tv_links", "tv_click_text", "tv_click_at", "tv_screenshot", "tv_present", "tv_show_html",
+        "tv_update", "tv_close", "tv_toast", "tv_activity", "tv_idle", "tv_admin_link", "tv_events",
+    ]
     assert len(plugin_tv) == 27
     assert [n for n in plugin_tv if n not in TOOL_FLOORS] == []
     assert set(TOOL_FLOORS) == set(plugin_tv)
