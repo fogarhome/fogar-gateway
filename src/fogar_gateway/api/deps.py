@@ -15,7 +15,7 @@ import asyncio
 import logging
 import secrets
 from collections.abc import Awaitable, Callable
-from typing import Any, Final, NoReturn
+from typing import Final, NoReturn
 from uuid import uuid4
 
 from fastapi import Depends, Header, HTTPException, Request, status
@@ -192,9 +192,7 @@ async def enforce(
     cambio (`add_audit`), para que sin rastro no haya cambio."""
     decision = safe_authorize(actor, action, resource)
     in_transaction = decision.effect == "allow" and action.level == "manage" and not action.read_only
-    if not in_transaction and (
-        worth_recording(actor, decision) or (action.audited and decision.effect == "allow")
-    ):
+    if not in_transaction and worth_recording(actor, decision):
         await audit(
             actor, decision,
             resource_type=resource.type if resource else None, resource_id=resource.id if resource else None,

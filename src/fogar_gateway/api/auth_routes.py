@@ -266,7 +266,7 @@ async def update_me(
     request: Request,
     actor: Actor = Depends(current_actor),
     caller: PersonalCaller = Depends(current_caller),
-    _: Decision = _gate("self.me.update"),
+    decision: Decision = _gate("self.me.update"),
 ) -> dict[str, Any]:
     """El dispositivo de avisos de la persona (#407): solo uno de sus aparatos personales activos;
     un aviso privado nunca suena en un aparato del hogar ni de otra persona. Y su contraseña: la
@@ -279,6 +279,11 @@ async def update_me(
         )
         new_hash = await asyncio.to_thread(hash_password, new_password)
     await asyncio.to_thread(_update_me, caller, patch, new_hash)
+    # Lo que cambió, sin su valor: la contraseña es una credencial; el aviso, una elección.
+    await audit(
+        actor, decision, resource_type="user", resource_id=caller.user.id, outcome="ok",
+        target="password" if new_hash is not None else "notify_device",
+    )
     return await asyncio.to_thread(_me, caller, list(usable_levels(actor)))
 
 
@@ -335,7 +340,7 @@ async def retire_my_device(
     body: CurrentPassword | None = None,
     actor: Actor = Depends(current_actor),
     caller: PersonalCaller = Depends(current_caller),
-    _: Decision = _gate("self.devices.retire"),
+    decision: Decision = _gate("self.devices.retire"),
 ) -> None:
     # Retirar el de esta petición es cerrar sesión; retirar otro aparato (quitarle el acceso) exige
     # la contraseña actual: con solo un token robado no se echa a su dueño.
@@ -345,16 +350,19 @@ async def retire_my_device(
         )
     if not await asyncio.to_thread(_retire_own, caller.user.id, device_id):
         raise HTTPException(status_code=404, detail="Device not found")  # ajeno o inexistente
+    await audit(actor, decision, resource_type="device", resource_id=device_id, outcome="ok")
     device_retired(request.app, device_id, personal=True)
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 async def logout(
     request: Request,
+    actor: Actor = Depends(current_actor),
     caller: PersonalCaller = Depends(current_caller),
-    _: Decision = _gate("self.logout"),
+    decision: Decision = _gate("self.logout"),
 ) -> None:
     if await asyncio.to_thread(_retire_own, caller.user.id, caller.device.id):
         device_retired(request.app, caller.device.id, personal=True)
     else:
         close_client_sessions(request.app, caller.device.id)
+    await audit(actor, decision, resource_type="device", resource_id=caller.device.id, outcome="ok")

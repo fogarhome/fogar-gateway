@@ -46,15 +46,17 @@ _ALL: Final = (
     Action("openai.chat.write", "operate"),
     # Emitir una credencial: `/pair` y el inicio de sesión son públicos (sin `require`), pero cada
     # uno apunta su fila con esta acción (el fallo, sin lo que se teclee).
-    Action("pairing.redeem", "manage", audited=True),
-    Action("auth.login", "manage", audited=True),
-    # Acciones propias (`/auth`, ADR §2.8): las que cambian algo quedan apuntadas.
+    Action("pairing.redeem", "manage"),
+    Action("auth.login", "manage"),
+    # Acciones propias (`/auth`, ADR §2.8): las que cambian algo apuntan su fila al ejecutarse.
+    # Una lectura (`read`) no deja fila.
     Action("self.me.read", "read"),
     Action("self.devices.list", "read"),
-    Action("self.me.update", "operate", audited=True),
-    Action("self.devices.retire", "operate", audited=True),
-    Action("self.logout", "operate", audited=True),
+    Action("self.me.update", "operate"),
+    Action("self.devices.retire", "operate"),
+    Action("self.logout", "operate"),
     # Administración: `manage` (home:admin en el aparato y rol admin/owner, o la máquina).
+    Action("audit.read", "manage", read_only=True),
     Action("system.orchestrator.reconnect", "manage"),
     Action("home.update", "manage"),
     Action("home.users.create", "manage"),

@@ -50,13 +50,11 @@ class Actor:
 @dataclass(frozen=True)
 class Action:
     """Una acción con id estable y su nivel. `read_only` distingue la lectura sensible (allow
-    para admin/owner, solo auditada) del acto sensible (confirm). `audited`: se apunta también
-    permitida (un `read`/`operate` que importa: los actos `self.*`)."""
+    para admin/owner, solo auditada) del acto sensible (confirm)."""
 
     id: str
     level: Level
     read_only: bool = False
-    audited: bool = False
 
 
 @dataclass(frozen=True)

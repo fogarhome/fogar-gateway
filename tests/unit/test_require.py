@@ -72,9 +72,9 @@ async def test_enforce_leaves_the_row_of_a_manage_change_to_its_transaction(monk
     assert rows == []
     await deps.enforce(BOSS, ACTIONS["pairing.list"])  # una lectura manage no cambia nada: aquí
     assert [d.action for d in rows] == ["pairing.list"]
-    await deps.enforce(BOSS, ACTIONS["self.me.update"])  # `audited`: un operate que importa
-    await deps.enforce(BOSS, ACTIONS["self.me.read"])  # un read normal, no
-    assert [d.action for d in rows] == ["pairing.list", "self.me.update"]
+    await deps.enforce(BOSS, ACTIONS["self.me.update"])  # un operate permitido: lo apunta su ruta
+    await deps.enforce(BOSS, ACTIONS["self.me.read"])
+    assert [d.action for d in rows] == ["pairing.list"]
 
 
 def test_a_sensitive_act_cannot_be_registered_with_require():
