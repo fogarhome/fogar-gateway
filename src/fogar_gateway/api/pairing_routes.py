@@ -49,7 +49,7 @@ from fogar_gateway.core.network import client_ip_for_log, origin_class
 from fogar_gateway.db.database import get_db_session
 from fogar_gateway.db.models import ClientRecord
 from fogar_gateway.models.admin_schemas import ClientCreate, PairingCreate, PairRequest
-from fogar_gateway.services.audit import AuditUnavailable, audit, audit_now
+from fogar_gateway.services.audit import AuditUnavailable, add_audit, audit, audit_now
 from fogar_gateway.services.auth import new_key
 from fogar_gateway.services.authz import ACTIONS, Actor, Decision
 from fogar_gateway.services.pairing import InvalidCode, Pairing, PairingFull, PairingStore
@@ -137,7 +137,7 @@ def pair(
 
     key = new_key()  # se guarda solo su hash: esta es la única vez que existe en claro
 
-    def create(template: dict[str, Any]) -> ClientRecord:
+    def create(template: dict[str, Any], pairing_id: str) -> ClientRecord:
         nonlocal granted
         fields = {**offered, **template}  # manda lo que fijó el administrador
         # Lo pedido ∩ lo aprobado en el código (#410); sin pedir, lo aprobado.
@@ -151,7 +151,22 @@ def pair(
         granted = approved & normalize_scopes(body.scopes) if body.scopes is not None else approved
         fields["scopes"] = to_list(granted)
         fields.setdefault("name", f"{fields.get('client_type') or 'cliente'}-{secrets.token_hex(2)}")
-        record = create_client_record(session, ClientCreate(**{**fields, "client_key": key}))
+        record = create_client_record(
+            session,
+            ClientCreate(**{**fields, "client_key": key}),
+            # La fila del canje va con el aparato que crea: sin ella, no hay aparato. Es un `unknown`
+            # (del hogar, sin persona): dice con qué código entró.
+            on_add=lambda s, rec: add_audit(
+                s,
+                Actor(
+                    "unknown", MEMBER, rec.home_id, None, rec.id, granted, "http",
+                    request_trace_id(request),
+                ),
+                Decision("allow", None, _REDEEM.level, _REDEEM.id),
+                resource_type="device", resource_id=rec.id,
+                detail={"pairing_id": pairing_id, "origin": origin_class(request)},
+            ),
+        )
         # Solo si el tipo `ha` lo fijó el administrador y el aparato nuevo recibe de verdad el
         # puente: quien canjea un código sin tipo, o pide scopes sin él, no echa al HA vivo.
         if template.get("client_type") == HA and HA_BRIDGE in granted:
@@ -177,17 +192,6 @@ def pair(
     logger.info(
         "Emparejamiento: cliente %s creado (fp=%s)", record.id, fingerprint_key(key)
     )
-    # El aparato nuevo es un `unknown` (del hogar, sin persona): la fila dice con qué código entró.
-    from_thread.run(partial(
-        audit,
-        Actor(
-            "unknown", MEMBER, record.home_id, None, record.id, granted, "http",
-            request_trace_id(request),
-        ),
-        Decision("allow", None, _REDEEM.level, _REDEEM.id),
-        resource_type="device", resource_id=record.id,
-        detail={"pairing_id": _store(request).used_by(record.id) or "", "origin": origin_class(request)},
-    ))
     for old_id in replaced:  # el puente viejo se cierra con 4200 y el nuevo entra
         logger.info("Emparejamiento: Home Assistant %s sustituido por %s", old_id, record.id)
         from_thread.run_sync(partial(device_retired, request.app, old_id, personal=False))

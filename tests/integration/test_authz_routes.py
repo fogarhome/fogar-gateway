@@ -254,6 +254,20 @@ def test_pairing_rows_say_who_opened_the_code_and_which_one_was_used(client, wor
     assert [r.action for r in _rows(db_engine, "pairing.cancel")] == ["pairing.cancel"]
 
 
+def test_without_the_row_a_pairing_does_not_create_the_device(client, world, db_engine, monkeypatch):
+    opened = client.post("/home/pairing", json={"client_type": "screen"}, headers=world["owner"]).json()
+    with Session(db_engine) as s:
+        before = len(s.exec(select(ClientRecord)).all())
+    real_row = audit._row
+    monkeypatch.setattr(audit, "_row", _boom)
+    r = client.post("/pair", json={"code": opened["code"]})
+    assert r.status_code == 503 and r.json()["detail"] == {"code": "audit_unavailable"}, r.text
+    monkeypatch.setattr(audit, "_row", real_row)
+    with Session(db_engine) as s:
+        assert len(s.exec(select(ClientRecord)).all()) == before  # ningún aparato sin su fila
+    assert client.post("/pair", json={"code": opened["code"]}).status_code == 201  # el código seguía abierto
+
+
 def test_a_wrong_code_leaves_a_deny_without_the_code(client, world, db_engine):
     assert client.post("/pair", json={"code": "123456"}).status_code == 400
     [row] = _rows(db_engine, "pairing.redeem")
