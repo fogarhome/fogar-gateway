@@ -198,7 +198,7 @@ Cada aparato tiene **una sola credencial**, su `token`: el mismo en el handshake
 |---|---|
 | `conversations:read` | listar las conversaciones que el aparato puede ver y leer su historial |
 | `conversations:write` | crear conversaciones, escribir, parar, quitar un pendiente, la sesión de `/ws/stream` y `/v1`. Incluye `conversations:read` |
-| `home:read` | ver el hogar, sus personas y aparatos y el estado del sistema |
+| `home:read` | ver el hogar, sus aparatos del hogar y el estado del sistema. Ver a las personas, los aparatos personales, las sesiones y las vías de acceso exige además ser admin/owner con `home:admin` (ver «Quién ve qué»). Un aparato del hogar con `home:read` no las ve |
 | `home:control` | actuar sobre la casa de Home Assistant (§17, «Control de la casa») y verla (`GET /home/ha*`). No incluye ningún otro; solo `home:admin` lo incluye |
 | `home:admin` | administrar personas, aparatos, emparejamientos y ajustes. Incluye `home:read` y `home:control` |
 | `homeassistant:bridge` | abrir el puente `/ws/ha` (§17). No incluye ni lo incluye ningún otro; solo lo puede tener un aparato del hogar de tipo `ha` |
@@ -209,6 +209,23 @@ Cada aparato tiene **una sola credencial**, su `token`: el mismo en el handshake
 - **Tope:** un aparato personal, el rol de su persona (dueño y administrador, todos menos `homeassistant:bridge` y `home:announce`; miembro, `conversations:*`, `home:control` y `tools:provide`); uno del hogar, lo que aprobó el administrador, como mucho `conversations:*`, `home:read`, `home:control` y `tools:provide` (`home:admin` exige una persona detrás), más `homeassistant:bridge` y `home:announce` si es de tipo `ha` (§17, §18). Nadie gana un permiso solo porque su tope suba: vale lo guardado ∩ el tope, así que `home:control` hay que pedirlo (login) o concederlo (código de emparejamiento, edición del aparato). El tope se aplica en cada petición: si a una persona le bajan el rol, sus aparatos pierden al momento lo que ya no le toca (una sesión de `/ws/stream`, en la siguiente revalidación).
 - **Pedir más:** un aparato personal inicia sesión otra vez; a uno del hogar se los cambia un administrador.
 - **Sin el permiso:** HTTP `403 {"detail": "missing_scope"}` con `WWW-Authenticate: Bearer error="insufficient_scope", scope="<el que falta>"`; `/ws/stream` cierra con **4011** (§13), y `/ws/ha` también (§17). Los permisos no cambian qué conversaciones ves: una privada de otra persona nunca, ni siquiera con `home:admin`.
+
+### Quién ve qué (niveles de acceso, 5.3)
+
+El scope abre la puerta del canal; qué puede hacer quien pasa por ella lo decide su **nivel**, según *quién es*: una persona (con su rol, leído en cada petición), la máquina (`X-Admin-Token`) o un **desconocido** (un aparato del hogar, sin persona: cuenta como `member`). Cuatro niveles: `read`, `operate`, `sensitive` (datos personales o de terceros, seguridad física) y `manage` (cambiar configuración, personas, aparatos y accesos). `sensitive` y `manage` exigen **`home:admin` en el aparato y rol admin/owner** (o la máquina); un `member` y un desconocido nunca los obtienen. El agente de OpenClaw tiene como techo `operate`.
+
+Lo que cambia para un aparato del hogar con `home:read` (la tele, Home Assistant):
+
+| Ruta | Antes | Ahora |
+|---|---|---|
+| `GET /home/users` | lista de personas, roles y agentes | `403 {"detail": "insufficient_role"}` |
+| `GET /home/devices` | todos los aparatos, también los personales | solo los **del hogar** (`user_id: null`) |
+| `GET /home/devices/{id}` de un aparato personal | 200 | `404 {"detail": "Client not found"}`, como si no existiera |
+| `GET /system/sessions`, `GET /system/sessions/{id}`, `GET /system/access` | 200 | `403 {"detail": "insufficient_role"}` |
+| `GET /system/state` y `/system/state/stream` | con `sessions` | `sessions` vacío (el recuento sigue en `totals.sessions_active`) |
+| `/events`: `device_added/updated/removed/connected/disconnected` de un aparato personal | los recibía | no los recibe (los del hogar, sí) |
+
+Quien es admin/owner **y** tiene `home:admin` en el aparato lo ve todo, y queda auditado. Un admin cuyo aparato solo pidió `home:read` recibe `403 {"detail": "missing_scope"}` (con `scope="home:admin"`): el aparato manda. Integraciones: la de Home Assistant sigue listando los aparatos del hogar para `fogar.announce`; deja de ver los aparatos personales (y sus sensores de conexión).
 
 ### Cuando la clave deja de valer
 
@@ -1440,7 +1457,7 @@ Lo que necesita la integración de Home Assistant para enseñar cada aparato de 
 
 ### Quién está conectado (`/home/devices`)
 
-`GET /home/devices` y `GET /home/devices/{id}` (`home:read`) traen dos campos más:
+`GET /home/devices` y `GET /home/devices/{id}` (`home:read`; los aparatos personales solo los ve un admin/owner con `home:admin`, ver §0 «Quién ve qué») traen dos campos más:
 
 | Campo | Qué es |
 |---|---|
@@ -1457,7 +1474,7 @@ No cuentan un dictado (`/speech/dictation`) ni las peticiones HTTP sueltas (`/v1
 
 ### Eventos de aparatos (`/events`)
 
-Por el `/events` de cada aparato (§16) llegan, **solo si ese aparato tiene `home:read`** (quien puede leer `/home/devices`; `home:admin` lo incluye), estos eventos. No llevan `conversation`. Van con `id` y en el búfer como el resto: al reanudar con `Last-Event-ID` se reenvían; tras un `resync`, vuelve a pedir `GET /home/devices`.
+Por el `/events` de cada aparato (§16) llegan, **solo si ese aparato tiene `home:read`** (quien puede leer `/home/devices`; `home:admin` lo incluye), estos eventos. Los de un **aparato personal** solo los recibe quien puede leer los aparatos personales (admin/owner con `home:admin`); un aparato del hogar recibe los de los aparatos del hogar. No llevan `conversation`. Van con `id` y en el búfer como el resto: al reanudar con `Last-Event-ID` se reenvían; tras un `resync`, vuelve a pedir `GET /home/devices`.
 
 | Evento | Cuándo | Campos |
 |---|---|---|
