@@ -276,11 +276,22 @@ class HomeUpdate(BaseModel):
 
 
 class MeUpdate(BaseModel):
-    """`PATCH /auth/me`: el dispositivo de avisos de la persona (`null` lo quita)."""
+    """`PATCH /auth/me`: el dispositivo de avisos de la persona (`null` lo quita) y su contraseña.
+    Cambiar la contraseña exige la actual (`current_password`)."""
 
     model_config = ConfigDict(extra="forbid")
 
     notify_client_id: NotifyClientId | None = None
+    password: Password | None = None
+    current_password: Annotated[str, StringConstraints(min_length=1, max_length=1024)] | None = None
+
+
+class CurrentPassword(BaseModel):
+    """El cuerpo de `DELETE /auth/devices/{id}` de otro aparato: la contraseña actual."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: Annotated[str, StringConstraints(min_length=1, max_length=1024)]
 
 
 class PasswordSet(BaseModel):

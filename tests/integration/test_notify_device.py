@@ -160,7 +160,10 @@ def test_retiring_device_clears_notify(http, people, db_engine, admin_headers, p
     elif path == "logout":
         r = http.post("/auth/logout", headers=phone_auth)
     elif path == "my_devices":
-        r = http.delete(f"/auth/devices/{phone}", headers=other_auth)
+        # Otro aparato propio: exige la contraseña actual.
+        r = http.request(
+            "DELETE", f"/auth/devices/{phone}", headers=other_auth, json={"current_password": PW}
+        )
     else:
         r = http.delete(f"/home/users/{user}", headers=admin_headers)
     assert r.status_code == 204, r.text

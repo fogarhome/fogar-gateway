@@ -55,6 +55,14 @@ def _bearer(key: str) -> dict[str, str]:
     return {"authorization": f"Bearer {key}"}
 
 
+def retire(http, device_id: str, token: str, password: str | None = PASSWORD):
+    """`DELETE /auth/devices/{id}`: retirar otro aparato propio exige la contraseña actual."""
+    return http.request(
+        "DELETE", f"/auth/devices/{device_id}", headers=_bearer(token),
+        **({"json": {"current_password": password}} if password is not None else {}),
+    )
+
+
 def test_login_creates_a_personal_device_and_returns_its_token_once(http, db_engine, users):
     r = _login(http, "SITO", client_type="app", capabilities=["screen", "mic"])
     assert r.status_code == 201, r.text
@@ -165,12 +173,11 @@ def test_retiring_a_device_of_mine_but_never_someone_elses(http):
     mine = _login(http).json()
     other = _login(http, device_name="iPad").json()
     anas = _login(http, "ana").json()
-    me = _bearer(mine["token"])
-    assert http.delete(f"/auth/devices/{anas['client_id']}", headers=me).status_code == 404
+    assert retire(http, anas["client_id"], mine["token"]).status_code == 404
     assert http.get("/auth/me", headers=_bearer(anas["token"])).status_code == 200
-    assert http.delete(f"/auth/devices/{other['client_id']}", headers=me).status_code == 204
+    assert retire(http, other["client_id"], mine["token"]).status_code == 204
     assert http.get("/auth/me", headers=_bearer(other["token"])).status_code == 401
-    assert http.delete(f"/auth/devices/{other['client_id']}", headers=me).status_code == 404
+    assert retire(http, other["client_id"], mine["token"]).status_code == 404
 
 
 def test_retiring_closes_the_live_sessions_right_away(http, monkeypatch):
