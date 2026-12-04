@@ -341,7 +341,6 @@ async def post_action(
 async def get_controls(
     request: Request,
     principal: Principal = Depends(require_any_scope(HOME_READ, HOME_CONTROL)),
-    who: Actor = Depends(current_actor),
 ) -> dict:
     home: HomeAssistantHome = request.app.state.ha_home
     if home.status != "ready":
@@ -351,14 +350,9 @@ async def get_controls(
         raise _unavailable(home)
     actor = actor_kind(principal)
     # Quien ve la casa sin `home:control` no puede actuar: lo mismo que le diría el `POST`,
-    # sin evaluar la política.
+    # sin evaluar la política: cada fila sale `deny missing_scope` en la respuesta (un 200, no un
+    # acceso denegado: no deja fila de auditoría).
     can_act = not isinstance(principal, Caller) or HOME_CONTROL in principal.device.scopes
-    if not can_act:  # cada fila sale `deny missing_scope`: queda un deny de la petición, no uno por fila
-        act = ACTIONS["ha.entity.act"]
-        await audit(
-            who, AuthzDecision("deny", "missing_scope", act.level, act.id),
-            resource_type="ha_controls",
-        )
     out: dict[str, list[dict]] = {}
     for entity in home.entities():
         entity_id = entity.get("entity_id")

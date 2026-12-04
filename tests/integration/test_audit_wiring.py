@@ -217,11 +217,14 @@ def test_an_entity_that_is_not_visible_leaves_a_not_exposed_deny(client, ready, 
         assert s.exec(select(HomeActionRecord)).all() == []
 
 
-def test_controls_without_home_control_leave_one_missing_scope_deny(client, ready, admin_headers, db_engine):
+def test_controls_without_home_control_answer_200_with_missing_scope_and_no_deny(
+    client, ready, admin_headers, db_engine
+):
     r = client.post("/home/devices", json={"name": "Panel", "scopes": ["conversations:write", "home:read"]},
                     headers=admin_headers)
     panel = {"authorization": f"Bearer {r.json()['client_key']}"}
-    assert client.get("/home/ha/controls", headers=panel).status_code == 200
-    denies = [e for e in _events(db_engine) if e.effect == "deny"]
-    assert [(e.action, e.reason, e.resource_type) for e in denies] == [
-        ("ha.entity.act", "missing_scope", "ha_controls")]  # una por petición, no una por entidad
+    r = client.get("/home/ha/controls", headers=panel)
+    assert r.status_code == 200  # el `missing_scope` va en la respuesta: no es un acceso denegado
+    reasons = {row["reason"] for rows in r.json()["entities"].values() for row in rows}
+    assert reasons == {"missing_scope"}
+    assert [e for e in _events(db_engine) if e.effect == "deny"] == []
