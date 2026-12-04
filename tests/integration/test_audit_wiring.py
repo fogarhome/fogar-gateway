@@ -60,8 +60,30 @@ def test_one_row_per_request_however_many_dependencies_use_the_principal(client,
     assert len(rows) == 1
 
 
-def test_a_wrong_token_or_a_bearer_leaves_no_token_row(client, db_engine, seed_client):
-    assert client.get("/home", headers={"X-Admin-Token": "otro"}).status_code == 401
+def test_a_wrong_token_is_a_deny_row_without_anything_of_the_attempt(client, db_engine):
+    r = client.get("/home", headers={"X-Admin-Token": "secreto-que-no-vale"})
+    assert r.status_code == 401 and r.json()["detail"] == "Invalid admin token"
+    [row] = _events(db_engine)
+    assert (row.action, row.level, row.effect, row.reason) == (
+        "system.admin_token.use", "manage", "deny", "invalid_credential")
+    assert (row.actor_kind, row.role, row.user_id, row.device_id, row.channel) == (
+        "unknown", "member", None, None, "http")
+    assert (row.resource_type, row.resource_id) == ("route", "GET /home")
+    import json
+
+    assert json.loads(row.detail or "") == {"origin": "loopback"}  # sin huella
+    assert "secreto-que-no-vale" not in _everything(row)
+    assert fingerprint_key("secreto-que-no-vale") not in _everything(row)
+
+
+def test_wrong_tokens_count_against_the_deny_limit(client, db_engine):
+    for _ in range(audit.DENY_ROWS_PER_MINUTE + 5):
+        assert client.get("/home", headers={"X-Admin-Token": "otro"}).status_code == 401
+    assert len(_events(db_engine)) == audit.DENY_ROWS_PER_MINUTE
+    assert audit.counters["dropped_deny"] == 5
+
+
+def test_a_request_without_credentials_leaves_no_token_row(client, db_engine, seed_client):
     assert client.get("/home").status_code == 401
     assert _events(db_engine) == []
 

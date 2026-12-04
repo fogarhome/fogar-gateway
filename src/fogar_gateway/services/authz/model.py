@@ -23,6 +23,7 @@ DenyReason = Literal[
     "confirmation_required",
     "agent_ceiling",
     "policy_error",
+    "invalid_credential",  # solo la auditoría: una `X-Admin-Token` que no vale
 ]
 Override = Literal["all_delicate", "blocked"]  # el ajuste de una entidad de HA
 ResourceType = Literal["ha_entity"]

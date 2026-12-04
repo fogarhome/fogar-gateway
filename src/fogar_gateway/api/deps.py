@@ -43,7 +43,7 @@ from fogar_gateway.services.authz import (
 )
 from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.reconnection import describe_error
-from fogar_gateway.services.scopes import HOME_ADMIN, Scope
+from fogar_gateway.services.scopes import HOME_ADMIN, MEMBER, Scope
 
 ADMIN_TOKEN_USE = ACTIONS["system.admin_token.use"]
 
@@ -115,16 +115,23 @@ def request_trace_id(request: Request) -> str:
     return str(request.scope.setdefault("state", {}).setdefault("request_id", str(uuid4())))
 
 
-async def _audit_admin_token(request: Request, token: str) -> None:
+async def _audit_admin_token(request: Request, token: str | None) -> None:
     """Todo uso de la `X-Admin-Token` queda auditado (ADR §2.7): la ruta, el origen (loopback, LAN
-    u otro; `unattributed` detrás de un proxy) y la huella del token, nunca el token. Un fallo al
+    u otro; `unattributed` detrás de un proxy) y la huella del token, nunca el token. Con `token=None`
+    es un intento con un token que no vale: deny de un `unknown` sin nada, con el origen y **sin
+    huella** (de un intento fallido no se guarda nada suyo; entra en el límite de deny). Un fallo al
     auditar no cierra la puerta de recuperación: se cuenta y se loguea."""
     route = getattr(request.scope.get("route"), "path", "?")
+    detail: dict[str, str] = {"origin": origin_class(request)}
+    if token is None:
+        actor = Actor("unknown", MEMBER, None, None, None, frozenset(), "http", request_trace_id(request))
+        decision = Decision("deny", "invalid_credential", ADMIN_TOKEN_USE.level, ADMIN_TOKEN_USE.id)
+    else:
+        actor = actor_from_principal(Machine(), request_trace_id(request))
+        decision = Decision("allow", None, ADMIN_TOKEN_USE.level, ADMIN_TOKEN_USE.id)
+        detail["fp"] = fingerprint_key(token)
     await audit(
-        actor_from_principal(Machine(), request_trace_id(request)),
-        Decision("allow", None, ADMIN_TOKEN_USE.level, ADMIN_TOKEN_USE.id),
-        resource_type="route", resource_id=f"{request.method} {route}",
-        detail={"origin": origin_class(request), "fp": fingerprint_key(token)},
+        actor, decision, resource_type="route", resource_id=f"{request.method} {route}", detail=detail
     )
 
 
@@ -140,6 +147,7 @@ async def current_principal(
             # 503 si ADMIN_TOKEN no está configurado (evita exponerlo por accidente).
             raise HTTPException(status_code=503, detail="Admin API not configured")
         if not admin_token_matches(x_admin_token):
+            await _audit_admin_token(request, None)
             raise HTTPException(status_code=401, detail="Invalid admin token")
         await _audit_admin_token(request, x_admin_token)
         return Machine()
