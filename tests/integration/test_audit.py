@@ -89,7 +89,30 @@ def test_deny_rows_are_limited_per_actor_and_minute(db_engine):
     assert audit.record_audit(_actor(user="u2", device="d2"), deny, now=NOW)
     assert audit.record_audit(_actor(), authorize(_actor(), ACTIONS["home.users.list"]), now=NOW)
     assert audit.record_audit(_actor(), deny, now=NOW + timedelta(minutes=1))
-    assert len(_rows(db_engine)) == audit.DENY_ROWS_PER_MINUTE + 3
+    # + la fila resumen de los 5 descartados, escrita al cambiar de minuto
+    assert len(_rows(db_engine)) == audit.DENY_ROWS_PER_MINUTE + 3 + 1
+
+
+def test_the_deny_limit_is_per_action_and_suppressed_ones_leave_a_summary(db_engine):
+    flood = Decision("deny", "insufficient_role", "manage", "home.users.update")
+    other = Decision("deny", "insufficient_role", "manage", "home.devices.update")
+    for _ in range(audit.DENY_ROWS_PER_MINUTE + 7):
+        audit.record_audit(_actor(), flood, now=NOW)
+    # 30 denies de una acción no ocultan el de otra
+    assert audit.record_audit(_actor(), other, now=NOW)
+    assert audit.counters["dropped_deny"] == 7
+    assert not [r for r in _rows(db_engine) if r.action == audit.SUPPRESSED_ACTION]  # aún en el minuto
+    # El primer apunte del minuto siguiente (aunque sea un allow) deja el resumen.
+    audit.record_audit(
+        _actor(), authorize(_actor(), ACTIONS["home.users.list"]), now=NOW + timedelta(minutes=1)
+    )
+    [summary] = [r for r in _rows(db_engine) if r.action == audit.SUPPRESSED_ACTION]
+    assert (summary.effect, summary.reason, summary.level, summary.actor_kind) == (
+        "deny", "rate_limited", "manage", "system")
+    assert json.loads(summary.detail or "") == {"suppressed": 7}
+    # y no se repite
+    audit.record_audit(_actor(), flood, now=NOW + timedelta(minutes=2))
+    assert len([r for r in _rows(db_engine) if r.action == audit.SUPPRESSED_ACTION]) == 1
 
 
 def test_prune_is_by_age_only_with_the_decided_retention(db_engine):

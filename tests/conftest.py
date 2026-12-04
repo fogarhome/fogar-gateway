@@ -53,6 +53,7 @@ def _reset_audit_state():
     audit.counters.clear()
     audit._deny_counts.clear()
     audit._deny_minute = 0
+    audit._suppressed = 0
 
 
 @pytest.fixture

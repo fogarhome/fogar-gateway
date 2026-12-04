@@ -5,8 +5,11 @@
 secretos. `detail` admite solo las claves de `DETAIL_KEYS` (una lista cerrada: añadir una es una
 decisión con su revisión), con valores `str`/`int`/`bool` cortos.
 
-Contra el llenado: como mucho `DENY_ROWS_PER_MINUTE` filas de deny por actor y minuto, y poda solo
-por edad (`prune`: sin un máximo por actor, que dejaría a un atacante borrar su propio rastro).
+Contra el llenado: como mucho `DENY_ROWS_PER_MINUTE` filas de deny por actor y acción al minuto (un
+actor que falla mucho una acción no oculta sus otros deny) y, al cerrarse un minuto con deny
+descartados, una fila resumen (`audit.deny.suppressed`, `detail.suppressed` = cuántos) con el
+siguiente apunte. Poda solo por edad (`prune`: sin un máximo por actor, que dejaría a un atacante
+borrar su propio rastro).
 Retención: 180 días `manage`, `sensitive` y deny; 30 días el resto (`operate` del agente).
 
 Síncrono sobre `get_engine()`; `audit` lo llama desde un hilo y nunca levanta: un fallo al
@@ -36,7 +39,9 @@ RETAIN_LONG_DAYS: Final = 180  # manage, sensitive y deny
 RETAIN_SHORT_DAYS: Final = 30  # operate/read permitido (el del agente)
 DENY_ROWS_PER_MINUTE: Final = 30
 AUDIT_PRUNE_EVERY_S: Final = 86_400
-DETAIL_KEYS: Final = frozenset({"origin", "fp"})
+DETAIL_KEYS: Final = frozenset({"origin", "fp", "suppressed"})
+SUPPRESSED_ACTION: Final = "audit.deny.suppressed"
+_GATEWAY: Final = Actor("system", "owner", None, None, None, frozenset(), "http", "audit")
 _TEXT_MAX: Final = 128
 _DETAIL_VALUE_MAX: Final = 64
 _DETAIL_MAX_BYTES: Final = 512
@@ -45,7 +50,8 @@ _DETAIL_MAX_BYTES: Final = 512
 counters: Counter[str] = Counter()
 _lock = threading.Lock()
 _deny_minute = 0
-_deny_counts: Counter[tuple[str, str | None, str | None]] = Counter()
+_deny_counts: Counter[tuple[str, str | None, str | None, str]] = Counter()
+_suppressed = 0  # deny descartados en el minuto en curso
 
 
 def worth_recording(actor: Actor, decision: Decision) -> bool:
@@ -58,19 +64,25 @@ def worth_recording(actor: Actor, decision: Decision) -> bool:
     )
 
 
-def _deny_allowed(actor: Actor, now: datetime) -> bool:
-    global _deny_minute
+def _rate_limit(actor: Actor, decision: Decision, now: datetime) -> tuple[bool, int]:
+    """(¿se apunta esta decisión?, deny descartados en minutos ya cerrados que faltan por resumir)."""
+    global _deny_minute, _suppressed
     minute = int(now.timestamp() // 60)
     with _lock:
+        closed = 0
         if minute != _deny_minute:
+            closed, _suppressed = _suppressed, 0
             _deny_minute = minute
             _deny_counts.clear()
-        key = (actor.kind, actor.user_id, actor.device_id)
+        if decision.effect != "deny":
+            return True, closed
+        key = (actor.kind, actor.user_id, actor.device_id, decision.action)
         if _deny_counts[key] >= DENY_ROWS_PER_MINUTE:
             counters["dropped_deny"] += 1
-            return False
+            _suppressed += 1
+            return False, closed
         _deny_counts[key] += 1
-        return True
+        return True, closed
 
 
 def _text(value: object | None) -> str | None:
@@ -107,11 +119,50 @@ def record_audit(
     detail: Mapping[str, Any] | None = None,
     now: datetime | None = None,
 ) -> bool:
-    """Apunta una decisión. False si el límite de deny por actor y minuto la descartó."""
+    """Apunta una decisión. False si el límite de deny por actor, acción y minuto la descartó."""
     now = now or datetime.now(UTC)
-    if decision.effect == "deny" and not _deny_allowed(actor, now):
+    allowed, closed = _rate_limit(actor, decision, now)
+    if closed:
+        try:  # perder el resumen no pierde la fila de ahora
+            _insert(_row(
+                _GATEWAY, Decision("deny", "rate_limited", "manage", SUPPRESSED_ACTION), now=now,
+                detail={"suppressed": closed},
+            ))
+        except Exception as e:  # noqa: BLE001 — frontera: el resumen es auxiliar
+            counters["failed"] += 1
+            logger.error("audit: no se pudo apuntar el resumen (%s)", describe_error(e))
+    if not allowed:
         return False
-    row = AuditEventRecord(
+    _insert(_row(
+        actor, decision, now=now, resource_type=resource_type, resource_id=resource_id,
+        outcome=outcome, duration_ms=duration_ms, conversation_id=conversation_id,
+        provider_device_id=provider_device_id, target=target, call_id=call_id, detail=detail,
+    ))
+    return True
+
+
+def _insert(row: AuditEventRecord) -> None:
+    with Session(get_engine()) as session:
+        session.add(row)
+        session.commit()
+
+
+def _row(
+    actor: Actor,
+    decision: Decision,
+    *,
+    now: datetime,
+    resource_type: str | None = None,
+    resource_id: str | None = None,
+    outcome: str | None = None,
+    duration_ms: int | None = None,
+    conversation_id: str | None = None,
+    provider_device_id: str | None = None,
+    target: str | None = None,
+    call_id: str | None = None,
+    detail: Mapping[str, Any] | None = None,
+) -> AuditEventRecord:
+    return AuditEventRecord(
         ts=now, trace_id=actor.trace_id[:_TEXT_MAX], home_id=actor.home_id,
         actor_kind=actor.kind, user_id=actor.user_id, role=actor.role, device_id=actor.device_id,
         channel=actor.channel, agent_id=_text(actor.agent_id), run_id=_text(actor.run_id),
@@ -121,10 +172,6 @@ def record_audit(
         provider_device_id=_text(provider_device_id), target=_text(target), call_id=_text(call_id),
         detail=_detail(detail),
     )
-    with Session(get_engine()) as session:
-        session.add(row)
-        session.commit()
-    return True
 
 
 async def audit(actor: Actor, decision: Decision, **fields: Any) -> None:
