@@ -54,6 +54,9 @@ def _reset_audit_state():
     audit._deny_counts.clear()
     audit._deny_minute = 0
     audit._suppressed = 0
+    from fogar_gateway.services.authz import policy_errors
+
+    policy_errors.clear()
 
 
 @pytest.fixture
