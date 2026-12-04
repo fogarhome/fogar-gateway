@@ -3,11 +3,12 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { deleteClient, getClient, listUsers, rotateClientKey, updateClient } from '@/api/admin'
 import { ApiError } from '@/api/http'
-import type { ClientResponse, OutputMode, UserRow } from '@/api/types'
+import type { ClientResponse, DeviceTools, OutputMode, UserRow } from '@/api/types'
 import ClaveNueva from '@/components/ClaveNueva.vue'
 import FgBoton from '@/components/FgBoton.vue'
 import FgCampo from '@/components/FgCampo.vue'
 import FgEstado from '@/components/FgEstado.vue'
+import FamiliasAparato from '@/components/FamiliasAparato.vue'
 import HerramientasAparato from '@/components/HerramientasAparato.vue'
 import PerfilesAparato from '@/components/PerfilesAparato.vue'
 import { frenarRecarga, releer, SALIR_CON_CLAVE, SALIR_EN_VUELO } from '@/lib/clave'
@@ -48,6 +49,10 @@ watch(id, () => void cargar(), { immediate: true })
 // Solo `GET /home/devices/{id}` trae `tools`: lo que devuelven el PATCH y rotar la clave no, y
 // guardar no debe esconder lo que el aparato ofrece.
 const conTools = (r: ClientResponse): ClientResponse => ({ ...r, tools: cliente.value?.tools })
+// Un interruptor de herramienta guardado: el resto de la ficha no cambia.
+function ponerTools(tools: DeviceTools): void {
+  if (cliente.value) cliente.value = { ...cliente.value, tools }
+}
 
 // #441: un administrador no toca el aparato personal de un dueño (el gateway responde 403
 // owner_only). Sin la lista de personas no se oculta nada y lo dice el 403.
@@ -306,7 +311,15 @@ frenarRecarga(() => rotando.value)
           </fieldset>
         </form>
 
-        <HerramientasAparato v-if="cliente.tools" :tools="cliente.tools" />
+        <HerramientasAparato
+          v-if="cliente.tools"
+          :tools="cliente.tools"
+          :client-id="cliente.id"
+          :admin="session.isAdmin && !dueno"
+          @update:tools="ponerTools"
+        />
+        <!-- Solo un aparato del hogar que ofrece herramientas puede tener una familia del hogar. -->
+        <FamiliasAparato v-if="session.isAdmin && !cliente.user_id && cliente.scopes?.includes('tools:provide')" :client-id="cliente.id" />
         <PerfilesAparato v-if="session.isAdmin && !dueno" :client-id="cliente.id" :personas="personas" />
 
         <section v-if="!dueno" aria-labelledby="h-acceso" class="acceso">

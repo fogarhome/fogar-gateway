@@ -141,8 +141,17 @@ export interface ClientResponse {
 /** Lo que el aparato ofrece al agente (#480): la familia, sus herramientas y si tiene `/events` abierto. */
 export interface DeviceTools {
   family: string
-  tools: { name: string; confirm: boolean }[]
+  /** `enabled: false` = un admin la desactivó: ni se ofrece al agente ni se puede llamar. */
+  tools: { name: string; confirm: boolean; level?: string; enabled?: boolean }[]
   online: boolean
+}
+
+/** `GET /home/tools/families`: una familia del hogar (`tv`) y el aparato que la tiene (`null` = libre). */
+export interface ToolFamily {
+  family: string
+  device_id: string | null
+  /** true = la eligió un admin; false = la tomó el primero que la declaró. */
+  assigned: boolean
 }
 
 /** `GET /home/devices/{id}/profiles` (#480): un perfil personal del aparato y la persona enlazada. */

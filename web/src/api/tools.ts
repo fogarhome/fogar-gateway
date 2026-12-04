@@ -1,5 +1,5 @@
 import { api } from './http'
-import type { DeviceProfile, ToolCallRow } from './types'
+import type { DeviceProfile, ToolCallRow, ToolFamily } from './types'
 
 // Herramientas de los aparatos para el agente (#480): `/home/devices/{id}/profiles` (home_routes.py)
 // y `/home/tools/calls` (tools_routes.py). Los errores llegan como `{detail: {code}}`; el código lo
@@ -17,6 +17,16 @@ export const linkProfile = (clientId: string, profileId: string, userId: string 
   api<void>(`/home/devices/${enc(clientId)}/profiles/${enc(profileId)}`, { method: 'PUT', body: JSON.stringify({ user_id: userId }) })
 export const deleteProfile = (clientId: string, profileId: string) =>
   api<void>(`/home/devices/${enc(clientId)}/profiles/${enc(profileId)}`, { method: 'DELETE' })
+
+/** Activa o desactiva una herramienta del aparato (solo admin). 422 `invalid_tool`. */
+export const setToolEnabled = (clientId: string, tool: string, enabled: boolean) =>
+  api<void>(`/home/devices/${enc(clientId)}/tools/${enc(tool)}`, { method: 'PUT', body: JSON.stringify({ enabled }) })
+
+/** Las familias del hogar y su aparato (solo admin). */
+export const getFamilies = () => api<ToolFamily[]>('/home/tools/families')
+/** Da la familia a un aparato del hogar (`null`: libre). 422 `family_not_allowed` (aparato personal). */
+export const assignFamily = (family: string, deviceId: string | null) =>
+  api<ToolFamily>(`/home/tools/families/${enc(family)}`, { method: 'PUT', body: JSON.stringify({ device_id: deviceId }) })
 
 /** El registro (`home:admin`), lo más reciente primero; `before` = las de `id` menor. */
 export const getToolCalls = (before?: number) =>
