@@ -32,6 +32,9 @@ from dataclasses import dataclass, field
 
 from fogar_gateway.core.config import settings
 from fogar_gateway.models.schemas import Client, ClientConfig
+from fogar_gateway.services.authz import ACTIONS
+from fogar_gateway.services.authz.declare import publishes
+from fogar_gateway.services.authz.registry import HOME_DEVICES_PERSONAL_READ
 from fogar_gateway.services.channel import (
     ChannelError,
     ChannelEvent,
@@ -47,9 +50,6 @@ from fogar_gateway.services.channel import (
 from fogar_gateway.services.pacing import AudioPacer
 from fogar_gateway.services.pipeline_tracker import PipelineTracker
 from fogar_gateway.services.reconnection import describe_error
-from fogar_gateway.services.authz import ACTIONS
-from fogar_gateway.services.authz.declare import publishes
-from fogar_gateway.services.authz.registry import HOME_DEVICES_PERSONAL_READ
 from fogar_gateway.services.scopes import HOME_READ
 from fogar_gateway.services.speech.ports import TextToSpeechProvider, TtsStream
 from fogar_gateway.services.turns import EndReason, _tool_call_message

@@ -46,13 +46,13 @@ from functools import partial
 from typing import Any, Literal
 
 from anyio import from_thread
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, status
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, status
 from pydantic import BaseModel
 from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
-from fogar_gateway.api import dictation_routes, tools_routes
+from fogar_gateway.api import dictation_routes, system_routes, tools_routes
 from fogar_gateway.api.deps import (
     check,
     current_actor,
@@ -83,7 +83,7 @@ from fogar_gateway.models.admin_schemas import (
     UserUpdate,
 )
 from fogar_gateway.services import device_feed
-from fogar_gateway.services.audit import add_audit, audit, audit_now
+from fogar_gateway.services.audit import add_audit, audit, audit_now, list_events
 from fogar_gateway.services.auth import hash_key, hash_password, new_key
 from fogar_gateway.services.authz import ACTIONS, Actor, Decision, Resource, safe_authorize
 from fogar_gateway.services.authz.registry import HOME_DEVICES_PERSONAL_READ, HOME_USERS_LIST
@@ -406,6 +406,17 @@ def update_home(
         session.commit()
         session.refresh(home)
         return _home_view(home)
+
+
+@router.get("/audit", dependencies=[_manage("audit.read")])
+async def get_audit(
+    before: int | None = Query(default=None, ge=1),
+    limit: int = Query(default=50, ge=1, le=200),
+    actor: Actor = Depends(current_actor),
+) -> dict[str, Any]:
+    """La auditoría (`audit_events`), la más nueva primero; `before` = un `id` para paginar. Un admin
+    no ve los ids de las conversaciones privadas de otra persona (`masked`)."""
+    return {"events": await asyncio.to_thread(list_events, actor, before, limit)}
 
 
 # ---------------------------------------------------------------------------
@@ -769,14 +780,15 @@ _ha_revocations: set[asyncio.Task] = set()
 
 
 def close_client_events(app: FastAPI, client_id: str) -> None:
-    """Corta su `/events` y su `/home/ha/stream` ya: al reconectar se rehacen con su configuración
-    y sus permisos de ahora."""
+    """Corta su `/events`, su `/home/ha/stream` y su `/system/state/stream` ya: al reconectar se
+    rehacen con su configuración y sus permisos de ahora."""
     events = getattr(app.state, "events", None)
     if events is not None:
         events.close_device(client_id)
     ha_home = getattr(app.state, "ha_home", None)
     if ha_home is not None:
         ha_home.close_client(client_id)
+    system_routes.close_state_streams(client_id)
     # #480: reconecta y vuelve a declarar su catálogo; entre medias, la gracia.
     tools_routes.mark_disconnected(app, client_id)
 

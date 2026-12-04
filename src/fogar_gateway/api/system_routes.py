@@ -339,23 +339,47 @@ async def get_state(
     return _build_state(request.app, with_sessions, with_access)
 
 
+# Los streams abiertos por aparato: `close_state_streams` los corta al cambiar su rol o sus scopes
+# (lo que ya pasa con `/events` y `/home/ha/stream`), porque `with_sessions`/`with_access` se
+# decidieron al abrirlo.
+_state_cuts: dict[str, set[asyncio.Event]] = defaultdict(set)
+
+
+def close_state_streams(client_id: str) -> None:
+    """Corta ya los `/system/state/stream` abiertos de un aparato: al reconectar se rehacen con sus
+    permisos de ahora."""
+    for cut in _state_cuts.get(client_id, ()):
+        cut.set()
+
+
 @router.get("/state/stream", dependencies=[_STATE_READ])
 async def get_state_stream(
     request: Request,
     with_sessions: bool = Depends(sees(SYSTEM_SESSIONS_READ)),
     with_access: bool = Depends(sees(SYSTEM_ACCESS_READ)),
+    actor: Actor = Depends(current_actor),
 ) -> StreamingResponse:
     async def state_stream():
         global _open_streams
         _open_streams += 1
+        cut = asyncio.Event()
+        if actor.device_id is not None:  # la máquina no tiene aparato: nada que cortar
+            _state_cuts[actor.device_id].add(cut)
         try:
             deadline = time.monotonic() + STATE_STREAM_MAX_S
-            while time.monotonic() < deadline and not await request.is_disconnected():
+            while not cut.is_set() and time.monotonic() < deadline and not await request.is_disconnected():
                 body = _build_state(request.app, with_sessions, with_access)
                 yield f"data: {json.dumps(body)}\n\n"
-                await asyncio.sleep(STATE_STREAM_INTERVAL_S)
+                try:  # el corte despierta la espera; sin corte, es el intervalo de siempre
+                    await asyncio.wait_for(cut.wait(), STATE_STREAM_INTERVAL_S)
+                except TimeoutError:
+                    continue
         finally:
             _open_streams -= 1
+            if actor.device_id is not None:
+                _state_cuts[actor.device_id].discard(cut)
+                if not _state_cuts[actor.device_id]:
+                    del _state_cuts[actor.device_id]
 
     return StreamingResponse(
         state_stream(),

@@ -199,3 +199,29 @@ def test_ha_audit_failure_does_not_change_the_answer(client, ready, tv, db_engin
     r = _act(client, tv, "cover.garaje", "open_cover")
     assert r.status_code == 403 and r.json()["detail"]["reason"] == "delicate_requires_admin"
     assert audit.counters["failed"] == 1
+
+
+# --- PR 3: lo que antes no dejaba fila ---
+
+
+def test_an_entity_that_is_not_visible_leaves_a_not_exposed_deny(client, ready, member, db_engine):
+    # `light.taller` no está expuesta a Assist: para un `limited` no existe (404, sin sondear)...
+    r = _act(client, member, "light.taller", "turn_on")
+    assert r.status_code == 404 and r.json()["detail"] == {"code": "entity_not_found"}
+    # ...pero la auditoría guarda quién lo intentó (quien llama no lo ve).
+    [row] = [e for e in _events(db_engine) if e.action == "ha.entity.act"]
+    assert (row.effect, row.reason, row.resource_type, row.resource_id) == (
+        "deny", "not_exposed", "ha_entity", "light.taller")
+    assert row.actor_kind == "person"
+    with Session(db_engine) as s:  # y el registro de acciones sigue sin fila (no sondear 422 vs 404)
+        assert s.exec(select(HomeActionRecord)).all() == []
+
+
+def test_controls_without_home_control_leave_one_missing_scope_deny(client, ready, admin_headers, db_engine):
+    r = client.post("/home/devices", json={"name": "Panel", "scopes": ["conversations:write", "home:read"]},
+                    headers=admin_headers)
+    panel = {"authorization": f"Bearer {r.json()['client_key']}"}
+    assert client.get("/home/ha/controls", headers=panel).status_code == 200
+    denies = [e for e in _events(db_engine) if e.effect == "deny"]
+    assert [(e.action, e.reason, e.resource_type) for e in denies] == [
+        ("ha.entity.act", "missing_scope", "ha_controls")]  # una por petición, no una por entidad

@@ -26,10 +26,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final, cast
 
 from sqlalchemy import CursorResult, and_, delete, or_
-from sqlmodel import Session, col
+from sqlmodel import Session, col, select
 
 from fogar_gateway.db.database import get_engine
-from fogar_gateway.db.models import AuditEventRecord
+from fogar_gateway.db.models import AuditEventRecord, ConversationRecord
 from fogar_gateway.services.authz import Actor, Decision
 from fogar_gateway.services.reconnection import describe_error
 
@@ -225,6 +225,49 @@ def add_audit(session: Session, actor: Actor, decision: Decision, **fields: Any)
         counters["failed"] += 1
         logger.error("audit: no se pudo apuntar (%s)", describe_error(e))
         raise AuditUnavailable from None
+
+
+def list_events(viewer: Actor, before_id: int | None, limit: int) -> list[dict[str, Any]]:
+    """La auditoría, la más nueva primero, para quien la lee (`GET /home/audit`). Privacidad (ADR
+    §2.7): un admin la ve, pero no los ids de las conversaciones privadas de otra persona (ni de una
+    que ya no existe: no se puede probar que no lo fuera); se enmascaran (`null` + `masked`). La
+    máquina las ve todas, como en `/conversations`."""
+    with Session(get_engine()) as session:
+        query = select(AuditEventRecord).order_by(col(AuditEventRecord.id).desc()).limit(limit)
+        if before_id is not None:
+            query = query.where(col(AuditEventRecord.id) < before_id)
+        rows = list(session.exec(query).all())
+        ids = {r.conversation_id for r in rows if r.conversation_id}
+        ids |= {r.resource_id for r in rows if r.resource_type == "conversation" and r.resource_id}
+        owners: dict[str, str | None] = {}
+        if ids and viewer.kind != "system":
+            found = session.exec(
+                select(ConversationRecord.id, ConversationRecord.owner_user_id).where(
+                    col(ConversationRecord.id).in_(ids)
+                )
+            ).all()
+            owners = dict(found)
+
+    def foreign(conversation_id: str | None) -> bool:
+        if conversation_id is None or viewer.kind == "system":
+            return False
+        return conversation_id not in owners or owners[conversation_id] not in (None, viewer.user_id)
+
+    out = []
+    for r in rows:
+        event = r.model_dump()
+        event["ts"] = r.ts.replace(tzinfo=r.ts.tzinfo or UTC).isoformat()
+        event["detail"] = json.loads(r.detail) if r.detail else None
+        masked = foreign(r.conversation_id) or (
+            r.resource_type == "conversation" and foreign(r.resource_id)
+        )
+        if foreign(r.conversation_id):
+            event["conversation_id"] = None
+        if r.resource_type == "conversation" and foreign(r.resource_id):
+            event["resource_id"] = None
+        event["masked"] = masked
+        out.append(event)
+    return out
 
 
 def prune(now: datetime) -> int:
