@@ -650,10 +650,13 @@ def link_device_profile(
     actor: Actor = Depends(current_actor),
 ) -> None:
     _, decision = _get_device_for(session, client_id, actor, "home.devices.profiles.link")
-    # El enlace vive en `tools_store` (su propia conexión): la fila va antes, sin ella no se hace.
-    audit_now(actor, decision, resource_type="device", resource_id=client_id)
-    try:
-        tools_store.link_profile(client_id, profile_id, body.user_id)
+    try:  # el enlace vive en `tools_store`: la fila va en su transacción, solo si hay cambio
+        tools_store.link_profile(
+            client_id, profile_id, body.user_id,
+            on_change=lambda s: add_audit(
+                s, actor, decision, resource_type="device", resource_id=client_id
+            ),
+        )
     except tools_store.ProfileNotFound:
         raise HTTPException(status_code=404, detail={"code": "profile_not_found"}) from None
     except tools_store.ProfileConflict:
@@ -671,8 +674,10 @@ def delete_device_profile(
     actor: Actor = Depends(current_actor),
 ) -> None:
     _, decision = _get_device_for(session, client_id, actor, "home.devices.profiles.delete")
-    audit_now(actor, decision, resource_type="device", resource_id=client_id)
-    if not tools_store.delete_profile(client_id, profile_id):
+    if not tools_store.delete_profile(
+        client_id, profile_id,
+        on_change=lambda s: add_audit(s, actor, decision, resource_type="device", resource_id=client_id),
+    ):
         raise HTTPException(status_code=404, detail={"code": "profile_not_found"})
 
 

@@ -3,7 +3,7 @@ los perfiles personales. Todo síncrono sobre `get_engine()`; las rutas lo llama
 `asyncio.to_thread`. El registro no lleva argumentos ni resultados; los `label` de los perfiles
 son de la casa y nunca van a un log a INFO o más."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
@@ -216,10 +216,14 @@ def list_profiles(client_id: str) -> list[dict[str, Any]]:
         ]
 
 
-def link_profile(client_id: str, profile_id: str, user_id: str | None) -> None:
+def link_profile(
+    client_id: str, profile_id: str, user_id: str | None,
+    on_change: Callable[[Session], None] | None = None,
+) -> None:
     """Enlaza el perfil con una persona (`None` = lo deja sin enlazar). `ProfileNotFound` si el
     aparato no lo tiene; `InvalidUser` si la persona no es del hogar del aparato o está de baja;
-    `ProfileConflict` si ya tiene otro perfil de la misma familia en ese aparato."""
+    `ProfileConflict` si ya tiene otro perfil de la misma familia en ese aparato. `on_change` escribe
+    la fila de auditoría en la transacción del cambio, solo si hay cambio."""
     with Session(get_engine()) as session:
         record = session.get(DeviceProfileRecord, (client_id, profile_id))
         if record is None:
@@ -245,16 +249,22 @@ def link_profile(client_id: str, profile_id: str, user_id: str | None) -> None:
                 raise ProfileConflict(profile_id)
         record.user_id = user_id
         session.add(record)
+        if on_change is not None:
+            on_change(session)
         session.commit()
 
 
-def delete_profile(client_id: str, profile_id: str) -> bool:
-    """Borra el perfil. False si no estaba."""
+def delete_profile(
+    client_id: str, profile_id: str, on_change: Callable[[Session], None] | None = None
+) -> bool:
+    """Borra el perfil. False si no estaba (y `on_change`, la fila de auditoría, no se llama)."""
     with Session(get_engine()) as session:
         record = session.get(DeviceProfileRecord, (client_id, profile_id))
         if record is None:
             return False
         session.delete(record)
+        if on_change is not None:
+            on_change(session)
         session.commit()
         return True
 

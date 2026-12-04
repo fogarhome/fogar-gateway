@@ -20,6 +20,7 @@ from fogar_gateway.db.models import (
 )
 from fogar_gateway.models.schemas import PROTOCOL_VERSION
 from fogar_gateway.services import audit
+from fogar_gateway.services.reconnection import ConnectionState, ServiceStatus
 from tests.integration.conftest import CLIENT_ID
 from tests.integration.test_auth import PASSWORD, _add_user
 from tests.integration.test_authz_unknown_reads import (  # noqa: F401 — fixtures
@@ -147,9 +148,27 @@ def test_if_the_row_cannot_be_written_the_change_does_not_happen(
     assert audit.counters["failed"] >= 1
 
 
+def test_a_manage_that_changes_nothing_leaves_no_row(client, world, db_engine, admin_headers, mock_registry):
+    owner = world["owner"]
+    assert client.delete("/home/pairing/no-existe", headers=owner).status_code == 404
+    assert client.put("/home/devices/movil-duena/profiles/tv:nada", json={"user_id": None},
+                      headers=owner).status_code == 404
+    assert client.delete("/home/devices/movil-duena/profiles/tv:nada", headers=owner).status_code == 404
+    # Ya conectado: no hay nada que reconectar.
+    r = client.post("/system/services/orchestrator/reconnect", headers=admin_headers)
+    assert r.status_code == 202 and r.json() == {"accepted": False}
+    mock_registry.trigger_reconnect.assert_not_called()
+    assert _rows(db_engine, "pairing.cancel", "home.devices.profiles.link",
+                 "home.devices.profiles.delete", "system.orchestrator.reconnect") == []
+
+
 def test_without_audit_a_pairing_code_is_not_opened_nor_the_orchestrator_reconnected(
-    client, admin_headers, monkeypatch
+    client, admin_headers, monkeypatch, mock_registry
 ):
+    mock_registry.status.return_value = ServiceStatus(
+        name="openclaw", state=ConnectionState.RECONNECTING, connected_at=None,
+        reconnect_attempts=1, last_error=None,
+    )
     real_row = audit._row
     monkeypatch.setattr(audit, "_row", _boom)
     assert client.post("/home/pairing", json={}, headers=admin_headers).status_code == 503

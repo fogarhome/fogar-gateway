@@ -32,7 +32,7 @@ from fogar_gateway.services.audit import audit_required
 from fogar_gateway.services.authz import ACTIONS, Actor, Decision
 from fogar_gateway.services.authz.registry import SYSTEM_ACCESS_READ, SYSTEM_SESSIONS_READ
 from fogar_gateway.services.openclaw.models import OrchestratorAccess, access_texts
-from fogar_gateway.services.reconnection import ServiceStatus
+from fogar_gateway.services.reconnection import ConnectionState, ServiceStatus
 from fogar_gateway.services.scopes import (
     HOME_READ,
 )
@@ -176,9 +176,13 @@ async def post_orchestrator_reconnect(
 
     `{"accepted": false}` when nothing was done: OpenClaw is already CONNECTED (reconnecting
     would tear down a healthy socket and fail in-flight turns) or the gateway is shutting down.
-    Un `manage`: sin fila en la auditoría no se hace (503 `audit_unavailable`)."""
+    Un `manage`: sin fila en la auditoría no se hace (503 `audit_unavailable`); si no hay nada que
+    hacer (ya conectado) no cambia nada y no deja fila."""
+    openclaw = request.app.state.openclaw
+    if openclaw.status().state == ConnectionState.CONNECTED:
+        return {"accepted": False}
     await audit_required(actor, decision, resource_type="orchestrator")
-    return {"accepted": request.app.state.openclaw.trigger_reconnect()}
+    return {"accepted": openclaw.trigger_reconnect()}
 
 
 # ---------------------------------------------------------------------------

@@ -267,6 +267,9 @@ def cancel_pairing(
     decision: Decision = _manage("pairing.cancel"),
     actor: Actor = Depends(current_actor),
 ) -> Response:
+    item = _store(request).get(pairing_id)
+    if item is None or item.state != "open":  # nada que cancelar: sin cambio, sin fila
+        raise HTTPException(status_code=404, detail="Pairing not found or not open")
     audit_now(actor, decision, resource_type="pairing", resource_id=pairing_id)
     if not _store(request).cancel(pairing_id):
         raise HTTPException(status_code=404, detail="Pairing not found or not open")
