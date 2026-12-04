@@ -1,9 +1,10 @@
 """Inventario de puntos de entrada (ADR de autorización, §2.5): recorre todas las rutas de la app y
-los WebSocket y dice cuáles no declaran una acción (`require(action)` / `sees(action)`).
+los WebSocket y dice cuáles no declaran una acción que las proteja.
 
-MODO INFORME (PR 1): no falla por las que faltan; las lista (`pytest -s tests/unit/test_authz_inventory.py`).
-La PR 3 migra las rutas y pone `STRICT = True`: entonces una ruta nueva sin acción, o sin la marca
-explícita de pública, rompe este test."""
+Una ruta está declarada si lleva un *gate* (`require`/`decides`: protege) o la marca `PUBLIC`. Un
+*filtro* (`sees`) solo recorta lo que ve: no cuenta. Un WebSocket decide con `authorize` en su
+handshake y lo declara con `declares`. `STRICT`: una ruta nueva sin acción ni marca pública rompe
+este test (con `STRICT = False` solo informa: `pytest -s tests/unit/test_authz_inventory.py`)."""
 
 from collections import Counter
 
@@ -16,14 +17,25 @@ from fogar_gateway.services.authz import ACTIONS
 STRICT = False
 
 
-def _declared(dependant: Dependant) -> list:
-    """Las acciones que declara una ruta, en cualquier punto de su árbol de dependencias."""
+def _declarations(dependant: Dependant) -> list[tuple[str, tuple]]:
+    """Las declaraciones `(tipo, acciones)` de una ruta, en cualquier punto de su árbol."""
     found = []
     for dep in dependant.dependencies:
-        action = getattr(dep.call, "authz_action", None)
-        if action is not None:
-            found.append(action)
-        found += _declared(dep)
+        declared = getattr(dep.call, "authz", None)
+        if declared is not None:
+            found.append(declared)
+        found += _declarations(dep)
+    return found
+
+
+def _declared(dependant: Dependant) -> list:
+    """Las acciones que protegen la ruta (gates; una pública no tiene) o `"public"`."""
+    found: list = []
+    for kind, actions in _declarations(dependant):
+        if kind == "public":
+            found.append("public")
+        elif kind == "gate":
+            found += actions
     return found
 
 
@@ -68,8 +80,9 @@ def test_fastapi_internal_structure_is_the_one_flatten_expects():
 def test_declared_actions_are_in_the_registry():
     for _, route in _flatten(app.routes):
         if isinstance(route, APIRoute | APIWebSocketRoute):
-            for action in _declared(route.dependant):
-                assert ACTIONS.get(action.id) == action, (route, action)
+            for _kind, actions in _declarations(route.dependant):
+                for action in actions:
+                    assert ACTIONS.get(action.id) == action, (route, action)
 
 
 def test_inventory_report():

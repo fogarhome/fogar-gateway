@@ -3,6 +3,7 @@ del dominio (es finito: no hace falta generar nada)."""
 
 import inspect
 import logging
+from dataclasses import replace
 from itertools import product
 from typing import get_args
 
@@ -19,6 +20,7 @@ from fogar_gateway.services.authz import (
     Resource,
     authorize,
     safe_authorize,
+    usable_levels,
 )
 from fogar_gateway.services.authz import engine as authorize_module
 from fogar_gateway.services.scopes import ALL_SCOPES
@@ -34,6 +36,11 @@ ACTS = tuple(
 RESOURCES = (None, *(
     Resource("ha_entity", "light.x", exposed, override)
     for exposed, override in product((True, False, None), (None, "all_delicate", "blocked"))
+), *(
+    Resource(kind, "x", owner=owner) for kind, owner in product(("person", "device"), (True, False, None))
+), *(
+    Resource("conversation", "c", home_id=home, owner_user_id=user)
+    for home, user in product(("home", "otra"), (None, "u1", "u2"))
 ))
 
 
@@ -49,7 +56,7 @@ def _all():
 
 
 def test_domain_is_big_enough_to_mean_something():
-    assert sum(1 for _ in _all()) == 3 * 3 * 4 * 7 * 8 * 10
+    assert sum(1 for _ in _all()) == 3 * 3 * 4 * 7 * 8 * 22
 
 
 @pytest.mark.parametrize(
@@ -140,6 +147,64 @@ def test_ha_rules_only_apply_to_ha_entities():
         _actor("person", "owner", frozenset({"home:admin"})),
     ):
         assert authorize(who, op, other) == Decision("deny", "policy_error", "operate", op.id)
+
+
+def test_owner_rule_of_a_person_or_device():
+    # Tocar a un dueño, su aparato o dar ese rol: solo un dueño o la máquina (hoy `_require_owner_level`).
+    manage = Action("t.manage", "manage")
+    boss = _actor("person", "owner", frozenset({"home:admin"}))
+    admin = _actor("person", "admin", frozenset({"home:admin"}))
+    for kind in ("person", "device"):
+        of_owner, plain = Resource(kind, "x", owner=True), Resource(kind, "x", owner=False)
+        assert authorize(boss, manage, of_owner).effect == "allow"
+        assert authorize(_actor("system", "owner", ALL_SCOPES), manage, of_owner).effect == "allow"
+        assert authorize(admin, manage, plain).effect == "allow"
+        assert authorize(admin, manage, of_owner) == Decision("deny", "owner_required", "manage", manage.id)
+        # Antes va el rol y el scope: un miembro, o un admin sin `home:admin`, no llegan a la regla.
+        assert authorize(_actor("person", "member", frozenset({"home:admin"})), manage, of_owner).reason == (
+            "insufficient_role"
+        )
+        assert authorize(_actor("unknown"), manage, of_owner).reason == "insufficient_role"
+        assert authorize(_actor("person", "admin"), manage, of_owner).reason == "missing_scope"
+        # Sin saber si es de un dueño, no se decide.
+        unsure = Resource(kind, "x", owner=None)
+        assert authorize(boss, manage, unsure) == Decision("deny", "policy_error", "manage", manage.id)
+
+
+def test_visibility_rule_of_a_conversation():
+    # `visible_to`: las del hogar, toda persona o aparato del hogar; una privada, solo su dueño
+    # (ni un admin); otro hogar, nadie; la máquina las ve todas.
+    read = ACTIONS["conversations.read"]
+
+    def conv(owner, home="home"):
+        return Resource("conversation", "c", home_id=home, owner_user_id=owner)
+
+    me = Actor("person", "member", "home", "u1", "d", frozenset(), "http", "t")
+    boss = Actor("person", "owner", "home", "u9", "d", ALL_SCOPES, "http", "t")
+    tv = Actor("unknown", "member", "home", None, "tv", frozenset(), "http", "t")
+    system = Actor("system", "owner", None, None, None, ALL_SCOPES, "http", "t")
+    assert authorize(me, read, conv(None)).effect == authorize(me, read, conv("u1")).effect == "allow"
+    assert authorize(me, read, conv("u2")).reason == "not_visible"
+    assert authorize(boss, read, conv("u1")).reason == "not_visible"  # ni un owner ve la privada ajena
+    assert authorize(tv, read, conv(None)).effect == "allow"
+    assert authorize(tv, read, conv("u1")).reason == "not_visible"
+    assert authorize(me, read, conv(None, home="otra")).reason == "not_visible"
+    assert authorize(system, read, conv("u1")).effect == "allow"
+    # Un actor sin hogar o un recurso sin hogar: nada.
+    assert authorize(replace(me, home_id=None), read, conv(None, home=None)).reason == "not_visible"
+
+
+def test_usable_levels_are_what_the_panel_may_show():
+    boss = _actor("person", "owner", ALL_SCOPES)
+    assert usable_levels(boss) == ["read", "operate", "sensitive", "manage"]
+    assert usable_levels(_actor("system", "owner", ALL_SCOPES)) == list(LEVELS)
+    # Admin sin `home:admin` en este aparato, un miembro y el desconocido: sin sensitive ni manage.
+    for who in (
+        _actor("person", "admin", frozenset({"home:read"})),
+        _actor("person", "member", ALL_SCOPES),
+        _actor("unknown", "owner", ALL_SCOPES),
+    ):
+        assert usable_levels(who) == ["read", "operate"]
 
 
 def test_is_pure_sync():

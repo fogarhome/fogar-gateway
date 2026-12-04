@@ -198,6 +198,19 @@ async def audit_required(actor: Actor, decision: Decision, **fields: Any) -> Non
         raise AuditUnavailable from None
 
 
+def add_audit(session: Session, actor: Actor, decision: Decision, **fields: Any) -> None:
+    """La fila de un `manage` en la sesión del cambio: se confirma o se deshace con él (ADR §2.7: sin
+    rastro no hay cambio). Sube `AuditUnavailable` si no se puede preparar; si el `commit` falla, la
+    fila se va con el cambio. Síncrono: la ruta lo llama dentro de su hilo."""
+    try:
+        session.add(_row(actor, decision, now=datetime.now(UTC), **fields))
+        session.flush()
+    except Exception as e:  # noqa: BLE001 — frontera: se cuenta y se loguea por tipo
+        counters["failed"] += 1
+        logger.error("audit: no se pudo apuntar (%s)", describe_error(e))
+        raise AuditUnavailable from None
+
+
 def prune(now: datetime) -> int:
     """Poda por edad: fuera lo de más de 180 días y lo permitido (`read`/`operate`) de más de 30.
     Devuelve cuántas filas borró."""

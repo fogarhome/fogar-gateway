@@ -15,7 +15,7 @@ import asyncio
 import logging
 import secrets
 from collections.abc import Awaitable, Callable
-from typing import Final
+from typing import Any, Final, NoReturn
 from uuid import uuid4
 
 from fastapi import Depends, Header, HTTPException, Request, status
@@ -98,15 +98,6 @@ async def _caller_from_bearer(authorization: str | None) -> Caller:
     return PersonalCaller(device, *found)
 
 
-async def current_caller(authorization: str | None = Header(default=None)) -> PersonalCaller:
-    """El aparato personal del token, con su persona activa y su rol en el hogar (`/auth`). Uno
-    del hogar no tiene cuenta: 401."""
-    caller = await _caller_from_bearer(authorization)
-    if not isinstance(caller, PersonalCaller):
-        raise _UNAUTHENTICATED
-    return caller
-
-
 def request_trace_id(request: Request) -> str:
     """El `request_id` de la petición (`core/request_id.py`), que es su `trace_id`; sin el middleware
     (un test) se crea uno y se queda en la petición."""
@@ -152,6 +143,15 @@ async def current_principal(
     return await _caller_from_bearer(authorization)
 
 
+async def current_caller(principal: Principal = Depends(current_principal)) -> PersonalCaller:
+    """El aparato personal del token, con su persona activa y su rol en el hogar (`/auth`). Uno
+    del hogar o la máquina no tienen cuenta: 401. Comparte `current_principal` con `current_actor`:
+    una sola búsqueda del token por petición."""
+    if not isinstance(principal, PersonalCaller):
+        raise _UNAUTHENTICATED
+    return principal
+
+
 async def current_actor(
     request: Request, principal: Principal = Depends(current_principal)
 ) -> Actor:
@@ -160,16 +160,47 @@ async def current_actor(
     return actor_from_principal(principal, request_trace_id(request))
 
 
-async def enforce(actor: Actor, action: Action, resource: Resource | None = None) -> Decision:
+def _declare(fn: Callable[..., Any], kind: str, *actions: Action) -> None:
+    """Lo que lee la prueba de inventario: `gate` protege la ruta, `filter` solo recorta lo que ve
+    (`sees`), `public` es la marca explícita de una ruta sin autorización."""
+    fn.authz = (kind, actions)  # type: ignore[attr-defined]
+
+
+async def _public() -> None:
+    """Sin autorización a propósito (salud, identidad del gateway, emparejar, iniciar sesión, la web)."""
+
+
+_declare(_public, "public")
+PUBLIC: Final = Depends(_public)
+
+
+async def enforce(
+    actor: Actor,
+    action: Action,
+    resource: Resource | None = None,
+    *,
+    not_found: str = "Conversation not found",
+) -> Decision:
     """`authorize` + auditoría + el 403: un deny se audita y se lanza; `allow`/`confirm` vuelven al
     llamante. En el cable se conservan los códigos de hoy (ADR §2.5): `missing_scope` con su
-    cabecera (RFC 6750) también para `insufficient_role`, que solo es el motivo fino de la auditoría."""
+    cabecera (RFC 6750) también para `insufficient_role`, `owner_only` para `owner_required` y un 404
+    (`not_found`) para `not_visible`; el motivo fino solo va a la auditoría.
+
+    Un `manage` que cambia algo NO se apunta aquí: su ruta escribe la fila en la transacción del
+    cambio (`add_audit`), para que sin rastro no haya cambio."""
     decision = safe_authorize(actor, action, resource)
-    if worth_recording(actor, decision):
+    in_transaction = decision.effect == "allow" and action.level == "manage" and not action.read_only
+    if not in_transaction and (
+        worth_recording(actor, decision) or (action.audited and decision.effect == "allow")
+    ):
         await audit(actor, decision)
     if decision.effect == "deny":
         if decision.reason in ("missing_scope", "insufficient_role"):
             raise missing_scope(HOME_ADMIN)  # lo único que falta a un admin es `home:admin`
+        if decision.reason == "owner_required":
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="owner_only")
+        if decision.reason == "not_visible":
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=not_found)
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=decision.reason)
     return decision
 
@@ -181,7 +212,7 @@ def confirmation_required() -> HTTPException:
 
 def require(action: Action) -> Callable[..., Awaitable[Decision]]:
     """La dependencia de una ruta que exige `action` (ADR de autorización): el 403 con su motivo y la
-    fila de auditoría. `authz_action` es lo que lee la prueba de inventario.
+    fila de auditoría.
 
     `require` es para lo que se decide sin preguntar: un `confirm` nunca pasa como allow (409
     `confirmation_required`), y un acto `sensitive` no se registra aquí: su ruta usa `enforce` y
@@ -195,7 +226,29 @@ def require(action: Action) -> Callable[..., Awaitable[Decision]]:
             raise confirmation_required()
         return decision
 
-    dependency.authz_action = action  # type: ignore[attr-defined]
+    _declare(dependency, "gate", action)
+    return dependency
+
+
+def decides(*actions: Action) -> Callable[..., Awaitable[Actor]]:
+    """Para la ruta que decide ella misma con `enforce`/`authorize` (un `confirm`, un recurso, una
+    política por entidad): declara sus acciones y le da el `Actor`."""
+
+    async def dependency(actor: Actor = Depends(current_actor)) -> Actor:
+        return actor
+
+    _declare(dependency, "gate", *actions)
+    return dependency
+
+
+def declares(*actions: Action) -> Callable[..., Awaitable[None]]:
+    """Solo la declaración, para un WebSocket: su handshake llama a `authorize` con estas acciones
+    (no hay `Request` donde construir un `Actor` como dependencia)."""
+
+    async def dependency() -> None:
+        return None
+
+    _declare(dependency, "gate", *actions)
     return dependency
 
 
@@ -210,7 +263,7 @@ def sees(action: Action, *, audited: bool = False) -> Callable[..., Awaitable[bo
             await audit(actor, decision)
         return decision.effect == "allow"
 
-    dependency.authz_action = action  # type: ignore[attr-defined]
+    _declare(dependency, "filter", action)
     return dependency
 
 
@@ -231,21 +284,33 @@ def require_scope(scope: Scope) -> Callable[..., Awaitable[Principal]]:
     tiene entre sus efectivos (lo concedido ∩ el tope de hoy). La visibilidad de M20 se aplica
     además, en cada ruta."""
 
-    async def dependency(principal: Principal = Depends(current_principal)) -> Principal:
+    async def dependency(
+        request: Request, principal: Principal = Depends(current_principal)
+    ) -> Principal:
         if isinstance(principal, Caller) and scope not in principal.device.scopes:
-            raise missing_scope(scope)
+            await _scope_denied(request, principal, scope)
         return principal
 
     return dependency
+
+
+async def _scope_denied(request: Request, principal: Caller, scope: str) -> NoReturn:
+    """El deny de la puerta del canal queda apuntado (acción `scope.<scope>`; el nivel no aplica:
+    no hay acción todavía) y sale el 403 `missing_scope` de siempre."""
+    actor = actor_from_principal(principal, request_trace_id(request))
+    await audit(actor, Decision("deny", "missing_scope", "read", f"scope.{scope}"))
+    raise missing_scope(scope)
 
 
 def require_any_scope(*scopes: Scope) -> Callable[..., Awaitable[Principal]]:
     """Como `require_scope`, pero basta con tener alguno de `scopes` (#464); si no, 403
     `missing_scope` con el primero."""
 
-    async def dependency(principal: Principal = Depends(current_principal)) -> Principal:
+    async def dependency(
+        request: Request, principal: Principal = Depends(current_principal)
+    ) -> Principal:
         if isinstance(principal, Caller) and not any(s in principal.device.scopes for s in scopes):
-            raise missing_scope(scopes[0])
+            await _scope_denied(request, principal, scopes[0])
         return principal
 
     return dependency
