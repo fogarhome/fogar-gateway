@@ -1599,7 +1599,7 @@ Hasta 64 herramientas por catálogo (`MAX_TOOLS`). Un campo que no se conoce se 
 
 | Respuesta | Qué significa |
 |---|---|
-| `200 {"warnings": []}` | Aceptado. `warnings` lleva `"family_in_use"` o `"family_not_allowed"` si la familia no se registró (ver «Una familia por aparato»): el 200 es del `PUT`, no de que el catálogo valga |
+| `200 {"warnings": []}` | Aceptado. `warnings` lleva `"family_in_use"` o `"family_not_allowed"` si la familia no se registró (ver «Una familia por aparato»): el 200 es del `PUT`, no de que el catálogo valga. Con `family_in_use` no hace falta reintentar en bucle: reinténtalo en tu próxima reconexión (quien la tiene puede retirarse o desactivarse) |
 | `401 {"detail": "not_authenticated"}` | Retirado o desactivado entre la autenticación y la petición; la clave ya no vale (§0, «Cuando la clave deja de valer») |
 | `403` `missing_scope` / `device_required` | Sin `tools:provide` / no es un aparato |
 | `422 {"detail": {"code": "invalid_body"}}` | El cuerpo no es un objeto JSON |
@@ -1607,13 +1607,15 @@ Hasta 64 herramientas por catálogo (`MAX_TOOLS`). Un campo que no se conoce se 
 | `409 {"detail": {"code": "events_not_open"}}` | El aparato no tiene un `/events` abierto: nadie recibiría las llamadas. Ábrelo (espera su `ready`, §16) y vuelve a declarar |
 | `503 {"detail": {"code": "tools_unavailable"}}` | El gateway arrancó sin el registro de herramientas |
 
+**Carrera conocida en el `PUT`.** El gateway comprueba la familia antes de sincronizar los perfiles y la vuelve a decidir al registrar: si otro aparato la toma entre medias, el `PUT` devuelve `family_in_use` pero los perfiles del rechazado ya se han añadido (sin enlazar, nunca se borran) y se limpian cuando el aparato se retira. No cambia lo que se sirve.
+
 **Disponibilidad.** Las herramientas de un aparato valen **mientras su `/events` está abierto**. Al cerrarse el último stream siguen en el catálogo, marcadas como desconectadas, **5 s** (el hueco de la reconexión de cada ~25 s): una llamada en ese hueco espera hasta 3 s a que el aparato vuelva; pasados los 5 s se pierde el catálogo y hay que volver a hacer el `PUT`. Un aparato retirado, desactivado o con la clave rotada lo pierde al momento, sin gracia; otro cambio de su configuración le corta el `/events` (§16) y cuenta como una desconexión normal.
 
 **Una familia por aparato, y nadie se la quita a otro.** Cada familia la tiene **un solo aparato**, el primero que la declaró y sigue vivo (conectado o en la gracia de 5 s). Cambia respecto a 5.3, donde el último en declararla desplazaba al anterior:
 
 - Si otro aparato vivo ya la tiene, el `PUT` no registra nada: `200` con `warnings: ["family_in_use"]`. La conserva el que la tenía, que no se entera. No se sincronizan los perfiles del rechazado. El gateway lo apunta como aviso (solo la familia y el id del aparato).
 - Una familia **del hogar** (hoy `tv`) no la ofrece un aparato **personal**: `200` con `warnings: ["family_not_allowed"]`, sin registrar. Un aparato personal sigue pudiendo ofrecer otras familias en el privado de su dueño.
-- **Cambiar de tele:** el administrador retira (o desactiva) la anterior desde el panel o con `fogar-gw clients remove`; sin ella, la nueva declara su catálogo y la recibe. Una tele que simplemente se reinicia o reconecta (mismo aparato) la mantiene. Un aparato que lleva más de 5 s sin `/events` ya no la bloquea. La asignación explícita por un admin (panel o endpoint) llega más adelante; hoy basta con que no se pueda robar.
+- **Cambiar de tele:** el administrador retira (o desactiva) la anterior desde el panel o con `fogar-gw clients remove`; sin ella, la nueva declara su catálogo y la recibe. Una tele que simplemente se reinicia o reconecta (mismo aparato) la mantiene. Para una familia del hogar la reserva **sobrevive a la gracia**: la tele apagada una noche sigue siendo la dueña de `tv` y otra pantalla del hogar recibe `family_in_use` (sus herramientas no se sirven mientras está caída: `device_offline`); solo la libera retirarla o desactivarla. La reserva está en memoria: tras reiniciar el gateway vuelve a ser «el primero que llega». Una familia personal que lleva más de 5 s sin `/events` ya no bloquea. La asignación explícita por un admin (panel o endpoint) llega más adelante; hoy basta con que no se pueda robar.
 
 ### Niveles y el techo del agente
 

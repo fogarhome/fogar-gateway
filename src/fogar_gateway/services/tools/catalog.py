@@ -252,17 +252,27 @@ class ToolCatalog:
     def refusal(self, client: Client, family: str, now: float) -> str | None:
         """Por qué `client` no puede ofrecer `family` (el aviso del 200), o None. Una familia del
         hogar no la ofrece un aparato personal; una que ya tiene otro aparato vivo (conectado o en
-        la gracia) no se la lleva nadie: la conserva el que la tenía. Para cambiar de aparato, el
-        admin retira el anterior (`drop`)."""
+        la gracia) no se la lleva nadie: la conserva el que la tenía. Una familia del hogar sigue
+        reservada para su último dueño aunque pase la gracia (la tele apagada una noche no la
+        pierde ante otra pantalla); solo `drop` (retirado o desactivado) la libera. La reserva
+        vive en memoria: tras reiniciar el gateway vuelve a ser «el primero que llega», hasta que
+        la asigne un admin (PR 3/4)."""
         if client.user_id is not None and family in HOUSEHOLD_FAMILIES:
             return "family_not_allowed"
         for cid, e in self._entries.items():
-            if cid != client.id and e.catalog.family == family and self._live(e, now) is not None:
+            if cid == client.id or e.catalog.family != family:
+                continue
+            if self._live(e, now) is not None or family in HOUSEHOLD_FAMILIES:
                 return "family_in_use"
         return None
 
     def put(self, client: Client, catalog: DeviceCatalog, now: float) -> list[str]:
-        for cid in [c for c, e in self._entries.items() if self._live(e, now) is None]:
+        # Lo caducado se barre, salvo la familia del hogar: esa entrada es la reserva de su dueño
+        # (no sirve herramientas: `_live` la da por caducada), a lo sumo una por familia.
+        for cid in [
+            c for c, e in self._entries.items()
+            if self._live(e, now) is None and e.catalog.family not in HOUSEHOLD_FAMILIES
+        ]:
             del self._entries[cid]
         warning = self.refusal(client, catalog.family, now)
         if warning is not None:

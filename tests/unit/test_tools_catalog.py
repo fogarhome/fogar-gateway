@@ -222,17 +222,41 @@ def test_rejects_duplicates():
     assert e.error == "duplicate"
 
 
-def test_expired_device_does_not_block_the_family():
+def test_expired_device_does_not_block_a_personal_family():
     t = ToolCatalog()
-    t.put(mk("a"), cat(), 0.0)
+    phone = lambda cid: Client(id=cid, key_hash="x", is_active=True, home_id="h", user_id="u1")  # noqa: E731
+    notes = parse_catalog({"family": "notes", "tools": []}, {"notes": frozenset()})
+    t.put(phone("a"), notes, 0.0)
     t.disconnected("a", 1.0)
-    assert t.put(mk("b"), cat(), 10.0) == []
+    assert t.put(phone("b"), notes, 3.0) == ["family_in_use"]  # en la gracia sigue siendo suya
+    assert t.put(phone("b"), notes, 10.0) == []  # pasada la gracia, libre
     assert t.catalog_of("a") is None
-    t2 = ToolCatalog()
-    t2.put(mk("a"), cat(), 0.0)
-    t2.disconnected("a", 1.0)
-    assert t2.put(mk("b"), cat(), 3.0) == ["family_in_use"]  # en la gracia sigue siendo suya
-    assert t2.catalog_of("b") is None
+
+
+def test_a_household_family_stays_reserved_for_its_last_owner_after_the_grace():
+    t = ToolCatalog()
+    t.put(mk("tele"), cat(), 0.0)
+    t.disconnected("tele", 1.0)
+    # pasada la gracia (y mucho después: una noche) otra pantalla del hogar no se la queda
+    for now in (10.0, 3600.0, 86_400.0):
+        assert t.refusal(mk("sala"), "tv", now) == "family_in_use"
+        assert t.put(mk("sala"), cat(), now) == ["family_in_use"]
+    assert t.provider_of("tv_power", 86_400.0) is None  # pero la tele caído no sirve nada
+    assert t.device_count(86_400.0) == 0 and t.snapshot(86_400.0) == []
+    assert t.catalog_of("tele", 86_400.0) is None
+    # vuelve la misma tele: recupera la familia sin aviso
+    assert t.put(mk("tele"), cat(), 90_000.0) == []
+    assert t.provider_of("tv_power", 90_000.0)[0].id == "tele"
+
+
+def test_a_retired_owner_releases_the_household_family():
+    t = ToolCatalog()
+    t.put(mk("tele"), cat(), 0.0)
+    t.disconnected("tele", 1.0)
+    assert t.put(mk("sala"), cat(), 100.0) == ["family_in_use"]
+    t.drop("tele")  # retirada o desactivada (`close_client_sessions`)
+    assert t.put(mk("sala"), cat(), 101.0) == []
+    assert t.provider_of("tv_power", 101.0)[0].id == "sala"
 
 
 # --- level: el suelo del gateway ---
