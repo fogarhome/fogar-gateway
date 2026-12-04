@@ -130,6 +130,18 @@ def test_resource_rules_of_a_ha_entity():
         assert authorize(who, op, res(True, "blocked")).reason == "entity_blocked"
 
 
+def test_ha_rules_only_apply_to_ha_entities():
+    # Un recurso de otro tipo no hereda `exposed`/`override` (con ellos un admin vería `blocked`, un
+    # miembro `not_exposed`): sin regla propia es deny `policy_error` para todos.
+    other = Resource("otro", "x", True, None)  # type: ignore[arg-type]
+    op = ACTIONS["ha.entity.act"]
+    for who in (
+        _actor("unknown", "member", frozenset({"home:control"})),
+        _actor("person", "owner", frozenset({"home:admin"})),
+    ):
+        assert authorize(who, op, other) == Decision("deny", "policy_error", "operate", op.id)
+
+
 def test_is_pure_sync():
     assert not inspect.iscoroutinefunction(authorize)
     assert not inspect.iscoroutinefunction(safe_authorize)

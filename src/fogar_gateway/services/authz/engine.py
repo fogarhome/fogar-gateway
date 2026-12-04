@@ -73,6 +73,9 @@ def authorize(actor: Actor, action: Action, resource: Resource | None = None) ->
         return decision("allow")
 
     if resource is not None:
+        # `exposed` y `override` son reglas de HA: un tipo de recurso sin regla propia no las hereda.
+        if resource.type != "ha_entity":
+            return decision("deny", "policy_error")
         if resource.override == "blocked":
             return decision("deny", "entity_blocked")
         if resource.override not in (None, "all_delicate"):
