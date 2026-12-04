@@ -32,9 +32,11 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlmodel import Session
 
-from fogar_gateway.api.deps import Caller, Principal, require_scope
+from fogar_gateway.api.deps import Caller, Principal, current_actor, require, require_scope
 from fogar_gateway.db.database import get_engine
 from fogar_gateway.db.models import DEFAULT_HOME_ID, ClientRecord
+from fogar_gateway.services.audit import audit
+from fogar_gateway.services.authz import ACTIONS, Actor, Decision
 from fogar_gateway.services.reconnection import ConnectionState, describe_error
 from fogar_gateway.services.scopes import HOME_ANNOUNCE
 from fogar_gateway.services.stats import AnnounceOutcome, gateway_stats
@@ -136,6 +138,8 @@ async def say(
     device_id: str,
     request: Request,
     principal: Principal = Depends(require_scope(HOME_ANNOUNCE)),
+    decision: Decision = Depends(require(ACTIONS["announce.say"])),
+    actor: Actor = Depends(current_actor),
 ) -> dict[str, bool]:
     caller = principal.device.id if isinstance(principal, Caller) else "machine"
     home_id = principal.device.home_id if isinstance(principal, Caller) else DEFAULT_HOME_ID
@@ -161,12 +165,20 @@ async def say(
             raise _Refused(409, "device_no_audio")
     except _Refused as refused:
         _finish(caller, device_id, text_len, refused.outcome)
+        await _audit_say(actor, decision, device_id, refused.outcome)
         code = "invalid_params" if refused.outcome == "invalid" else refused.outcome
         raise HTTPException(
             status_code=refused.status_code, detail={"code": code, **refused.extra}
         ) from None
     _finish(caller, device_id, text_len, "ok")
+    await _audit_say(actor, decision, device_id, "ok")
     return {"ok": True}
+
+
+async def _audit_say(actor: Actor, decision: Decision, device_id: str, outcome: AnnounceOutcome) -> None:
+    """Un aviso habla por un altavoz: queda quien lo mandó, a quién y cómo acabó (nunca el texto)."""
+    shown = device_id if len(device_id) <= _DEVICE_ID_MAX else "?"
+    await audit(actor, decision, resource_type="device", resource_id=shown, outcome=outcome)
 
 
 def _finish(caller: str, device_id: str, text_len: int, outcome: AnnounceOutcome) -> None:

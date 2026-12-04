@@ -26,7 +26,9 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from fogar_gateway._version import __version__
-from fogar_gateway.api.deps import require, require_admin, require_scope, sees
+from fogar_gateway.api.deps import current_actor, require, require_scope, sees
+from fogar_gateway.services.audit import audit_required
+from fogar_gateway.services.authz import ACTIONS, Actor, Decision
 from fogar_gateway.services.authz.registry import SYSTEM_ACCESS_READ, SYSTEM_SESSIONS_READ
 from fogar_gateway.services.openclaw.models import OrchestratorAccess, access_texts
 from fogar_gateway.services.reconnection import ServiceStatus
@@ -47,6 +49,8 @@ logger = logging.getLogger(__name__)
 
 # Leer es `home:read`; reconectar OpenClaw, `home:admin` (5.0, #411).
 router = APIRouter(prefix="/system", dependencies=[Depends(require_scope(HOME_READ))])
+_STATE_READ = Depends(require(ACTIONS["system.state.read"]))
+_SERVICES_READ = Depends(require(ACTIONS["system.services.read"]))
 
 
 # ---------------------------------------------------------------------------
@@ -149,7 +153,7 @@ async def get_session(session_id: str, request: Request) -> dict:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/services/orchestrator")
+@router.get("/services/orchestrator", dependencies=[_SERVICES_READ])
 async def get_orchestrator_status(request: Request) -> dict:
     s = request.app.state.openclaw.status()
     return {
@@ -161,14 +165,18 @@ async def get_orchestrator_status(request: Request) -> dict:
     }
 
 
-@router.post(
-    "/services/orchestrator/reconnect", status_code=202, dependencies=[Depends(require_admin)]
-)
-async def post_orchestrator_reconnect(request: Request) -> dict:
+@router.post("/services/orchestrator/reconnect", status_code=202)
+async def post_orchestrator_reconnect(
+    request: Request,
+    decision: Decision = Depends(require(ACTIONS["system.orchestrator.reconnect"])),
+    actor: Actor = Depends(current_actor),
+) -> dict:
     """Retry now: cuts the reconnect loop's wait short (#272). Does not block on the handshake.
 
     `{"accepted": false}` when nothing was done: OpenClaw is already CONNECTED (reconnecting
-    would tear down a healthy socket and fail in-flight turns) or the gateway is shutting down."""
+    would tear down a healthy socket and fail in-flight turns) or the gateway is shutting down.
+    Un `manage`: sin fila en la auditoría no se hace (503 `audit_unavailable`)."""
+    await audit_required(actor, decision, resource_type="orchestrator")
     return {"accepted": request.app.state.openclaw.trigger_reconnect()}
 
 
@@ -177,7 +185,7 @@ async def post_orchestrator_reconnect(request: Request) -> dict:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/services/transcriber")
+@router.get("/services/transcriber", dependencies=[_SERVICES_READ])
 async def get_transcriber_status(request: Request) -> dict:
     """Transcriber has no process-level connection (one instance per audio
     session) — this reports live readiness via the STT provider's probe, wrapped
@@ -199,7 +207,7 @@ async def get_transcriber_status(request: Request) -> dict:
     return body
 
 
-@router.get("/services/tts")
+@router.get("/services/tts", dependencies=[_SERVICES_READ])
 async def get_tts_status(request: Request) -> dict:
     tts = request.app.state.speech.tts
     s = tts.status()
@@ -222,7 +230,7 @@ async def get_tts_status(request: Request) -> dict:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/speech")
+@router.get("/speech", dependencies=[_SERVICES_READ])
 async def get_speech(request: Request) -> dict:
     speech = request.app.state.speech
     return {
@@ -322,7 +330,7 @@ def _home_assistant(app: FastAPI) -> dict[str, Any]:
     return block
 
 
-@router.get("/state")
+@router.get("/state", dependencies=[_STATE_READ])
 async def get_state(
     request: Request,
     with_sessions: bool = Depends(sees(SYSTEM_SESSIONS_READ)),
@@ -331,7 +339,7 @@ async def get_state(
     return _build_state(request.app, with_sessions, with_access)
 
 
-@router.get("/state/stream")
+@router.get("/state/stream", dependencies=[_STATE_READ])
 async def get_state_stream(
     request: Request,
     with_sessions: bool = Depends(sees(SYSTEM_SESSIONS_READ)),

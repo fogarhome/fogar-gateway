@@ -175,7 +175,10 @@ def test_ha_blocked_entity_is_audited_with_its_reason(client, ready, owner, db_e
         "/home/ha/policies/light.salon", json={"mode": "blocked"}, headers=owner
     ).status_code == 200
     assert _act(client, owner, "light.salon", "turn_on").status_code == 403
-    [row] = _events(db_engine)
+    # La orden denegada, y antes el ajuste (un `manage`: su fila va en la transacción del cambio).
+    policy, row = _events(db_engine)
+    assert (policy.action, policy.effect, policy.target) == ("ha.policies.set", "allow", "blocked")
+    assert (policy.resource_type, policy.resource_id) == ("ha_entity", "light.salon")
     assert (row.effect, row.reason, row.level) == ("deny", "entity_blocked", "operate")
 
 
