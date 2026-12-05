@@ -502,11 +502,13 @@ def _offer_restart(ctx: click.Context, out: Out) -> bool:
 
 def _restart(ctx: click.Context) -> None:
     """Como `fogar-gw restart`; config.env ya está escrito, así que un fallo lo dice."""
-    from fogar_gateway.cli import service
+    from fogar_gateway.cli import app, service
 
+    obj = ctx.find_root().obj
     try:
         service.systemctl_or_fail("restart", service.UNIT_NAME)
-        service.wait_healthy(ctx.find_root().obj["url"])
+        # El cambio pudo ser GATEWAY_HOST: la URL calculada antes de escribirlo ya no vale.
+        service.wait_healthy(app._local_url() if obj.get("url_default") else obj["url"])
     except api.ApiError as e:
         hint = "" if "logs -n 50" in e.message else " Mira los registros con `fogar-gw logs -n 50`."
         raise api.ApiError("El cambio está guardado en config.env, pero el servicio no ha "

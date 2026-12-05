@@ -493,6 +493,22 @@ def test_set_restart_waits_for_healthz(home, systemd, monkeypatch):
     assert list(answers) == []
 
 
+def test_restart_after_gateway_host_change_waits_on_the_new_url(home, systemd, monkeypatch):
+    monkeypatch.delenv("GATEWAY_HOST", raising=False)
+    seen = []
+    monkeypatch.setattr(service_mod(), "_probe", lambda url: seen.append(url) or True)
+    r = run("--yes", "config", "set", "GATEWAY_HOST", "127.0.0.2")  # enlazable en Linux
+    assert r.exit_code == 0, r.output
+    assert seen[-1] == "http://127.0.0.2:8004"
+    seen.clear()
+    r = run("--yes", "config", "unset", "GATEWAY_HOST")
+    assert r.exit_code == 0, r.output
+    assert seen[-1] == "http://127.0.0.1:8004"
+    seen.clear()
+    r = run("--url", "http://127.0.0.1:8014", "--yes", "config", "set", "GATEWAY_HOST", "127.0.0.2")
+    assert seen[-1] == "http://127.0.0.1:8014"  # la del usuario no se recalcula
+
+
 def service_mod():
     from fogar_gateway.cli import service
 

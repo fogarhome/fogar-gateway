@@ -121,12 +121,14 @@ def _local_url() -> str:
 @click.pass_context
 def cli(ctx: click.Context, url: str, token: str | None, as_json: bool, yes: bool) -> None:
     """Administra el gateway de Fogar."""
-    if ctx.get_parameter_source("url") == click.core.ParameterSource.DEFAULT:
+    url_default = ctx.get_parameter_source("url") == click.core.ParameterSource.DEFAULT
+    if url_default:
         url = _local_url()  # el único sitio: todos los comandos leen obj["url"]
     if ctx.obj is None and ctx.get_parameter_source("token") == click.core.ParameterSource.COMMANDLINE:
         click.echo("Aviso: --token queda en el historial de la shell y en `ps`; usa la variable "
                    "FOGAR_GW_TOKEN.", err=True)  # stderr: nunca ensucia la salida de --json
-    ctx.obj = {"url": url, "token": token, "json": as_json, "yes": yes}
+    # url_default: la URL es la calculada, no la del usuario (config set GATEWAY_HOST la recalcula).
+    ctx.obj = {"url": url, "url_default": url_default, "token": token, "json": as_json, "yes": yes}
     if ctx.invoked_subcommand is None:
         from fogar_gateway.cli import menu
 
