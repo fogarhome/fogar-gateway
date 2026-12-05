@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+from collections.abc import Iterable, Iterator
 
 import click
 
@@ -37,10 +38,34 @@ def _level_of(line: str) -> str | None:
     return m.group(1) if m else None
 
 
-def is_continuation(line: str) -> bool:
-    """Línea de texto sin nivel (traceback, salto de línea en un mensaje): sigue la suerte de la
-    última línea con nivel. Las JSON siempre se juzgan solas."""
-    return not line.startswith("{") and _level_of(line) is None
+# Las líneas de un traceback de logging.exception: heredan el veredicto de su cabecera.
+_TB_START = ("Traceback (most recent call last):",
+             "During handling of the above exception, another exception occurred:",
+             "The above exception was the direct cause of the following exception:")
+_EXC_LINE = re.compile(r"[A-Za-z_][\w.]*(:|$)")  # la última: `ValueError: roto`
+
+
+def filter_lines(lines: Iterable[str], min_level: str | None, session: str | None) -> Iterator[str]:
+    """Las líneas (con su salto) que pasan los filtros. Un traceback sigue la suerte de su cabecera;
+    cualquier otra línea sin nivel (`Fatal Python error`, prints, warnings) se juzga sola."""
+    keep: bool | None = None  # veredicto del bloque en curso; None: aún no hay cabecera
+    in_tb = False
+    for line in lines:
+        text = line.rstrip("\n")
+        if text.startswith("{") or _level_of(text) is not None:
+            keep, in_tb = matches(text, min_level, session), False
+            ok = keep
+        elif text in _TB_START or text.startswith((" ", "\t")) or (in_tb and not text):
+            in_tb = in_tb or text in _TB_START
+            ok = matches(text, min_level, session) if keep is None else keep
+        elif in_tb and _EXC_LINE.match(text):
+            in_tb = False
+            ok = matches(text, min_level, session) if keep is None else keep
+        else:
+            keep, in_tb = matches(text, min_level, session), False
+            ok = keep
+        if ok:
+            yield line
 
 
 def matches(line: str, min_level: str | None, session: str | None) -> bool:
@@ -89,13 +114,8 @@ def logs(follow: bool, lines: int, level: str | None, session: str | None) -> No
                             errors="replace")  # un byte no UTF-8 no corta el stream
     try:
         assert proc.stdout is not None
-        keep = True  # veredicto de la última línea con nivel; sin ninguna aún, pasa
-        for line in proc.stdout:
-            text = line.rstrip("\n")
-            if not is_continuation(text):
-                keep = matches(text, level, session)
-            if keep:
-                click.echo(line, nl=False)
+        for line in filter_lines(proc.stdout, level, session):
+            click.echo(line, nl=False)
         code = proc.wait()
     except KeyboardInterrupt:
         return  # Ctrl+C es la forma normal de dejar `-f`: sin traceback, salida 0

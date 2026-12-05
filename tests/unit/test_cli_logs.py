@@ -36,13 +36,44 @@ def test_matches_uvicorn_prefix_level():
     assert logs._level_of("INFO:fogar") is None  # sin el espacio no es el prefijo de uvicorn
 
 
-def test_continuation_lines():
-    for line in ("Traceback (most recent call last):", '  File "x.py", line 1, in f',
-                 "\tx = a | b | c | d", "ValueError: roto", ""):
-        assert logs.is_continuation(line), line
-    for line in (TEXT.format("INFO"), "INFO:     listo", _json("INFO"), "{roto",
-                 json.dumps({"msg": "sin nivel"})):
-        assert not logs.is_continuation(line), line
+def _filter(lines, level=None, session=None):
+    return [x.rstrip("\n") for x in logs.filter_lines([f"{x}\n" for x in lines], level, session)]
+
+
+TB = ["Traceback (most recent call last):", '  File "x.py", line 1, in f', "    1 / 0",
+      "ZeroDivisionError: division by zero"]
+
+
+def test_error_header_keeps_its_whole_traceback():
+    lines = [TEXT.format("ERROR"), *TB]
+    assert _filter(lines, "ERROR") == lines
+    # tracebacks encadenados: la línea en blanco y los dos mensajes también
+    chained = [TEXT.format("ERROR"), *TB, "", "During handling of the above exception, another "
+               "exception occurred:", "", *TB[:3], "my.mod.Error"]
+    assert _filter(chained, "ERROR") == chained
+
+
+def test_info_header_drops_its_traceback_with_level_error():
+    assert _filter([TEXT.format("INFO"), *TB, TEXT.format("ERROR")], "ERROR") == [TEXT.format("ERROR")]
+
+
+def test_lines_without_level_outside_a_traceback_are_judged_alone():
+    """Lo que Python imprime fuera de logging no hereda el INFO anterior."""
+    for odd in ("Fatal Python error: Segmentation fault", "Exception ignored in: <x>",
+                "x.py:3: UserWarning: ojo", "un print"):
+        assert _filter([TEXT.format("INFO"), odd], "ERROR") == [odd]
+    # y su bloque (`Current thread ...:` + frames con sangría) sigue a esa línea, no al INFO
+    fatal = ["Fatal Python error: Aborted", "  File \"x.py\", line 1 in f"]
+    assert _filter([TEXT.format("INFO"), *fatal], "ERROR") == fatal
+    # una línea `Nombre: mensaje` suelta (sin traceback abierto) tampoco hereda
+    assert _filter([TEXT.format("INFO"), "ValueError: suelto"], "ERROR") == ["ValueError: suelto"]
+
+
+def test_lines_before_the_first_level_line_use_matches_with_session():
+    lines = ["arranque sin id", "arranque con sid-1", TEXT.format("INFO")]
+    assert _filter(lines, None, "sid-1") == ["arranque con sid-1", TEXT.format("INFO")]
+    assert _filter(["  File \"x.py\"", "otra"], None, "sid-9") == []
+    assert _filter(lines, "ERROR") == lines[:2]  # sin nivel y sin sesión: pasan
 
 
 def test_matches_session_json_field():
