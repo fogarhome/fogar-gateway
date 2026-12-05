@@ -27,6 +27,18 @@ def _surface(*blocks: dict) -> dict:
     return {"v": 1, "surfaceId": "srf-t", "blocks": list(blocks)}
 
 
+def _nested(depth: int) -> list:
+    out: list = []
+    for _ in range(depth):
+        out = [out]
+    return out
+
+
+def _opts(block_id: str, *values: str) -> dict:
+    return {"type": "options", "id": block_id, "prompt": "¿Cuál?",
+            "options": [{"value": v, "label": f"L{i}"} for i, v in enumerate(values)]}
+
+
 def test_schema_is_valid_draft_2020_12():
     Draft202012Validator.check_schema(ui.SCHEMA)
     assert VALID and INVALID
@@ -83,6 +95,10 @@ def test_repeated_id_drops_the_later_block_including_card_children():
         (_surface(*[_md(f"blk-{i}") for i in range(21)]), "invalid_envelope"),
         (_surface({"type": "html", "id": "blk-1"}), "no_valid_blocks"),
         (_surface(_md("blk-1", "a" * 4000), _md("blk-2", "b" * 4000), _md("blk-3", "c" * 400)), "too_large"),
+        # se limpiaría a casi nada, pero no se llega a recorrer
+        (_surface(_md("blk-1", "x" + "\U0000200b" * 70_000)), "too_large"),
+        ({**_surface(_md("blk-1")), "extra": _nested(5000)}, "malformed"),
+        ({**_surface(_md("blk-1")), "extra": object()}, "malformed"),
     ],
 )
 def test_whole_surface_rejected(raw, reason):
@@ -91,10 +107,26 @@ def test_whole_surface_rejected(raw, reason):
     assert e.value.reason == reason
 
 
-def test_hidden_characters_are_stripped_but_emoji_joiners_kept():  # C8
-    text = "pa‮gar​⁦ ya\x07\r\n👩‍💻 ok\ud800"
-    out = ui.parse_surface(_surface(_md("blk-1", text)))
-    assert out["blocks"][0]["text"] == "pagar ya\n👩‍💻 ok"
+HIDDEN = ("\x07\r\x85\x9b\xad\U0000034f\U0000061c\U0000115f\U0000180b\U0000200b\U0000200e\U00002028"
+          "\U00002029\U0000202e\U00002060\U00002066\U0000206a\U00002800\U00003164\U0000feff\U0000ffa0\U0000fff9"
+          "\U00013430\U0001bca0\U0001d173\U000e0041\U000e007f\ud800")
+
+
+@pytest.mark.parametrize("ch", HIDDEN, ids=lambda c: f"U+{ord(c):04X}")
+def test_hidden_character_is_stripped(ch):  # C8
+    assert ui.parse_surface(_surface(_md("blk-1", f"pa{ch}gar")))["blocks"][0]["text"] == "pagar"
+
+
+def test_emoji_joiners_and_variation_selectors_are_kept():
+    # ZWJ (emoji compuesto), VS16 (emoji) y ZWNJ (persa), más \n y \t
+    text = "\U0001f469\U0000200d\U0001f4bb \U00002764\U0000fe0f \U00000645\U000006cc\U0000200c\U0000062e\n\tok"
+    assert ui.parse_surface(_surface(_md("blk-1", text)))["blocks"][0]["text"] == text
+
+
+def test_repeated_option_value_drops_the_block_also_inside_a_card():
+    card = {"type": "card", "id": "blk-card", "title": "T", "child": _opts("blk-in", "a", "a")}
+    out = ui.parse_surface(_surface(_opts("blk-1", "a", "a"), card, _opts("blk-2", "a", "b")))
+    assert [b["id"] for b in out["blocks"]] == ["blk-2"]
 
 
 def test_agent_text_is_replaced_by_the_gateway_fallback():
@@ -103,6 +135,14 @@ def test_agent_text_is_replaced_by_the_gateway_fallback():
     assert SCHEMA.is_valid(out)
 
 
-@pytest.mark.parametrize("link", ["https://a.example", "https://a.example/b?c=d#e"])
+@pytest.mark.parametrize(
+    "link", ["https://a.example", "https://a.example/b?c=d#e", "https://a.example:8443/", "https://xn--pple-43d.com"]
+)
 def test_https_links_with_host_are_accepted(link):
-    assert ui.parse_surface(_surface(_md("blk-1", f"[x]({link})")))
+    assert ui.parse_surface(_surface(_md("blk-1", f"[x]({link}) y 3 < 5")))
+
+
+@pytest.mark.parametrize("text", ["[x][]", "[x]\n[x]: https://a.example", "<http://a.example>", "<br>", "![x](https://a.example/p.png)"])
+def test_markdown_constructs_outside_the_subset_are_rejected(text):  # C8
+    with pytest.raises(ui.SurfaceInvalid):
+        ui.parse_surface(_surface(_md("blk-1", text)))

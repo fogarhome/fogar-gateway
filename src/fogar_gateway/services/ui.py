@@ -7,7 +7,7 @@ copian el resto de clientes. Aquí el gateway:
 - valida el sobre y luego cada bloque por separado: un bloque inválido o con un `id` repetido se
   descarta entero y los demás siguen; nunca se «arregla»;
 - escribe `text`, el respaldo en texto plano para los clientes que no pintan bloques. Nunca lleva
-  ids ni `value` de opciones (en voz no se leen callbacks).
+  ids ni `value` de opciones (en voz no se leen callbacks). Los clientes no lo pintan como markdown.
 """
 
 import json
@@ -26,16 +26,23 @@ SCHEMA: dict[str, Any] = json.loads(
     (Path(__file__).resolve().parents[1] / "protocol" / "ui" / "v1.schema.json").read_text()
 )
 MAX_SURFACE_BYTES = 8192
+# Antes de limpiar: la limpieza recorre la entrada entera y puede encoger mucho (millones de U+200B).
+MAX_RAW_BYTES = 65536
 
+_BLOCKS_ARRAY = {k: v for k, v in SCHEMA["properties"]["blocks"].items() if k != "items"}
 _ENVELOPE = Draft202012Validator(
-    {**SCHEMA, "properties": {**SCHEMA["properties"], "blocks": {"type": "array", "minItems": 1, "maxItems": 20}}}
+    {**SCHEMA, "properties": {**SCHEMA["properties"], "blocks": _BLOCKS_ARRAY}}
 )
 _BLOCK = Draft202012Validator({"$defs": SCHEMA["$defs"], "$ref": "#/$defs/block"})
 
-# Controles C0 (salvo \t y \n), DEL, marcas y overrides bidi, y espacios invisibles. ZWJ/ZWNJ
-# (U+200C/D) se quedan: forman emojis compuestos y escritura persa.
+# Controles C0 (salvo \t y \n) y C1, marcas y overrides bidi, separadores U+2028/9, invisibles y
+# rellenos que dejan un botón «vacío», y los tags U+E00xx (texto oculto para un LLM; rompe las banderas
+# de subdivisión). ZWJ/ZWNJ (U+200C/D) y los selectores de variación se quedan: emojis y persa.
 _HIDDEN = re.compile(
-    "[\x00-\x08\x0b-\x1f\x7f؜᠎​‎‏‪-‮⁠-⁤⁦-⁩﻿]"
+    r"[\x00-\x08\x0b-\x1f\x7f-\x9f\xad\U0000034f\U0000061c\U0000115f\U00001160\U0000180b-\U0000180f"
+    r"\U0000200b\U0000200e\U0000200f\U00002028-\U0000202e\U00002060-\U0000206f\U00002800\U00003164"
+    r"\U0000feff\U0000ffa0\U0000fff9-\U0000fffb\U00013430-\U0001343f"
+    r"\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e007f]"
 )
 
 
@@ -62,20 +69,34 @@ def _ids(block: dict[str, Any]) -> list[str]:
     return [block["id"], *([child["id"]] if child else [])]
 
 
+def _repeated_value(block: dict[str, Any]) -> bool:
+    """Dos opciones con el mismo `value`: la respuesta no diría cuál se pulsó."""
+    for b in (block, block.get("child") or {}):
+        values = [o["value"] for o in b.get("options", [])]
+        if len(set(values)) < len(values):
+            return True
+    return False
+
+
 def parse_surface(raw: object) -> dict[str, Any]:
     """La superficie del agente lista para los clientes: `{v, surfaceId, text, blocks}` con solo los
     bloques válidos. Lanza `SurfaceInvalid` si el sobre no vale o no queda ningún bloque."""
     if not isinstance(raw, dict):
         raise SurfaceInvalid("not_object")
-    surface = _clean(without_lone_surrogates(raw))
-    if len(json.dumps(surface, ensure_ascii=False, separators=(",", ":")).encode()) > MAX_SURFACE_BYTES:
+    try:
+        raw_size = len(json.dumps(raw, separators=(",", ":")))
+        surface = _clean(without_lone_surrogates(raw)) if raw_size <= MAX_RAW_BYTES else None
+        size = len(json.dumps(surface, ensure_ascii=False, separators=(",", ":")).encode())
+    except (RecursionError, ValueError, TypeError):  # anidamiento enorme o valores que no son JSON
+        raise SurfaceInvalid("malformed") from None
+    if surface is None or size > MAX_SURFACE_BYTES:
         raise SurfaceInvalid("too_large")
     if not _ENVELOPE.is_valid(surface):
         raise SurfaceInvalid("invalid_envelope")
     blocks: list[dict[str, Any]] = []
     seen: set[str] = set()
     for i, block in enumerate(surface["blocks"]):
-        if not _BLOCK.is_valid(block):
+        if not _BLOCK.is_valid(block) or _repeated_value(block):
             reason = "invalid_block"
         elif seen.intersection(_ids(block)) or len(set(_ids(block))) < len(_ids(block)):
             reason = "duplicate_id"
@@ -105,7 +126,7 @@ def _block_text(b: dict[str, Any]) -> str:
             for s in b["items"]
         ]
     else:  # card
-        lines = [f"**{b['title']}**", _block_text(b["child"]) if "child" in b else ""]
+        lines = [b["title"], _block_text(b["child"]) if "child" in b else ""]
     return "\n".join(line for line in lines if line)
 
 

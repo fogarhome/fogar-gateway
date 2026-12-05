@@ -4,18 +4,20 @@ The single source of the chat UI contract shared by every Fogar client (web pane
 Clients copy this directory as-is; CI checks the copy against this one.
 
 - `v1.schema.json`: a surface `{v, surfaceId, text, blocks[]}` with five closed block types:
-  `markdown`, `options`, `approval`, `steps` and `card` (one child, never another card).
+  `markdown`, `options`, `approval`, `steps` and `card` (zero or one child, never another card).
 - `fixtures/valid/*.json`: surfaces every client must render. Each has a `.txt` with the exact
   plain-text fallback (`text`) the gateway writes for it.
 - `fixtures/invalid/*.json`: surfaces the schema rejects. The gateway never forwards them.
 
 Rules for renderers:
 
-- Never render HTML. Markdown is a subset (bold, italic, code, lists, `https` links); show the
-  link's domain.
+- Never render HTML. Markdown is a subset (bold, italic, code, lists, `[text](https://host/...)`
+  links). Turn off everything else your markdown library does: reference links, autolinks,
+  linkify of bare URLs, images, raw HTML. Next to each link show its parsed host.
+- `text` is plain text: never render it as markdown.
 - A block type you do not support: skip it. If you support none, show `text`.
 - A new surface with the same `surfaceId` replaces the old one entirely.
 - Ids and option values are for replies to the gateway; never show or speak them.
 
 The gateway validates (`services/ui.py`): it strips control, bidi and invisible characters, drops
-any invalid block or repeated id on its own, and writes `text`.
+any invalid block, repeated id or repeated option value on its own, and writes `text`.
