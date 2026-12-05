@@ -54,6 +54,7 @@ where = ["src"]
 fogar_gateway = [
     "alembic.ini", "migrations/script.py.mako",
     "web/*", "web/assets/*", "web/fonts/*",
+    "protocol/ui/v1.schema.json",
 ]
 
 # La versión real es el tag de semantic-release, que la escribe en _version.py (.releaserc.json).

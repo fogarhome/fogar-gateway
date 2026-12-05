@@ -1,0 +1,5 @@
+{
+  "v": 1,
+  "surfaceId": "srf-x",
+  "blocks": [{ "type": "options", "id": "blk-x", "prompt": "¿Seguro?", "options": [{ "value": "val-si", "label": "Sí" }] }]
+}

@@ -1,0 +1,1 @@
+{ "v": 1, "surfaceId": "srf-x", "blocks": [{ "type": "html", "id": "blk-x", "html": "<img src=x onerror=alert(1)>" }] }

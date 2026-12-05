@@ -1,0 +1,7 @@
+{
+  "v": 1,
+  "surfaceId": "srf-x",
+  "blocks": [
+    { "type": "card", "id": "blk-a", "title": "Fuera", "child": { "type": "card", "id": "blk-b", "title": "Dentro" } }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "surfaceId": "srf-approval",
+  "blocks": [
+    {
+      "type": "approval",
+      "id": "blk-apr",
+      "title": "¿Borro las 12 fotos de la carpeta Descargas?",
+      "detail": "No se pueden recuperar."
+    }
+  ]
+}

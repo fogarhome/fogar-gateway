@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "surfaceId": "srf-card",
+  "blocks": [
+    {
+      "type": "card",
+      "id": "blk-card",
+      "title": "Puerta del garaje",
+      "tone": "warning",
+      "child": { "type": "markdown", "id": "blk-card-md", "text": "Lleva **20 minutos** abierta." }
+    }
+  ]
+}

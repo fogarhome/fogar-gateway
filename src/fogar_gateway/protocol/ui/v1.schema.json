@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fogar:ui:v1",
+  "title": "Fogar UI surface v1",
+  "description": "A declarative chat surface. The agent sends {v, surfaceId, blocks}; the gateway adds `text` (the plain-text fallback) and forwards it. A new surface with the same surfaceId replaces the previous one entirely.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["v", "surfaceId", "blocks"],
+  "properties": {
+    "v": { "const": 1 },
+    "surfaceId": { "$ref": "#/$defs/id" },
+    "text": { "type": "string", "description": "Plain-text fallback, written by the gateway (whatever the agent sends here is replaced)." },
+    "blocks": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "$ref": "#/$defs/block" } }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+    "line": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "block": {
+      "oneOf": [
+        { "$ref": "#/$defs/markdown" },
+        { "$ref": "#/$defs/options" },
+        { "$ref": "#/$defs/approval" },
+        { "$ref": "#/$defs/steps" },
+        { "$ref": "#/$defs/card" }
+      ]
+    },
+    "leaf": {
+      "description": "Any block but a card: a card holds at most one child and never another card.",
+      "oneOf": [
+        { "$ref": "#/$defs/markdown" },
+        { "$ref": "#/$defs/options" },
+        { "$ref": "#/$defs/approval" },
+        { "$ref": "#/$defs/steps" }
+      ]
+    },
+    "markdown": {
+      "description": "Subset: **bold**, *italic*, `code`, lists and [text](https://host/...) links. Never HTML; clients render it natively.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id", "text"],
+      "properties": {
+        "type": { "const": "markdown" },
+        "id": { "$ref": "#/$defs/id" },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000,
+          "not": { "pattern": "\\]\\((?!https://[^\\s/)])" }
+        }
+      }
+    },
+    "options": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id", "prompt", "options"],
+      "properties": {
+        "type": { "const": "options" },
+        "id": { "$ref": "#/$defs/id" },
+        "prompt": { "$ref": "#/$defs/line" },
+        "multiSelect": { "type": "boolean", "default": false },
+        "options": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["value", "label"],
+            "properties": {
+              "value": { "$ref": "#/$defs/id" },
+              "label": { "type": "string", "minLength": 1, "maxLength": 80 }
+            }
+          }
+        }
+      }
+    },
+    "approval": {
+      "description": "The approvalId is issued by the gateway, never by the agent.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id", "title"],
+      "properties": {
+        "type": { "const": "approval" },
+        "id": { "$ref": "#/$defs/id" },
+        "title": { "$ref": "#/$defs/line" },
+        "detail": { "type": "string", "minLength": 1, "maxLength": 1000 }
+      }
+    },
+    "steps": {
+      "description": "Renderers draw the completed/total counter themselves.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id", "items"],
+      "properties": {
+        "type": { "const": "steps" },
+        "id": { "$ref": "#/$defs/id" },
+        "title": { "$ref": "#/$defs/line" },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["label", "status"],
+            "properties": {
+              "label": { "$ref": "#/$defs/line" },
+              "status": { "enum": ["pending", "in_progress", "completed"] }
+            }
+          }
+        }
+      }
+    },
+    "card": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id", "title"],
+      "properties": {
+        "type": { "const": "card" },
+        "id": { "$ref": "#/$defs/id" },
+        "title": { "$ref": "#/$defs/line" },
+        "tone": { "enum": ["neutral", "info", "success", "warning", "danger"] },
+        "child": { "$ref": "#/$defs/leaf" }
+      }
+    }
+  }
+}

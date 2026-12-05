@@ -1,0 +1,6 @@
+**Hecho.** He creado `notas.md` para 👨‍👩‍👧 con:
+
+- la lista de la compra
+- *tres* recordatorios
+
+Más en [la ayuda](https://docs.example.com/ayuda).
