@@ -46,9 +46,13 @@ TOOL_FLOORS: Final[Mapping[str, Level]] = MappingProxyType({
     # Solo leen el estado de la tele.
     "tv_state": "read", "tv_events": "read", "tv_activity": "read", "tv_links": "read",
     # Ven o actúan sobre lo que haya en pantalla, también en sesiones de cuentas ya abiertas
-    # (capturas, teclear, pulsar, abrir una URL cualquiera, pintar HTML propio).
-    "tv_screenshot": "sensitive", "tv_show_html": "sensitive", "tv_type": "sensitive",
-    "tv_click_at": "sensitive", "tv_click_text": "sensitive", "tv_open": "sensitive",
+    # (capturas, pulsar, pintar HTML propio).
+    "tv_screenshot": "sensitive", "tv_show_html": "sensitive",
+    "tv_click_at": "sensitive", "tv_click_text": "sensitive",
+    # Teclear y abrir una URL: `operate` para que el agente pueda buscar y abrir páginas
+    # (decisión de Sito, 2026-12-05). Riesgo aceptado: una inyección de prompt puede escribir en
+    # una cuenta con la sesión abierta en la tele; capturas y clics siguen fuera del agente.
+    "tv_type": "operate", "tv_open": "operate",
     # Da acceso de administración a la tele.
     "tv_admin_link": "manage",
     # El resto del mando (volumen, reproducir, apps, canales, avisos…): cotidiano y reversible.
