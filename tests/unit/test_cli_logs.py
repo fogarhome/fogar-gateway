@@ -29,6 +29,22 @@ def test_matches_text_level():
     assert not logs.matches(TEXT.format("INFO"), "WARNING", None)
 
 
+def test_matches_uvicorn_prefix_level():
+    assert not logs.matches('INFO:     127.0.0.1:5 - "GET / HTTP/1.1" 200', "WARNING", None)
+    assert logs.matches("WARNING:  Invalid HTTP request received.", "WARNING", None)
+    assert logs.matches("ERROR:    Exception in ASGI application", "WARNING", None)
+    assert logs._level_of("INFO:fogar") is None  # sin el espacio no es el prefijo de uvicorn
+
+
+def test_continuation_lines():
+    for line in ("Traceback (most recent call last):", '  File "x.py", line 1, in f',
+                 "\tx = a | b | c | d", "ValueError: roto", ""):
+        assert logs.is_continuation(line), line
+    for line in (TEXT.format("INFO"), "INFO:     listo", _json("INFO"), "{roto",
+                 json.dumps({"msg": "sin nivel"})):
+        assert not logs.is_continuation(line), line
+
+
 def test_matches_session_json_field():
     assert logs.matches(_json("INFO", session_id="s1"), None, "s1")
     assert logs.matches(_json("INFO", client_id="s1"), None, "s1")
@@ -92,6 +108,34 @@ def test_filters_use_popen_and_filter_lines(env, monkeypatch, capsys):
     assert r.exit_code == 0, r.output
     assert seen[0][:7] == ["journalctl", "--user", "-u", "fogar-gateway.service", "-o", "cat", "-n"]
     assert "ERROR" in r.output and "INFO" not in r.output
+
+
+TRACEBACK = ["Traceback (most recent call last):", '  File "x.py", line 1, in f', "ValueError: roto"]
+
+
+def _run_filtered(monkeypatch, lines, *args):
+    import subprocess
+
+    monkeypatch.setattr(subprocess, "Popen", lambda a, **kw: SimpleNamespace(
+        stdout=io.StringIO("\n".join(lines) + "\n"), terminate=lambda: None, wait=lambda: 0))
+    r = CliRunner().invoke(cli, ["logs", *args])
+    assert r.exit_code == 0, r.output
+    return r.output.splitlines()
+
+
+def test_traceback_follows_the_level_of_its_header(env, monkeypatch):
+    lines = [TRACEBACK[0] + " antes", TEXT.format("INFO"), *TRACEBACK,
+             TEXT.format("ERROR"), *TRACEBACK, "INFO:     fin"]
+    out = _run_filtered(monkeypatch, lines, "--level", "error")
+    # sin nivel previo pasa; el traceback del INFO se va y el del ERROR se queda
+    assert out == [lines[0], lines[5], *TRACEBACK]
+
+
+def test_traceback_follows_the_session_of_its_header(env, monkeypatch):
+    lines = [TEXT.format("ERROR"), *TRACEBACK, TEXT.format("ERROR").replace("sid-1", "sid-2"),
+             *TRACEBACK]
+    out = _run_filtered(monkeypatch, lines, "--session", "sid-1")
+    assert out == [lines[0], *TRACEBACK]
 
 
 def test_ctrl_c_terminates_popen_quietly(env, monkeypatch):

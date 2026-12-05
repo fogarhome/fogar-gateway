@@ -8,6 +8,7 @@ lo que sale por stdout, así que el nivel y la sesión se filtran aquí, en los 
 
 import json
 import os
+import re
 import shutil
 
 import click
@@ -16,10 +17,13 @@ from fogar_gateway.cli import service
 from fogar_gateway.cli.api import ApiError
 
 LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+# Las líneas de uvicorn en formato texto: `INFO:     127.0.0.1:1234 - "GET / HTTP/1.1" 200`.
+_UVICORN = re.compile(rf"({'|'.join(LEVELS)}):\s")
 
 
 def _level_of(line: str) -> str | None:
-    """Nivel de la línea (JSON `level` o 3.er campo de `ts | logger | LEVEL | msg`), si lo hay."""
+    """Nivel de la línea (JSON `level`, 3.er campo de `ts | logger | LEVEL | msg` o prefijo
+    `LEVEL:` de uvicorn), si lo hay."""
     if line.startswith("{"):
         try:
             data = json.loads(line)
@@ -27,7 +31,16 @@ def _level_of(line: str) -> str | None:
             return None
         return str(data["level"]) if isinstance(data, dict) and "level" in data else None
     parts = line.split(" | ", 3)
-    return parts[2] if len(parts) == 4 else None
+    if len(parts) == 4 and parts[2] in LEVELS:
+        return parts[2]
+    m = _UVICORN.match(line)
+    return m.group(1) if m else None
+
+
+def is_continuation(line: str) -> bool:
+    """Línea de texto sin nivel (traceback, salto de línea en un mensaje): sigue la suerte de la
+    última línea con nivel. Las JSON siempre se juzgan solas."""
+    return not line.startswith("{") and _level_of(line) is None
 
 
 def matches(line: str, min_level: str | None, session: str | None) -> bool:
@@ -76,8 +89,12 @@ def logs(follow: bool, lines: int, level: str | None, session: str | None) -> No
                             errors="replace")  # un byte no UTF-8 no corta el stream
     try:
         assert proc.stdout is not None
+        keep = True  # veredicto de la última línea con nivel; sin ninguna aún, pasa
         for line in proc.stdout:
-            if matches(line.rstrip("\n"), level, session):
+            text = line.rstrip("\n")
+            if not is_continuation(text):
+                keep = matches(text, level, session)
+            if keep:
                 click.echo(line, nl=False)
         code = proc.wait()
     except KeyboardInterrupt:
