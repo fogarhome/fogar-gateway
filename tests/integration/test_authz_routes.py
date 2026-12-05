@@ -1,5 +1,5 @@
 # ruff: noqa: F811 — el fixture `world` se importa de test_authz_unknown_reads
-"""Las rutas pasan por `authorize` (ADR de autorización, PR 3): la fila de auditoría de un `manage`
+"""Las rutas pasan por `authorize` (ADR de autorización): la fila de auditoría de un `manage`
 va en la transacción del cambio (sin rastro, no hay cambio), tocar a un dueño es `owner_required`
 (403 `owner_only` en el cable), la puerta del canal y los deny dejan fila, y un admin no ve en la
 auditoría los ids de las conversaciones privadas ajenas."""

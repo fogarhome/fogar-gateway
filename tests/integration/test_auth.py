@@ -261,7 +261,7 @@ def test_a_demoted_user_loses_admin_at_once(http, db_engine, users):
     assert http.get("/home/devices", headers=owner).status_code == 403
 
 
-# ── PR 3: /auth/* son acciones `self.*` (ADR §2.8, A6) ───────────────────────────────────────────
+# ── /auth/* son acciones `self.*` (ADR §2.8, A6) ───────────────────────────────────────────
 
 
 def _audit(db_engine, *actions: str) -> list[AuditEventRecord]:

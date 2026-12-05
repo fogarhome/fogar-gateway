@@ -26,7 +26,7 @@ _ALL: Final = (
     Action("tools.call.operate", "operate"),
     Action("tools.call.sensitive", "sensitive"),
     Action("tools.call.manage", "manage"),
-    # Rutas y canales (PR 3). `read`/`operate`: el scope del canal ya abrió la puerta y nadie queda
+    # Rutas y canales. `read`/`operate`: el scope del canal ya abrió la puerta y nadie queda
     # fuera por rol; la acción declara el punto de entrada y lo deja en el inventario.
     Action("system.state.read", "read"),
     Action("system.services.read", "read"),

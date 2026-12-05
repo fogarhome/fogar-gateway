@@ -1,7 +1,7 @@
 """Inventario de puntos de entrada (ADR de autorización, §2.5): recorre todas las rutas de la app, los
 WebSocket y los publicadores de eventos, y dice cuáles no declaran una acción que los proteja.
 
-Una ruta está declarada si lleva un *gate* (`require`/`decides`/`declares`: protege) o la marca
+Una ruta está declarada si lleva un *gate* (`require`/`declares`: protege) o la marca
 `PUBLIC`. Un *filtro* (`sees`) solo recorta lo que ve: no cuenta. Un publicador de eventos declara
 con `@publishes(...)` las acciones que debe poder usar quien recibe lo que publica. Un WebSocket
 decide con `authorize` en su handshake y lo declara con `declares`. `STRICT`: un punto de entrada

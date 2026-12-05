@@ -120,7 +120,7 @@ def _scopes_delta(old: frozenset[str], new: frozenset[str]) -> dict[str, str]:
     return {k: v for k, v in delta.items() if v}
 
 # Una competencia, un router (5.0, #411): leer es `home:read`; lo que escribe exige además
-# `home:admin` (la acción `manage` de cada ruta: `require(ACTIONS[...])`, que pide ese scope y el rol).
+# `home:admin` (la acción `manage` de cada ruta: `gate("…")`, que pide ese scope y el rol).
 router = APIRouter(prefix="/home", dependencies=[Depends(require_scope(HOME_READ))])
 
 
