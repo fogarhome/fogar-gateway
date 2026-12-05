@@ -6,10 +6,14 @@ carga ni la API ni `rich` (objetivo < 150 ms, #293).
 """
 
 import importlib
+import ipaddress
 import os
+import re
 from pathlib import Path
 
 import click
+
+from fogar_gateway import paths
 
 DEFAULT_URL = "http://127.0.0.1:8004"
 
@@ -75,6 +79,30 @@ def _set_home(ctx: click.Context, param: click.Parameter, value: str | None) -> 
         os.environ["FOGAR_GATEWAY_HOME"] = str(Path(value).expanduser().absolute())
 
 
+def _local_url() -> str:
+    """URL por defecto del gateway local: si GATEWAY_HOST (entorno o config.env, como Settings) es
+    una IP o un nombre concretos, uvicorn no escucha en 127.0.0.1 y hay que llamar a esa; con
+    0.0.0.0, `::`, vacío o ausente, a 127.0.0.1. Nunca lanza: ante la duda, el valor por defecto."""
+    from fogar_gateway.cli import api
+
+    host = next((v for k, v in os.environ.items() if k.upper() == "GATEWAY_HOST"), None)
+    if host is None:
+        try:
+            host = api.read_env_file(paths.config_file()).get("GATEWAY_HOST")
+        except api.ApiError:
+            host = None
+    host = (host or "").strip()
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        if not re.fullmatch(r"[A-Za-z0-9.-]+", host):  # vacío o algo que no cabe en una URL
+            return DEFAULT_URL
+        return DEFAULT_URL.replace("127.0.0.1", host)
+    if ip.is_unspecified or "%" in host:
+        return DEFAULT_URL  # shortcut: un IPv6 con %zona no cabe en la URL, se prueba en loopback
+    return DEFAULT_URL.replace("127.0.0.1", f"[{ip}]" if ip.version == 6 else str(ip))
+
+
 @click.group(cls=LazyGroup, invoke_without_command=True)
 @click.option("--home", metavar="DIR", callback=_set_home, is_eager=True, expose_value=False,
               help="Directorio base (por defecto FOGAR_GATEWAY_HOME o ~/.fogar-gateway).")
@@ -86,6 +114,8 @@ def _set_home(ctx: click.Context, param: click.Parameter, value: str | None) -> 
 @click.pass_context
 def cli(ctx: click.Context, url: str, token: str | None, as_json: bool, yes: bool) -> None:
     """Administra el gateway de Fogar."""
+    if ctx.get_parameter_source("url") == click.core.ParameterSource.DEFAULT:
+        url = _local_url()  # el único sitio: todos los comandos leen obj["url"]
     ctx.obj = {"url": url, "token": token, "json": as_json, "yes": yes}
     if ctx.invoked_subcommand is None:
         from fogar_gateway.cli import menu

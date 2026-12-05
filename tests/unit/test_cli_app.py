@@ -5,6 +5,8 @@ import sys
 import tomllib
 from pathlib import Path
 
+import click
+import pytest
 from click.testing import CliRunner
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -63,6 +65,62 @@ def test_help_hides_serve():
 
     out = CliRunner().invoke(cli, ["--help"]).output
     assert not any(line.startswith("  serve") for line in out.splitlines())
+
+
+_SEEN: list[str] = []
+
+
+@click.command()
+@click.pass_context
+def _probe(ctx):
+    _SEEN.append(ctx.find_root().obj["url"])
+
+
+def _url_seen(args, monkeypatch, tmp_path, *, env=None, config=None, gw_url=None):
+    """La `url` que reciben los subcomandos con GATEWAY_HOST del entorno o de config.env."""
+    from fogar_gateway.cli import app
+
+    monkeypatch.setenv("FOGAR_GATEWAY_HOME", str(tmp_path))
+    for name, value in (("GATEWAY_HOST", env), ("FOGAR_GW_URL", gw_url)):
+        monkeypatch.delenv(name, raising=False)
+        if value is not None:
+            monkeypatch.setenv(name, value)
+    if config is not None:
+        (tmp_path / "config.env").write_text(config)
+    monkeypatch.setitem(app.COMMANDS, "probe", (f"{__name__}:_probe", "x"))
+    _SEEN.clear()
+    r = CliRunner().invoke(app.cli, [*args, "probe"])
+    assert r.exit_code == 0, r.output
+    return _SEEN[0]
+
+
+@pytest.mark.parametrize("host, expected", [
+    ("192.168.1.20", "http://192.168.1.20:8004"),
+    ("fe80::1", "http://[fe80::1]:8004"),
+    ("gw.local", "http://gw.local:8004"),
+    ("0.0.0.0", "http://127.0.0.1:8004"),
+    ("::", "http://127.0.0.1:8004"),
+    ("", "http://127.0.0.1:8004"),
+    ("no es un host", "http://127.0.0.1:8004"),
+])
+def test_default_url_follows_gateway_host(host, expected, monkeypatch, tmp_path):
+    assert _url_seen([], monkeypatch, tmp_path, env=host) == expected
+
+
+def test_default_url_reads_gateway_host_from_config_env(monkeypatch, tmp_path):
+    assert _url_seen([], monkeypatch, tmp_path, config="GATEWAY_HOST=10.0.0.5\n") == "http://10.0.0.5:8004"
+    assert _url_seen([], monkeypatch, tmp_path) == "http://10.0.0.5:8004"
+    assert _url_seen([], monkeypatch, tmp_path, env="") == "http://127.0.0.1:8004"  # el entorno gana
+
+
+def test_default_url_without_gateway_host_is_loopback(monkeypatch, tmp_path):
+    assert _url_seen([], monkeypatch, tmp_path) == "http://127.0.0.1:8004"
+
+
+def test_explicit_url_wins_over_gateway_host(monkeypatch, tmp_path):
+    explicit = "http://127.0.0.1:8014"
+    assert _url_seen(["--url", explicit], monkeypatch, tmp_path, env="192.168.1.20") == explicit
+    assert _url_seen([], monkeypatch, tmp_path, env="192.168.1.20", gw_url=explicit) == explicit
 
 
 def test_serve_still_invocable():
