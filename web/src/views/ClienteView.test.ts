@@ -22,8 +22,17 @@ const rotateClientKey = vi.mocked(admin.rotateClientKey)
 const deleteClient = vi.mocked(admin.deleteClient)
 const updateClient = vi.mocked(admin.updateClient)
 const listUsers = vi.mocked(admin.listUsers)
-vi.mock('@/api/tools', () => ({ getProfiles: vi.fn(() => Promise.resolve([])), linkProfile: vi.fn(), deleteProfile: vi.fn() }))
-const getProfiles = vi.mocked((await import('@/api/tools')).getProfiles)
+vi.mock('@/api/tools', () => ({
+  getProfiles: vi.fn(() => Promise.resolve([])),
+  linkProfile: vi.fn(),
+  deleteProfile: vi.fn(),
+  getFamilies: vi.fn(() => Promise.resolve([])),
+  assignFamily: vi.fn(),
+}))
+const toolsApi = await import('@/api/tools')
+const getProfiles = vi.mocked(toolsApi.getProfiles)
+const getFamilies = vi.mocked(toolsApi.getFamilies)
+const assignFamily = vi.mocked(toolsApi.assignFamily)
 
 const cliente: ClientResponse = {
   id: 'c1',
@@ -385,6 +394,21 @@ describe('ClienteView: herramientas para el agente (#480)', () => {
     await enviar(el)
     expect(updateClient).toHaveBeenCalled()
     expect(el.textContent).toContain('tv_activity')
+  })
+
+  it('tras dejar libre la familia relee el aparato: sus herramientas se van', async () => {
+    const tools = { family: 'tv', online: true, tools: [{ name: 'tv_activity', confirm: false }] }
+    const tele = { ...cliente, scopes: ['conversations:write', 'tools:provide'] }
+    getClient.mockResolvedValueOnce({ ...tele, tools }).mockResolvedValue({ ...tele, tools: null })
+    getFamilies.mockResolvedValue([{ family: 'tv', device_id: 'c1', assigned: true }])
+    assignFamily.mockResolvedValue({ family: 'tv', device_id: null, assigned: false })
+    const { el, boton } = await mount('owner')
+    expect(el.textContent).toContain('Herramientas para el agente')
+    boton('Dejarla libre').click()
+    await flush()
+    expect(assignFamily).toHaveBeenCalledWith('tv', null)
+    expect(getClient).toHaveBeenCalledTimes(2)
+    expect(el.textContent).not.toContain('Herramientas para el agente')
   })
 
   it('«Perfiles personales» solo se piden a un admin', async () => {

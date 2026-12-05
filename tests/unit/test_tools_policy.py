@@ -55,6 +55,14 @@ def test_resource_rules_table(c: str, d: str) -> None:
         assert decision.reason == "not_visible"
 
 
+def test_a_tool_disabled_by_an_admin_is_not_visible() -> None:
+    from dataclasses import replace
+
+    off = replace(_tool(level="read"), enabled=False)
+    assert decide(_conv(None), _dev(None), off, UNKNOWN).reason == "not_visible"
+    assert decide(_conv(None), _dev(None), _tool(level="read"), UNKNOWN).effect == "allow"
+
+
 def test_confirm_never_allowed() -> None:
     assert decide(_conv(None), _dev(None), _tool(confirm=True), UNKNOWN).effect == "deny"
     assert decide(_conv(None), _dev(None), _tool(confirm=True, level="read"), UNKNOWN).effect == "deny"

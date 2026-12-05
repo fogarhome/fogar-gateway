@@ -6,7 +6,7 @@ cuatro métodos que el plugin registra en OpenClaw (`PLUGIN_METHODS`):
 - `fogar.hello` `{}` → `{"version", "families": {"tv": ["tv_activity", …]}}`: qué familias y
   herramientas conoce el plugin (`known()`, lo que acepta `parse_catalog`).
 - `fogar.catalog` `{"tools": [...], "audiences": {sessionKey: "household" | "person:<id>"}}`: el
-  catálogo vivo (sin las herramientas `confirm`, cada una con su `level` efectivo) y el público
+  catálogo vivo (sin las herramientas `confirm` ni las que desactivó un admin, cada una con su `level` efectivo) y el público
   de las conversaciones con actividad en los últimos `AUDIENCE_DAYS` días, la más reciente
   primero, como mucho `MAX_AUDIENCES`. Cada audiencia es un texto: el plugin 0.1.0 rechaza el
   catálogo entero si un valor no lo es (un campo extra en una herramienta, como `level`, sí lo
@@ -396,7 +396,7 @@ class PluginLink:
                 "visibility": visibility_of(provider),
             }
             for provider, spec, online in self._catalog.snapshot(self._clock())
-            if not spec.confirm
+            if not spec.confirm and spec.enabled
         ]
         audiences = {c.session_key: audience_key(c) for c in self._active()}
         return {"tools": tools, "audiences": audiences}

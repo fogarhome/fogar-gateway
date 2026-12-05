@@ -119,7 +119,7 @@ def test_safe_decide_matches_decide():
 
 
 def test_safe_decide_fails_closed(monkeypatch, caplog):
-    def boom(*_args):
+    def boom(*_args, **_kwargs):
         raise RuntimeError("texto que no debe salir")
 
     monkeypatch.setattr(policy, "decide", boom)
@@ -147,6 +147,28 @@ def _physical_security_actions():
         for action in ("open_cover", "set_cover_position"):
             rows.append((CATALOG["cover"][action], ent("cover.x", cls)))
     return [(spec, entity, level_of(spec, entity)) for spec, entity in rows]
+
+
+def test_security_floor_is_a_rule_of_authorize_not_only_of_the_catalog():
+    """ADR §2.4: aunque el catálogo dijera `everyday` (un error, un cambio), `authorize` no deja
+    abrir una cerradura, desarmar la alarma ni abrir el garaje por debajo de `sensitive`."""
+    from fogar_gateway.services.ha.policy import security_floor
+
+    for spec, entity, _level in _physical_security_actions():
+        assert security_floor(spec.domain, spec.action, entity["device_class"]), spec
+        for override in (None, "all_delicate"):
+            assert decide("limited", "everyday", True, override, security=True) == Decision(
+                "deny", "delicate_requires_admin"
+            )
+            assert decide("admin", "everyday", True, override, security=True).kind == "confirm"
+            assert decide("machine", "everyday", True, override, security=True).kind == "confirm"
+    # Lo cotidiano de esas mismas entidades no lleva suelo: cerrar, armar, cerrar el garaje.
+    for domain, action, cls in (
+        ("lock", "lock", None), ("alarm_control_panel", "alarm_arm_away", None),
+        ("cover", "close_cover", "garage"), ("cover", "open_cover", "shutter"),
+        ("light", "turn_on", None),
+    ):
+        assert not security_floor(domain, action, cls), (domain, action, cls)
 
 
 def test_locks_alarm_and_garage_have_a_sensitive_floor_that_no_override_lowers():
@@ -185,3 +207,12 @@ def test_unknown_values_fail_closed():
     assert safe_decide("limited", "raro", True, None).kind == "deny"  # type: ignore[arg-type]
     assert safe_decide("admin", "raro", True, None).kind != "allow"  # type: ignore[arg-type]
     assert safe_decide("admin", "everyday", True, "raro").kind != "allow"  # type: ignore[arg-type]
+
+
+def test_security_cover_tables_match_the_catalog():
+    # El suelo tiene su propia tabla (a propósito: no se fía del catálogo), pero las dos deben
+    # decir lo mismo: si una cambia sin la otra, el suelo y el catálogo divergen en silencio.
+    from fogar_gateway.services.ha import actions
+
+    assert policy._SECURITY_COVERS == actions._DELICATE_COVER_CLASSES
+    assert policy._SECURITY_COVER_ACTIONS == actions._DELICATE_COVER_ACTIONS

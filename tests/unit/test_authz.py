@@ -137,6 +137,23 @@ def test_resource_rules_of_a_ha_entity():
         assert authorize(who, op, res(True, "blocked")).reason == "entity_blocked"
 
 
+def test_security_floor_of_a_ha_entity_is_never_below_sensitive():
+    # ADR §2.4: cerraduras, alarma y garaje. Aunque la acción llegue como `operate`, es `sensitive`.
+    op = ACTIONS["ha.entity.act"]
+    floor = Resource("ha_entity", "lock.x", True, None, security_floor=True)
+    limited = _actor("unknown", "member", frozenset({"home:read", "home:control"}))
+    member = _actor("person", "member", frozenset({"home:control"}))
+    admin = _actor("person", "owner", frozenset({"home:admin"}))
+    assert authorize(limited, op, floor) == Decision("deny", "insufficient_role", "sensitive", op.id)
+    assert authorize(member, op, floor).effect == "deny"
+    assert authorize(admin, op, floor) == Decision("confirm", None, "sensitive", op.id)
+    assert authorize(_actor("system", "owner", ALL_SCOPES), op, floor).effect == "confirm"
+    agent = _actor("person", "owner", frozenset({"home:admin"}), channel="agent")
+    assert authorize(agent, op, floor).reason == "agent_ceiling"
+    blocked = Resource("ha_entity", "lock.x", True, "blocked", security_floor=True)
+    assert authorize(admin, op, blocked).reason == "entity_blocked"
+
+
 def test_ha_rules_only_apply_to_ha_entities():
     # Un recurso de otro tipo no hereda `exposed`/`override` (con ellos un admin vería `blocked`, un
     # miembro `not_exposed`): sin regla propia es deny `policy_error` para todos.

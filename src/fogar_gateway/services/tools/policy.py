@@ -28,7 +28,7 @@ _FALLBACK: Final = TOOLS_CALL["manage"]  # el nivel de lo que no se pudo decidir
 
 def decide(conversation: Conversation | None, provider: Client, tool: ToolSpec, actor: Actor) -> Decision:
     """¿Puede `actor` (quien habla en el turno) usar `tool` de `provider` en `conversation`?
-    Falla cerrado: sin conversación, `confirm`, otro hogar, un aparato personal de otra persona,
+    Falla cerrado: sin conversación, `confirm` o desactivada por un admin, otro hogar, un aparato personal de otra persona,
     un nivel fuera del registro o cualquier error → deny. Las reglas de recurso (hogar, dueño)
     van antes; luego manda `authorize` (techo del agente)."""
     action = _FALLBACK
@@ -41,8 +41,12 @@ def decide(conversation: Conversation | None, provider: Client, tool: ToolSpec, 
         if found is None:
             return deny("policy_error")
         action = found
-        # `not_visible`: no es de este actor (también una herramienta desactivada con `confirm`).
-        if conversation is None or tool.confirm or provider.home_id != conversation.home_id:
+        # `not_visible`: no es de este actor (también una herramienta desactivada: con `confirm` por
+        # el aparato o por un admin desde el panel).
+        if (
+            conversation is None or tool.confirm or not tool.enabled
+            or provider.home_id != conversation.home_id
+        ):
             return deny("not_visible")
         if provider.user_id is not None and conversation.owner_user_id != provider.user_id:
             return deny("not_visible")

@@ -7,7 +7,9 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, delete, func
+from sqlalchemy import CursorResult, delete, exists, func, insert, literal, update
+from sqlalchemy import select as sa_select
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
 from fogar_gateway.db.database import get_engine
@@ -15,15 +17,17 @@ from fogar_gateway.db.models import (
     DEFAULT_HOME_ID,
     ClientRecord,
     DeviceProfileRecord,
+    DisabledToolRecord,
     MembershipRecord,
     ToolCallRecord,
+    ToolFamilyRecord,
     UserRecord,
 )
 from fogar_gateway.services.audit import foreign_conversations
 from fogar_gateway.services.authz import Actor
 from fogar_gateway.services.db_client import effective_scopes
 from fogar_gateway.services.scopes import ADMIN_ROLES, MEMBER, Role
-from fogar_gateway.services.tools.catalog import DeviceProfile
+from fogar_gateway.services.tools.catalog import HOUSEHOLD_FAMILIES, DeviceProfile
 
 # Retención del registro: lo que llegue antes.
 CALLS_KEEP_DAYS = 90
@@ -167,6 +171,102 @@ def prune(now: datetime) -> int:
             removed += _deleted(session, col(ToolCallRecord.id) <= overflow)
         session.commit()
     return removed
+
+
+# --- lo que decide un admin: herramientas desactivadas y familias del hogar -------------
+# `ToolCatalog` lleva el espejo en memoria (`load` al arrancar); quien cambia esto se lo dice.
+
+
+def load_settings() -> tuple[dict[str, str | None], dict[str, set[str]]]:
+    """(familia del hogar → aparato o None si está vacante, aparato → herramientas desactivadas),
+    para `ToolCatalog.load`."""
+    with Session(get_engine()) as session:
+        owners = {r.family: r.client_id for r in session.exec(select(ToolFamilyRecord))}
+        disabled: dict[str, set[str]] = {}
+        for r in session.exec(select(DisabledToolRecord)):
+            disabled.setdefault(r.client_id, set()).add(r.tool)
+    return owners, disabled
+
+
+def set_tool_enabled(session: Session, client_id: str, tool: str, enabled: bool) -> bool:
+    """Activa o desactiva la herramienta del aparato en `session` (sin `commit`: la fila de
+    auditoría va en la misma transacción). False si ya estaba así."""
+    record = session.get(DisabledToolRecord, (client_id, tool))
+    if enabled == (record is None):
+        return False
+    if record is None:
+        session.add(DisabledToolRecord(client_id=client_id, tool=tool))
+    else:
+        session.delete(record)
+    return True
+
+
+def claim_family(home_id: str, family: str, client_id: str) -> tuple[bool, str | None]:
+    """El primero que declara una familia del hogar que nunca tuvo dueño se la queda, guardado, y
+    solo si sigue activo y sin retirar (en el mismo INSERT: un retiro a la vez no la deja a un
+    retirado). Devuelve lo que hay en la BD después: (hay fila, su aparato; None = vacante)."""
+    claimable = sa_select(
+        literal(home_id), literal(family), literal(client_id), literal(False),
+        literal(datetime.now(UTC), ToolFamilyRecord.__table__.c.updated_at.type),  # type: ignore[attr-defined]
+    ).where(
+        exists().where(
+            col(ClientRecord.id) == client_id, col(ClientRecord.home_id) == home_id,
+            col(ClientRecord.is_active), col(ClientRecord.retired_at).is_(None),
+        )
+    )
+    columns = ("home_id", "family", "client_id", "assigned", "updated_at")
+    with Session(get_engine()) as session:
+        if session.get(ToolFamilyRecord, (home_id, family)) is None:
+            try:
+                session.execute(insert(ToolFamilyRecord).from_select(columns, claimable))
+                session.commit()
+            except IntegrityError:  # otro hilo la guardó entre medias: manda la suya
+                session.rollback()
+        record = session.get(ToolFamilyRecord, (home_id, family), populate_existing=True)
+        return (False, None) if record is None else (True, record.client_id)
+
+
+def assign_family(session: Session, home_id: str, family: str, client_id: str | None) -> bool:
+    """Un admin da la familia a `client_id` (None = vacante: nadie la toma hasta que un admin la
+    asigne) en `session`, sin `commit`. False si ya estaba así."""
+    record = session.get(ToolFamilyRecord, (home_id, family))
+    if record is not None and record.client_id == client_id and (record.assigned or client_id is None):
+        return False
+    record = record or ToolFamilyRecord(home_id=home_id, family=family)
+    record.client_id, record.assigned = client_id, client_id is not None
+    record.updated_at = datetime.now(UTC)
+    session.add(record)
+    return True
+
+
+def list_families(home_id: str) -> list[dict[str, Any]]:
+    """Cada familia del hogar con su aparato (`device_id`, null = sin dueño o vacante) y si la
+    eligió un admin."""
+    with Session(get_engine()) as session:
+        rows = {
+            r.family: r for r in session.exec(
+                select(ToolFamilyRecord).where(ToolFamilyRecord.home_id == home_id)
+            )
+        }
+        return [
+            {
+                "family": family,
+                "device_id": rows[family].client_id if family in rows else None,
+                "assigned": family in rows and rows[family].assigned,
+            }
+            for family in sorted(HOUSEHOLD_FAMILIES)
+        ]
+
+
+def forget_device(session: Session, client_id: str) -> None:
+    """Un aparato retirado: sus familias del hogar quedan vacantes (nadie las toma hasta que un
+    admin las asigne) y fuera sus herramientas desactivadas (en la transacción de `retire_client`)."""
+    session.execute(
+        update(ToolFamilyRecord)
+        .where(col(ToolFamilyRecord.client_id) == client_id)
+        .values(client_id=None, assigned=False, updated_at=datetime.now(UTC))
+    )
+    session.execute(delete(DisabledToolRecord).where(col(DisabledToolRecord.client_id) == client_id))
 
 
 # --- perfiles personales ----------------------------------------------------------------

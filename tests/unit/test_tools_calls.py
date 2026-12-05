@@ -112,6 +112,7 @@ class Env:
     def provide(self, c: Client, *tools: ToolSpec) -> FakeDevice:
         # una familia del hogar (`tv`) no la ofrece un aparato personal: el suyo es otra
         family = "tv" if c.user_id is None else "notes"
+        self.catalog.note_owner("tv", c.id)  # lo que guarda la ruta (`claim_family`): el primero
         self.catalog.put(c, DeviceCatalog(family, tools or (spec(),), ()), self.clock())
         self.fresh[c.key_hash] = c
         dev = self.hub.devices.setdefault(c.id, FakeDevice())
@@ -208,6 +209,36 @@ async def test_confirm_tool_not_allowed(monkeypatch):
     res = await env.calls.handle(call())
     assert res.error == "not_allowed"
     assert dev.published == []
+
+
+async def test_a_tool_disabled_by_an_admin_is_not_allowed(monkeypatch):
+    env = Env(monkeypatch)
+    c = client()
+    dev = env.provide(c)
+    env.catalog.set_enabled(c.id, spec().name, False)
+    res = await env.calls.handle(call())
+    assert res.error == "not_allowed"
+    assert dev.published == []
+    env.catalog.set_enabled(c.id, spec().name, True)  # reactivada, vuelve a servirse
+    task = asyncio.create_task(env.calls.handle(call()))
+    ev = await until_published(dev)
+    env.calls.resolve(c.id, ev["call_id"], {"ok": True, "result": 1})
+    assert (await task).ok
+
+
+async def test_a_tool_disabled_during_the_call_never_reaches_the_device(monkeypatch):
+    env = Env(monkeypatch)
+    c = client()
+    dev = env.provide(c)
+
+    async def profile_while_an_admin_disables_it(cid, uid):
+        env.catalog.set_enabled(c.id, spec().name, False)  # entre la decisión y la publicación
+        return None
+
+    monkeypatch.setattr(env.calls, "_profile", profile_while_an_admin_disables_it)
+    res = await env.calls.handle(call(sk=MINE_SK))
+    assert res.error == "not_allowed" and dev.published == []
+    assert env.records[0]["outcome"] == "not_allowed"
 
 
 @pytest.mark.parametrize("args", [{"title": "x"}, ["x"], "x"])  # también los no-objeto

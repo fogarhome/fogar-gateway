@@ -41,6 +41,10 @@ PROBES = {
         "/system/services/orchestrator/reconnect", headers=x["machine"]),
     "PUT /home/devices/{client_id}/profiles/{profile_id}": lambda c, h, x: c.put(
         f"/home/devices/{x['device']}/profiles/tv:ana", json={"user_id": x["user"]}, headers=h),
+    "PUT /home/devices/{client_id}/tools/{tool}": lambda c, h, x: c.put(
+        f"/home/devices/{x['device']}/tools/tv_power", json={"enabled": False}, headers=h),
+    "PUT /home/tools/families/{family}": lambda c, h, x: c.put(
+        "/home/tools/families/tv", json={"device_id": x["device"]}, headers=h),
     "PUT /home/ha/policies/{entity_id:path}": lambda c, h, x: c.put(
         "/home/ha/policies/light.salon", json={"mode": "blocked"}, headers=h),
     "PUT /home/users/{user_id}/password": lambda c, h, x: c.put(
@@ -67,7 +71,11 @@ def test_every_manage_write_route_has_a_probe():
 
 @pytest.fixture
 def context(client, owner, ready, db_engine, mock_registry, admin_headers):
-    device = client.post("/home/devices", json={"name": "Aparato"}, headers=owner).json()["id"]
+    # Con `tools:provide`: solo a un aparato que puede ofrecerlas se le da una familia del hogar.
+    scopes = ["conversations:read", "conversations:write", "tools:provide"]
+    device = client.post(
+        "/home/devices", json={"name": "Aparato", "scopes": scopes}, headers=owner
+    ).json()["id"]
     with Session(db_engine) as s:
         s.add(DeviceProfileRecord(client_id=device, profile_id="tv:ana", label="Ana"))
         s.commit()
