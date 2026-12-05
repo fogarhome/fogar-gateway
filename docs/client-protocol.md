@@ -1647,8 +1647,9 @@ Cada herramienta tiene un **nivel** (`read` < `operate` < `sensitive` < `manage`
 | Mínimo del gateway (familia `tv`) | Herramientas | Por qué |
 |---|---|---|
 | `read` | `tv_state`, `tv_events`, `tv_activity`, `tv_links` | solo cuentan el estado de la tele |
-| `sensitive` | `tv_screenshot`, `tv_show_html`, `tv_type`, `tv_click_at`, `tv_click_text`, `tv_open` | ven o actúan sobre la pantalla, también en sesiones de cuentas ya abiertas (capturas, teclear, pulsar, abrir una URL cualquiera, pintar HTML propio) |
+| `sensitive` | `tv_screenshot`, `tv_show_html`, `tv_click_at`, `tv_click_text` | ven o actúan sobre la pantalla, también en sesiones de cuentas ya abiertas (capturas, pulsar, pintar HTML propio) |
 | `manage` | `tv_admin_link` | da acceso de administración a la tele |
+| `operate` | `tv_type`, `tv_open` | teclear y abrir una URL, para que el agente pueda buscar y abrir páginas. Riesgo aceptado: una inyección de prompt podría escribir en una cuenta con la sesión abierta en la tele |
 | `operate` | las demás (`tv_channel`, `tv_close`, `tv_idle`, `tv_key`, `tv_media`, `tv_nav`, `tv_netflix`, `tv_open_app`, `tv_power`, `tv_present`, `tv_source`, `tv_spotify`, `tv_toast`, `tv_update`, `tv_volume`, `tv_youtube`) | mando cotidiano y reversible; los datos personales de Netflix los protege el `audience`/`profile` |
 
 La tabla es una constante del gateway (`TOOL_FLOORS`). Una herramienta nueva se añade a ella con su nivel. Lo que sí decide un admin es **desactivar** una herramienta de un aparato (abajo, «Lo que decide un admin»).

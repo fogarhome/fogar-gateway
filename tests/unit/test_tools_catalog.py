@@ -421,10 +421,11 @@ def test_tv_floors_table():
 
     for name in ("tv_state", "tv_events", "tv_activity", "tv_links"):
         assert TOOL_FLOORS[name] == "read"
-    for name in ("tv_screenshot", "tv_show_html", "tv_type", "tv_click_at", "tv_click_text", "tv_open"):
+    for name in ("tv_screenshot", "tv_show_html", "tv_click_at", "tv_click_text"):
         assert TOOL_FLOORS[name] == "sensitive"
     assert TOOL_FLOORS["tv_admin_link"] == "manage"
-    assert TOOL_FLOORS["tv_volume"] == "operate"
+    for name in ("tv_volume", "tv_type", "tv_open"):
+        assert TOOL_FLOORS[name] == "operate"
 
 
 def test_confirm_does_not_change_the_level():
