@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.4.0](https://github.com/fogarhome/fogar-gateway/compare/v5.3.0...v5.4.0) (2026-12-05)
+
+### Features
+
+* **authz:** capa de autorización centralizada (Actor, niveles, auditoría) ([#493](https://github.com/fogarhome/fogar-gateway/issues/493)) ([208493e](https://github.com/fogarhome/fogar-gateway/commit/208493e1d2c44afe89a4421547314e65a82fb614))
+
 ## [5.3.0](https://github.com/fogarhome/fogar-gateway/compare/v5.2.1...v5.3.0) (2026-12-04)
 
 ### Features
