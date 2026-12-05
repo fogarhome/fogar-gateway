@@ -57,8 +57,8 @@ export function openStateStream(options: StateStreamOptions): () => void {
         signal: ctrl.signal,
       })
       if (response.status === 401) {
-        // Se para del todo (incluido el listener de visibilidad) antes de avisar: si no, al volver
-        // a la pestaña se reabriría el flujo con un token ya rechazado.
+        // Se para del todo antes de avisar: quien llama no vuelve a llamar a stop tras el 401 y el
+        // listener de visibilidad quedaría colgado (con el token) para siempre.
         stop()
         options.onUnauthorized()
         return

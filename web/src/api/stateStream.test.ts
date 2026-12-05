@@ -31,7 +31,10 @@ describe('createSseParser', () => {
 })
 
 describe('openStateStream', () => {
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
 
   it('en el 401 quita el listener de visibilidad antes de avisar', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ status: 401, ok: false, body: null }))
@@ -43,6 +46,5 @@ describe('openStateStream', () => {
     openStateStream({ token: 't', onState: vi.fn(), onConnection: vi.fn(), onUnauthorized })
     await vi.waitFor(() => expect(onUnauthorized).toHaveBeenCalledTimes(1))
     expect(removedBeforeNotice).toBe(true)
-    remove.mockRestore()
   })
 })
