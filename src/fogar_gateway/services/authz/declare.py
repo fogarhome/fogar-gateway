@@ -1,6 +1,6 @@
 """Lo que cada punto de entrada declara a la prueba de inventario (`tests/unit/test_authz_inventory.py`).
 
-Un punto de entrada lleva `fn.authz = (tipo, acciones)`: `gate` protege (`require`, `decides`,
+Un punto de entrada lleva `fn.authz = (tipo, acciones)`: `gate` protege (`require`,
 `declares`), `filter` solo recorta lo que se ve (`sees`, un publicador) y `public` es la marca
 explícita de lo que no pide autorización. Una ruta, un WebSocket o un publicador de eventos que no
 declare nada rompe la prueba."""

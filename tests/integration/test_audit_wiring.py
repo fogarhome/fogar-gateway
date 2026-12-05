@@ -1,5 +1,5 @@
 # ruff: noqa: F811 — los fixtures de HA se importan de test_ha_control_api
-"""La auditoría en las dos puertas que se cablean en la PR 1: las decisiones de HA y todo uso de la
+"""La auditoría en dos puertas: las decisiones de HA y todo uso de la
 `X-Admin-Token` (ADR de autorización, §2.7)."""
 
 from datetime import datetime
@@ -201,7 +201,7 @@ def test_ha_audit_failure_does_not_change_the_answer(client, ready, tv, db_engin
     assert audit.counters["failed"] == 1
 
 
-# --- PR 3: lo que antes no dejaba fila ---
+# --- Denegaciones de HA que antes no dejaban fila ---
 
 
 def test_an_entity_that_is_not_visible_leaves_a_not_exposed_deny(client, ready, member, db_engine):

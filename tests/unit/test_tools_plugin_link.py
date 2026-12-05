@@ -404,7 +404,7 @@ async def test_confirm_tools_not_sent(env):
     )
     catalog.put(
         client("phone", user="u1"),
-        DeviceCatalog("phone", (spec("ph_ring", level="sensitive"),), ()), 0.0,
+        DeviceCatalog("phone", (spec("ph_ring", level="read"),), ()), 0.0,
     )
     catalog.disconnected("phone", time.monotonic())  # en su gracia: sale como offline
     link.start()
@@ -420,7 +420,7 @@ async def test_confirm_tools_not_sent(env):
         },
         {
             "name": "ph_ring", "description": "ph_ring desc", "input_schema": SCHEMA,
-            "timeout_s": 20, "level": "sensitive", "online": False, "visibility": "person:u1",
+            "timeout_s": 20, "level": "read", "online": False, "visibility": "person:u1",
         },
     ]
     # Cada audiencia es un TEXTO, como en 5.3: el plugin 0.1.0 rechaza el catálogo entero si un
@@ -430,6 +430,20 @@ async def test_confirm_tools_not_sent(env):
         "agent:main:fogar-mine": "person:u1",
     }
     assert all(isinstance(v, str) for v in payload["audiences"].values())
+
+
+async def test_tools_above_the_agent_ceiling_are_not_sent(env):
+    # El agente nunca podrá usar `sensitive`/`manage` (techo `operate`): no se le ofrecen.
+    orch, _, catalog, _, _, link = env
+    tools = (spec("tv_state", level="read"), spec("tv_netflix"),
+             spec("tv_type", level="sensitive"), spec("tv_admin_link", level="manage"))
+    catalog.put(client("tv1"), DeviceCatalog("tv", tools, ()), 0.0)
+    link.start()
+    try:
+        await until(lambda: len(orch.catalogs) == 1)
+    finally:
+        await link.aclose()
+    assert [t["name"] for t in orch.catalogs[0]["tools"]] == ["tv_state", "tv_netflix"]
 
 
 async def test_tools_disabled_by_an_admin_are_not_sent(env):

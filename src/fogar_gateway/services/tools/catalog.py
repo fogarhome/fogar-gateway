@@ -40,7 +40,8 @@ HOUSEHOLD_FAMILIES: Final = frozenset({"tv"})
 
 # El suelo de nivel de cada herramienta conocida (ADR 2026-12-04 §2.6): el aparato no decide su
 # propio nivel, el efectivo es `max(declarado, suelo)`. Una herramienta nueva de la tele se añade
-# aquí con su nivel; sin entrada ni `level` queda en `sensitive` (ADR §2.6). Persistencia editable: PR 4.
+# aquí con su nivel; sin entrada ni `level` queda en `sensitive` (ADR §2.6).
+# Los suelos son una constante del código: un admin no los edita, solo activa o desactiva herramientas.
 TOOL_FLOORS: Final[Mapping[str, Level]] = MappingProxyType({
     # Solo leen el estado de la tele.
     "tv_state": "read", "tv_events": "read", "tv_activity": "read", "tv_links": "read",

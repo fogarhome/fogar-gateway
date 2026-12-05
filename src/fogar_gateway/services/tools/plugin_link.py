@@ -57,6 +57,8 @@ RETRY_S = 30.0  # sin conexión o con un hello fallido; la reconexión no espera
 POLL_ERROR_BACKOFF_S = 1.0  # una espera rechazada por otra causa: se reintenta sin martillear
 CLOSE_CALLS_S = 2.0  # lo que `aclose` deja a las llamadas en vuelo para registrarse
 MAX_UNKNOWN = 64
+# Niveles que el agente puede usar (su techo es `operate`, `authz/engine.py`): lo demás no va al plugin.
+AGENT_LEVELS = frozenset({"read", "operate"})
 AUDIENCE_DAYS = 7  # decisión de Sito: solo las conversaciones con actividad reciente
 MAX_AUDIENCES = 200
 
@@ -385,6 +387,8 @@ class PluginLink:
         return active[:MAX_AUDIENCES]
 
     def _catalog_payload(self) -> dict[str, Any]:
+        # Solo lo que el agente puede llegar a usar: sin `confirm`, activas y bajo su techo.
+        # (`decide` vuelve a comprobarlo en cada llamada; esto evita ruido en el plugin.)
         tools = [
             {
                 "name": spec.name,
@@ -396,7 +400,7 @@ class PluginLink:
                 "visibility": visibility_of(provider),
             }
             for provider, spec, online in self._catalog.snapshot(self._clock())
-            if not spec.confirm and spec.enabled
+            if not spec.confirm and spec.enabled and spec.level in AGENT_LEVELS
         ]
         audiences = {c.session_key: audience_key(c) for c in self._active()}
         return {"tools": tools, "audiences": audiences}
