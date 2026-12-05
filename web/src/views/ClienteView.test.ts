@@ -22,6 +22,17 @@ const rotateClientKey = vi.mocked(admin.rotateClientKey)
 const deleteClient = vi.mocked(admin.deleteClient)
 const updateClient = vi.mocked(admin.updateClient)
 const listUsers = vi.mocked(admin.listUsers)
+vi.mock('@/api/tools', () => ({
+  getProfiles: vi.fn(() => Promise.resolve([])),
+  linkProfile: vi.fn(),
+  deleteProfile: vi.fn(),
+  getFamilies: vi.fn(() => Promise.resolve([])),
+  assignFamily: vi.fn(),
+}))
+const toolsApi = await import('@/api/tools')
+const getProfiles = vi.mocked(toolsApi.getProfiles)
+const getFamilies = vi.mocked(toolsApi.getFamilies)
+const assignFamily = vi.mocked(toolsApi.assignFamily)
 
 const cliente: ClientResponse = {
   id: 'c1',
@@ -58,7 +69,11 @@ async function mount(role?: Role) {
   const el = document.createElement('div')
   const pinia = createPinia()
   setActivePinia(pinia)
-  if (role) useSessionStore().user = { id: 'yo', username: 'yo', display_name: 'Yo', role }
+  if (role) {
+    useSessionStore().user = { id: 'yo', username: 'yo', display_name: 'Yo', role }
+    // Lo de admin lo da el gateway (`manage` en los niveles de /auth/me): dueño o admin con `home:admin`.
+    useSessionStore().levels = role === 'member' ? ['read', 'operate'] : ['read', 'operate', 'sensitive', 'manage']
+  }
   createApp(RouterView).use(pinia).use(router).mount(el)
   await flush()
   const boton = (texto: string) =>
@@ -277,5 +292,140 @@ describe('ClienteView: el aparato personal de un dueño (#441)', () => {
     boton('Desactivar').click()
     await flush()
     expect(toasts.map((t) => t.body)).toEqual(['Es un aparato de un dueño: solo lo cambia él.'])
+  })
+})
+
+describe('ClienteView: «Controlar la casa» (#464)', () => {
+  const casilla = (el: HTMLElement) =>
+    [...el.querySelectorAll('label')].find((l) => l.textContent?.includes('Controlar la casa'))?.querySelector('input') as HTMLInputElement | undefined
+
+  it('en un aparato del hogar, marcarla guarda home:control con sus demás scopes', async () => {
+    const hogar = { ...cliente, user_id: null, scopes: ['conversations:read', 'conversations:write'] }
+    getClient.mockResolvedValue(hogar)
+    updateClient.mockResolvedValue({ ...hogar, scopes: [...hogar.scopes, 'home:control'] })
+    const { el, boton } = await mount('owner')
+    const c = casilla(el)!
+    expect(c.checked).toBe(false)
+    c.checked = true
+    c.dispatchEvent(new Event('change'))
+    await flush()
+    expect(boton('Guardar cambios')).toBeDefined()
+    el.querySelector('form.ajustes')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    expect(updateClient).toHaveBeenCalledWith('c1', { scopes: ['conversations:read', 'conversations:write', 'home:control'] })
+    expect(casilla(el)!.checked).toBe(true)
+  })
+
+  it('en el aparato de una persona no se ofrece: lo pide ella al iniciar sesión', async () => {
+    getClient.mockResolvedValue({ ...cliente, user_id: 'u9', scopes: ['conversations:write'] })
+    const { el } = await mount('owner')
+    expect(casilla(el)).toBeUndefined()
+  })
+})
+
+describe('ClienteView: herramientas para el agente (#480)', () => {
+  const casilla = (el: HTMLElement) =>
+    [...el.querySelectorAll('label')].find((l) => l.textContent?.includes('Ofrece herramientas al agente'))?.querySelector('input') as HTMLInputElement
+  const enviar = async (el: HTMLElement) => {
+    el.querySelector('form.ajustes')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+  }
+
+  it('marcarla guarda tools:provide con sus demás scopes', async () => {
+    const hogar = { ...cliente, user_id: null, scopes: ['conversations:write'] }
+    getClient.mockResolvedValue(hogar)
+    updateClient.mockResolvedValue({ ...hogar, scopes: ['conversations:write', 'tools:provide'] })
+    const { el } = await mount('owner')
+    expect(casilla(el).checked).toBe(false)
+    casilla(el).checked = true
+    casilla(el).dispatchEvent(new Event('change'))
+    await flush()
+    await enviar(el)
+    expect(updateClient).toHaveBeenCalledWith('c1', { scopes: ['conversations:write', 'tools:provide'] })
+    expect(casilla(el).checked).toBe(true)
+  })
+
+  it('con el aparato ya marcado, la casilla viene marcada', async () => {
+    getClient.mockResolvedValue({ ...cliente, client_type: 'screen', scopes: ['conversations:write', 'tools:provide'] })
+    expect(casilla((await mount('owner')).el).checked).toBe(true)
+  })
+
+  it('cambiar el tipo a Pantalla la marca por defecto, como hace el gateway al emparejar', async () => {
+    getClient.mockResolvedValue({ ...cliente, scopes: ['conversations:write'] })
+    const { el } = await mount('owner')
+    const tipo = el.querySelector('#tipo') as HTMLSelectElement
+    tipo.value = 'screen'
+    tipo.dispatchEvent(new Event('change'))
+    await flush()
+    expect(casilla(el).checked).toBe(true)
+  })
+
+  it('descartar los cambios no marca la casilla aunque el tipo original sea Pantalla', async () => {
+    getClient.mockResolvedValue({ ...cliente, client_type: 'screen', scopes: ['conversations:write'] })
+    const { el, boton } = await mount('owner')
+    const tipo = el.querySelector('#tipo') as HTMLSelectElement
+    tipo.value = 'app'
+    tipo.dispatchEvent(new Event('change'))
+    await flush()
+    boton('Descartar').click()
+    await flush()
+    expect(casilla(el).checked).toBe(false)
+    expect(boton('Guardar cambios')).toBeUndefined()
+  })
+
+  it('con herramientas declaradas, enseña «Herramientas para el agente»; sin ellas, no', async () => {
+    getClient.mockResolvedValue({ ...cliente, tools: { family: 'tv', online: true, tools: [{ name: 'tv_activity', confirm: false }] } })
+    const { el } = await mount('owner')
+    expect(el.textContent).toContain('Herramientas para el agente')
+    expect(el.textContent).toContain('tv_activity')
+    getClient.mockResolvedValue({ ...cliente, tools: null })
+    expect((await mount('owner')).el.textContent).not.toContain('Herramientas para el agente')
+  })
+
+  it('guardar otros ajustes no hace desaparecer las herramientas (el PATCH no las trae)', async () => {
+    const tools = { family: 'tv', online: true, tools: [{ name: 'tv_activity', confirm: false }] }
+    getClient.mockResolvedValue({ ...cliente, tools })
+    updateClient.mockResolvedValue({ ...cliente, name: 'Tele 2' })
+    const { el } = await mount('owner')
+    const nombre = el.querySelector('form input') as HTMLInputElement
+    nombre.value = 'Tele 2'
+    nombre.dispatchEvent(new Event('input'))
+    await flush()
+    await enviar(el)
+    expect(updateClient).toHaveBeenCalled()
+    expect(el.textContent).toContain('tv_activity')
+  })
+
+  it('tras dejar libre la familia relee el aparato: sus herramientas se van', async () => {
+    const tools = { family: 'tv', online: true, tools: [{ name: 'tv_activity', confirm: false }] }
+    const tele = { ...cliente, scopes: ['conversations:write', 'tools:provide'] }
+    getClient.mockResolvedValueOnce({ ...tele, tools }).mockResolvedValue({ ...tele, tools: null })
+    getFamilies.mockResolvedValue([{ family: 'tv', device_id: 'c1', assigned: true }])
+    assignFamily.mockResolvedValue({ family: 'tv', device_id: null, assigned: false })
+    const { el, boton } = await mount('owner')
+    expect(el.textContent).toContain('Herramientas para el agente')
+    boton('Dejarla libre').click()
+    await flush()
+    expect(assignFamily).toHaveBeenCalledWith('tv', null)
+    expect(getClient).toHaveBeenCalledTimes(2)
+    expect(el.textContent).not.toContain('Herramientas para el agente')
+  })
+
+  it('«Perfiles personales» solo se piden a un admin', async () => {
+    const { el } = await mount('member')
+    expect(el.textContent).not.toContain('Perfiles personales')
+    expect(getProfiles).not.toHaveBeenCalled()
+    getProfiles.mockResolvedValue([{ id: 'netflix:sito', label: 'Sito', seen_at: '2026-12-03T10:00:00Z', present: true, user: null }])
+    expect((await mount('admin')).el.textContent).toContain('Perfiles personales')
+  })
+
+  it('un dueño ve a las personas en el selector de perfiles, como un admin', async () => {
+    listUsers.mockResolvedValue([
+      { id: 'u-luis', username: 'luis', display_name: 'Luis', role: 'member', agent: null, is_active: true, created_at: '2026-11-17T10:00:00Z', effective_agent: null, agent_shared: null },
+    ])
+    getProfiles.mockResolvedValue([{ id: 'netflix:sito', label: 'Sito', seen_at: '2026-12-03T10:00:00Z', present: true, user: null }])
+    const { el } = await mount('owner')
+    expect(listUsers).toHaveBeenCalled()
+    expect([...el.querySelectorAll('.perfiles option')].map((o) => o.textContent)).toContain('Luis')
   })
 })

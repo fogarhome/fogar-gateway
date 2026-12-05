@@ -57,6 +57,16 @@ export interface OpenClawAccess {
   identity_error_text: string | null
 }
 
+export type HomeAssistantBridge =
+  | { connected: false }
+  | {
+      connected: true
+      device: { id: string; name: string }
+      since: string
+      ha_version: string | null
+      integration_version: string | null
+    }
+
 export interface GatewayState {
   gateway: { started_at: string; uptime_s: number; version?: string } // version desde v1.29.0
   services: {
@@ -73,6 +83,26 @@ export interface GatewayState {
     sessions_active: number
   }
   sessions: LiveSession[]
+  /** El puente de Home Assistant (#457); un gateway anterior no lo manda. */
+  home_assistant?: HomeAssistantBridge
+  /** El anuncio mDNS (#472); un gateway anterior no lo manda. */
+  mdns?: { state: string }
+  /** El plugin Fogar y las herramientas de los aparatos (#480); un gateway anterior no lo manda. */
+  tools?: ToolsState
+}
+
+/** `/system/access` (src/fogar_gateway/access.py, `Route`): las vías para llegar al gateway; una sola va `recommended`. */
+export interface AccessRoute {
+  kind: string
+  url: string
+  https: boolean
+  status: string
+  detail: string
+  recommended: boolean
+}
+export interface AccessInfo {
+  docker: boolean
+  routes: AccessRoute[]
 }
 
 // Clientes: src/models/admin_schemas.py. `client_type` se valida solo al escribir (ClientType);
@@ -91,6 +121,8 @@ export interface ClientResponse {
   created_at: string
   /** 4.0: `null`, un aparato del hogar (emparejado); con valor, la sesión de esa persona. */
   user_id?: string | null
+  /** Los permisos concedidos (guardados); lo efectivo lo recorta el gateway. */
+  scopes?: string[]
   /** Lo que sabe hacer (lo manda el propio aparato); solo se enseña. */
   capabilities?: string[] | null
   last_seen_at?: string | null
@@ -102,6 +134,55 @@ export interface ClientResponse {
   silence_timeout_s: number
   push_enabled: boolean
   tool_calls_enabled: boolean
+  /** #480: solo `GET /home/devices/{id}`; `null` si no declaró herramientas (o caducaron). */
+  tools?: DeviceTools | null
+}
+
+/** Lo que el aparato ofrece al agente (#480): la familia, sus herramientas y si tiene `/events` abierto. */
+export interface DeviceTools {
+  family: string
+  /** `enabled: false` = un admin la desactivó: ni se ofrece al agente ni se puede llamar. */
+  tools: { name: string; confirm: boolean; level?: string; enabled?: boolean }[]
+  online: boolean
+}
+
+/** `GET /home/tools/families`: una familia del hogar (`tv`) y el aparato que la tiene (`null` = libre). */
+export interface ToolFamily {
+  family: string
+  device_id: string | null
+  /** true = la eligió un admin; false = la tomó el primero que la declaró. */
+  assigned: boolean
+}
+
+/** `GET /home/devices/{id}/profiles` (#480): un perfil personal del aparato y la persona enlazada. */
+export interface DeviceProfile {
+  id: string
+  label: string
+  seen_at: string
+  /** El último catálogo del aparato lo incluía; `false`, el perfil desapareció y se conserva. */
+  present: boolean
+  user: { id: string; name: string } | null
+}
+
+/** `GET /home/tools/calls` (#480): una llamada de herramienta. Nunca lleva argumentos ni resultado. */
+export interface ToolCallRow {
+  id: number
+  at: string
+  conversation_id: string | null
+  tool: string
+  outcome: string
+  ms: number
+  device: { id: string; name: string } | null
+  user: { id: string; name: string } | null
+}
+
+/** El bloque `tools` de `/system/state` (#480). */
+export interface ToolsState {
+  status: 'ok' | 'missing' | 'unknown' | 'error'
+  version: string | null
+  families: Record<string, string[]>
+  unknown_tools: string[]
+  devices: number
 }
 
 /** Crear y rotar: la única vez que llega la clave. Nunca se guarda en un store de admin ni se loguea. */
@@ -113,9 +194,9 @@ export interface ClientWithKey extends ClientResponse {
 export type PairingState = 'open' | 'used' | 'expired' | 'cancelled'
 
 /** Plantilla de `POST /home/pairing`: los campos de crear un cliente, todos opcionales y sin clave. */
-export type PairingTemplate = Partial<Omit<ClientResponse, 'id' | 'key_fp' | 'is_active' | 'created_at' | 'client_type'>> & {
+export type PairingTemplate = Partial<Omit<ClientResponse, 'id' | 'key_fp' | 'is_active' | 'created_at' | 'client_type' | 'scopes'>> & {
   client_type?: ClientType | null
-  /** 5.0: los permisos que concede el código (un aparato del hogar llega como mucho a `home:read`). */
+  /** 5.0: los permisos que concede el código (un aparato del hogar llega como mucho a `home:read` y `home:control`). */
   scopes?: string[]
 }
 
@@ -296,6 +377,140 @@ export interface Me {
   user: { id: string; username: string; display_name: string; role: UserRole }
   home: { id: string; name: string } | null
   device: MyDevice | null
+  /** Los scopes efectivos de este aparato (#410). */
+  scopes?: string[]
+  /** Los niveles de acceso que puedo usar con este aparato: `read` < `operate` < `sensitive` < `manage`. */
+  levels?: string[]
   /** Mi dispositivo de avisos (uno de mis aparatos personales); `null`, ninguno. */
   notify_client_id: string | null
+}
+
+// La casa de Home Assistant (#462): lo que sirve GET /home/ha/stream. Solo lectura; los atributos
+// llegan ya filtrados por el gateway.
+export type HaStatus = 'disconnected' | 'syncing' | 'ready' | 'unavailable' | 'auth_invalid' | 'disabled'
+
+export interface HaSummary {
+  type: 'status'
+  status: HaStatus
+  ha_version: string | null
+  synced_at: string | null
+  counts: { floors: number; areas: number; devices: number; entities: number }
+}
+
+export interface HaFloor {
+  floor_id: string
+  name: string
+  level: number | null
+  icon: string | null
+}
+
+export interface HaArea {
+  area_id: string
+  name: string
+  floor_id: string | null
+  icon: string | null
+}
+
+export interface HaDevice {
+  id: string
+  name: string | null
+  area_id: string | null
+  manufacturer: string | null
+  model: string | null
+}
+
+export interface HaLabel {
+  label_id: string
+  name: string
+  color: string | null
+}
+
+export interface HaEntity {
+  entity_id: string
+  name: string | null
+  domain: string
+  device_class: string | null
+  area_id: string | null
+  device_id: string | null
+  labels: string[]
+  /** `null`: la entidad está en el registro pero HA no le da estado. */
+  state: string | null
+  last_changed: string | null
+  attributes: Record<string, unknown>
+  /** `null`: no se sabe (el usuario de HA no puede leer la exposición a Assist). */
+  exposed: boolean | null
+  hidden: boolean
+  entity_category: string | null
+}
+
+export interface HaSnapshot {
+  type: 'snapshot'
+  as_of: string
+  floors: HaFloor[]
+  areas: HaArea[]
+  devices: HaDevice[]
+  entities: HaEntity[]
+  labels: HaLabel[]
+}
+
+export interface HaStateEvent {
+  type: 'state'
+  entity_id: string
+  state?: string
+  last_changed?: string | null
+  attributes?: Record<string, unknown>
+  removed?: boolean
+}
+
+export type HaStreamEvent = HaSummary | HaSnapshot | HaStateEvent
+
+// Control de la casa (#464): src/fogar_gateway/api/ha_control_routes.py.
+export type HaDecision = 'allow' | 'confirm' | 'deny'
+
+/** Una acción del catálogo sobre una entidad, con lo que la política decide para quien llama. */
+export interface HaControl {
+  action: string
+  level: 'everyday' | 'delicate'
+  decision: HaDecision
+  /** Solo con `deny`: `not_exposed`, `delicate_requires_admin`, `entity_blocked`, `policy_error`, `missing_scope`. */
+  reason: string | null
+}
+
+/** `GET /home/ha/controls`: `entity_id` → sus acciones. Una entidad sin acciones no está. */
+export type HaControls = Record<string, HaControl[]>
+
+export type HaPolicyMode = 'all_delicate' | 'blocked'
+
+/** Quién hizo algo en la casa: la máquina (`X-Admin-Token`, la CLI) o un aparato. */
+export type HaActor = 'machine' | 'device'
+
+/** `GET /home/ha/policies`: el ajuste de una entidad. `known: false` = un modo que este gateway no reconoce (cuenta como `blocked`). */
+export interface HaPolicy {
+  entity_id: string
+  mode: string
+  known: boolean
+  updated_at: string
+  /** Quién lo puso: la máquina (CLI) o un aparato. */
+  updated_by_actor: HaActor
+  /** El aparato, si lo fue y sigue existiendo: `null` con `updated_by_actor: "device"` = un aparato borrado. */
+  updated_by: { id: string; name: string } | null
+}
+
+/** `GET /home/ha/actions`: una fila del registro. `actor` dice si fue la máquina; `device: null` con `actor: "device"` = un aparato que ya no existe. */
+export interface HaActionRow {
+  id: number
+  at: string
+  entity_id: string
+  action: string
+  outcome: string
+  reason: string | null
+  actor: HaActor
+  device: { id: string; name: string } | null
+  user: { id: string; name: string } | null
+}
+
+/** Lo que pide un control: la acción y sus parámetros. */
+export interface HaOrder {
+  action: string
+  params?: Record<string, unknown>
 }

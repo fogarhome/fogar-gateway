@@ -827,3 +827,140 @@ async def test_a_long_fallback_chain_keeps_the_push_alive(session, hub, monkeypa
     await settle(tv)
     assert turns(ws) == [("turn_start", "t-1", "push", "conv-home"), ("turn_end", "t-1", "done", None)]
     assert_pairs(ws)
+
+
+# ── #471: un aviso sin conversación (`TurnController.announce`, el `say` de /home/devices) ──
+
+
+async def test_announce_plays_on_the_session_without_a_conversation(session, hub):
+    provider, stream = _tts()
+    speaker, ws = session("speaker", HOME, output_mode=("text", "audio"), tts=provider)
+    assert speaker.turns.announce("la lavadora ha terminado") is True
+    await settle(speaker)
+    assert turns(ws) == [("turn_start", "t-1", "push", None), ("turn_end", "t-1", "done", None)]
+    start = ws.of("turn_start")[0]
+    assert start["by"] is None and start["conversation"] is None
+    assert texts(ws) == ["la lavadora ha terminado"]
+    assert audio(ws)
+    stream.send_text_chunk.assert_awaited_once_with("la lavadora ha terminado")
+    assert_pairs(ws)
+    # Nada llega a OpenClaw ni al canal de su conversación
+    hub.orchestrator.send.assert_not_awaited()
+    channel = speaker.channel
+    assert channel is not None and channel.current_turn is None
+
+
+async def test_announce_refused_without_voice_or_push(session, hub):
+    reader, reader_ws = session("reader", HOME, output_mode=("text",))
+    assert reader.turns.announce("hola") is False
+    off, off_ws = session(
+        "off", HOME, output_mode=("text", "audio"), config=ClientConfig(push_enabled=False)
+    )
+    assert off.turns.announce("hola") is False
+    await settle(reader, off)
+    assert reader_ws.sent == [] and off_ws.sent == []
+
+
+async def test_announce_waits_behind_the_open_turn(session, hub):
+    provider, _ = _tts()
+    speaker, ws = session("speaker", HOME, output_mode=("text", "audio"), tts=provider)
+    started = asyncio.Event()
+    hub.orchestrator.stream_response = blocking(started)
+    await speaker.turns.start_user_turn("hola")
+    await asyncio.wait_for(started.wait(), 2)
+
+    assert speaker.turns.announce("aviso") is True
+    await settle(speaker)
+    assert turns(ws) == [("turn_start", "t-1", "user", "conv-home")]  # nunca encima
+
+    assert await speaker.turns.cancel("cancelled") == (True, "t-1")
+    await settle(speaker)
+    assert turns(ws) == [
+        ("turn_start", "t-1", "user", "conv-home"),
+        ("turn_end", "t-1", "cancelled", None),
+        ("turn_start", "t-2", "push", None),
+        ("turn_end", "t-2", "done", None),
+    ]
+    assert texts(ws)[-1] == "aviso"
+    assert_pairs(ws)
+
+
+async def test_announce_queue_is_capped(session, hub):
+    provider, _ = _tts()
+    speaker, ws = session("speaker", HOME, output_mode=("text", "audio"), tts=provider)
+    started = asyncio.Event()
+    hub.orchestrator.stream_response = blocking(started)
+    await speaker.turns.start_user_turn("hola")
+    await asyncio.wait_for(started.wait(), 2)
+    assert [speaker.turns.announce(f"aviso {i}") for i in range(4)] == [True, True, True, False]
+    assert speaker.turns.announcements_pending() == 3
+    assert await speaker.turns.cancel("cancelled") == (True, "t-1")
+    await settle(speaker)
+    assert speaker.turns.announcements_pending() == 0  # ya sonaron: vuelve a caber
+    assert speaker.turns.announce("otro") is True
+    await settle(speaker)
+
+
+async def test_a_turn_of_its_conversation_waits_behind_the_announcement(session, hub):
+    provider, _ = _tts()
+    speaker, ws = session("speaker", HOME, output_mode=("text", "audio"), tts=provider)
+    assert speaker.turns.announce("aviso") is True
+    hub.orchestrator.stream_response = tokens("respuesta")
+    await speaker.turns.start_user_turn("hola")
+    await asyncio.wait_for(speaker.turns.user_task, 2)
+    await settle(speaker)
+    assert turns(ws) == [
+        ("turn_start", "t-1", "push", None),
+        ("turn_end", "t-1", "done", None),
+        ("turn_start", "t-2", "user", "conv-home"),
+        ("turn_end", "t-2", "done", None),
+    ]
+    assert texts(ws) == ["aviso", "respuesta"]
+    assert_pairs(ws)
+
+
+async def test_cancel_cuts_only_the_announcement(session, hub):
+    """Un `cancel` mientras suena corta solo ese aviso (como un push de otra conversación): no
+    toca el canal ni aborta nada en OpenClaw."""
+    slow = asyncio.Event()
+
+    async def audio_forever():
+        yield b"\x00\x01"
+        await slow.wait()
+        yield b"\x00\x02"
+
+    provider, stream = _tts()
+    stream.get_audio_stream = audio_forever
+    speaker, ws = session("speaker", HOME, output_mode=("text", "audio"), tts=provider)
+    assert speaker.turns.announce("aviso largo") is True
+    for _ in range(100):
+        if audio(ws):
+            break
+        await asyncio.sleep(0.01)
+    assert await speaker.turns.cancel("cancelled") == (True, "t-1")
+    slow.set()
+    await settle(speaker)
+    assert turns(ws) == [("turn_start", "t-1", "push", None), ("turn_end", "t-1", "cancelled", None)]
+    hub.orchestrator.abort_run.assert_not_awaited()
+    assert_pairs(ws)
+
+
+async def test_closing_session_ends_the_announcement_closed(session, hub):
+    slow = asyncio.Event()
+
+    async def audio_forever():
+        yield b"\x00\x01"
+        await slow.wait()
+
+    provider, stream = _tts()
+    stream.get_audio_stream = audio_forever
+    speaker, ws = session("speaker", HOME, output_mode=("text", "audio"), tts=provider)
+    assert speaker.turns.announce("aviso") is True
+    for _ in range(100):
+        if audio(ws):
+            break
+        await asyncio.sleep(0.01)
+    await speaker.close_all()
+    assert turns(ws)[-1] == ("turn_end", "t-1", "closed", None)
+    assert speaker.turns.announce("otro") is False  # cerrándose: nada
+    assert_pairs(ws)

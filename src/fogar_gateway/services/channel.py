@@ -361,7 +361,8 @@ class ChannelTurn:
     """A turn of the channel. Every subscriber maps it to its own client-facing turn."""
 
     id: str  # `uuid4().hex`: the `turn_id` of /events (stable across reconnections, #412)
-    conversation_id: str
+    # None only in an announcement (#471, `TurnController.announce`): no conversation, no channel.
+    conversation_id: str | None
     origin: TurnOrigin
     by_client_id: str | None  # the durable origin: the sender's client (None for a push)
     run_id: str | None = None  # OpenClaw's runId, once known (push: its `agent start`)

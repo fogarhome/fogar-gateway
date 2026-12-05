@@ -22,6 +22,7 @@ from fogar_gateway import paths
 from fogar_gateway.cli import api
 from fogar_gateway.cli import config as cfg
 from fogar_gateway.cli.output import ERROR, MUTED, OK, WARN, Out
+from fogar_gateway.services.scopes import OWNER
 
 MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations" / "versions"
 TCP_TIMEOUT_S = 2.0
@@ -224,6 +225,15 @@ def _check_openclaw_access(state: Any, settings: Any) -> Check:
     return _access_from_file(settings)
 
 
+def _check_tools(state: Any) -> Check | None:
+    """#480: el plugin Fogar y los aparatos con herramientas; None si el gateway en marcha no
+    lo cuenta (anterior a las herramientas o sin token)."""
+    from fogar_gateway.cli import tools
+
+    found = tools.describe(state.get("tools") if isinstance(state, dict) else None)
+    return _c(found[0], "herramientas", found[1]) if found else None
+
+
 def _check_owner(path: Path | None) -> Check | None:
     """M20: sin un dueño activo nadie entra en el dashboard (solo la CLI). En solo lectura; si la
     BD no se puede leer, ya lo dice `_check_db`."""
@@ -234,7 +244,7 @@ def _check_owner(path: Path | None) -> Check | None:
         try:
             owners = con.execute(
                 "SELECT count(*) FROM memberships m JOIN users u ON u.id = m.user_id "
-                "WHERE m.role = 'owner' AND u.is_active"
+                "WHERE m.role = ? AND u.is_active", (OWNER,)
             ).fetchone()[0]
         finally:
             con.close()
@@ -303,6 +313,8 @@ def run_checks(url: str, token: str | None) -> list[Check]:
     configured_off = _voice_off(settings)
     out.extend(_services_online(client, _live_off(state, settings), configured_off))
     out.append(_check_openclaw_access(state, settings))
+    if (tools := _check_tools(state)) is not None:
+        out.append(tools)
     return out
 
 

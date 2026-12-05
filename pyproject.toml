@@ -18,6 +18,12 @@ dependencies = [
     "questionary>=2.1.1",
     "cryptography>=46.0.0",
     "segno>=1.6.6",
+    "zeroconf>=0.148",
+    "ifaddr>=0.2",
+    "jsonschema>=4.23.0",
+    # Transitiva de la telemetría de fastapi: la 1.46.0 cambió `get_logger` y fastapi 0.165.x
+    # da 500 en cada petición HTTP. Quitar el tope cuando fastapi lo soporte.
+    "opentelemetry-api<1.46",
 ]
 
 [project.scripts]
@@ -100,3 +106,4 @@ python_version = "3.12"
 files = ["src"]
 exclude = ["src/fogar_gateway/migrations/versions/"]  # generadas por Alembic, como en ruff
 ignore_missing_imports = true
+strict_equality = true

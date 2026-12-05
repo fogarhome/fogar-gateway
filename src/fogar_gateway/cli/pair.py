@@ -11,14 +11,63 @@ from typing import Any
 import click
 
 from fogar_gateway.cli import api
-from fogar_gateway.cli.clients import HOUSEHOLD_SCOPES, set_values
+from fogar_gateway.cli.clients import HA_SCOPES, HOUSEHOLD_SCOPES, set_values
 from fogar_gateway.cli.output import ACCENT, MUTED, Out
+from fogar_gateway.services.scopes import CONVERSATIONS_WRITE, HA, HA_BRIDGE
 
 POLL_S = 1.0
+# `/system/access` con la caché vacía sondea cada vía (el panel le da 20 s); los 5 s de la CLI no bastan.
+ACCESS_TIMEOUT_S = 20.0
 
 
 def _sleep(seconds: float) -> None:
     time.sleep(seconds)  # aparte para que los tests no esperen
+
+
+def _usable_for_ha(r: dict[str, Any]) -> bool:
+    """Una vía por la que llega la integración de HA (#481): como `access._rank`, pero sin «protegida»
+    (un Cloudflare Access delante no lo atraviesa la integración)."""
+    if r.get("kind") == "public":
+        return r.get("status") == "ok"
+    return r.get("status") not in ("inalcanzable", "otro_gateway", "conflicto")
+
+
+def _ha_address(client: api.Api) -> tuple[str | None, bool, bool]:
+    """(dirección que se escribe en Home Assistant, ¿también está en «Descubiertos»?, ¿solo queda el serve
+    antiguo en el puerto del gateway?) (#481). La dirección es la primera vía utilizable en el orden de
+    `/system/access`. Solo lee; si no se puede leer, (None, False, False)."""
+    timeout, client.timeout = client.timeout, ACCESS_TIMEOUT_S
+    try:
+        routes = client.request("GET", "/system/access")["routes"]
+        # el serve antiguo en el 8004 (#470) sale como `conflicto`; si hay uno nuevo, ya no importa
+        old_serve = (any(r.get("status") == "conflicto" for r in routes)
+                     and not any(r.get("kind") == "tailscale_https" and _usable_for_ha(r) for r in routes))
+        rec = next((r for r in routes if _usable_for_ha(r)), None)
+        if rec is None:
+            return None, False, old_serve
+        address = str(rec["url"]).rstrip("/")
+        if rec["kind"] != "lan":  # el mDNS no cruza la tailnet: «Descubiertos» solo vale en la LAN
+            return address, False, old_serve
+    except (api.ApiError, KeyError, TypeError, AttributeError):  # otra versión del gateway: sin dirección
+        return None, False, False
+    finally:
+        client.timeout = timeout
+    try:
+        mdns = client.request("GET", "/system/state").get("mdns", {}).get("state")
+    except (api.ApiError, AttributeError):  # solo se omite «o búscalo en Descubiertos»
+        return address, False, old_serve
+    return address, mdns == "announced", old_serve
+
+
+def _ha_replaced(client: api.Api) -> list[str]:
+    """Los nombres de los puentes de Home Assistant emparejados ahora (`ha` con `homeassistant:bridge`):
+    emparejar uno nuevo los sustituye (solo hay un puente vivo). Solo lee; si no se puede leer, []."""
+    try:
+        return [str(d["name"]) for d in client.request("GET", "/home/devices")
+                if d.get("client_type") == HA and d.get("user_id") is None
+                and HA_BRIDGE in (d.get("scopes") or [])]
+    except (api.ApiError, KeyError, TypeError, AttributeError):  # otra versión del gateway: sin aviso
+        return []
 
 
 @click.command()
@@ -27,7 +76,9 @@ def _sleep(seconds: float) -> None:
 @click.option("--agent", help="Agente por defecto.")
 @click.option("--allowed-agent", "allowed", multiple=True, help="Agente permitido (repetible).")
 @click.option("--scope", "scopes", multiple=True, type=click.Choice(HOUSEHOLD_SCOPES),
-              help="Permiso que se le concede (repetible). Sin ninguno, conversations:write.")
+              help="Permiso que se le concede (repetible; home:control deja actuar sobre la "
+                   "casa). Sin ninguno, conversations:write; con --type ha, los permisos del "
+                   "puente de Home Assistant, y los que des se añaden a esos.")
 @click.option("--set", "sets", multiple=True, metavar="CAMPO=TEXTO|CAMPO:=JSON",
               help="Cualquier otro campo del cliente (voz, turno…). Con := el valor va como JSON.")
 @click.option("--no-wait", is_flag=True, help="Enseña el código y termina, sin esperar.")
@@ -54,7 +105,9 @@ def pair(
         body["default_agent"] = agent
     if allowed:
         body["allowed_agents"] = list(allowed)
-    if scopes:
+    if client_type == HA:  # el puente de HA necesita su scope (#457): lo pedido se suma, no lo sustituye
+        body["scopes"] = list(dict.fromkeys((*HA_SCOPES, *scopes)))
+    elif scopes:
         body["scopes"] = list(scopes)
     body.update(set_values(sets, set(ClientCreate.model_fields) - {"client_key", "scopes"}))
 
@@ -63,13 +116,27 @@ def pair(
     item = client.request("POST", "/home/pairing", body)
     code = item["code"]
     expires = datetime.fromisoformat(item["expires_at"]).astimezone().strftime("%H:%M")
-    granted = item.get("template", {}).get("scopes") or ["conversations:write"]
+    granted = item.get("template", {}).get("scopes") or [CONVERSATIONS_WRITE]
     if out.as_json:
+        address = _ha_address(client)[0] if client_type == HA else None
         out.json({"id": item["id"], "code": code, "expires_at": item["expires_at"],
-                  "scopes": granted})
+                  "scopes": granted, **({"address": address} if client_type == HA else {})})
         return
-    out.message(f"{code[:3]} {code[3:]}", ACCENT)
+    out.message(f"{code[:3]} {code[3:]}", ACCENT)  # el código antes de consultar la dirección, que puede tardar
     out.message(f"Permisos que concede: {', '.join(granted)}.", MUTED)
+    if client_type == HA:
+        if names := _ha_replaced(client):
+            out.message(f"Sustituye al Home Assistant emparejado ahora ({', '.join(names)}): "
+                        "dejará de conectar.", ACCENT)
+        address, discover, old_serve = _ha_address(client)
+        if address:
+            out.message(f"Dirección en Home Assistant: {address}"
+                        f"{' o búscalo en Descubiertos' if discover else ''}", ACCENT)
+        else:
+            out.message("Sin dirección recomendable para Home Assistant: mira `fogar-gw access`.", MUTED)
+        if old_serve:
+            out.message("Tienes `tailscale serve` en el puerto del gateway: ejecuta `fogar-gw access setup` "
+                        "para moverlo.", MUTED)
     if no_wait:
         out.message(f"Caduca a las {expires}.", MUTED)
         return

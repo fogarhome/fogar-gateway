@@ -20,6 +20,8 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
+from fogar_gateway.api.deps import PUBLIC
+
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
 # Primer segmento de las rutas que no son de la web (las de la API y las de FastAPI).
@@ -38,7 +40,7 @@ SECURITY_HEADERS = {
 }
 IMMUTABLE = "public, max-age=31536000, immutable"
 
-router = APIRouter()
+router = APIRouter(dependencies=[PUBLIC])
 
 
 def web_available() -> bool:

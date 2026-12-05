@@ -4,6 +4,7 @@ import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { createClient } from '@/api/admin'
 import { ApiError } from '@/api/http'
 import type { ClientType, ClientWithKey } from '@/api/types'
+import ActividadHerramientas from '@/components/ActividadHerramientas.vue'
 import ClaveNueva from '@/components/ClaveNueva.vue'
 import FgBoton from '@/components/FgBoton.vue'
 import FgCampo from '@/components/FgCampo.vue'
@@ -16,9 +17,11 @@ import { CLIENT_TYPE, label } from '@/lib/labels'
 import { toast } from '@/lib/toasts'
 import { useClientsStore } from '@/stores/clients'
 import { useLiveStore } from '@/stores/live'
+import { useSessionStore } from '@/stores/session'
 
 const router = useRouter()
 const clients = useClientsStore()
+const session = useSessionStore()
 const live = useLiveStore()
 onMounted(() => void clients.refresh())
 
@@ -26,6 +29,10 @@ const pestana = ref<'activos' | 'desactivados'>('activos')
 const busqueda = ref('')
 const activos = computed(() => clients.items.filter((c) => c.is_active).length)
 const desactivados = computed(() => clients.items.length - activos.value)
+const puenteHa = computed(() => {
+  const b = live.state?.home_assistant
+  return b?.connected ? b.device.id : null
+})
 const conSesion = computed(() => new Set((live.state?.sessions ?? []).map((s) => s.client_id)))
 
 const RESPONDE: Record<string, string> = { audio: 'voz', text: 'texto', status: 'avisos' }
@@ -41,6 +48,7 @@ const filas = computed(() => {
       tipo: c.client_type ? label(CLIENT_TYPE, c.client_type) : 'Sin tipo',
       responde: c.output_mode?.length ? c.output_mode.map((m) => RESPONDE[m] ?? m).join(' y ') : '—',
       conectado: conSesion.value.has(c.id),
+      puente: c.client_type === 'ha' && puenteHa.value === c.id,
       huella: `${c.key_fp.slice(0, 4)} ${c.key_fp.slice(4)}`,
     }))
 })
@@ -168,6 +176,7 @@ function emparejado(clientId: string, nombre: string | null) {
                 <td class="fg-tenue opcional">{{ f.responde }}</td>
                 <td>
                   <FgEstado v-if="f.conectado" tono="ok" texto="Conectado" />
+                  <FgEstado v-else-if="f.puente" tono="ok" texto="Puente conectado" />
                   <span v-else class="fg-tenue">Sin sesión</span>
                 </td>
                 <td class="num fg-tenue opcional">{{ f.huella }}</td>
@@ -210,6 +219,8 @@ function emparejado(clientId: string, nombre: string | null) {
         </form>
       </aside>
     </div>
+
+    <ActividadHerramientas v-if="session.isAdmin" />
   </div>
 </template>
 

@@ -71,6 +71,12 @@ class Settings(BaseSettings):
         parse_public_urls(v)
         return v
 
+    # Anuncio mDNS en la LAN (#472), para que Home Assistant descubra el gateway por zeroconf.
+    # auto: sí, salvo en Docker (la red del contenedor no suele ser la LAN); on: también en Docker
+    # (con network_mode: host); off: nunca (una VPS con red privada, o si no se quiere). Solo se
+    # anuncian IPv4 privadas de interfaces físicas: nunca loopback ni la tailnet.
+    MDNS_ANNOUNCE: Literal["auto", "on", "off"] = "auto"
+
     # Un solo proceso por base de datos (M6f, #218): flock sobre <dir de la BD>/gateway.lock.
     # Estado en memoria (sesiones, cachés, registro de bridges) no se comparte entre workers.
     SINGLE_PROCESS_LOCK: bool = True
@@ -78,6 +84,11 @@ class Settings(BaseSettings):
     # Revocación de sesiones vivas (M6f, G-06): cada sesión se revalida contra la BD cada
     # SESSION_REVALIDATE_INTERVAL_S (db_client no cachea: #265).
     SESSION_REVALIDATE_INTERVAL_S: float = Field(default=10.0, gt=0)
+
+    # Túnel de la API WebSocket de Home Assistant por /ws/ha (#462, I2): tiempo máximo de una
+    # petición a HA y tope del mensaje reensamblado (bytes UTF-8).
+    HA_WS_REQUEST_TIMEOUT_S: float = Field(default=10.0, gt=0)
+    HA_WS_MAX_MESSAGE_BYTES: int = Field(default=33554432, gt=0)
 
     # Admin API
     ADMIN_TOKEN: str = ""

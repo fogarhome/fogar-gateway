@@ -29,6 +29,34 @@ def test_fresh_db_upgrades_from_scratch(tmp_path, monkeypatch):
     assert {"homes", "users", "memberships", "conversations"} <= set(tables)
 
 
+def test_audit_events_migration_upgrades_and_downgrades(tmp_path, monkeypatch):
+    from alembic import command
+    from alembic.script import ScriptDirectory
+
+    db_path = tmp_path / "audit.db"
+    _point_at(monkeypatch, db_path)
+    # la cabeza vigente: test de tool_settings
+    assert len(ScriptDirectory.from_config(database._alembic_config()).get_heads()) == 1
+    database.run_migrations()
+    engine = create_engine(f"sqlite:///{db_path}")
+    columns = {c["name"] for c in inspect(engine).get_columns("audit_events")}
+    assert {
+        "id", "ts", "trace_id", "home_id", "actor_kind", "user_id", "role", "device_id", "channel",
+        "agent_id", "run_id", "action", "level", "resource_type", "resource_id", "effect", "reason",
+        "outcome", "duration_ms", "conversation_id", "provider_device_id", "target", "call_id",
+        "detail",
+    } == columns
+    assert "ix_audit_events_ts" in {i["name"] for i in inspect(engine).get_indexes("audit_events")}
+
+    command.downgrade(database._alembic_config(), "50a0e1f00008")
+    assert "audit_events" not in inspect(create_engine(f"sqlite:///{db_path}")).get_table_names()
+    assert {"home_actions", "tool_calls"} <= set(
+        inspect(create_engine(f"sqlite:///{db_path}")).get_table_names()
+    )  # las dos tablas viejas siguen
+    database.run_migrations()  # y vuelve a subir
+    assert "audit_events" in inspect(create_engine(f"sqlite:///{db_path}")).get_table_names()
+
+
 def test_already_versioned_db_is_a_clean_noop(tmp_path, monkeypatch):
     db_path = tmp_path / "versioned.db"
     _point_at(monkeypatch, db_path)
@@ -386,3 +414,215 @@ def test_connections_keep_foreign_keys_on_after_migrating(tmp_path, monkeypatch)
         for c in conns:
             c.close()
         database.dispose_engine()
+
+
+def test_migration_adds_ha_control_tables(tmp_path, monkeypatch):
+    """#464 (I3): `ha_entity_policies` y `home_actions` llegan sin tocar lo que había; sus FK a
+    `clients` y `users` ponen NULL al borrar; bajar de versión quita las dos tablas."""
+    from alembic import command
+    from sqlalchemy import text
+    from sqlalchemy.exc import IntegrityError
+
+    new = {"ha_entity_policies", "home_actions"}
+    _point_at(monkeypatch, tmp_path / "ha.db")
+    command.upgrade(database._alembic_config(), "50a0e1f00005")
+    engine = database.get_engine()
+    try:
+        with engine.begin() as c:
+            assert not new & set(inspect(c).get_table_names())
+            c.execute(text(
+                "INSERT INTO users (id, username, display_name, password_hash, is_active, "
+                "created_at) VALUES ('u-ana', 'ana', 'Ana', 'h', 1, '2026-12-01')"
+            ))
+            c.execute(text(
+                "INSERT INTO memberships (user_id, home_id, role) VALUES ('u-ana', 'home', 'owner')"
+            ))
+            _insert_client(c, "tv")
+            _insert_client(c, "phone", user="u-ana")
+            _insert_conversation(c, "c-tv", "tv")
+        database.run_migrations()
+        with engine.connect() as c:
+            assert new <= set(inspect(c).get_table_names())
+            assert {col["name"] for col in inspect(c).get_columns("ha_entity_policies")} == {
+                "home_id", "entity_id", "mode", "updated_at", "updated_by_actor",
+                "updated_by_client_id",
+            }
+            assert {col["name"] for col in inspect(c).get_columns("home_actions")} == {
+                "id", "home_id", "at", "actor", "client_id", "user_id", "entity_id", "action",
+                "outcome", "reason",
+            }
+            assert inspect(c).get_pk_constraint("ha_entity_policies")["constrained_columns"] == [
+                "home_id", "entity_id"
+            ]
+            assert [ix["column_names"] for ix in inspect(c).get_indexes("home_actions")] == [["at"]]
+            assert c.execute(text("SELECT id FROM clients ORDER BY id")).scalars().all() == [
+                "phone", "tv"
+            ]
+            assert c.execute(text("SELECT id FROM conversations")).scalars().all() == ["c-tv"]
+        with engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO ha_entity_policies (home_id, entity_id, mode, updated_at, "
+                "updated_by_actor, updated_by_client_id) VALUES ('home', 'lock.entrada', "
+                "'blocked', '2026-12-01', 'device', 'phone')"
+            ))
+            for _ in range(2):
+                c.execute(text(
+                    "INSERT INTO home_actions (home_id, at, actor, client_id, user_id, entity_id, "
+                    "action, outcome) VALUES ('home', '2026-12-01', 'device', 'phone', 'u-ana', "
+                    "'light.sofa', 'turn_on', 'ok')"
+                ))
+        with pytest.raises(IntegrityError), engine.begin() as c:  # un hogar que no existe
+            c.execute(text(
+                "INSERT INTO ha_entity_policies (home_id, entity_id, mode, updated_at, "
+                "updated_by_actor) VALUES ('nope', 'light.x', 'blocked', '2026-12-01', 'machine')"
+            ))
+        with pytest.raises(IntegrityError), engine.begin() as c:  # sin decir quién fue
+            c.execute(text(
+                "INSERT INTO home_actions (home_id, at, entity_id, action, outcome) "
+                "VALUES ('home', '2026-12-01', 'light.sofa', 'turn_on', 'ok')"
+            ))
+        with pytest.raises(IntegrityError), engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO ha_entity_policies (home_id, entity_id, mode, updated_at) "
+                "VALUES ('home', 'light.x', 'blocked', '2026-12-01')"
+            ))
+        with engine.begin() as c:  # foreign_keys=ON: borra también su aparato personal
+            c.execute(text("DELETE FROM users WHERE id = 'u-ana'"))
+        with engine.connect() as c:
+            assert c.execute(text(
+                "SELECT entity_id, mode, updated_by_actor, updated_by_client_id "
+                "FROM ha_entity_policies"
+            )).all() == [("lock.entrada", "blocked", "device", None)]
+            assert c.execute(text(
+                "SELECT id, actor, client_id, user_id, entity_id FROM home_actions ORDER BY id"
+            )).all() == [
+                (1, "device", None, None, "light.sofa"), (2, "device", None, None, "light.sofa")
+            ]
+            assert c.execute(text("PRAGMA foreign_key_check")).all() == []
+        engine.dispose()
+        command.downgrade(database._alembic_config(), "50a0e1f00005")
+        with engine.connect() as c:
+            assert not new & set(inspect(c).get_table_names())
+            assert c.execute(text("SELECT id FROM clients")).scalars().all() == ["tv"]
+            assert c.execute(text("SELECT id FROM conversations")).scalars().all() == ["c-tv"]
+            assert c.execute(text("PRAGMA foreign_key_check")).all() == []
+        engine.dispose()
+        database.run_migrations()  # y vuelve a subir limpia
+        with engine.connect() as c:
+            assert new <= set(inspect(c).get_table_names())
+    finally:
+        database.dispose_engine()
+
+
+def test_migration_adds_a_fixed_gateway_id(tmp_path, monkeypatch):
+    """#472: subir crea `gateway_identity` con un solo UUID, que ya no cambia al volver a
+    arrancar; no admite una segunda fila; bajar de versión quita la tabla."""
+    import uuid
+
+    from alembic import command
+    from sqlalchemy import text
+    from sqlalchemy.exc import IntegrityError
+
+    from fogar_gateway.services.gateway_identity import load_gateway_id
+
+    _point_at(monkeypatch, tmp_path / "gwid.db")
+    cfg = database._alembic_config()
+    command.upgrade(cfg, "50a0e1f00006")
+    engine = database.get_engine()
+    with engine.connect() as c:
+        assert "gateway_identity" not in inspect(c).get_table_names()
+    database.run_migrations()
+    with engine.connect() as c:
+        rows = c.execute(text("SELECT id, gateway_id FROM gateway_identity")).all()
+    ((row_id, gateway_id),) = rows
+    assert row_id == 1 and str(uuid.UUID(gateway_id)) == gateway_id
+    database.run_migrations()  # un segundo arranque no lo cambia
+    assert load_gateway_id(engine) == gateway_id
+    with pytest.raises(IntegrityError), engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO gateway_identity (id, gateway_id, created_at) "
+            "VALUES (2, 'otro', '2026-12-03')"
+        ))
+    command.downgrade(cfg, "50a0e1f00006")
+    with engine.connect() as c:
+        assert "gateway_identity" not in inspect(c).get_table_names()
+
+
+def test_load_gateway_id_creates_the_row_if_missing(tmp_path):
+    """Una BD creada con `create_all` (los tests) no trae la fila: se crea al leerla."""
+    from sqlmodel import SQLModel
+
+    from fogar_gateway.services.gateway_identity import load_gateway_id
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'ca.db'}")
+    SQLModel.metadata.create_all(engine)
+    first = load_gateway_id(engine)
+    assert load_gateway_id(engine) == first
+
+
+def test_migration_agent_tools(tmp_path, monkeypatch):
+    """#480: subir crea `tool_calls` y `device_profiles` con
+    `ON DELETE SET NULL` en la persona; bajar las quita."""
+    from alembic import command
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import text
+
+    _point_at(monkeypatch, tmp_path / "tools.db")
+    cfg = database._alembic_config()
+    assert len(ScriptDirectory.from_config(cfg).get_heads()) == 1  # la cabeza vigente: test de audit_events
+    command.upgrade(cfg, "50a0e1f00007")
+    engine = database.get_engine()
+    new = {"tool_calls", "device_profiles"}
+    with engine.connect() as c:
+        assert not new & set(inspect(c).get_table_names())
+    database.run_migrations()
+    with engine.connect() as c:
+        insp = inspect(c)
+        assert new <= set(insp.get_table_names())
+        assert [ix["column_names"] for ix in insp.get_indexes("tool_calls")] == [["at"]]
+        fks = {fk["constrained_columns"][0]: fk for fk in insp.get_foreign_keys("device_profiles")}
+        assert fks["user_id"]["options"].get("ondelete") == "SET NULL"
+        assert fks["client_id"]["referred_table"] == "clients"
+        assert insp.get_pk_constraint("device_profiles")["constrained_columns"] == [
+            "client_id", "profile_id",
+        ]
+        assert c.execute(text("PRAGMA foreign_key_check")).all() == []
+    command.downgrade(cfg, "50a0e1f00007")
+    with engine.connect() as c:
+        assert not new & set(inspect(c).get_table_names())
+
+
+def test_migration_tool_settings(tmp_path, monkeypatch):
+    """Herramientas desactivadas y familias del hogar: subir crea las dos tablas (vacías, en
+    cascada con el aparato y el hogar), bajar las quita y vuelve a subir."""
+    from alembic import command
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import text
+
+    _point_at(monkeypatch, tmp_path / "settings.db")
+    cfg = database._alembic_config()
+    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f0000a"]
+    command.upgrade(cfg, "50a0e1f00009")
+    engine = database.get_engine()
+    new = {"device_disabled_tools", "tool_families"}
+    with engine.connect() as c:
+        assert not new & set(inspect(c).get_table_names())
+    database.run_migrations()
+    with engine.connect() as c:
+        insp = inspect(c)
+        assert new <= set(insp.get_table_names())
+        assert insp.get_pk_constraint("device_disabled_tools")["constrained_columns"] == ["client_id", "tool"]
+        assert insp.get_pk_constraint("tool_families")["constrained_columns"] == ["home_id", "family"]
+        for table in new:
+            for fk in insp.get_foreign_keys(table):
+                # La familia de un aparato que desaparece queda vacante, no se borra.
+                vacant = table == "tool_families" and fk["referred_table"] == "clients"
+                assert fk["options"].get("ondelete") == ("SET NULL" if vacant else "CASCADE"), (table, fk)
+        assert c.execute(text("SELECT count(*) FROM tool_families")).scalar() == 0
+        assert c.execute(text("PRAGMA foreign_key_check")).all() == []
+    command.downgrade(cfg, "50a0e1f00009")
+    with engine.connect() as c:
+        assert not new & set(inspect(c).get_table_names())
+    database.run_migrations()
+    with engine.connect() as c:
+        assert new <= set(inspect(c).get_table_names())

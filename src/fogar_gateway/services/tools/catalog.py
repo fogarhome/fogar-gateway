@@ -1,0 +1,390 @@
+"""El catálogo de herramientas que declaran los aparatos (#480): puro, en memoria.
+
+Sin red ni base de datos. `now` es siempre `time.monotonic()`, lo pasa quien llama.
+Nada de descripciones ni argumentos a los logs: solo ids y tipos.
+"""
+
+import json
+import logging
+import re
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, replace
+from types import MappingProxyType
+from typing import Any, Final
+
+from jsonschema import Draft202012Validator
+
+from fogar_gateway.models.schemas import Client
+from fogar_gateway.services.authz import LEVELS, Level
+from fogar_gateway.services.reconnection import describe_error
+
+logger = logging.getLogger(__name__)
+
+MAX_TOOLS = 64
+MAX_DESCRIPTION_BYTES = 2048
+MAX_SCHEMA_BYTES = 16 * 1024
+MAX_PROFILES = 32
+MAX_ARGS_BYTES = 64 * 1024
+DEFAULT_TIMEOUT_S = 20
+MIN_TIMEOUT_S, MAX_TIMEOUT_S = 1, 60
+GRACE_S = 5.0
+_PROFILE_ID = re.compile(r"[a-z0-9:_-]{1,64}")
+# Un nombre de herramienta que vale para logs y auditoría (lo que no encaja se apunta como `?`).
+TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+
+# Familias del hogar: solo un aparato del hogar las ofrece (un aparato personal que las declara no
+# registra nada). Qué aparato del hogar la tiene lo elige un admin o, si nunca tuvo dueño, el primero
+# que la declara; queda guardado (`tool_families`) y sobrevive a reinicios. La que pierde su dueño
+# (retirado, o un admin la deja libre) queda vacante: nadie la toma hasta que un admin la asigne.
+HOUSEHOLD_FAMILIES: Final = frozenset({"tv"})
+
+# El suelo de nivel de cada herramienta conocida (ADR 2026-12-04 §2.6): el aparato no decide su
+# propio nivel, el efectivo es `max(declarado, suelo)`. Una herramienta nueva de la tele se añade
+# aquí con su nivel; sin entrada ni `level` queda en `sensitive` (ADR §2.6).
+# Los suelos son una constante del código: un admin no los edita, solo activa o desactiva herramientas.
+TOOL_FLOORS: Final[Mapping[str, Level]] = MappingProxyType({
+    # Solo leen el estado de la tele.
+    "tv_state": "read", "tv_events": "read", "tv_activity": "read", "tv_links": "read",
+    # Ven o actúan sobre lo que haya en pantalla, también en sesiones de cuentas ya abiertas
+    # (capturas, pulsar, pintar HTML propio).
+    "tv_screenshot": "sensitive", "tv_show_html": "sensitive",
+    "tv_click_at": "sensitive", "tv_click_text": "sensitive",
+    # Teclear y abrir una URL: `operate` para que el agente pueda buscar y abrir páginas
+    # (decisión de Sito, 2026-12-05). Riesgo aceptado: una inyección de prompt puede escribir en
+    # una cuenta con la sesión abierta en la tele; capturas y clics siguen fuera del agente.
+    "tv_type": "operate", "tv_open": "operate",
+    # Da acceso de administración a la tele.
+    "tv_admin_link": "manage",
+    # El resto del mando (volumen, reproducir, apps, canales, avisos…): cotidiano y reversible.
+    **dict.fromkeys((
+        "tv_channel", "tv_close", "tv_idle", "tv_key", "tv_media", "tv_nav", "tv_netflix",
+        "tv_open_app", "tv_power", "tv_present", "tv_source", "tv_spotify", "tv_toast",
+        "tv_update", "tv_volume", "tv_youtube",
+    ), "operate"),
+})
+
+
+class CatalogInvalid(Exception):
+    def __init__(self, field: str, error: str) -> None:
+        super().__init__(f"{field}: {error}")
+        self.field = field
+        self.error = error
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    name: str
+    description: str
+    input_schema: dict[str, Any]
+    confirm: bool
+    timeout_s: int
+    level: Level = "operate"  # el efectivo (`effective_level`), nunca solo lo que dice el aparato
+    enabled: bool = True  # False = un admin la desactivó (lo pone `ToolCatalog`, no el aparato)
+
+
+@dataclass(frozen=True)
+class DeviceProfile:
+    id: str
+    label: str
+
+
+@dataclass(frozen=True)
+class DeviceCatalog:
+    family: str
+    tools: tuple[ToolSpec, ...]
+    profiles: tuple[DeviceProfile, ...]
+
+
+def _compact_len(value: object) -> int:
+    return len(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+
+
+_REF_KEYS = ("$ref", "$dynamicRef")
+_NAME_MAPS = ("properties", "patternProperties", "$defs", "definitions")
+
+
+def _has_remote_ref(node: object) -> bool:
+    """True si algún `$ref`/`$dynamicRef` (palabra clave, no nombre de propiedad) no es local."""
+    if isinstance(node, dict):
+        for key in _REF_KEYS:
+            ref = node.get(key)
+            if ref is not None and not (isinstance(ref, str) and ref.startswith("#")):
+                return True
+        for k, v in node.items():
+            if k in _NAME_MAPS and isinstance(v, dict):
+                # las claves de estos mapas son nombres; sus valores sí son esquemas
+                if any(_has_remote_ref(sub) for sub in v.values()):
+                    return True
+            elif _has_remote_ref(v):
+                return True
+        return False
+    if isinstance(node, list):
+        return any(_has_remote_ref(v) for v in node)
+    return False
+
+
+def _check_schema(schema: object, field: str) -> dict[str, Any]:
+    if not isinstance(schema, dict) or schema.get("type") != "object":
+        raise CatalogInvalid(field, "not_object")
+    try:
+        size = _compact_len(schema)
+    except (TypeError, ValueError, RecursionError):
+        raise CatalogInvalid(field, "invalid_schema") from None
+    if size > MAX_SCHEMA_BYTES:
+        raise CatalogInvalid(field, "too_large")
+    if _has_remote_ref(schema):
+        raise CatalogInvalid(field, "remote_ref")
+    try:
+        Draft202012Validator.check_schema(schema)
+    except Exception:  # noqa: BLE001 — frontera: el esquema viene del aparato; cualquier fallo es «inválido»
+        raise CatalogInvalid(field, "invalid_schema") from None
+    return schema
+
+
+def effective_level(name: str, declared: object = None) -> Level:
+    """`max(declarado, suelo del gateway)`. Sin `level` (o `null`: una tele 5.3) vale el suelo y,
+    sin suelo (herramienta nueva), `sensitive`; un `level` que no es uno de los cuatro, `sensitive`.
+    Nunca baja del suelo."""
+    floor = TOOL_FLOORS.get(name)
+    if declared is None:
+        return floor or "sensitive"
+    level: Level = declared if isinstance(declared, str) and declared in LEVELS else "sensitive"  # type: ignore[assignment]
+    return level if floor is None else max(level, floor, key=LEVELS.index)
+
+
+def _parse_tool(raw: object, i: int, names: frozenset[str]) -> ToolSpec:
+    p = f"tools[{i}]"
+    if not isinstance(raw, dict):
+        raise CatalogInvalid(p, "invalid")
+    name = raw.get("name")
+    if not isinstance(name, str) or name not in names:
+        raise CatalogInvalid(f"{p}.name", "unknown_tool")
+    desc = raw.get("description")
+    if not isinstance(desc, str):
+        raise CatalogInvalid(f"{p}.description", "invalid")
+    if len(desc.encode("utf-8")) > MAX_DESCRIPTION_BYTES:
+        raise CatalogInvalid(f"{p}.description", "too_large")
+    schema = _check_schema(raw.get("input_schema"), f"{p}.input_schema")
+    confirm = raw.get("confirm", False)
+    if not isinstance(confirm, bool):
+        raise CatalogInvalid(f"{p}.confirm", "invalid")
+    timeout = raw.get("timeout_s", DEFAULT_TIMEOUT_S)
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, int)
+        or not MIN_TIMEOUT_S <= timeout <= MAX_TIMEOUT_S
+    ):
+        raise CatalogInvalid(f"{p}.timeout_s", "out_of_range")
+    return ToolSpec(name, desc, schema, confirm, timeout, effective_level(name, raw.get("level")))
+
+
+def _parse_profile(raw: object, i: int) -> DeviceProfile:
+    p = f"profiles[{i}]"
+    if not isinstance(raw, dict):
+        raise CatalogInvalid(p, "invalid")
+    pid, label = raw.get("id"), raw.get("label")
+    if not isinstance(pid, str) or not _PROFILE_ID.fullmatch(pid):
+        raise CatalogInvalid(f"{p}.id", "invalid")
+    if not isinstance(label, str) or not 1 <= len(label) <= 64:
+        raise CatalogInvalid(f"{p}.label", "invalid")
+    return DeviceProfile(pid, label)
+
+
+def parse_catalog(body: dict[str, Any], known: Mapping[str, frozenset[str]]) -> DeviceCatalog:
+    family = body.get("family")
+    if not isinstance(family, str) or family not in known:
+        raise CatalogInvalid("family", "unknown_tool")
+    raw_tools = body.get("tools")
+    if not isinstance(raw_tools, list):
+        raise CatalogInvalid("tools", "invalid")
+    if len(raw_tools) > MAX_TOOLS:
+        raise CatalogInvalid("tools", "too_many")
+    raw_profiles = body.get("profiles", [])
+    if not isinstance(raw_profiles, list):
+        raise CatalogInvalid("profiles", "invalid")
+    if len(raw_profiles) > MAX_PROFILES:
+        raise CatalogInvalid("profiles", "too_many")
+    tools = tuple(_parse_tool(t, i, known[family]) for i, t in enumerate(raw_tools))
+    seen_tools: set[str] = set()
+    for i, t in enumerate(tools):
+        if t.name in seen_tools:
+            raise CatalogInvalid(f"tools[{i}].name", "duplicate")
+        seen_tools.add(t.name)
+    profiles = tuple(_parse_profile(p, i) for i, p in enumerate(raw_profiles))
+    seen_profiles: set[str] = set()
+    for i, pr in enumerate(profiles):
+        if pr.id in seen_profiles:
+            raise CatalogInvalid(f"profiles[{i}].id", "duplicate")
+        seen_profiles.add(pr.id)
+    return DeviceCatalog(family, tools, profiles)
+
+
+def validate_args(schema: dict[str, Any], args: object) -> bool:
+    """True si `args` cumple `schema`. Nunca lanza: lo dudoso es False."""
+    if not isinstance(args, dict):
+        return False
+    try:
+        if _compact_len(args) > MAX_ARGS_BYTES:
+            return False
+        return Draft202012Validator(schema).is_valid(args)
+    except Exception:  # noqa: BLE001 — frontera: args y esquema vienen de fuera; recursión o lo que sea = no válido
+        return False
+
+
+@dataclass
+class _Entry:
+    client: Client
+    catalog: DeviceCatalog
+    gone_at: float | None = None  # None = conectado
+
+
+class ToolCatalog:
+    def __init__(self) -> None:
+        self._entries: dict[str, _Entry] = {}
+        # Espejo en memoria de lo que guarda la BD (`services/tools/store.py`), cargado al arrancar
+        # (`load`) y al día en el event loop: quién tiene cada familia del hogar y qué herramientas
+        # desactivó un admin en cada aparato. Quien cambia la BD llama al método que le toca.
+        # `_owners`: familia → aparato; None = vacante; sin clave = nunca tuvo dueño.
+        # shortcut: la clave es solo `family` porque hoy hay un hogar (`DEFAULT_HOME_ID`) y la BD
+        # ya la guarda por (`home_id`, `family`); con multihogar, la clave pasa a ser (hogar,
+        # familia) aquí, en `load_settings`, `refusal`/`put` (el hogar del `client`) y `assign`.
+        self._owners: dict[str, str | None] = {}
+        self._disabled: dict[str, frozenset[str]] = {}
+        self.on_change: Callable[[], None] | None = None
+
+    def load(self, owners: Mapping[str, str | None], disabled: Mapping[str, Iterable[str]]) -> None:
+        self._owners = dict(owners)
+        self._disabled = {cid: frozenset(tools) for cid, tools in disabled.items() if tools}
+        self._changed()
+
+    def owner_of(self, family: str) -> str | None:
+        return self._owners.get(family)
+
+    def owners(self) -> dict[str, str | None]:
+        return dict(self._owners)
+
+    def note_owner(self, family: str, client_id: str | None) -> None:
+        """La única vía del «primero que la declara»: `client_id` es lo que la BD tiene tras
+        `claim_family` (re-leído, no supuesto). Si entre medias un admin la asignó o la dejó
+        vacante (`assign`, `release`) en memoria, eso es más nuevo y se queda."""
+        self._owners.setdefault(family, client_id)
+
+    def assign(self, family: str, client_id: str | None) -> None:
+        """Un admin da la familia a `client_id` (None = vacante: nadie la toma hasta que un admin la
+        asigne). El catálogo de otro aparato con esa familia deja de servir al momento."""
+        self._owners[family] = client_id
+        for cid in [
+            c for c, e in self._entries.items() if e.catalog.family == family and c != client_id
+        ]:
+            del self._entries[cid]
+        self._changed()
+
+    def release(self, client_id: str) -> None:
+        """Retirado: fuera su catálogo y sus herramientas desactivadas; sus familias del hogar
+        quedan vacantes."""
+        self._owners = {f: None if c == client_id else c for f, c in self._owners.items()}
+        self._disabled.pop(client_id, None)
+        self.drop(client_id)
+
+    def set_enabled(self, client_id: str, tool: str, enabled: bool) -> None:
+        off = self._disabled.get(client_id, frozenset())
+        off = off - {tool} if enabled else off | {tool}
+        if off:
+            self._disabled[client_id] = off
+        else:
+            self._disabled.pop(client_id, None)
+        if client_id in self._entries:
+            self._changed()
+
+    def _view(self, client_id: str, spec: ToolSpec) -> ToolSpec:
+        """La herramienta como la ve el resto: con `enabled=False` si un admin la desactivó."""
+        return replace(spec, enabled=False) if spec.name in self._disabled.get(client_id, ()) else spec
+
+    def _changed(self) -> None:
+        cb = self.on_change
+        if cb is None:
+            return
+        try:
+            cb()
+        except Exception as e:  # noqa: BLE001 — frontera: un callback ajeno no rompe el catálogo
+            logger.warning("tool catalog on_change failed: %s", describe_error(e))
+
+    def _live(self, e: _Entry, now: float) -> bool | None:
+        """True conectado, False en la gracia, None caducado."""
+        if e.gone_at is None:
+            return True
+        return False if now - e.gone_at <= GRACE_S else None
+
+    def refusal(self, client: Client, family: str, now: float) -> str | None:
+        """Por qué `client` no puede ofrecer `family` (el aviso del 200), o None. Una familia del
+        hogar no la ofrece un aparato personal, y solo la ofrece su dueño (el que asignó un admin o
+        el primero que la declaró), esté conectado o no: la tele apagada una noche no la pierde.
+        Vacante, no la ofrece nadie. Otra familia no se la lleva nadie a quien la tiene viva
+        (conectado o en la gracia)."""
+        if family in HOUSEHOLD_FAMILIES:
+            if client.user_id is not None:
+                return "family_not_allowed"
+            owned = family in self._owners and self._owners[family] != client.id
+            return "family_in_use" if owned else None
+        for cid, e in self._entries.items():
+            if cid != client.id and e.catalog.family == family and self._live(e, now) is not None:
+                return "family_in_use"
+        return None
+
+    def put(self, client: Client, catalog: DeviceCatalog, now: float) -> list[str]:
+        for cid in [c for c, e in self._entries.items() if self._live(e, now) is None]:
+            del self._entries[cid]
+        warning = self.refusal(client, catalog.family, now)
+        if catalog.family in HOUSEHOLD_FAMILIES and self._owners.get(catalog.family) != client.id:
+            # Solo la registra su dueño guardado (`note_owner`/`assign`/`load`), nunca por llegar.
+            warning = warning or "family_in_use"
+        if warning is not None:
+            # Solo familia e id de aparato: nunca herramientas, argumentos ni datos.
+            logger.warning(
+                "tool catalog: family=%s refused (%s) to client_id=%s",
+                catalog.family, warning, client.id,
+            )
+            return [warning]
+        self._entries[client.id] = _Entry(client, catalog)
+        self._changed()
+        return []
+
+    def disconnected(self, client_id: str, now: float) -> None:
+        e = self._entries.get(client_id)
+        if e is not None:
+            e.gone_at = now
+            self._changed()
+
+    def drop(self, client_id: str) -> None:
+        if self._entries.pop(client_id, None) is not None:
+            self._changed()
+
+    def provider_of(self, tool: str, now: float) -> tuple[Client, ToolSpec, bool] | None:
+        for e in self._entries.values():
+            live = self._live(e, now)
+            if live is None:
+                continue
+            for spec in e.catalog.tools:
+                if spec.name == tool:
+                    return e.client, self._view(e.client.id, spec), live
+        return None
+
+    def catalog_of(self, client_id: str, now: float | None = None) -> DeviceCatalog | None:
+        """Su catálogo (con lo que desactivó un admin); con `now`, pasada la gracia ya no cuenta."""
+        e = self._entries.get(client_id)
+        if e is None or (now is not None and self._live(e, now) is None):
+            return None
+        return replace(e.catalog, tools=tuple(self._view(client_id, s) for s in e.catalog.tools))
+
+    def device_count(self, now: float) -> int:
+        """Aparatos con catálogo (conectados o en la gracia)."""
+        return sum(1 for e in self._entries.values() if self._live(e, now) is not None)
+
+    def snapshot(self, now: float) -> list[tuple[Client, ToolSpec, bool]]:
+        out: list[tuple[Client, ToolSpec, bool]] = []
+        for e in self._entries.values():
+            live = self._live(e, now)
+            if live is None:
+                continue
+            out.extend((e.client, self._view(e.client.id, spec), live) for spec in e.catalog.tools)
+        return out

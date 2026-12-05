@@ -51,6 +51,27 @@ class HealthzAccessFilter(logging.Filter):
         return not (isinstance(args, tuple) and len(args) >= 3 and args[2] == "/healthz")
 
 
+class HaEntityAccessFilter(logging.Filter):
+    """Quita el `entity_id` del log de acceso de uvicorn (#464): es contenido de Home Assistant
+    y va en la URL de `/home/ha/entities/…/actions` y `/home/ha/policies/…`. Todo lo que sigue
+    al prefijo se enmascara (el id puede traer barras) y la query se quita, sea cual sea el
+    estado de la respuesta. Nunca descarta el registro."""
+
+    _MASKS = (
+        ("/home/ha/entities/", "/home/ha/entities/-/actions"),
+        ("/home/ha/policies/", "/home/ha/policies/-"),
+    )
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
+            for prefix, masked in self._MASKS:
+                if args[2].startswith(prefix):
+                    record.args = (*args[:2], masked, *args[3:])
+                    break
+        return True
+
+
 def configure_logging(fmt: Literal["text", "json"]) -> None:
     formatter: logging.Formatter = (
         JsonFormatter() if fmt == "json" else logging.Formatter(_TEXT_FORMAT)
@@ -63,4 +84,6 @@ def configure_logging(fmt: Literal["text", "json"]) -> None:
         for name in _UVICORN_LOGGERS:
             for h in logging.getLogger(name).handlers:
                 h.setFormatter(formatter)
-    logging.getLogger("uvicorn.access").addFilter(HealthzAccessFilter())
+    access = logging.getLogger("uvicorn.access")
+    access.addFilter(HealthzAccessFilter())
+    access.addFilter(HaEntityAccessFilter())

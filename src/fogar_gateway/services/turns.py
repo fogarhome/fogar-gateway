@@ -50,6 +50,8 @@ así que no lo para para nadie ni lo aborta (el `cancel` para todos es de las se
 import asyncio
 import logging
 import time
+import uuid
+import weakref
 from collections import deque
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
@@ -84,6 +86,9 @@ from fogar_gateway.services.turn_progress import Progress, TurnProgress
 logger = logging.getLogger(__name__)
 
 TurnOrigin = Literal["user", "push"]
+# Avisos de `POST /home/devices/{id}/say` en cola por sesión (un aviso suena unos segundos): más es
+# una automatización desbocada y la ruta responde 429 `busy`.
+MAX_PENDING_ANNOUNCEMENTS = 3
 # done: terminó solo · error: falló (TURN_ERROR o fallo del agente) · cancelled: `cancel` de
 # un cliente · interrupted: un `send` con `interrupt` (enviar ahora) · replaced: la sesión
 # pasó a otra conversación (cambio de día), o un `send` que no llegó al canal dejó atrás el
@@ -612,6 +617,50 @@ class TurnController:
         if self._closing:
             return
         self._put(("message", message))
+
+    def announcements_pending(self) -> int:
+        """Avisos sin conversación (`announce`) de esta sesión que aún no han acabado de sonar."""
+        return sum(
+            1 for t in self._live if t.origin == "push" and t.conversation_id is None and not t.ended
+        )
+
+    def announce(self, text: str) -> bool:
+        """Dice `text` por esta sesión sin pasar por el agente (#471, `POST /home/devices/{id}/say`).
+
+        Es un push que no es de ninguna conversación ni de ningún canal: `turn_start` con
+        `origin: "push"`, `conversation: null` y `by: null` (la forma de §10 para una clave que
+        el gateway no conoce), un `token` con el texto si la sesión muestra texto, su audio con el
+        TTS de la sesión (su voz y su velocidad) y `turn_end` `done` cuando termina de sonar. Va
+        por el mismo worker que los demás turnos: nunca encima del que esté abierto (#202, espera
+        detrás) y un turno que llegue mientras suena espera a su `turn_end`. Un `cancel` o un
+        `send` con `interrupt` del cliente lo cortan solo aquí, como un push de otra conversación.
+        No llega a OpenClaw ni al historial.
+
+        False (y nada sale) si la sesión no puede sonarlo: cerrándose, antes de `ready`, sin
+        `audio` en su `output_mode`, con los avisos apagados (`push_enabled`) o con
+        `MAX_PENDING_ANNOUNCEMENTS` avisos ya en cola (la ruta responde 429 `busy`). La ruta lo
+        mira antes para responder con su error estable."""
+        if self._closing or not self._claimed or not self._wants_audio:
+            return False
+        if not self._config.push_enabled:
+            return False
+        if self.announcements_pending() >= MAX_PENDING_ANNOUNCEMENTS:
+            return False
+        turn = ChannelTurn(
+            id=uuid.uuid4().hex,
+            conversation_id=None,
+            origin="push",
+            by_client_id=None,
+            _audio=weakref.ref(self),
+        )
+        self.on_turn_start(turn)
+        if turn.id not in self._by_channel:
+            return False  # descartado (no debería: ya se miró todo arriba)
+        self.on_event(turn, ChannelToken(text))
+        turn.ended = True
+        turn.end_reason = "done"
+        self.on_turn_end(turn, "done")
+        return True
 
     # ── Canal ─────────────────────────────────────────────────────────────
 

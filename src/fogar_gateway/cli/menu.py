@@ -7,12 +7,13 @@ y solo al abrirlo.
 """
 
 import sys
-from typing import Any
+from typing import Any, get_args
 
 import click
 
 from fogar_gateway.cli import api
 from fogar_gateway.cli.output import BRASA, MUTED, OK
+from fogar_gateway.services.scopes import ClientType
 
 MAIN = [
     ("Estado", "status", ["status"]),
@@ -36,7 +37,7 @@ CLIENT_ACTIONS = [
     ("Borrar", "remove"),
     ("Volver", "back"),
 ]
-CLIENT_TYPES = ["ha", "esp32", "web", "app", "screen"]  # = ClientType (sin importar pydantic: --help < 150 ms)
+CLIENT_TYPES = list(get_args(ClientType))
 
 
 def interactive() -> bool:

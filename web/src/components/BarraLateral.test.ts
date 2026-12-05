@@ -1,6 +1,7 @@
 import { createPinia } from 'pinia'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick } from 'vue'
+import { useSessionStore } from '@/stores/session'
 import BarraLateral from './BarraLateral.vue'
 
 vi.mock('vue-router', () => ({
@@ -37,5 +38,39 @@ describe('BarraLateral: pie con la casa y la versión', () => {
     const el = montar({ version: '5.0.0' })
     await nextTick()
     expect(el.querySelector('.pie .fg-meta')?.textContent?.trim()).toBe('v5.0.0')
+  })
+})
+
+describe('BarraLateral: «Casa» para quien puede verla (#464)', () => {
+  const MIEMBRO = { id: 'u2', username: 'ana', display_name: 'Ana', role: 'member' as const }
+  const enlaces = (el: HTMLElement) => [...el.querySelectorAll('.enlaces > *')].map((a) => a.textContent?.trim())
+
+  it('un miembro con home:control ve «Casa», pero no lo del hogar entero', async () => {
+    const el = montar({})
+    useSessionStore().signIn('tok', 'd1', MIEMBRO, false, ['conversations:write', 'home:control'])
+    await nextTick()
+    expect(enlaces(el)).toEqual(['Conversaciones', 'Casa', 'Mis dispositivos'])
+  })
+
+  it('un miembro sin home:read ni home:control no la ve', async () => {
+    const el = montar({})
+    useSessionStore().signIn('tok', 'd1', MIEMBRO, false, ['conversations:write'])
+    await nextTick()
+    expect(enlaces(el)).toEqual(['Conversaciones', 'Mis dispositivos'])
+  })
+
+  it('quien cuida del hogar (manage) la sigue viendo', async () => {
+    const el = montar({})
+    useSessionStore().signIn('tok', 'd1', { ...MIEMBRO, role: 'admin' }, false, [], ['read', 'operate', 'sensitive', 'manage'])
+    await nextTick()
+    expect(enlaces(el)).toContain('Casa')
+    expect(enlaces(el)).toContain('Estado')
+  })
+
+  it('un administrador cuyo aparato no llega a manage no ve lo del hogar: manda el gateway, no el rol', async () => {
+    const el = montar({})
+    useSessionStore().signIn('tok', 'd1', { ...MIEMBRO, role: 'admin' }, false, ['conversations:write'], ['read', 'operate'])
+    await nextTick()
+    expect(enlaces(el)).toEqual(['Conversaciones', 'Mis dispositivos'])
   })
 })

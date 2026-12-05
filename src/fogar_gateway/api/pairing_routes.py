@@ -3,7 +3,8 @@
 Descubrimiento y emparejamiento de clientes (#317).
 
 Público, sin autenticación:
-  GET    /.well-known/fogar-gateway  — «soy un Fogar»: servicio, versión e instance_id (sin nombre)
+  GET    /.well-known/fogar-gateway  — «soy un Fogar»: servicio, versión, gateway_id (fijo) e
+                                        instance_id (de este arranque), sin nombre
   POST   /pair                      — el cliente canjea un código (y pide sus scopes) y recibe su
                                        token (una sola vez) y los scopes concedidos
 
@@ -24,39 +25,79 @@ clave van a los logs.
 import logging
 import secrets
 import socket
+from functools import partial
 from typing import Any
 
+from anyio import from_thread
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from fogar_gateway._version import __version__
-from fogar_gateway.api.deps import require_admin
+from fogar_gateway.api.deps import PUBLIC, current_actor, gate, request_trace_id
 from fogar_gateway.api.home_routes import (
     _check_agent_consistency,
     check_household_scopes,
     create_client_record,
+    device_retired,
+    device_view,
+    publish_device,
+    retire_client,
 )
 from fogar_gateway.core.config import settings
 from fogar_gateway.core.logging import fingerprint_key
-from fogar_gateway.core.network import client_ip_for_log
+from fogar_gateway.core.network import client_ip_for_log, origin_class
 from fogar_gateway.db.database import get_db_session
 from fogar_gateway.db.models import ClientRecord
 from fogar_gateway.models.admin_schemas import ClientCreate, PairingCreate, PairRequest
+from fogar_gateway.services.audit import AuditUnavailable, add_audit, audit, audit_required_sync
 from fogar_gateway.services.auth import new_key
+from fogar_gateway.services.authz import ACTIONS, Actor, Decision
 from fogar_gateway.services.pairing import InvalidCode, Pairing, PairingFull, PairingStore
-from fogar_gateway.services.scopes import DEFAULT_SCOPES, normalize_scopes, to_list
+from fogar_gateway.services.scopes import (
+    DEFAULT_SCOPES,
+    HA,
+    HA_BRIDGE,
+    MEMBER,
+    SCREEN,
+    SCREEN_PAIRING_SCOPES,
+    normalize_scopes,
+    to_list,
+)
 
 logger = logging.getLogger(__name__)
 
 # Uno por arranque del proceso: confirma que una URL llega a *este* gateway. No es un secreto.
 INSTANCE_ID: str = secrets.token_hex(8)
 
-public_router = APIRouter()
-admin_router = APIRouter(prefix="/home/pairing", dependencies=[Depends(require_admin)])
+public_router = APIRouter(dependencies=[PUBLIC])
+admin_router = APIRouter(prefix="/home/pairing")
+_REDEEM = ACTIONS["pairing.redeem"]
 
 
 def gateway_name() -> str:
     return settings.GATEWAY_NAME or socket.gethostname()
+
+
+def _retire_previous_ha(session: Session, new: ClientRecord) -> list[str]:
+    """Emparejar un `ha` sustituye al anterior (solo hay un puente vivo, y /ws/ha rechaza con 4201
+    a otro aparato): retira los `ha` del hogar anteriores a `new`, como `DELETE /home/devices/{id}`.
+    Solo los puentes de verdad (con `homeassistant:bridge` guardado): un `ha` sin él es, p. ej., el
+    token del agente de conversación de HA (`/v1`, 5.1) y no estorba al puente.
+    Devuelve sus ids; quien llama corta sus sesiones (`device_retired`) en el event loop."""
+    old = session.exec(
+        select(ClientRecord).where(
+            ClientRecord.home_id == new.home_id,
+            ClientRecord.client_type == HA,
+            ClientRecord.user_id.is_(None),  # type: ignore[union-attr]
+            ClientRecord.retired_at.is_(None),  # type: ignore[union-attr]
+            ClientRecord.id != new.id,
+            # Los scopes se guardan como lista JSON: el nombre entre comillas es exacto.
+            ClientRecord.scopes.contains(f'"{HA_BRIDGE}"'),  # type: ignore[attr-defined]
+        )
+    ).all()
+    for rec in old:
+        retire_client(session, rec)
+    return [rec.id for rec in old]
 
 
 def _store(request: Request) -> PairingStore:
@@ -70,10 +111,12 @@ def _store(request: Request) -> PairingStore:
 
 
 @public_router.get("/.well-known/fogar-gateway")
-def well_known() -> dict[str, Any]:
+def well_known(request: Request) -> dict[str, Any]:
     return {
         "service": "fogar-gateway",
         "version": __version__,
+        # Fijo (#472): el mismo tras reiniciar o cambiar de IP. Lo carga el lifespan de la BD.
+        "gateway_id": request.app.state.gateway_id,
         "instance_id": INSTANCE_ID,
     }
 
@@ -86,23 +129,56 @@ def pair(
 ) -> dict[str, Any]:
     offered = body.model_dump(include={"name", "client_type", "output_mode"}, exclude_none=True)
     granted: frozenset[str] = frozenset()
+    replaced: list[str] = []
 
     key = new_key()  # se guarda solo su hash: esta es la única vez que existe en claro
 
-    def create(template: dict[str, Any]) -> ClientRecord:
+    def create(template: dict[str, Any], pairing_id: str) -> ClientRecord:
         nonlocal granted
         fields = {**offered, **template}  # manda lo que fijó el administrador
         # Lo pedido ∩ lo aprobado en el código (#410); sin pedir, lo aprobado.
         asked = template.get("scopes")
-        approved = normalize_scopes(asked) if asked is not None else DEFAULT_SCOPES
+        if asked is not None:
+            approved = normalize_scopes(asked)
+        elif template.get("client_type") == SCREEN:
+            approved = SCREEN_PAIRING_SCOPES  # una pantalla ofrece herramientas (#480)
+        else:
+            approved = DEFAULT_SCOPES
         granted = approved & normalize_scopes(body.scopes) if body.scopes is not None else approved
         fields["scopes"] = to_list(granted)
         fields.setdefault("name", f"{fields.get('client_type') or 'cliente'}-{secrets.token_hex(2)}")
-        return create_client_record(session, ClientCreate(**{**fields, "client_key": key}))
+        record = create_client_record(
+            session,
+            ClientCreate(**{**fields, "client_key": key}),
+            # La fila del canje va con el aparato que crea: sin ella, no hay aparato. Es un `unknown`
+            # (del hogar, sin persona): dice con qué código entró.
+            on_add=lambda s, rec: add_audit(
+                s,
+                Actor(
+                    "unknown", MEMBER, rec.home_id, None, rec.id, granted, "http",
+                    request_trace_id(request),
+                ),
+                Decision("allow", None, _REDEEM.level, _REDEEM.id),
+                resource_type="device", resource_id=rec.id,
+                detail={"pairing_id": pairing_id, "origin": origin_class(request)},
+            ),
+        )
+        # Solo si el tipo `ha` lo fijó el administrador y el aparato nuevo recibe de verdad el
+        # puente: quien canjea un código sin tipo, o pide scopes sin él, no echa al HA vivo.
+        if template.get("client_type") == HA and HA_BRIDGE in granted:
+            replaced.extend(_retire_previous_ha(session, record))
+        return record
 
     try:
         record = _store(request).redeem(body.code, create)
     except InvalidCode as e:
+        # Sin lo que se teclee: de un código que no vale solo queda el origen.
+        from_thread.run(partial(
+            audit,
+            Actor("unknown", MEMBER, None, None, None, frozenset(), "http", request_trace_id(request)),
+            Decision("deny", "invalid_credential", _REDEEM.level, _REDEEM.id),
+            detail={"origin": origin_class(request)},
+        ))
         logger.warning(
             "Emparejamiento: código no válido desde %s%s",
             client_ip_for_log(request),
@@ -112,6 +188,10 @@ def pair(
     logger.info(
         "Emparejamiento: cliente %s creado (fp=%s)", record.id, fingerprint_key(key)
     )
+    for old_id in replaced:  # el puente viejo se cierra con 4200 y el nuevo entra
+        logger.info("Emparejamiento: Home Assistant %s sustituido por %s", old_id, record.id)
+        from_thread.run_sync(partial(device_retired, request.app, old_id, personal=False))
+    publish_device(request.app, "device_added", device_view(request.app, record))  # #473
     return {
         "client_id": record.id,
         "name": record.name,
@@ -138,27 +218,37 @@ def _summary(item: Pairing) -> dict[str, Any]:
 
 
 @admin_router.post("", status_code=status.HTTP_201_CREATED)
-def open_pairing(body: PairingCreate, request: Request) -> dict[str, Any]:
+def open_pairing(
+    body: PairingCreate,
+    request: Request,
+    decision: Decision = gate("pairing.open"),
+    actor: Actor = Depends(current_actor),
+) -> dict[str, Any]:
     # Se valida aquí y no al canjear: un error tiene que salir en la CLI, no en la tele.
     _check_agent_consistency(body.default_agent, body.allowed_agents)
     if body.scopes is not None:
-        check_household_scopes(normalize_scopes(body.scopes))
+        check_household_scopes(normalize_scopes(body.scopes), body.client_type)
     try:
         # Sin los null: no deben pisar lo que proponga el cliente (ni dejarlo sin nombre).
         template = body.model_dump(exclude_unset=True, exclude_none=True)
         item = _store(request).open(template)
     except PairingFull:
         raise HTTPException(status_code=409, detail="too many open pairing codes") from None
+    try:  # un código es la puerta de un aparato nuevo: sin rastro de quién lo abrió, no se abre
+        audit_required_sync(actor, decision, resource_type="pairing", resource_id=item.id)
+    except AuditUnavailable:
+        _store(request).cancel(item.id)
+        raise
     logger.info("Emparejamiento: código abierto (id=%s)", item.id)
     return {**_summary(item), "code": item.code}
 
 
-@admin_router.get("")
+@admin_router.get("", dependencies=[gate("pairing.list")])
 def list_pairings(request: Request) -> list[dict[str, Any]]:
     return [_summary(p) for p in _store(request).list_open()]
 
 
-@admin_router.get("/{pairing_id}")
+@admin_router.get("/{pairing_id}", dependencies=[gate("pairing.read")])
 def get_pairing(pairing_id: str, request: Request) -> dict[str, Any]:
     item = _store(request).get(pairing_id)
     if item is None:
@@ -167,7 +257,16 @@ def get_pairing(pairing_id: str, request: Request) -> dict[str, Any]:
 
 
 @admin_router.delete("/{pairing_id}", status_code=status.HTTP_204_NO_CONTENT)
-def cancel_pairing(pairing_id: str, request: Request) -> Response:
+def cancel_pairing(
+    pairing_id: str,
+    request: Request,
+    decision: Decision = gate("pairing.cancel"),
+    actor: Actor = Depends(current_actor),
+) -> Response:
+    item = _store(request).get(pairing_id)
+    if item is None or item.state != "open":  # nada que cancelar: sin cambio, sin fila
+        raise HTTPException(status_code=404, detail="Pairing not found or not open")
+    audit_required_sync(actor, decision, resource_type="pairing", resource_id=pairing_id)
     if not _store(request).cancel(pairing_id):
         raise HTTPException(status_code=404, detail="Pairing not found or not open")
     return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -12,6 +12,9 @@
 # - TZ: zona horaria del contenedor (la imagen trae tzdata). Sin ella sería UTC y el día de las
 #   conversaciones (CONVERSATION_DAY_START_HOUR, hora local) empezaría a las 05:00 UTC. Por
 #   defecto Europe/Madrid; cámbiala con TZ=... en el .env de al lado.
+# - Anuncio mDNS para Home Assistant (#472): en Docker está apagado por defecto. Con este
+#   network_mode: host el contenedor está en la LAN, así que se puede encender con
+#   MDNS_ANNOUNCE=on en el .env.
 services:
   fogar-gateway:
     build:

@@ -6,6 +6,8 @@ import tempfile
 # Antes del primer import de fogar_gateway: Settings lee <base>/config.env al importarse, y la
 # suite no debe leer ni crear nada en el ~/.fogar-gateway real (M14c). Los subprocesos lo heredan.
 os.environ["FOGAR_GATEWAY_HOME"] = tempfile.mkdtemp(prefix="fogar-gw-tests-")
+# Ni la suite ni sus subprocesos anuncian nada en la LAN (#472); test_mdns.py lo prueba con fakes.
+os.environ["MDNS_ANNOUNCE"] = "off"
 
 import pytest
 from starlette.testclient import TestClient
@@ -40,6 +42,21 @@ def _reset_gateway_stats():
     gateway_stats.reset()
     yield
     gateway_stats.reset()
+
+
+@pytest.fixture(autouse=True)
+def _reset_audit_state():
+    """El límite de filas de deny por actor y minuto y los contadores de la auditoría son de
+    proceso: no deben filtrarse entre tests."""
+    from fogar_gateway.services import audit
+
+    audit.counters.clear()
+    audit._deny_counts.clear()
+    audit._deny_minute = 0
+    audit._suppressed = 0
+    from fogar_gateway.services.authz import policy_errors
+
+    policy_errors.clear()
 
 
 @pytest.fixture

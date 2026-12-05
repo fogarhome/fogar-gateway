@@ -14,9 +14,11 @@ máquina o el aparato personal de un dueño o administrador que lo pidió).
   PUT    /home/users/{id}/password    — contraseña nueva (la recuperación de la CLI)
   DELETE /home/users/{id}             — borra a la persona, sus aparatos y sus conversaciones
   GET    /home/devices[/{id}]         — aparatos (sin la clave: su huella `key_fp`), con sus scopes
+                                        y si están conectados ahora (`connected`, #473)
   POST   /home/devices                — alta (la respuesta trae su `client_key`, la única vez)
-  PATCH  /home/devices/{id}           — campos, scopes (uno del hogar hasta `home:read`; a uno
-                                        personal solo se le quitan)
+  PATCH  /home/devices/{id}           — campos, scopes (uno del hogar hasta `home:read` y
+                                        `home:control`, más `homeassistant:bridge` si es de
+                                        tipo `ha`; a uno personal solo se le quitan)
   DELETE /home/devices/{id}           — lo retira (no lo borra) y corta sus sesiones (4200)
   POST   /home/devices/{id}/rotate-key — clave nueva
 
@@ -37,22 +39,34 @@ Reglas:
 
 import asyncio
 import json
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any
+from functools import partial
+from typing import Any, Literal
 
 from anyio import from_thread
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, status
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, status
 from pydantic import BaseModel
+from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
-from fogar_gateway.api import dictation_routes
-from fogar_gateway.api.deps import Caller, Principal, require_admin, require_scope
+from fogar_gateway.api import dictation_routes, system_routes, tools_routes
+from fogar_gateway.api.deps import (
+    check,
+    current_actor,
+    gate,
+    require_scope,
+    sees,
+)
 from fogar_gateway.core.config import settings
 from fogar_gateway.db.database import get_db_session, get_engine
 from fogar_gateway.db.models import (
     DEFAULT_HOME_ID,
     ClientRecord,
+    DeviceProfileRecord,
+    DisabledToolRecord,
     HomeRecord,
     MembershipRecord,
     UserRecord,
@@ -62,12 +76,21 @@ from fogar_gateway.models.admin_schemas import (
     ClientResponse,
     ClientUpdate,
     ClientWithKey,
+    DeviceTools,
+    DeviceToolSpec,
+    FamilyAssign,
     HomeUpdate,
     PasswordSet,
+    ToolSwitch,
     UserCreate,
     UserUpdate,
 )
+from fogar_gateway.services import device_feed
+from fogar_gateway.services.audit import add_audit, audit, list_events
 from fogar_gateway.services.auth import hash_key, hash_password, new_key
+from fogar_gateway.services.authz import ACTIONS, Actor, Decision, Resource, safe_authorize
+from fogar_gateway.services.authz.registry import HOME_DEVICES_PERSONAL_READ, HOME_USERS_LIST
+from fogar_gateway.services.db_client import effective_scopes
 from fogar_gateway.services.notify_device import (
     INVALID_NOTIFY_DEVICE,
     clear_notify_device,
@@ -75,17 +98,29 @@ from fogar_gateway.services.notify_device import (
 )
 from fogar_gateway.services.scopes import (
     DEFAULT_SCOPES,
+    HA,
+    HA_ONLY,
     HOME_READ,
-    HOUSEHOLD_CAP,
+    OWNER,
     SCOPE_NOT_ALLOWED,
+    TOOLS_PROVIDE,
+    household_cap,
     normalize_scopes,
     to_list,
 )
+from fogar_gateway.services.tools import store as tools_store
+from fogar_gateway.services.tools.catalog import HOUSEHOLD_FAMILIES, TOOL_NAME
 
 _ROTATE_KEY_ATTEMPTS = 3
 
+
+def _scopes_delta(old: frozenset[str], new: frozenset[str]) -> dict[str, str]:
+    """Lo que cambia en los scopes de un aparato, para la auditoría (solo nombres de scope)."""
+    delta = {"scopes_added": ",".join(sorted(new - old)), "scopes_removed": ",".join(sorted(old - new))}
+    return {k: v for k, v in delta.items() if v}
+
 # Una competencia, un router (5.0, #411): leer es `home:read`; lo que escribe exige además
-# `home:admin` (`require_admin`, en cada ruta).
+# `home:admin` (la acción `manage` de cada ruta: `gate("…")`, que pide ese scope y el rol).
 router = APIRouter(prefix="/home", dependencies=[Depends(require_scope(HOME_READ))])
 
 
@@ -127,24 +162,13 @@ def _get(session: Session, user_id: str) -> tuple[UserRecord, MembershipRecord]:
     return user, membership
 
 
-def _is_owner_level(principal: Principal) -> bool:
-    if not isinstance(principal, Caller):
-        return True  # la máquina
-    return principal.membership is not None and principal.membership.role == "owner"
-
-
-def _require_owner_level(principal: Principal) -> None:
-    if not _is_owner_level(principal):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="owner_only")
-
-
 def _other_active_owners(session: Session, user_id: str) -> int:
     rows = session.exec(
         select(MembershipRecord, UserRecord)
         .join(UserRecord, col(UserRecord.id) == col(MembershipRecord.user_id))
         .where(
             MembershipRecord.home_id == DEFAULT_HOME_ID,
-            MembershipRecord.role == "owner",
+            MembershipRecord.role == OWNER,
             col(UserRecord.is_active).is_(True),
             MembershipRecord.user_id != user_id,
         )
@@ -154,7 +178,7 @@ def _other_active_owners(session: Session, user_id: str) -> int:
 
 def _keep_an_owner(session: Session, user: UserRecord, m: MembershipRecord) -> None:
     """Para quitarle a `user` la condición de dueño activo: 409 si es el último."""
-    if m.role == "owner" and user.is_active and _other_active_owners(session, user.id) == 0:
+    if m.role == OWNER and user.is_active and _other_active_owners(session, user.id) == 0:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="last_owner")
 
 
@@ -162,7 +186,11 @@ def _device_ids(session: Session, user_id: str) -> list[str]:
     return list(session.exec(select(ClientRecord.id).where(ClientRecord.user_id == user_id)).all())
 
 
-@router.get("/users", response_model=list[UserResponse])
+# Personas y roles: una lectura sensible (admin/owner); un aparato del hogar con `home:read` no
+# las ve (el desconocido es member).
+@router.get(
+    "/users", response_model=list[UserResponse], dependencies=[gate(HOME_USERS_LIST)]
+)
 def list_users(request: Request) -> list[UserResponse]:
     with Session(get_engine()) as session:
         rows = session.exec(
@@ -181,10 +209,15 @@ def list_users(request: Request) -> list[UserResponse]:
     return views
 
 
-@router.post("/users", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
-def create_user(body: UserCreate, principal: Principal = Depends(require_admin)) -> UserResponse:
-    if body.role == "owner":
-        _require_owner_level(principal)
+@router.post(
+    "/users", response_model=UserResponse, status_code=status.HTTP_201_CREATED,
+    dependencies=[gate("home.users.create")],
+)
+def create_user(body: UserCreate, actor: Actor = Depends(current_actor)) -> UserResponse:
+    # Dar el rol de dueño: solo un dueño o la máquina (`owner_required`, 403 `owner_only`).
+    decision = check(
+        actor, ACTIONS["home.users.create"], Resource("person", None, owner=body.role == OWNER)
+    )
     password_hash = hash_password(body.password)
     with Session(get_engine()) as session:
         user = UserRecord(
@@ -200,87 +233,125 @@ def create_user(body: UserCreate, principal: Principal = Depends(require_admin))
             user_id=user.id, home_id=DEFAULT_HOME_ID, role=body.role, agent=body.agent
         )
         session.add(membership)
+        add_audit(session, actor, decision, resource_type="person", resource_id=user.id,
+                  detail={"role": body.role})
         session.commit()
         session.refresh(user)
         session.refresh(membership)
         return _view(user, membership)
 
 
-def _update(user_id: str, body: UserUpdate, principal: Principal) -> tuple[UserResponse, list[str]]:
+def _update(
+    user_id: str, body: UserUpdate, actor: Actor
+) -> tuple[UserResponse, list[str], bool]:
+    """La vista y los aparatos a cortar: todo lo vivo si se desactiva a la persona; solo `/events`
+    y `/home/ha/stream` (que se rehacen con los permisos de ahora) si cambia su rol."""
     patch = body.model_dump(exclude_unset=True)
     if any(v is None for k, v in patch.items() if k != "agent"):
         raise HTTPException(status_code=422, detail="null_not_allowed")
     with Session(get_engine()) as session:
         user, m = _get(session, user_id)
-        if m.role == "owner" or patch.get("role") == "owner":
-            _require_owner_level(principal)
-        loses_owner = (patch.get("role", "owner") != "owner") or patch.get("is_active") is False
+        decision = check(
+            actor, ACTIONS["home.users.update"],
+            Resource("person", user_id, owner=OWNER in (m.role, patch.get("role"))),
+        )
+        loses_owner = (patch.get("role", OWNER) != OWNER) or patch.get("is_active") is False
         if loses_owner:
             _keep_an_owner(session, user, m)
         if "display_name" in patch:
             user.display_name = patch["display_name"]
         if "is_active" in patch:
             user.is_active = patch["is_active"]
+        role_changed = "role" in patch and patch["role"] != m.role
+        delta: dict[str, Any] = {}
+        if role_changed:
+            delta = {"was_role": m.role, "role": patch["role"]}
+        if "is_active" in patch:
+            delta["active"] = patch["is_active"]
         if "role" in patch:
             m.role = patch["role"]
         if "agent" in patch:
             m.agent = patch["agent"]
         session.add(user)
         session.add(m)
+        add_audit(session, actor, decision, resource_type="person", resource_id=user_id, detail=delta)
         session.commit()
         session.refresh(user)
         session.refresh(m)
-        cut = _device_ids(session, user_id) if patch.get("is_active") is False else []
-        return _view(user, m), cut
+        deactivated = patch.get("is_active") is False
+        cut = _device_ids(session, user_id) if deactivated or role_changed else []
+        return _view(user, m), cut, deactivated
 
 
-@router.patch("/users/{user_id}", response_model=UserResponse)
+@router.patch(
+    "/users/{user_id}", response_model=UserResponse, dependencies=[gate("home.users.update")]
+)
 async def update_user(
-    user_id: str, body: UserUpdate, request: Request, principal: Principal = Depends(require_admin)
+    user_id: str, body: UserUpdate, request: Request, actor: Actor = Depends(current_actor)
 ) -> UserResponse:
-    view, cut = await asyncio.to_thread(_update, user_id, body, principal)
+    view, cut, deactivated = await asyncio.to_thread(_update, user_id, body, actor)
     for device_id in cut:
-        close_client_sessions(request.app, device_id)
+        (close_client_sessions if deactivated else close_client_events)(request.app, device_id)
     return view
 
 
-@router.put("/users/{user_id}/password", status_code=status.HTTP_204_NO_CONTENT)
+@router.put(
+    "/users/{user_id}/password", status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[gate("home.users.password.set")],
+)
 def set_password(
-    user_id: str, body: PasswordSet, principal: Principal = Depends(require_admin)
+    user_id: str, body: PasswordSet, actor: Actor = Depends(current_actor)
 ) -> None:
     """Las sesiones abiertas siguen: un dispositivo se retira aparte (`/auth/devices`)."""
     password_hash = hash_password(body.password)
     with Session(get_engine()) as session:
         user, m = _get(session, user_id)
-        if m.role == "owner":
-            _require_owner_level(principal)
+        decision = check(
+            actor, ACTIONS["home.users.password.set"], Resource("person", user_id, owner=m.role == OWNER)
+        )
         user.password_hash = password_hash
         session.add(user)
+        add_audit(session, actor, decision, resource_type="person", resource_id=user_id)
         session.commit()
 
 
-def _delete(user_id: str, principal: Principal) -> list[str]:
+def _delete(user_id: str, actor: Actor) -> tuple[list[str], list[str]]:
+    """Borra a la persona; devuelve (todos sus aparatos, los que no estaban retirados)."""
     with Session(get_engine()) as session:
         user, m = _get(session, user_id)
-        if m.role == "owner":
-            _require_owner_level(principal)
+        decision = check(
+            actor, ACTIONS["home.users.delete"], Resource("person", user_id, owner=m.role == OWNER)
+        )
         _keep_an_owner(session, user, m)
         devices = _device_ids(session, user_id)
+        live = list(session.exec(
+            select(ClientRecord.id).where(
+                ClientRecord.user_id == user_id,
+                ClientRecord.retired_at.is_(None),  # type: ignore[union-attr]
+            )
+        ).all())
         for device_id in devices:  # la FK ya lo pondría a NULL; así no depende del PRAGMA
             clear_notify_device(session, device_id)
+        add_audit(session, actor, decision, resource_type="person", resource_id=user_id,
+                  detail={"was_role": m.role})
         # ON DELETE CASCADE: sus conversaciones privadas, su pertenencia y sus dispositivos.
         session.delete(user)
         session.commit()
-        return devices
+        return devices, live
 
 
-@router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[gate("home.users.delete")],
+)
 async def delete_user(
-    user_id: str, request: Request, principal: Principal = Depends(require_admin)
+    user_id: str, request: Request, actor: Actor = Depends(current_actor)
 ) -> None:
-    devices = await asyncio.to_thread(_delete, user_id, principal)
+    devices, live = await asyncio.to_thread(_delete, user_id, actor)
     for device_id in devices:
         close_client_sessions(request.app, device_id)
+    for device_id in live:  # borrados con su persona; los ya retirados ya se anunciaron
+        device_feed.publish(request.app, device_feed.removed_event(device_id), personal=True)
     conversations = getattr(request.app.state, "conversations", None)
     if conversations is not None:
         await conversations.load()  # el índice de push ya no debe ver las que se fueron
@@ -301,7 +372,9 @@ def _home_view(home: HomeRecord) -> HomeResponse:
     )
 
 
-@router.get("", response_model=HomeResponse)
+@router.get(
+    "", response_model=HomeResponse, dependencies=[gate("home.read")]
+)
 def get_home() -> HomeResponse:
     with Session(get_engine()) as session:
         home = session.get(HomeRecord, DEFAULT_HOME_ID)
@@ -310,8 +383,12 @@ def get_home() -> HomeResponse:
     return _home_view(home)
 
 
-@router.patch("", response_model=HomeResponse, dependencies=[Depends(require_admin)])
-def update_home(body: HomeUpdate) -> HomeResponse:
+@router.patch("", response_model=HomeResponse)
+def update_home(
+    body: HomeUpdate,
+    decision: Decision = gate("home.update"),
+    actor: Actor = Depends(current_actor),
+) -> HomeResponse:
     patch = body.model_dump(exclude_unset=True)
     if patch.get("name", "") is None:
         raise HTTPException(status_code=422, detail="null_not_allowed")
@@ -325,9 +402,21 @@ def update_home(body: HomeUpdate) -> HomeResponse:
         for field, value in patch.items():
             setattr(home, field, value)
         session.add(home)
+        add_audit(session, actor, decision, resource_type="home", resource_id=home.id)
         session.commit()
         session.refresh(home)
         return _home_view(home)
+
+
+@router.get("/audit", dependencies=[gate("audit.read")])
+async def get_audit(
+    before: int | None = Query(default=None, ge=1),
+    limit: int = Query(default=50, ge=1, le=200),
+    actor: Actor = Depends(current_actor),
+) -> dict[str, Any]:
+    """La auditoría (`audit_events`), la más nueva primero; `before` = un `id` para paginar. Un admin
+    no ve los ids de las conversaciones privadas de otra persona (`masked`)."""
+    return {"events": await asyncio.to_thread(list_events, actor, before, limit)}
 
 
 # ---------------------------------------------------------------------------
@@ -342,15 +431,18 @@ def _get_or_404(session: Session, client_id: str) -> ClientRecord:
     return rec
 
 
-def _get_device_for(session: Session, client_id: str, principal: Principal) -> ClientRecord:
-    """El dispositivo, pero el personal de un dueño solo lo toca un dueño o la máquina (403
-    `owner_only`, como en `/home/users`): rotar su clave sería entrar como él."""
+def _get_device_for(
+    session: Session, client_id: str, actor: Actor, action_id: str
+) -> tuple[ClientRecord, Decision]:
+    """El dispositivo y la decisión de `action_id` sobre él: el personal de un dueño solo lo toca un
+    dueño o la máquina (`owner_required`, 403 `owner_only`, como en `/home/users`): rotar su clave
+    sería entrar como él."""
     rec = _get_or_404(session, client_id)
+    owner = False
     if rec.user_id is not None:
         m = session.get(MembershipRecord, (rec.user_id, rec.home_id))
-        if m is not None and m.role == "owner":
-            _require_owner_level(principal)
-    return rec
+        owner = m is not None and m.role == OWNER
+    return rec, check(actor, ACTIONS[action_id], Resource("device", client_id, owner=owner))
 
 
 def _check_agent_consistency(default_agent: str | None, allowed_agents: list[str] | None) -> None:
@@ -368,9 +460,10 @@ def _check_agent_consistency(default_agent: str | None, allowed_agents: list[str
         )
 
 
-def check_household_scopes(scopes: frozenset[str]) -> None:
-    """Un aparato del hogar llega como mucho a `home:read` (#410): 422 si piden más."""
-    if not scopes <= HOUSEHOLD_CAP:
+def check_household_scopes(scopes: frozenset[str], client_type: str | None) -> None:
+    """Un aparato del hogar llega como mucho a `home:read` (#410) y `home:control` (#464), más
+    `homeassistant:bridge` si es de tipo `ha` (#457): 422 si piden más."""
+    if not scopes <= household_cap(client_type):
         raise HTTPException(status_code=422, detail=SCOPE_NOT_ALLOWED)
 
 
@@ -387,10 +480,48 @@ def _lists_to_json(data: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/devices", response_model=list[ClientResponse])
-def list_clients(session: Session = Depends(get_db_session)) -> list[ClientResponse]:
+# Los aparatos personales (de una persona) son una lectura sensible: quien no puede verlos (el
+# desconocido) solo ve los del hogar, tanto en la lista como en el detalle (404, como si no existiera).
+_PERSONAL_DEVICES = Depends(sees(HOME_DEVICES_PERSONAL_READ, audited=True))
+
+
+@router.get(
+    "/devices", response_model=list[ClientResponse],
+    dependencies=[gate("home.devices.read")],
+)
+def list_clients(
+    request: Request,
+    session: Session = Depends(get_db_session),
+    personal_ok: bool = _PERSONAL_DEVICES,
+) -> list[ClientResponse]:
     records = session.exec(select(ClientRecord).where(ClientRecord.retired_at.is_(None))).all()  # type: ignore[union-attr]
-    return [ClientResponse.from_record(r) for r in records]
+    records = [r for r in records if personal_ok or r.user_id is None]
+    # #473: quién está conectado ahora, leído en el event loop (la presencia vive allí).
+    live = from_thread.run_sync(device_feed.presence_snapshot, request.app)
+    return [device_feed.with_presence(ClientResponse.from_record(r), live.get(r.id)) for r in records]
+
+
+def device_view(app: FastAPI, rec: ClientRecord) -> ClientResponse:
+    """`GET /home/devices/{id}` de este aparato, con su conexión de ahora (#473). Desde una ruta
+    síncrona (lee la presencia en el event loop)."""
+    since = from_thread.run_sync(device_feed.presence_of, app, rec.id)
+    return device_feed.with_presence(ClientResponse.from_record(rec), since)
+
+
+def publish_device(app: FastAPI, kind: Literal["device_added", "device_updated"], view: ClientResponse) -> None:
+    """El `device_added`/`device_updated` de `/events` (#473). Desde una ruta síncrona."""
+    from_thread.run_sync(
+        device_feed.publish, app, device_feed.device_event(kind, view), view.user_id is not None
+    )
+
+
+def device_retired(app: FastAPI, client_id: str, *, personal: bool) -> None:
+    """Un aparato retirado (o borrado con su persona): fuera sus sesiones vivas (4200) y
+    `device_removed` por `/events` (#473; `personal`: el de una persona, que solo ven quienes
+    pueden leer los personales). En el event loop."""
+    close_client_sessions(app, client_id)
+    tools_routes.release_device(app, client_id)  # sus familias del hogar quedan vacantes
+    device_feed.publish(app, device_feed.removed_event(client_id), personal)
 
 
 def create_client_record(
@@ -400,15 +531,17 @@ def create_client_record(
     client_id: str | None = None,
     user_id: str | None = None,
     capabilities: list[str] | None = None,
+    on_add: Callable[[Session, ClientRecord], None] | None = None,
 ) -> ClientRecord:
     """Crea el cliente: la única vía, la usan `POST /home/devices`, el emparejamiento (#317) y
     el inicio de sesión (M20, un dispositivo personal con `user_id`). `client_id` fija el id; si
     no, uno nuevo. Guarda solo el hash de `body.client_key` (M20): quien necesite enseñar la
-    clave la pone en `body` antes."""
+    clave la pone en `body` antes. `on_add(session, record)` escribe lo que deba ir en la transacción
+    del alta (la auditoría): si falla, no hay aparato."""
     _check_agent_consistency(body.default_agent, body.allowed_agents)
     scopes = normalize_scopes(body.scopes) if body.scopes is not None else DEFAULT_SCOPES
     if user_id is None:
-        check_household_scopes(scopes)
+        check_household_scopes(scopes, body.client_type)
     data = _lists_to_json(body.model_dump())
     data["scopes"] = json.dumps(to_list(scopes))
     data["key_hash"] = hash_key(data.pop("client_key") or new_key())
@@ -419,7 +552,7 @@ def create_client_record(
     record = ClientRecord(**data)
     session.add(record)
     try:
-        session.commit()
+        session.flush()  # aquí salta la `client_key` repetida, antes de la auditoría
     except IntegrityError:
         # client_key duplicada (única restricción alcanzable tras validar la entrada).
         # `from None` y sin loguear la excepción: su mensaje/parámetros contienen la
@@ -428,37 +561,234 @@ def create_client_record(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="client_key already exists"
         ) from None
+    if on_add is not None:  # la fila de auditoría del alta, en la misma transacción
+        on_add(session, record)
+    session.commit()
     session.refresh(record)
     return record
 
 
-@router.post("/devices", response_model=ClientWithKey, status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_admin)])
+@router.post("/devices", response_model=ClientWithKey, status_code=status.HTTP_201_CREATED)
 def create_client(
     body: ClientCreate,
+    request: Request,
     session: Session = Depends(get_db_session),
+    decision: Decision = gate("home.devices.create"),
+    actor: Actor = Depends(current_actor),
 ) -> ClientWithKey:
     key = body.client_key or new_key()
-    record = create_client_record(session, body.model_copy(update={"client_key": key}))
-    return ClientWithKey.from_record(record, key)
+    record = create_client_record(
+        session, body.model_copy(update={"client_key": key}),
+        on_add=lambda s, r: add_audit(
+            s, actor, decision, resource_type="device", resource_id=r.id,
+            detail=_scopes_delta(frozenset(), normalize_scopes(json.loads(r.scopes))),
+        ),
+    )
+    view = device_view(request.app, record)
+    publish_device(request.app, "device_added", view)
+    return ClientWithKey(**view.model_dump(), client_key=key)
 
 
-@router.get("/devices/{client_id}", response_model=ClientResponse)
+@router.get(
+    "/devices/{client_id}", response_model=ClientResponse,
+    dependencies=[gate("home.devices.read")],
+)
 def get_client(
     client_id: str,
+    request: Request,
     session: Session = Depends(get_db_session),
+    actor: Actor = Depends(current_actor),
 ) -> ClientResponse:
-    return ClientResponse.from_record(_get_or_404(session, client_id))
+    rec = _get_or_404(session, client_id)
+    if rec.user_id is not None:  # el personal de alguien: lectura sensible, audita el permitido
+        decision = safe_authorize(actor, HOME_DEVICES_PERSONAL_READ)
+        if decision.effect != "allow":
+            raise HTTPException(status_code=404, detail="Client not found")
+        from_thread.run(
+            partial(audit, actor, decision, resource_type="device", resource_id=client_id)
+        )
+    view = device_view(request.app, rec)
+    view.tools = _tools_of(request.app, client_id)
+    return view
 
 
-@router.patch("/devices/{client_id}", response_model=ClientResponse)
+def _tools_of(app: FastAPI, client_id: str) -> DeviceTools | None:
+    """Lo que el aparato ofrece al agente ahora (#480); null si no declaró nada o caducó."""
+    registry = tools_routes.tool_catalog(app)
+    catalog = registry.catalog_of(client_id, time.monotonic()) if registry is not None else None
+    if catalog is None:
+        return None
+    return DeviceTools(
+        family=catalog.family,
+        tools=[
+            DeviceToolSpec(name=t.name, confirm=t.confirm, level=t.level, enabled=t.enabled)
+            for t in catalog.tools
+        ],
+        online=tools_routes.events_open(app, client_id),
+    )
+
+
+@router.put("/devices/{client_id}/tools/{tool}", status_code=status.HTTP_204_NO_CONTENT,
+            dependencies=[gate("home.devices.tools.set")])
+def set_device_tool(
+    client_id: str,
+    tool: str,
+    body: ToolSwitch,
+    request: Request,
+    session: Session = Depends(get_db_session),
+    actor: Actor = Depends(current_actor),
+) -> None:
+    """Activa o desactiva una herramienta del aparato: desactivada, no se ofrece al agente ni se
+    puede llamar. Se guarda aunque el aparato aún no la declare (vale cuando la declare)."""
+    if not TOOL_NAME.fullmatch(tool):
+        raise HTTPException(status_code=422, detail={"code": "invalid_tool"})
+    _, decision = _get_device_for(session, client_id, actor, "home.devices.tools.set")
+    if tools_store.set_tool_enabled(session, client_id, tool, body.enabled):
+        add_audit(session, actor, decision, resource_type="device", resource_id=client_id,
+                  target=tool, detail={"active": body.enabled})
+        session.commit()
+    # En el loop: el espejo del catálogo y, si cambia lo que ofrece, el reenvío al plugin. Con lo
+    # que hay en la BD tras el commit, no con lo pedido: otro admin pudo cambiarlo justo después y
+    # su `set_enabled` llegar antes que este.
+    enabled = session.get(DisabledToolRecord, (client_id, tool), populate_existing=True) is None
+    registry = tools_routes.tool_catalog(request.app)
+    if registry is not None:
+        from_thread.run_sync(registry.set_enabled, client_id, tool, enabled)
+
+
+@router.get("/tools/families", dependencies=[gate("tools.families.read")])
+def list_tool_families(actor: Actor = Depends(current_actor)) -> list[dict[str, Any]]:
+    """Las familias del hogar (`tv`) y el aparato que tiene cada una."""
+    return tools_store.list_families(actor.home_id or DEFAULT_HOME_ID)
+
+
+@router.put("/tools/families/{family}")
+def assign_tool_family(
+    family: str,
+    body: FamilyAssign,
+    request: Request,
+    session: Session = Depends(get_db_session),
+    decision: Decision = gate("tools.families.assign"),
+    actor: Actor = Depends(current_actor),
+) -> dict[str, Any]:
+    """Un admin da una familia del hogar a un aparato del hogar (o la deja libre con `null`:
+    vacante, nadie la toma hasta que un admin la asigne). El que la tenía deja de servirla al
+    momento; a los dos se les corta el `/events` para que vuelvan a declarar su catálogo."""
+    if family not in HOUSEHOLD_FAMILIES:
+        raise HTTPException(status_code=404, detail={"code": "family_not_found"})
+    home_id = actor.home_id or DEFAULT_HOME_ID
+    if body.device_id is not None:
+        rec = _get_or_404(session, body.device_id)
+        if rec.home_id != home_id:
+            raise HTTPException(status_code=404, detail="Client not found")
+        if rec.user_id is not None:
+            raise HTTPException(status_code=422, detail={"code": "family_not_allowed"})
+        if not rec.is_active or TOOLS_PROVIDE not in effective_scopes(rec, None):
+            # No podría servirla: la familia quedaría reservada a un aparato que no la ofrece.
+            raise HTTPException(status_code=422, detail={"code": "device_cannot_provide"})
+    for retry in (False, True):
+        changed = tools_store.assign_family(session, home_id, family, body.device_id)
+        if not changed:
+            break
+        try:
+            session.flush()  # antes que la auditoría (que hace flush): el conflicto sale aquí
+        except IntegrityError:
+            # Un aparato la reclamó (`claim_family`) entre la lectura y el flush: otra vez sobre su fila.
+            session.rollback()
+            if retry:
+                raise
+            continue
+        add_audit(session, actor, decision, resource_type="tool_family", resource_id=family,
+                  target=body.device_id)
+        session.commit()
+        break
+    if changed:
+        from_thread.run_sync(_family_assigned, request.app, family, body.device_id)
+    return {"family": family, "device_id": body.device_id, "assigned": body.device_id is not None}
+
+
+def _family_assigned(app: FastAPI, family: str, device_id: str | None) -> None:
+    registry = tools_routes.tool_catalog(app)
+    if registry is None:
+        return
+    previous = registry.owner_of(family)
+    registry.assign(family, device_id)
+    if device_id != previous:
+        # Que vuelvan a declarar: el nuevo la registra; el anterior recibe `family_in_use`.
+        for cid in (device_id, previous):
+            if cid is not None:
+                close_client_events(app, cid)
+
+
+@router.get("/devices/{client_id}/profiles", dependencies=[gate("home.devices.profiles.read")])
+def list_device_profiles(
+    client_id: str,
+    session: Session = Depends(get_db_session),
+    actor: Actor = Depends(current_actor),
+) -> list[dict[str, Any]]:
+    """Los perfiles personales que el aparato declaró (#480) y a qué persona está enlazado cada
+    uno."""
+    _get_device_for(session, client_id, actor, "home.devices.profiles.read")
+    return tools_store.list_profiles(client_id)
+
+
+class ProfileLink(BaseModel):
+    user_id: str | None
+
+
+@router.put("/devices/{client_id}/profiles/{profile_id}", status_code=status.HTTP_204_NO_CONTENT,
+            dependencies=[gate("home.devices.profiles.link")])
+def link_device_profile(
+    client_id: str,
+    profile_id: str,
+    body: ProfileLink,
+    session: Session = Depends(get_db_session),
+    actor: Actor = Depends(current_actor),
+) -> None:
+    _, decision = _get_device_for(session, client_id, actor, "home.devices.profiles.link")
+    try:  # el enlace vive en `tools_store`: la fila va en su transacción, solo si hay cambio
+        tools_store.link_profile(
+            client_id, profile_id, body.user_id,
+            on_change=lambda s: add_audit(
+                s, actor, decision, resource_type="device", resource_id=client_id
+            ),
+        )
+    except tools_store.ProfileNotFound:
+        raise HTTPException(status_code=404, detail={"code": "profile_not_found"}) from None
+    except tools_store.ProfileConflict:
+        raise HTTPException(status_code=409, detail={"code": "profile_conflict"}) from None
+    except tools_store.InvalidUser:
+        raise HTTPException(status_code=422, detail={"code": "invalid_user"}) from None
+
+
+@router.delete("/devices/{client_id}/profiles/{profile_id}", status_code=status.HTTP_204_NO_CONTENT,
+               dependencies=[gate("home.devices.profiles.delete")])
+def delete_device_profile(
+    client_id: str,
+    profile_id: str,
+    session: Session = Depends(get_db_session),
+    actor: Actor = Depends(current_actor),
+) -> None:
+    _, decision = _get_device_for(session, client_id, actor, "home.devices.profiles.delete")
+    if not tools_store.delete_profile(
+        client_id, profile_id,
+        on_change=lambda s: add_audit(s, actor, decision, resource_type="device", resource_id=client_id),
+    ):
+        raise HTTPException(status_code=404, detail={"code": "profile_not_found"})
+
+
+@router.patch(
+    "/devices/{client_id}", response_model=ClientResponse,
+    dependencies=[gate("home.devices.update")],
+)
 def update_client(
     client_id: str,
     body: ClientUpdate,
     request: Request,
     session: Session = Depends(get_db_session),
-    principal: Principal = Depends(require_admin),
+    actor: Actor = Depends(current_actor),
 ) -> ClientResponse:
-    rec = _get_device_for(session, client_id, principal)
+    rec, decision = _get_device_for(session, client_id, actor, "home.devices.update")
     patch = body.model_dump(exclude_unset=True)
     # Solo si el PATCH toca alguno de los dos campos: una fila antigua inconsistente
     # que se edita por otros campos no debe fallar (solo se valida la entrada, #122).
@@ -473,33 +803,61 @@ def update_client(
         scopes = normalize_scopes(patch["scopes"])
         # Uno del hogar, hasta su tope; uno personal solo puede perder lo que pidió (para pedir
         # más, su persona inicia sesión otra vez).
-        limit = HOUSEHOLD_CAP if rec.user_id is None else normalize_scopes(
+        limit = household_cap(patch.get("client_type", rec.client_type)) if rec.user_id is None else normalize_scopes(
             ClientResponse.from_record(rec).scopes
         )
         if not scopes <= limit:
             raise HTTPException(status_code=422, detail=SCOPE_NOT_ALLOWED)
         patch["scopes"] = json.dumps(to_list(scopes))
+    elif (
+        rec.user_id is None
+        and rec.client_type == HA
+        and "client_type" in patch
+        and patch["client_type"] != HA
+    ):
+        # Un aparato del hogar que deja de ser `ha` pierde el puente (#457) y `home:announce`
+        # (#471) también guardados: volver a `ha` no se los devuelve en silencio. Sigue siendo 200.
+        stored = [s for s in ClientResponse.from_record(rec).scopes if s not in HA_ONLY]
+        patch["scopes"] = json.dumps(to_list(stored))
+    before = normalize_scopes(ClientResponse.from_record(rec).scopes)
+    after = normalize_scopes(json.loads(patch["scopes"])) if "scopes" in patch else before
+    delta: dict[str, Any] = _scopes_delta(before, after)
+    if "is_active" in patch:
+        delta["active"] = patch["is_active"]
     for field, value in _lists_to_json(patch).items():
         setattr(rec, field, value)
     session.add(rec)
+    add_audit(session, actor, decision, resource_type="device", resource_id=client_id, detail=delta)
     session.commit()
     session.refresh(rec)
     # Desactivado: fuera ya todo lo vivo. Con otra configuración, su /events se rehace al
     # reconectar (con `resync`): sus adaptadores no se recalculan en caliente.
     cut = close_client_sessions if patch.get("is_active") is False else close_client_events
     from_thread.run_sync(cut, request.app, client_id)  # ruta síncrona: el corte, en el loop
-    return ClientResponse.from_record(rec)
+    view = device_view(request.app, rec)
+    publish_device(request.app, "device_updated", view)
+    return view
 
 
-def retire_client(session: Session, rec: ClientRecord) -> None:
+def retire_client(
+    session: Session, rec: ClientRecord, on_retire: Callable[[Session], None] | None = None
+) -> None:
     """Retirar, no borrar (M20): sus conversaciones conservan hogar y dispositivo. La clave pasa
     a un valor que nadie conoce y deja de ser dispositivo de avisos donde estuviera elegido
-    (#407). Sus sesiones vivas las corta `close_client_sessions`."""
+    (#407). Sus sesiones vivas las corta `close_client_sessions`. `on_retire(session)` escribe la
+    fila de auditoría en la misma transacción."""
     clear_notify_device(session, rec.id)
+    # Sus perfiles personales (#480) no sirven a un aparato retirado: fuera, no solo sin enlazar.
+    session.execute(delete(DeviceProfileRecord).where(
+        col(DeviceProfileRecord.client_id) == rec.id
+    ))
+    tools_store.forget_device(session, rec.id)  # sus familias del hogar quedan vacantes
     rec.retired_at = datetime.now(UTC)
     rec.is_active = False
     rec.key_hash = hash_key(new_key())  # nadie conoce la clave: ya no vale
     session.add(rec)
+    if on_retire is not None:
+        on_retire(session)
     session.commit()
 
 
@@ -510,51 +868,85 @@ def close_client_sessions(app: FastAPI, client_id: str) -> None:
         bridge.revoke()
     dictation_routes.revoke(client_id)
     close_client_events(app, client_id)
+    tools_routes.drop_device(app, client_id)  # #480: retirado o con otra clave, sin gracia
+    ha_link = getattr(app.state, "ha_link", None)
+    if ha_link is not None:
+        # El puente de Home Assistant (#457), si es suyo: 4200 sin esperar a la revalidación.
+        task = asyncio.get_running_loop().create_task(ha_link.revoke(client_id))
+        _ha_revocations.add(task)
+        task.add_done_callback(_ha_revocations.discard)
+
+
+# Las revocaciones del puente en vuelo: una referencia para que el GC no las corte a medias.
+_ha_revocations: set[asyncio.Task] = set()
 
 
 def close_client_events(app: FastAPI, client_id: str) -> None:
-    """Corta su `/events` ya: al reconectar se rehace con su configuración de ahora."""
+    """Corta su `/events`, su `/home/ha/stream` y su `/system/state/stream` ya: al reconectar se
+    rehacen con su configuración y sus permisos de ahora."""
     events = getattr(app.state, "events", None)
     if events is not None:
         events.close_device(client_id)
+    ha_home = getattr(app.state, "ha_home", None)
+    if ha_home is not None:
+        ha_home.close_client(client_id)
+    system_routes.close_state_streams(client_id)
+    # #480: reconecta y vuelve a declarar su catálogo; entre medias, la gracia.
+    tools_routes.mark_disconnected(app, client_id)
 
 
-def _retire_client_record(client_id: str, principal: Principal) -> None:
+def _retire_client_record(client_id: str, actor: Actor) -> bool:
+    """Retira el aparato; True si era el de una persona."""
     with Session(get_engine()) as session:
-        retire_client(session, _get_device_for(session, client_id, principal))
+        rec, decision = _get_device_for(session, client_id, actor, "home.devices.delete")
+        personal = rec.user_id is not None
+        retire_client(
+            session, rec,
+            lambda s: add_audit(s, actor, decision, resource_type="device", resource_id=client_id),
+        )
+        return personal
 
 
-@router.delete("/devices/{client_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/devices/{client_id}", status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[gate("home.devices.delete")],
+)
 async def delete_client(
-    client_id: str, request: Request, principal: Principal = Depends(require_admin)
+    client_id: str, request: Request, actor: Actor = Depends(current_actor)
 ) -> None:
-    await asyncio.to_thread(_retire_client_record, client_id, principal)
-    close_client_sessions(request.app, client_id)
+    personal = await asyncio.to_thread(_retire_client_record, client_id, actor)
+    device_retired(request.app, client_id, personal=personal)
 
 
-@router.post("/devices/{client_id}/rotate-key", response_model=ClientWithKey)
+@router.post(
+    "/devices/{client_id}/rotate-key", response_model=ClientWithKey,
+    dependencies=[gate("home.devices.rotate_key")],
+)
 def rotate_client_key(
     client_id: str,
     request: Request,
     session: Session = Depends(get_db_session),
-    principal: Principal = Depends(require_admin),
+    actor: Actor = Depends(current_actor),
 ) -> ClientWithKey:
-    rec = _get_device_for(session, client_id, principal)
+    rec, decision = _get_device_for(session, client_id, actor, "home.devices.rotate_key")
     for _ in range(_ROTATE_KEY_ATTEMPTS):
         key = new_key()
         rec.key_hash = hash_key(key)
         session.add(rec)
         try:
-            session.commit()
-            break
+            session.flush()
         except IntegrityError:
             # Colisión de client_key: reintento con otra. Sin loguear ni encadenar la
             # excepción (su mensaje lleva la clave, G-27a).
             session.rollback()
+            continue
+        add_audit(session, actor, decision, resource_type="device", resource_id=client_id)
+        session.commit()
+        break
     else:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="could not generate a unique client_key"
         ) from None
     session.refresh(rec)
     from_thread.run_sync(close_client_sessions, request.app, client_id)  # la clave vieja ya no vale
-    return ClientWithKey.from_record(rec, key)
+    return ClientWithKey(**device_view(request.app, rec).model_dump(), client_key=key)

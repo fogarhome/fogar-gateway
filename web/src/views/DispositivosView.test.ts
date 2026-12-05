@@ -63,6 +63,36 @@ describe('DispositivosView: «Avisos en…»', () => {
     expect(el.textContent).toContain('Elige dónde suenan los avisos')
   })
 
+  it('retirar otro aparato pide la contraseña actual y la manda; si no vale, lo dice junto al campo (A6)', async () => {
+    const { ApiError } = await import('@/api/http')
+    const { el } = await mount()
+    const retirar = [...el.querySelectorAll('button')].find((b) => b.textContent?.includes('Retirar')) as HTMLButtonElement
+    retirar.click() // el primero no es este navegador: no se retira sin la contraseña
+    await flush()
+    expect(admin.retireMyDevice).not.toHaveBeenCalled()
+    const campo = el.querySelector('input[type="password"]') as HTMLInputElement
+    const enviar = () => el.querySelector('form.clave')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    enviar() // sin escribir nada
+    await flush()
+    expect(admin.retireMyDevice).not.toHaveBeenCalled()
+    expect(el.textContent).toContain('Escribe tu contraseña actual.')
+    campo.value = 'mala'
+    campo.dispatchEvent(new Event('input'))
+    admin.retireMyDevice.mockRejectedValueOnce(new ApiError('forbidden', 403, 'invalid_current_password'))
+    enviar()
+    await flush()
+    expect(admin.retireMyDevice).toHaveBeenLastCalledWith('d1', 'mala')
+    expect(el.textContent).toContain('Esa no es tu contraseña actual.')
+    campo.value = 'la buena'
+    campo.dispatchEvent(new Event('input'))
+    admin.retireMyDevice.mockResolvedValueOnce(undefined)
+    enviar()
+    await flush()
+    expect(admin.retireMyDevice).toHaveBeenLastCalledWith('d1', 'la buena')
+    expect(el.querySelector('form.clave')).toBeNull() // retirado: el formulario se va
+    expect(admin.listMyDevices).toHaveBeenCalledTimes(2) // y relee la lista
+  })
+
   it('elegir uno lo guarda con PATCH /auth/me y quita el aviso', async () => {
     admin.getMe.mockResolvedValue(me(null))
     admin.updateMe.mockResolvedValue(me('d1'))

@@ -3,6 +3,7 @@ import time
 from typing import Any
 
 from fogar_gateway.services.conversations import Conversation, ConversationIndex
+from fogar_gateway.services.presence import DevicePresence
 from fogar_gateway.services.reconnection import describe_error
 
 logger = logging.getLogger(__name__)
@@ -127,9 +128,13 @@ class ClientRegistry:
     quita a la nueva.
     """
 
-    def __init__(self, index: ConversationIndex | None = None) -> None:
+    def __init__(
+        self, index: ConversationIndex | None = None, presence: DevicePresence | None = None
+    ) -> None:
         self.index = index if index is not None else ConversationIndex()
         self._clients: dict[str, list[Any]] = {}  # client_id -> sesiones vivas, la última al final
+        # #473: cada sesión viva cuenta como conexión del aparato (`connected` en /home/devices).
+        self.presence = presence
 
     def register(self, client_id: str, bridge: Any, conversation: Conversation | None = None) -> None:
         """Registra la sesión; con `conversation`, la indexa (el push de su `sessionKey` llega
@@ -137,6 +142,11 @@ class ClientRegistry:
         live = self._clients.setdefault(client_id, [])
         if not any(b is bridge for b in live):
             live.append(bridge)
+            if self.presence is not None:
+                client = getattr(bridge, "client", None)
+                self.presence.connect(
+                    client_id, bridge, personal=client is None or client.user_id is not None
+                )
         if conversation is not None:
             self.index.add(conversation)
 
@@ -146,6 +156,8 @@ class ClientRegistry:
             live[:] = [b for b in live if b is not expected_bridge]
             if not live:
                 del self._clients[client_id]
+        if self.presence is not None:
+            self.presence.disconnect(client_id, expected_bridge)
 
     def get(self, client_id: str) -> Any | None:
         """La sesión viva más reciente del cliente."""

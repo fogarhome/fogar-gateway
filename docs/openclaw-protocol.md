@@ -912,6 +912,7 @@ remote connection.
 | `chat.history`, `sessions.list`, `sessions.subscribe`, `sessions.preview`, `sessions.describe`, `agents.list`, `config.get`, `config.schema` | `operator.read` |
 | `sessions.reset`, `sessions.compact`, `config.set`, `config.apply`, `config.patch`, `agents.create`, `agents.update`, `agents.delete` | `operator.admin` |
 | `sessions.patch`, `sessions.delete` | dynamic (depends on the change) |
+| `fogar.hello`, `fogar.catalog`, `fogar.nextCall`, `fogar.result` | `operator.write` (registered by the Fogar plugin, not by OpenClaw; see "The Fogar plugin") |
 
 `operator.write` and `operator.admin` also satisfy `operator.read`.
 
@@ -947,7 +948,8 @@ sessions with `chat.send` (no model credentials, so each run failed with `chat` 
 and **read** in the package source (`SessionsListParamsSchema`, `ChatHistoryParamsSchema`,
 `deriveSessionTitle`, `docs/gateway/protocol/rpc-session-control.md`). Both are `operator.read`.
 The gateway uses them only through `OpenClawClient.request`, which refuses any method outside
-`READ_METHODS` (`sessions.list`, `chat.history`): no admin method is called in M19.
+`READ_METHODS` (`sessions.list`, `chat.history`): no admin method is called in M19. Since #480 it
+also allows the four `PLUGIN_METHODS` (`fogar.*`, `operator.write`; see "The Fogar plugin").
 
 **`sessions.list`** — params (closed schema): `limit` (≥1; default bounded, 100 observed as
 `limitApplied`), `offset`, `archived` (`false`/omitted = active only, `true`, `"all"`),
@@ -1754,7 +1756,93 @@ unchanged. Nothing breaks the gateway. What changed:
 Titles (#451): `sessions.title.prepare`, `sessions.create` `titleSource`, `label`/`displayName`,
 `sessions.changed` `reason: "chat.title"` and the `sessions.patch` scopes are unchanged in both.
 
+## The Fogar plugin: `fogar.*` gateway methods (2026-12-03, server 2026.11.13)
+
+The tools that devices offer to the agent (`docs/client-protocol.md` §19, #480) reach OpenClaw
+through a plugin, `fogar` (repo [`fogarhome/fogar-openclaw`](https://github.com/fogarhome/fogar-openclaw), versioned apart from the gateway). OpenClaw
+cannot call the gateway, so everything travels over the operator connection the gateway already
+has, as gateway methods the plugin registers. The gateway is the only caller; the code is
+`services/tools/plugin_link.py` (`PluginLink`) and `OpenClawClient.request()`.
+
+**Scope.** All four methods are registered with `scope: "operator.write"`, which the gateway's
+connection already holds (it asks for read, write and admin). The gateway calls nothing
+`operator.admin`: `request()` accepts `READ_METHODS` (`sessions.list`, `chat.history`) and
+`PLUGIN_METHODS` (the four below) and refuses anything else with a `ValueError`.
+
+| Method | Params | Result |
+|---|---|---|
+| `fogar.hello` | `{}` | `{"version": str, "families": {"tv": ["tv_activity", …]}}`: the families and tool names the plugin knows (they go with the plugin: its manifest `contracts.tools` has no wildcards). The gateway only accepts from a device the names of its family |
+| `fogar.catalog` | `{"tools": [{name, description, input_schema, timeout_s, level, online, visibility}], "audiences": {sessionKey: "household" \| "person:<user_id>"}}` | ignored. The live catalog, **without** the `confirm` tools, those an admin disabled from the panel nor those whose effective level is `sensitive` or `manage` (the agent's ceiling is `operate`: it could never use them), and who each conversation is. Every audience is a **string**, as in 5.3: plugin 0.1.0 rejects the whole catalog if a value is not (it ignores extra fields of a tool object, so `level` is safe). `visibility` is `household` or `person:<user_id>` (the provider device's owner). `level` is the tool's **effective** level (`read` < `operate` < `sensitive` < `manage`: the device's declared one raised to the gateway's floor for that tool, `client-protocol.md` §19 «Niveles»). The speaker's role is **not** here: it only travels in the `audience` of the `tool_call` event to the device (`client-protocol.md` §19). Sent after every good `fogar.hello` and on every change (a burst is one send, 0.2 s debounce) |
+| `fogar.nextCall` | `{"waitMs": 55000}` | `{"call": {callId, tool, args, sessionKey, agentId, runId} \| null}`: a long wait; `null` when it ran out without a call. The gateway reads those six fields only (`args` missing = `{}`; `toolCallId` is not read) |
+| `fogar.result` | `{"callId", "ok": true, "result"}` or `{"callId", "ok": false, "error", "code"?}` | ignored. `error` is one of the stable codes of `client-protocol.md` §19 |
+
+**Audiences.** `audiences` lists the Fogar conversations (the gateway's `ConversationIndex`) with
+activity in the last **7 days**, most recent first, at most **200** (a daily default conversation
+adds one key per day, so the map is bounded on purpose). A `sessionKey` that is not in it gets no
+Fogar tools. This is a convenience filter: the gateway checks every call again, with the level of
+the tool and the agent's ceiling (`operate`: a `sensitive` or `manage` tool is never served to the
+agent, whoever speaks), so a plugin that offers a tool above `operate` only gets `not_allowed`.
+
+**What the plugin does with it** (the contract the gateway expects; written in task 11, not
+observed against a real run of the final plugin yet). Its tool factory runs every turn with the
+`sessionKey` and returns only the tools that are `online` and whose `visibility` is `household`
+or equals `audiences[sessionKey]`, and nothing if the key is not in `audiences` or if no
+`fogar.nextCall` reached it for more than 60 s (the gateway is gone). `execute` queues the call
+and waits; it gives up at `timeout_s` + 5 s with `{"error": "timeout"}`, answers
+`{"error": "fogar_unavailable"}` without a gateway and removes its call from the queue when the
+agent's `signal` aborts. `waitMs` is capped at 55 000.
+
+**The long wait (observed 2026-12-02, server 2026.11.13, green-house, a throwaway spike plugin).**
+A call from an `e2e` turn arrived in ~7 s with `sessionKey`, `agentId` and `runId`; an idle
+`fogar.nextCall` of 45 s was not cut; the plugin was applied without restarting OpenClaw.
+On 2026-12-03 the same was repeated with the gateway's own device identity at `operator.write`
+(call in 9.1 s, `sessionKey` and `agentId` present), which is what allowed the design to go on.
+The gateway therefore keeps **two** waits open (so a slow call never blocks the next), each with
+`waitMs: 55000` and a 60 s deadline for the answer (`POLL_WAIT_MS`, `POLL_TIMEOUT_S`), and renews
+each as it returns; every call it receives is served in its own task. The waits travel on the same
+multiplexed connection as turns, outside the turn path. Not recorded: which `profileAccess` the
+spike plugin declared for these methods (the plan asked to check `profileAccess: "required"` with
+the gateway's identity); until that is tried, do not assume a plugin registered with another
+value is callable.
+
+**Unknown method → `INVALID_REQUEST` (server 2026.11.13).** `fogar.hello` takes no params, so an
+`INVALID_REQUEST` answer to it can only mean that no plugin registered the method. The gateway
+(`OrchestratorRequestError.upstream_code`, sanitised, never OpenClaw's message) then sets the
+status `missing`, says it once in the log, empties `known()` (so every `PUT /tools/catalog` is
+`422 unknown_tool`) and tries again every 5 min and after every reconnect. Nothing else degrades.
+It shows in `/system/state` `tools`, `fogar-gw status` and `doctor` as "plugin no instalado".
+
+**Timeouts and drops** (`OrchestratorRequestError`: `orchestrator_unavailable`,
+`orchestrator_disconnected`, `orchestrator_error`; `timed_out` is only set when the wait ran out
+with the connection alive):
+
+- A `fogar.nextCall` that times out with the connection alive is not a drop: the wait is reopened
+  at once. A `fogar.hello` that does is status `error` until the retry (30 s, or the next
+  reconnect).
+- When the connection drops (`_listen` now fails every pending `request()`, `ping()` and
+  `abort_run()` future with `orchestrator_disconnected`; before this, a long wait hung until its
+  60 s deadline), `ToolCalls.fail_all("orchestrator_disconnected")` closes the calls in flight
+  once per drop: each is recorded with that outcome and **no `fogar.result` is sent** (there is
+  nobody to answer; the plugin gives up at `timeout_s` + 5 s). A call still waiting to be sent
+  (in the 3 s grace, or looking up a profile) ends the same way before it reaches a device. The
+  waits stop until `on_reconnected()` (or the 30 s fallback), then `fogar.hello`, `fogar.catalog`
+  and the waits start again; the gateway re-sends the whole catalog and audiences.
+- A `fogar.result` that does not arrive (rejected or timed out) is logged as a warning with the
+  tool name and codes only; the plugin's own deadline closes the call.
+- At shutdown (`PluginLink.aclose`, before OpenClaw is closed) calls in flight are failed the same
+  way and given 2 s to be recorded.
+- A `fogar.nextCall` rejected for any other reason (not `INVALID_REQUEST`) is retried after 1 s;
+  only the first of a streak is a warning.
+
+Never in a log: call arguments, results, profile labels or descriptions (types, codes, tool names
+and lengths at DEBUG only).
+
 ## Change log of this file
+
+- **2026-12-03**: "The Fogar plugin": the four `fogar.*` methods (`operator.write`; `request()` now
+  allows `READ_METHODS | PLUGIN_METHODS`), the long wait observed 2026-12-02 on 2026.11.13 and
+  repeated with the gateway's device identity, unknown method = `INVALID_REQUEST`, audiences of 7
+  days / 200, and what happens on timeouts and drops. `profileAccess` not recorded.
 
 - **2026-12-01**: how the gateway reacts, #465 (no server change): an `assistant`
   `session.message` with text names its run's open turn (`RunInfo.turn`, or the push waiting for

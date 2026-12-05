@@ -1,0 +1,433 @@
+"""Las llamadas a herramientas de los aparatos (#480): del plugin al aparato y vuelta.
+
+`ToolCalls.handle` recibe una llamada del plugin de OpenClaw, resuelve su conversación
+(`ConversationIndex`) y el `Actor` del turno (quien habla, no el aparato que da la herramienta),
+comprueba los permisos (`policy.decide`: reglas de recurso y `authorize`, techo `operate` del
+agente), valida los argumentos, elige el aparato (en su gracia de reconexión espera hasta
+`GRACE_WAIT_S` a que vuelva) y revalida que siga activo y con `tools:provide`, aplica el tope de
+`MAX_IN_FLIGHT` por aparato, le manda un evento `tool_call` en vivo por su `/events` (sin id ni
+búfer: nunca se repite al reconectar) y espera su respuesta (`resolve`, desde
+`POST /tools/calls/{call_id}`) hasta el `timeout_s` de la herramienta.
+
+Toda llamada se registra una sola vez (`store.record_call`, la auditoría unificada, el contador
+`tools` de `gateway_stats` y una línea a INFO) con su `outcome` y sus `ms`. Nunca van a un log argumentos,
+resultados ni etiquetas de perfiles: a DEBUG solo longitudes.
+"""
+
+import asyncio
+import json
+import logging
+import re
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
+from fogar_gateway.models.schemas import Client
+from fogar_gateway.services.audit import audit
+from fogar_gateway.services.authz import Actor, Decision
+from fogar_gateway.services.authz.registry import TOOLS_CALL
+from fogar_gateway.services.conversations import Conversation
+from fogar_gateway.services.db_client import db_client
+from fogar_gateway.services.reconnection import describe_error
+from fogar_gateway.services.scopes import MEMBER, TOOLS_PROVIDE
+from fogar_gateway.services.stats import gateway_stats
+from fogar_gateway.services.tools import store
+from fogar_gateway.services.tools.catalog import TOOL_NAME, ToolCatalog, ToolSpec, validate_args
+from fogar_gateway.services.tools.policy import audience_for, audience_role, decide
+
+logger = logging.getLogger(__name__)
+
+MAX_IN_FLIGHT = 8  # por aparato
+GRACE_WAIT_S = 3.0  # lo que espera una llamada a un aparato en su gracia de reconexión
+MAX_RESULT_BYTES = 64 * 1024
+_GRACE_POLL_S = 0.25  # respaldo si nadie avisa de un cambio del catálogo
+_ERROR_CODE = re.compile(r"[a-z_]{1,64}")
+_CALL_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")  # el `callId` del plugin que vale para logs y auditoría
+
+OK = "ok"
+NOT_ALLOWED = "not_allowed"
+DEVICE_OFFLINE = "device_offline"
+TIMEOUT = "timeout"
+INVALID_ARGS = "invalid_args"
+DEVICE_ERROR = "device_error"
+DEVICE_BUSY = "device_busy"
+ORCHESTRATOR_DISCONNECTED = "orchestrator_disconnected"
+RESULT_TOO_LARGE = "result_too_large"
+
+
+class _LiveDevice(Protocol):
+    def publish_live(self, data: dict) -> None: ...
+
+
+class _Events(Protocol):
+    def device(self, client_id: str) -> _LiveDevice | None: ...
+
+
+class _Conversations(Protocol):
+    def get(self, session_key: str) -> Conversation | None: ...
+
+
+class _Turn(Protocol):
+    id: str
+    ended: bool
+    by_client_id: str | None  # el aparato que lo originó; None en un push
+    run_id: str | None  # el run de OpenClaw del turno, cuando ya se conoce
+
+
+# Sin conversación ni herramienta resuelta no hay nivel: se apunta como el más alto (falla cerrado).
+_UNRESOLVED = Decision("deny", "not_visible", "manage", TOOLS_CALL["manage"].id)
+
+
+@dataclass
+class PluginCall:
+    call_id: str  # el del plugin; el aparato ve otro, del gateway
+    tool: str
+    args: object  # lo que mandó el agente; `validate_args` rechaza lo que no sea un objeto
+    session_key: str | None
+    agent_id: str | None
+    run_id: str | None
+
+    # Lo que va a un log, al registro o a la auditoría: `tool` y `callId` vienen del plugin y
+    # son texto libre; lo que no encaja en su forma se apunta como `?` (nunca el valor).
+    @property
+    def tool_label(self) -> str:
+        return self.tool if TOOL_NAME.fullmatch(self.tool) else "?"
+
+    @property
+    def call_label(self) -> str:
+        return self.call_id if _CALL_ID.fullmatch(self.call_id) else "?"
+
+
+@dataclass
+class CallResult:
+    """Cómo acabó una llamada.
+
+    `ok=True` lleva `result`. Si no, `error` es uno de los códigos estables (`not_allowed`,
+    `device_offline`, `timeout`, `invalid_args`, `device_error`, `device_busy` o, solo en el
+    registro, `orchestrator_disconnected`). Un error del aparato es siempre
+    `error="device_error"` con su código en `code` cuando cumple `[a-z_]{1,64}` (o
+    `result_too_large` si su resultado pasa de 64 KiB); `code=None` si no trae uno válido.
+    """
+
+    ok: bool
+    result: object | None = None
+    error: str | None = None
+    code: str | None = None
+
+    @property
+    def outcome(self) -> str:
+        return OK if self.ok else (self.error or DEVICE_ERROR)
+
+    def to_plugin(self) -> dict:
+        if self.ok:
+            return {"ok": True, "result": self.result}
+        out: dict[str, Any] = {"ok": False, "error": self.error}
+        if self.code is not None:
+            out["code"] = self.code
+        return out
+
+
+@dataclass
+class _Pending:
+    provider_id: str
+    future: asyncio.Future[CallResult] = field(repr=False)
+
+
+def _result_size(value: object) -> int:
+    return len(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+
+
+class ToolCalls:
+    def __init__(
+        self,
+        catalog: ToolCatalog,
+        events_hub: _Events,
+        conversations: _Conversations,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        turn_of: Callable[[str], _Turn | None] = lambda _: None,
+    ) -> None:
+        self._catalog = catalog
+        self._events = events_hub
+        self._conversations = conversations
+        self._clock = clock
+        # El turno abierto de una conversación (su `ChannelTurn`); sin él, el actor es `unknown`.
+        self._turn_of = turn_of
+        self._pending: dict[str, _Pending] = {}
+        self._in_flight: dict[str, int] = {}
+        self._changed = asyncio.Event()
+        # `fail_all` la sube: una llamada aún sin mandar que la ve cambiar se cierra igual.
+        self._generation = 0
+        self._fail_outcome = ORCHESTRATOR_DISCONNECTED
+
+    # --- avisos --------------------------------------------------------------------------
+
+    def catalog_changed(self) -> None:
+        """El catálogo cambió (se encadena desde `ToolCatalog.on_change`): despierta a las
+        llamadas que esperan en la gracia a que su aparato vuelva."""
+        event, self._changed = self._changed, asyncio.Event()
+        event.set()
+
+    # --- la llamada ----------------------------------------------------------------------
+
+    async def handle(self, call: PluginCall) -> CallResult:
+        started = self._clock()
+        conversation = (
+            self._conversations.get(call.session_key) if call.session_key is not None else None
+        )
+        actor = await self._actor(call, conversation)
+        try:
+            result, provider, decision = await self._run(call, conversation, actor)
+        except asyncio.CancelledError:
+            # Cancelada desde fuera: `_run` ya limpió; no se registra ni se traga.
+            logger.debug("tools: llamada cancelada tool=%s", call.tool_label)
+            raise
+        ms = int((self._clock() - started) * 1000)
+        await self._record(call, conversation, provider, actor, decision, result.outcome, ms)
+        return result
+
+    async def _actor(self, call: PluginCall, conversation: Conversation | None) -> Actor:
+        """Quien habla en el turno (ADR §2.2), no el aparato que da la herramienta: en una
+        conversación del hogar, `unknown` (member); en una privada con un turno abierto por un
+        aparato, su dueño con el rol de AHORA y los scopes del aparato que originó el turno. Sin
+        turno (una tarea programada, un push) o si algo falla, `unknown`: nunca más privilegio."""
+        home = conversation.home_id if conversation is not None else None
+        turn: _Turn | None = None
+        try:
+            if call.session_key is not None and conversation is not None:
+                turn = self._turn_of(call.session_key)
+        except Exception as e:  # noqa: BLE001 — frontera: sin turno, `unknown`
+            logger.warning("tools: turno no disponible: %s", describe_error(e))
+        # Una llamada de otro run que el del turno abierto (una tarea programada que coincide con
+        # un turno de su dueño) no es de ese turno: sin turno, `unknown`.
+        other_run = turn is not None and turn.run_id and call.run_id and turn.run_id != call.run_id
+        live = turn is not None and not turn.ended and not other_run
+        origin = turn.by_client_id if turn is not None and live else None
+        trace = turn.id if turn is not None and live else call.call_label
+        unknown = Actor(
+            "unknown", MEMBER, home, None, origin, frozenset(), "agent", trace[:128],
+            call.agent_id, call.run_id,
+        )
+        if conversation is None or origin is None or conversation.owner_user_id is None:
+            return unknown
+        try:
+            identity = await asyncio.to_thread(
+                store.turn_identity, conversation.home_id, conversation.owner_user_id, origin
+            )
+        except Exception as e:  # noqa: BLE001 — frontera con la BD: sin identidad, `unknown`
+            logger.warning("tools: identidad del turno no disponible: %s", describe_error(e))
+            return unknown
+        if identity is None:  # su dueño ya no está activo
+            return unknown
+        role, scopes = identity
+        return Actor(
+            "person", role, home, conversation.owner_user_id, origin, scopes, "agent", trace[:128],
+            call.agent_id, call.run_id,
+        )
+
+    async def _provider_now(self, provider: Client) -> Client | None:
+        """El aparato como está AHORA (activo, no retirado, con `tools:provide`), no como declaró su
+        catálogo; None si ya no vale o no se pudo comprobar."""
+        try:
+            fresh, _ = await db_client.revalidate(provider.key_hash)
+        except (ClientNotFound, ClientInactive):
+            return None
+        except Exception as e:  # noqa: BLE001 — frontera con la BD: ante un fallo se deniega
+            logger.warning("tools: aparato no revalidable: %s", describe_error(e))
+            return None
+        return fresh if fresh.id == provider.id and TOOLS_PROVIDE in fresh.scopes else None
+
+    async def _run(
+        self, call: PluginCall, conversation: Conversation | None, actor: Actor
+    ) -> tuple[CallResult, Client | None, Decision]:
+        generation = self._generation
+        if conversation is None:
+            return CallResult(False, error=NOT_ALLOWED), None, _UNRESOLVED
+        found = self._catalog.provider_of(call.tool, self._clock())
+        if found is None:
+            return CallResult(False, error=DEVICE_OFFLINE), None, _UNRESOLVED
+        provider, tool, _ = found
+        decision = decide(conversation, provider, tool, actor)
+        if decision.effect != "allow":
+            return CallResult(False, error=NOT_ALLOWED), provider, decision
+        if not validate_args(tool.input_schema, call.args):
+            return CallResult(False, error=INVALID_ARGS), provider, decision
+
+        found = await self._wait_connected(call.tool)
+        if found is None:
+            return CallResult(False, error=DEVICE_OFFLINE), provider, decision
+        # Tras la espera se vuelve a comprobar siempre: el aparato que vuelve (el mismo u otro
+        # que tomó la familia) puede traer otro catálogo.
+        provider, tool, _ = found
+        decision = decide(conversation, provider, tool, actor)
+        if decision.effect != "allow":
+            return CallResult(False, error=NOT_ALLOWED), provider, decision
+        if not validate_args(tool.input_schema, call.args):
+            return CallResult(False, error=INVALID_ARGS), provider, decision
+        # Y el aparato como está ahora, no como declaró: retirado, desactivado o sin `tools:provide`
+        # no recibe nada aunque su catálogo siga en la gracia.
+        fresh = await self._provider_now(provider)
+        if fresh is None:
+            lost = Decision("deny", "missing_scope", decision.level, decision.action)
+            return CallResult(False, error=NOT_ALLOWED), provider, lost
+        provider = fresh
+        decision = decide(conversation, provider, tool, actor)
+        if decision.effect != "allow":
+            return CallResult(False, error=NOT_ALLOWED), provider, decision
+
+        profile = None
+        if conversation.owner_user_id is not None:
+            profile = await self._profile(provider.id, conversation.owner_user_id)
+        audience = audience_for(conversation, profile, audience_role(actor))
+
+        device = self._events.device(provider.id)
+        if device is None:
+            return CallResult(False, error=DEVICE_OFFLINE), provider, decision
+        # Sin await desde aquí hasta publicar: el tope y el registro de la pendiente son atómicos.
+        if self._generation != generation:
+            # `fail_all` pasó mientras esperaba (gracia o perfil): se cierra igual, sin mandarla.
+            return CallResult(False, error=self._fail_outcome), provider, decision
+        # La herramienta como está ahora: un admin pudo desactivarla (o reasignar la familia)
+        # durante los await de arriba.
+        now_found = self._catalog.provider_of(call.tool, self._clock())
+        if now_found is None or now_found[0].id != provider.id:
+            return CallResult(False, error=DEVICE_OFFLINE), provider, decision
+        decision = decide(conversation, provider, now_found[1], actor)
+        if decision.effect != "allow":
+            return CallResult(False, error=NOT_ALLOWED), provider, decision
+        if self._in_flight.get(provider.id, 0) >= MAX_IN_FLIGHT:
+            return CallResult(False, error=DEVICE_BUSY), provider, decision
+        call_id = uuid.uuid4().hex
+        future: asyncio.Future[CallResult] = asyncio.get_running_loop().create_future()
+        self._pending[call_id] = _Pending(provider.id, future)
+        self._in_flight[provider.id] = self._in_flight.get(provider.id, 0) + 1
+        try:
+            deadline_ms = int(time.time() * 1000 + tool.timeout_s * 1000)
+            device.publish_live({
+                "type": "tool_call",
+                "call_id": call_id,
+                "tool": call.tool,
+                "args": call.args,
+                "audience": audience,
+                "conversation": conversation.id,
+                "deadline_ms": deadline_ms,
+            })
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug(
+                    "tools: tool_call enviado tool=%s provider=%s args_len=%d",
+                    call.tool_label, provider.id, _result_size(call.args),
+                )
+            try:
+                result = await asyncio.wait_for(future, tool.timeout_s)
+            except TimeoutError:
+                result = CallResult(False, error=TIMEOUT)
+            return result, provider, decision
+        finally:
+            self._pending.pop(call_id, None)
+            if not future.done():
+                future.cancel()
+            left = self._in_flight.get(provider.id, 1) - 1
+            if left > 0:
+                self._in_flight[provider.id] = left
+            else:
+                self._in_flight.pop(provider.id, None)
+
+    async def _wait_connected(self, tool: str) -> tuple[Client, ToolSpec, bool] | None:
+        """El proveedor conectado de `tool`; en la gracia espera hasta `GRACE_WAIT_S`."""
+        deadline = self._clock() + GRACE_WAIT_S
+        while True:
+            found = self._catalog.provider_of(tool, self._clock())
+            if found is None:
+                return None
+            if found[2]:
+                return found
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                return None
+            changed = self._changed
+            try:
+                await asyncio.wait_for(changed.wait(), min(remaining, _GRACE_POLL_S))
+            except TimeoutError:
+                pass
+
+    async def _profile(self, client_id: str, user_id: str) -> str | None:
+        try:
+            return await asyncio.to_thread(store.profile_for, client_id, user_id)
+        except Exception as e:  # noqa: BLE001 — frontera con la BD: sin perfil, el aparato lo trata como personal_data
+            logger.warning("tools: perfil no disponible: %s", describe_error(e))
+            return None
+
+    async def _record(
+        self,
+        call: PluginCall,
+        conversation: Conversation | None,
+        provider: Client | None,
+        actor: Actor,
+        decision: Decision,
+        outcome: str,
+        ms: int,
+    ) -> None:
+        tool = call.tool_label
+        gateway_stats.tool_call(outcome)
+        logger.info(
+            "tools: llamada tool=%s provider=%s outcome=%s ms=%d",
+            tool, provider.id if provider is not None else "-", outcome, ms,
+        )
+        try:
+            await asyncio.to_thread(
+                store.record_call,
+                conversation_id=conversation.id if conversation is not None else None,
+                user_id=conversation.owner_user_id if conversation is not None else None,
+                provider_client_id=provider.id if provider is not None else None,
+                tool=tool,
+                outcome=outcome,
+                ms=ms,
+            )
+        except Exception as e:  # noqa: BLE001 — frontera con la BD: el registro no tumba la llamada
+            logger.warning("tools: registro de llamada fallido: %s", describe_error(e))
+        # La auditoría unificada (nunca argumentos ni resultados): `audit` no levanta.
+        await audit(
+            actor, decision, resource_type="tool", resource_id=tool, target=tool,
+            outcome=outcome, duration_ms=ms,
+            conversation_id=conversation.id if conversation is not None else None,
+            provider_device_id=provider.id if provider is not None else None,
+            call_id=call.call_label,
+        )
+
+    # --- la respuesta del aparato ----------------------------------------------------------
+
+    def resolve(self, client_id: str, call_id: str, body: dict) -> bool:
+        """La respuesta del aparato. False si no existe, ya está cerrada o es de otro aparato."""
+        pending = self._pending.get(call_id)
+        if pending is None or pending.provider_id != client_id or pending.future.done():
+            return False
+        if body.get("ok") is True:
+            value = body.get("result")
+            try:
+                size = _result_size(value)
+            except (TypeError, ValueError, RecursionError):
+                size = MAX_RESULT_BYTES + 1
+            if size > MAX_RESULT_BYTES:
+                result = CallResult(False, error=DEVICE_ERROR, code=RESULT_TOO_LARGE)
+            else:
+                result = CallResult(True, result=value)
+                logger.debug("tools: resultado result_len=%d", size)
+        else:
+            err = body.get("error")
+            code = err if isinstance(err, str) and _ERROR_CODE.fullmatch(err) else None
+            result = CallResult(False, error=DEVICE_ERROR, code=code)
+        pending.future.set_result(result)
+        return True
+
+    def fail_all(self, outcome: str) -> None:
+        """Cierra todas las pendientes con `outcome` (caída de OpenClaw). Su `handle` devuelve
+        `CallResult(ok=False, error=outcome)`, que el enlace no manda, y la registra una vez.
+        Las aún sin mandar (en la gracia o buscando el perfil) acaban igual antes de publicar."""
+        self._generation += 1
+        self._fail_outcome = outcome
+        for pending in list(self._pending.values()):
+            if not pending.future.done():
+                pending.future.set_result(CallResult(False, error=outcome))

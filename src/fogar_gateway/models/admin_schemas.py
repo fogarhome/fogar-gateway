@@ -17,14 +17,11 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from fogar_gateway.core.session_key import AGENT_ID_PATTERN
 from fogar_gateway.db.models import ClientRecord
 from fogar_gateway.models.schemas import CREDENTIAL_MAX_LEN, Capabilities, OutputMode
-from fogar_gateway.services.scopes import Scope
+from fogar_gateway.services.authz import Level
+from fogar_gateway.services.scopes import MEMBER, ClientType, Role, Scope
 
 # Scopes pedidos o concedidos (#410): sin repetir de más; `write`/`admin` incluyen su `read`.
 Scopes = Annotated[list[Scope], Field(max_length=8)]
-
-# Etiqueta de cliente. Solo se valida la ENTRADA (create/update/CLI); la respuesta
-# sigue siendo `str` para no romper la lectura de filas antiguas con valores libres (#122).
-ClientType = Literal["ha", "esp32", "web", "app", "screen"]
 
 
 # Tipos acotados solo para la ENTRADA (#217 / G-28). Los topes superiores evitan
@@ -76,7 +73,8 @@ class ClientCreate(BaseModel):
     push_enabled: bool = True
     tool_calls_enabled: bool = False
     # 5.0 (#410): los permisos que se le conceden; sin ellos, `conversations:write`. Un aparato
-    # del hogar llega como mucho a `home:read` (422 `scope_not_allowed`).
+    # del hogar llega como mucho a `home:read` y `home:control`, más `homeassistant:bridge` si es
+    # de tipo `ha` (422 `scope_not_allowed`).
     scopes: Scopes | None = None
 
 
@@ -112,6 +110,35 @@ class ClientUpdate(BaseModel):
         return self
 
 
+class DeviceToolSpec(BaseModel):
+    name: str
+    confirm: bool
+    level: Level  # el efectivo (suelo del gateway), no el declarado
+    enabled: bool = True  # False = un admin la desactivó: ni se ofrece al agente ni se llama
+
+
+class ToolSwitch(BaseModel):
+    """`PUT /home/devices/{id}/tools/{tool}`: activar o desactivar una herramienta del aparato."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: bool
+
+
+class FamilyAssign(BaseModel):
+    """`PUT /home/tools/families/{family}`: el aparato del hogar que la tiene (null = libre)."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    device_id: str | None = Field(max_length=64)
+
+
+class DeviceTools(BaseModel):
+    """Lo que el aparato ofrece al agente ahora (#480)."""
+
+    family: str
+    tools: list[DeviceToolSpec]
+    online: bool
+
+
 class ClientResponse(BaseModel):
     """Lectura de un cliente: nunca lleva la clave, solo su huella `key_fp` (#293)."""
 
@@ -137,6 +164,12 @@ class ClientResponse(BaseModel):
     silence_timeout_s: float
     push_enabled: bool
     tool_calls_enabled: bool
+    # #473: si tiene ahora alguna conexión viva (`/ws/stream`, `/ws/ha` o `/events`) y desde
+    # cuándo; de la memoria del gateway (`services/presence.py`), nunca de la BD.
+    connected: bool = False
+    connected_since: datetime | None = None
+    # #480: solo en `GET /home/devices/{id}`; null = no ha declarado herramientas.
+    tools: DeviceTools | None = None
 
     @classmethod
     def from_record(cls, r: ClientRecord) -> "ClientResponse":
@@ -215,7 +248,6 @@ class PairRequest(BaseModel):
 # Sesión de usuario (M20)
 # ---------------------------------------------------------------------------
 
-Role = Literal["owner", "admin", "member"]
 Username = Annotated[
     str, StringConstraints(strip_whitespace=True, to_lower=True, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 ]
@@ -227,7 +259,7 @@ class UserCreate(BaseModel):
     username: Username
     display_name: _Name
     password: Password
-    role: Role = "member"
+    role: Role = MEMBER
     agent: AgentName | None = None
 
 
@@ -264,6 +296,14 @@ class MeUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     notify_client_id: NotifyClientId | None = None
+
+
+class CurrentPassword(BaseModel):
+    """El cuerpo de `DELETE /auth/devices/{id}` de otro aparato: la contraseña actual."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: Annotated[str, StringConstraints(min_length=1, max_length=1024)]
 
 
 class PasswordSet(BaseModel):

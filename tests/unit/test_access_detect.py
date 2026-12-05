@@ -11,6 +11,7 @@ from fogar_gateway.access import (
     Route,
     in_docker,
     lan_route,
+    recommend,
     serve_https_port,
     serve_port_owner,
     tailscale_routes,
@@ -49,7 +50,10 @@ def test_tailscale_running_with_serve(make_ts):
 
 def test_tailscale_serve_other_port(make_ts):
     routes = tailscale_routes("0.0.0.0", 8004, make_ts(serve=_serve("8443", "http://localhost:8004")))
-    assert routes[0].url == "https://gh.tail1.ts.net:8443/"
+    assert [(r.kind, r.url) for r in routes] == [
+        ("tailscale_https", "https://gh.tail1.ts.net:8443/"),
+        ("tailscale", "http://gh.tail1.ts.net:8004/"),  # #470: el HTTP del 8004 sigue por la tailnet
+    ]
 
 
 def test_tailscale_serve_points_elsewhere(make_ts):
@@ -147,12 +151,71 @@ def test_port_owner_unknown_when_unreadable():
     assert serve_port_owner(None, 8004) == "desconocido"
 
 
-def test_https_route_on_gateway_port_is_trusted_and_hides_http(make_ts):
-    routes = tailscale_routes("0.0.0.0", 8004, make_ts(serve=_serve("8004")))
+def test_serve_https_port_prefers_a_port_other_than_the_gateways():
+    old, new = _serve("8004"), _serve("443")
+    both = {"TCP": {**old["TCP"], **new["TCP"]}, "Web": {**old["Web"], **new["Web"]}}
+    assert serve_https_port(both, 8004) == 443
+    assert serve_https_port(old, 8004) == 8004
+
+
+def test_serve_https_port_sees_foreground_serve():
+    # un `tailscale serve` sin --bg vive en Foreground.*; serve_port_owner ya lo veía
+    fg = {"Foreground": {"853bcdf8b838ebbc": _serve("443")}}
+    assert serve_https_port(fg, 8004) == 443
+    assert serve_https_port({**_serve("8004"), **fg}, 8004) == 443
+    assert serve_https_port({"Foreground": {"x": _serve("443", "http://127.0.0.1:9")}}, 8004) is None
+
+
+def test_own_serve_on_gateway_port_with_the_gateway_listening_is_a_normal_https_route(make_ts):
+    # 5.2.1: tailscaled solo ocupa la IP de la tailnet; si el gateway escucha, arrancó bien
+    routes = tailscale_routes("0.0.0.0", 8004, make_ts(serve=_serve("8004")), listening=True)
     assert [(r.kind, r.url, r.https, r.status) for r in routes] == [
-        ("tailscale_https", "https://gh.tail1.ts.net:8004/", True, "ok")
+        ("tailscale_https", "https://gh.tail1.ts.net:8004/", True, "sin_verificar")
     ]
-    assert routes[0].detail == "tailscale serve"
+    assert not any(r.status == "conflicto" for r in routes)
+
+
+def test_own_serve_on_gateway_port_is_a_conflict_if_listening_cannot_be_checked(make_ts):
+    routes = tailscale_routes("0.0.0.0", 8004, make_ts(serve=_serve("8004")), listening=False)
+    assert [(r.kind, r.url, r.https, r.status) for r in routes] == [
+        ("tailscale", "https://gh.tail1.ts.net:8004/", True, "conflicto")
+    ]
+    assert "`tailscale serve` ocupa el 8004" in routes[0].detail
+    assert "puede impedir que el gateway arranque" in routes[0].detail
+
+
+def test_two_serves_to_the_gateway_keep_the_new_route_and_mark_the_old_one(make_ts):
+    old, new = _serve("8004"), _serve("443")
+    both = {"TCP": {**old["TCP"], **new["TCP"]}, "Web": {**old["Web"], **new["Web"]}}
+    routes = tailscale_routes("0.0.0.0", 8004, make_ts(serve=both))
+    assert [(r.kind, r.url, r.status) for r in routes] == [
+        ("tailscale_https", "https://gh.tail1.ts.net/", "sin_verificar"),
+        ("tailscale", "https://gh.tail1.ts.net:8004/", "conflicto"),
+    ]
+    assert all(r.url != "http://gh.tail1.ts.net:8004/" for r in routes)
+
+
+def test_two_serves_to_the_gateway_with_it_listening_have_no_conflict(make_ts):
+    old, new = _serve("8004"), _serve("443")
+    both = {"TCP": {**old["TCP"], **new["TCP"]}, "Web": {**old["Web"], **new["Web"]}}
+    routes = tailscale_routes("0.0.0.0", 8004, make_ts(serve=both), listening=True)
+    assert (routes[0].kind, routes[0].url, routes[0].status) == (
+        "tailscale_https", "https://gh.tail1.ts.net/", "sin_verificar")
+    assert not any(r.status == "conflicto" for r in routes)
+
+
+def test_foreign_serve_on_gateway_port_is_a_conflict_too(make_ts):
+    serve = _serve("8004")
+    serve["Web"] = {k: {"Handlers": {"/": {"Proxy": "http://127.0.0.1:9999"}}} for k in serve["Web"]}
+    for listening in (False, True):  # un serve ajeno es conflicto aunque el gateway escuche
+        routes = tailscale_routes("0.0.0.0", 8004, make_ts(serve=serve), listening=listening)
+        assert [(r.status, r.https) for r in routes] == [("conflicto", True)]
+        assert "http://127.0.0.1:9999 ocupa el 8004" in routes[0].detail
+
+
+def test_conflict_route_is_never_recommended():
+    r = Route("tailscale", "https://x:8004/", True, "conflicto")
+    assert not recommend([r])[0].recommended
 
 
 def test_https_route_on_443_keeps_old_behaviour(make_ts):

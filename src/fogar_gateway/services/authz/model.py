@@ -1,0 +1,81 @@
+"""Los tipos de la autorización (ADR 2026-12-04): quién actúa, qué acción, sobre qué y qué se decide.
+Solo stdlib y `services/scopes`: nunca importa de `api/`."""
+
+from dataclasses import dataclass
+from typing import Final, Literal, get_args
+
+from fogar_gateway.services.scopes import Role
+
+Level = Literal["read", "operate", "sensitive", "manage"]
+LEVELS: Final = get_args(Level)  # de menor a mayor privilegio
+
+ActorKind = Literal["system", "person", "unknown"]
+Channel = Literal["http", "ws", "sse", "v1", "agent", "ha_bridge", "cli"]
+Effect = Literal["allow", "confirm", "deny"]
+# Cerrado: el cable conserva los códigos de hoy; el motivo fino va a la auditoría.
+DenyReason = Literal[
+    "missing_scope",  # falta el scope del aparato (`home:admin` para sensitive/manage)
+    "insufficient_role",
+    "owner_required",
+    "not_visible",
+    "not_exposed",
+    "entity_blocked",
+    "confirmation_required",
+    "agent_ceiling",
+    "policy_error",
+    "invalid_credential",  # solo la auditoría: una `X-Admin-Token` que no vale
+    "rate_limited",  # solo la auditoría: la fila resumen de los deny descartados
+]
+Override = Literal["all_delicate", "blocked"]  # el ajuste de una entidad de HA
+# `person`/`device`: tocar a un dueño o su aparato; `conversation`: quién la ve (`visible_to`).
+ResourceType = Literal["ha_entity", "person", "device", "conversation"]
+
+
+@dataclass(frozen=True)
+class Actor:
+    """Una identidad por petición. `unknown` (un aparato del hogar, sin persona) es `member`."""
+
+    kind: ActorKind
+    role: Role  # efectivo: owner | admin | member
+    home_id: str | None  # None solo para system
+    user_id: str | None
+    device_id: str | None
+    scopes: frozenset[str]  # efectivos del aparato
+    channel: Channel
+    trace_id: str  # el request_id de la petición o del turno
+    agent_id: str | None = None
+    run_id: str | None = None
+
+
+@dataclass(frozen=True)
+class Action:
+    """Una acción con id estable y su nivel. `read_only` distingue la lectura sensible (allow
+    para admin/owner, solo auditada) del acto sensible (confirm)."""
+
+    id: str
+    level: Level
+    read_only: bool = False
+
+
+@dataclass(frozen=True)
+class Resource:
+    """Lo que `authorize` necesita saber del objeto, ya leído (es pura)."""
+
+    type: ResourceType
+    id: str | None = None
+    exposed: bool | None = None  # ha_entity: `None` = HA no dio la lista
+    override: Override | None = None  # ha_entity: el ajuste de un admin
+    # ha_entity: seguridad física (abrir una cerradura o el garaje, desarmar la alarma): nunca baja
+    # de `sensitive`, diga lo que diga el catálogo (ADR §2.4, suelo no rebajable).
+    security_floor: bool = False
+    owner: bool | None = None  # person/device: es (o es el aparato de) un dueño, o se le da ese rol
+    home_id: str | None = None  # conversation
+    owner_user_id: str | None = None  # conversation: su dueño; None = del hogar
+
+
+@dataclass(frozen=True)
+class Decision:
+    effect: Effect
+    reason: DenyReason | None  # solo en deny
+    level: Level
+    action: str

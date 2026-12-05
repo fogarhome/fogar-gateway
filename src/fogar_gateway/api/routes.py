@@ -1,11 +1,11 @@
-import asyncio
 import json
 import logging
 import time
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
-from pydantic import ValidationError
+from fastapi import APIRouter, Depends, HTTPException, WebSocket
 
+from fogar_gateway.api.deps import declares, open_conversation
+from fogar_gateway.api.ws_handshake import read_handshake
 from fogar_gateway.core.agent_policy import AgentPolicyError, AgentPolicyKind, resolve_agent
 from fogar_gateway.core.config import settings
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
@@ -14,11 +14,17 @@ from fogar_gateway.core.network import client_ip_for_log
 from fogar_gateway.core.transport import close_or_abort, drop_slow_client
 from fogar_gateway.models.close_codes import Close, CloseFrame, close_sent, send_close
 from fogar_gateway.models.schemas import PROTOCOL_VERSION, Client, ClientConfig, Handshake
+from fogar_gateway.services.audit import audit
+from fogar_gateway.services.authz import (
+    ACTIONS,
+    Actor,
+    channel_decision,
+    device_actor,
+)
 from fogar_gateway.services.bridge import FogarBridge
 from fogar_gateway.services.conversations import (
     NEW,
     ConversationClientMissing,
-    ConversationNotFound,
     ConversationService,
     SessionConversation,
     new_conversation,
@@ -35,6 +41,7 @@ from fogar_gateway.services.teardown import Teardown
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+_STREAM = ACTIONS["conversations.stream"]
 
 # Una clave por cada `AgentPolicyKind`: un tipo nuevo sin su cierre lo detectan mypy y los tests.
 AGENT_CLOSE: dict[AgentPolicyKind, CloseFrame] = {
@@ -66,6 +73,7 @@ async def _open_conversation(
     config: ClientConfig,
     handshake: Handshake,
     gateway_info: GatewayInfo | None,
+    actor: Actor,
 ) -> SessionConversation:
     """La conversación de la sesión: la pedida (`conversation`, una que pueda ver: del hogar o,
     desde un dispositivo personal, de su usuario; M20), una nueva (`"new"`) o, sin pedir, la del
@@ -73,9 +81,9 @@ async def _open_conversation(
     requested = handshake.conversation
     existing = None
     if requested is not None and requested != NEW:
-        try:
-            existing = await service.get_visible(requested, client.home_id, client.user_id)
-        except ConversationNotFound:
+        try:  # una que no existe y una que no se ve, lo mismo; la segunda queda en la auditoría
+            existing = await open_conversation(service, actor, _STREAM, requested)
+        except HTTPException:
             raise _Rejected(
                 "conversation_not_found", Close.CONVERSATION_NOT_FOUND, "conversation"
             ) from None
@@ -101,69 +109,20 @@ async def _open_conversation(
     return SessionConversation(conversation, explicit=requested is not None, service=service)
 
 
-@router.websocket("/ws/stream")
+# El handshake y la revalidación de `bridge.py` deciden con `authorize` (`channel_decision`).
+@router.websocket("/ws/stream", dependencies=[Depends(declares(_STREAM))])
 async def gateway_websocket(websocket: WebSocket):
     await websocket.accept()
 
     # 1. FASE DE HANDSHAKE INITIAL
-    try:
-        raw_msg = await asyncio.wait_for(
-            websocket.receive_text(), timeout=settings.HANDSHAKE_TIMEOUT_S
-        )
-        if len(raw_msg) > settings.HANDSHAKE_MAX_BYTES:
-            # Antes de parsear/autenticar: json.loads + pydantic cuestan ~8x el tamaño.
-            logger.warning(
-                f"Handshake rechazado: {len(raw_msg)} caracteres > HANDSHAKE_MAX_BYTES."
-            )
-            gateway_stats.handshake_rejected("too_large")
-            await send_close(websocket, Close.HANDSHAKE_TOO_LARGE)
-            return
-        msg_data = json.loads(raw_msg)
-        # Antes de validar: un cliente de otra versión debe ver 4003, no 4000 por un campo que
-        # esa versión no tenía. `type(...) is int`: `true` no es la versión 5.
-        if isinstance(msg_data, dict):
-            protocol = msg_data.get("protocol")
-            if type(protocol) is not int or protocol != PROTOCOL_VERSION:
-                # Solo un entero se registra: otro tipo puede traer la credencial o texto del usuario.
-                shown = protocol if type(protocol) is int else type(protocol).__name__
-                logger.warning(f"Handshake rechazado: protocol={shown} != {PROTOCOL_VERSION}.")
-                gateway_stats.handshake_rejected("protocol")
-                await send_close(websocket, Close.PROTOCOL_UNSUPPORTED)
-                return
-        handshake = Handshake.model_validate(msg_data)  # JSON que no es objeto → ValidationError (D-r4-1)
-    except (ValueError, RecursionError) as e:
-        # ValueError cubre JSONDecodeError, ValidationError y el límite de 4300 dígitos de un
-        # entero; RecursionError, un anidamiento profundo (D-r5-2).
-        # G-27b (#216): str(ValidationError) incluye `input_value=` con el dict entero
-        # (el token). Solo campo y tipo de error; de JSONDecodeError, su mensaje
-        # (posición, sin el documento); de lo demás, solo el tipo.
-        if isinstance(e, ValidationError):
-            detail = ", ".join(
-                f"{'.'.join(str(p) for p in err['loc'])}:{err['type']}"
-                for err in e.errors(include_input=False, include_url=False, include_context=False)
-            )
-        elif isinstance(e, json.JSONDecodeError):
-            detail = f"JSON inválido ({e.msg})"
-        else:
-            detail = f"JSON inválido ({type(e).__name__})"
-        logger.error(f"Payload inicial inválido de handshake. {detail}")
-        gateway_stats.handshake_rejected("invalid")
-        await send_close(websocket, Close.HANDSHAKE_INVALID)
-        return
-    except TimeoutError:
-        logger.warning("Handshake no recibido dentro de HANDSHAKE_TIMEOUT_S.")
-        gateway_stats.handshake_rejected("timeout")
-        await send_close(websocket, Close.HANDSHAKE_TIMEOUT)
-        return
-    except KeyError:
-        # #232: starlette's receive_text() lee message["text"]; un primer frame binario
-        # (o cualquier mensaje sin "text") lanza KeyError. Sin contenido en el log.
-        logger.warning("Handshake rechazado: el primer mensaje no es texto.")
-        gateway_stats.handshake_rejected("not_text")
-        await send_close(websocket, Close.HANDSHAKE_NOT_TEXT)
-        return
-    except WebSocketDisconnect:
-        logger.info("Cliente desconectado antes o durante el handshake.")
+    handshake = await read_handshake(
+        websocket,
+        Handshake,
+        reject=gateway_stats.handshake_rejected,
+        # Late-bound: los tests sustituyen `routes.json` para simular un RecursionError.
+        loads=lambda raw: json.loads(raw),
+    )
+    if handshake is None:
         return
 
     # 2. RESOLVER IDENTIDAD EN LA BD LOCAL
@@ -185,10 +144,13 @@ async def gateway_websocket(websocket: WebSocket):
         logger.error(f"request_id={request_id} Configuración del cliente ilegible: {describe_error(e)}")
         await send_close(websocket, Close.SETUP_FAILED)
         return
-    if CONVERSATIONS_WRITE not in client.scopes:
+    actor = device_actor(client, "ws", request_id)
+    decision = channel_decision(actor, _STREAM, CONVERSATIONS_WRITE)
+    if decision.effect != "allow":
         # #410: la credencial vale, pero este aparato no puede conversar.
         logger.warning(f"request_id={request_id} client_id={client.id} Handshake rechazado: sin scope.")
         gateway_stats.handshake_rejected("missing_scope")
+        await audit(actor, decision)
         await send_close(websocket, Close.MISSING_SCOPE)
         return
     logger.info(f"request_id={request_id} client_id={client.id} {who} Handshake verificado.")
@@ -201,7 +163,7 @@ async def gateway_websocket(websocket: WebSocket):
     # conversación pedida (del propio cliente) o la del día.
     try:
         conversation = await _open_conversation(
-            app_state.conversations, client, config, handshake, openclaw.gateway_info
+            app_state.conversations, client, config, handshake, openclaw.gateway_info, actor
         )
     except _Rejected as e:
         logger.warning(f"[{client.id}] Handshake rechazado: {e.kind}")

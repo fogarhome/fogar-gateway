@@ -55,7 +55,7 @@ def test_collect_lan_never_verified(monkeypatch):
         return "ok", ""
 
     monkeypatch.setattr(access, "verify", fake_verify)
-    monkeypatch.setattr(access, "tailscale_routes", lambda b, p, exe="tailscale": [Route("tailscale", "http://t:8004/", False)])
+    monkeypatch.setattr(access, "tailscale_routes", lambda b, p, exe="tailscale", listening=False: [Route("tailscale", "http://t:8004/", False)])
     monkeypatch.setattr(access, "lan_route", lambda b, p: Route("lan", "http://192.168.1.2:8004/", False))
     rs = collect("0.0.0.0", 8004, ["https://p/"], "iid", docker=False)
     assert sorted(seen) == ["http://t:8004/", "https://p/"]
@@ -68,7 +68,7 @@ def test_collect_never_raises_on_verify_error(monkeypatch):
         raise RuntimeError("x")
 
     monkeypatch.setattr(access, "verify", boom)
-    monkeypatch.setattr(access, "tailscale_routes", lambda b, p, exe="tailscale": [])
+    monkeypatch.setattr(access, "tailscale_routes", lambda b, p, exe="tailscale", listening=False: [])
     monkeypatch.setattr(access, "lan_route", lambda b, p: Route("lan", "http://l/", False))
     rs = collect("0.0.0.0", 8004, ["https://p/"], "iid", docker=False)
     assert rs[0].kind == "lan" and rs[0].recommended

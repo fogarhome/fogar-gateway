@@ -16,7 +16,15 @@ export interface ClientForm {
   silence_timeout_s: string
   push_enabled: boolean
   tool_calls_enabled: boolean
+  /** #464: el permiso `home:control` (actuar sobre la casa de Home Assistant). */
+  home_control: boolean
+  /** #480: el permiso `tools:provide` (ofrecer herramientas al agente). */
+  tools_provide: boolean
 }
+
+const HOME_CONTROL = 'home:control'
+const HA_ONLY = ['homeassistant:bridge', 'home:announce'] // solo para un aparato de tipo `ha`
+const TOOLS_PROVIDE = 'tools:provide'
 
 const num = (n: number) => String(n).replace('.', ',')
 
@@ -34,6 +42,8 @@ export function toForm(c: ClientResponse): ClientForm {
     silence_timeout_s: num(c.silence_timeout_s),
     push_enabled: c.push_enabled,
     tool_calls_enabled: c.tool_calls_enabled,
+    home_control: c.scopes?.includes(HOME_CONTROL) ?? false,
+    tools_provide: c.scopes?.includes(TOOLS_PROVIDE) ?? false,
   }
 }
 
@@ -87,6 +97,17 @@ export function diff(c: ClientResponse, f: ClientForm): ClientInput {
   for (const [k, v] of Object.entries(next)) {
     const antes = (c as unknown as Record<string, unknown>)[k]
     if (JSON.stringify(antes ?? null) !== JSON.stringify(v ?? null)) out[k] = v
+  }
+  // Los scopes van enteros en el PATCH: los que tenía, con o sin `home:control` y `tools:provide`.
+  // Si el aparato deja de ser `ha` (o no lo es), el puente y `home:announce` no van: el gateway
+  // los rechaza (422) para cualquier otro tipo y, al cambiar de tipo, los suelta él solo.
+  const antes = c.scopes ?? []
+  const quieren: [string, boolean][] = [[HOME_CONTROL, f.home_control], [TOOLS_PROVIDE, f.tools_provide]]
+  if (quieren.some(([s, quiere]) => quiere !== antes.includes(s))) {
+    const otros = antes.filter(
+      (s) => !quieren.some(([q]) => q === s) && (f.client_type === 'ha' || !HA_ONLY.includes(s)),
+    )
+    out.scopes = [...otros, ...quieren.filter(([, quiere]) => quiere).map(([s]) => s)]
   }
   return out as ClientInput
 }

@@ -15,19 +15,34 @@ pasa en las conversaciones que puede ver. Ver `services/events.py`.
 """
 
 import asyncio
+import logging
 import time
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 
-from fogar_gateway.api.deps import Caller, Principal, require_scope
+from fogar_gateway.api import tools_routes
+from fogar_gateway.api.deps import Caller, Principal, current_actor, gate, require_scope
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
 from fogar_gateway.models.schemas import PROTOCOL_VERSION
 from fogar_gateway.services import events as ev
+from fogar_gateway.services.authz import Actor, safe_authorize
+from fogar_gateway.services.authz.registry import HOME_DEVICES_PERSONAL_READ
 from fogar_gateway.services.db_client import db_client
+from fogar_gateway.services.presence import EVENTS_GRACE_S, DevicePresence
+from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import CONVERSATIONS_READ
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
+
+async def _touch(client_id: str) -> None:
+    """`last_seen_at` del aparato; un fallo de la BD nunca corta el stream."""
+    try:
+        await db_client.touch(client_id, None)
+    except Exception as e:  # noqa: BLE001 — frontera: la hora de la última conexión es cosmética
+        logger.warning(f"[{client_id}] /events: last_seen_at sin guardar ({describe_error(e)}).")
 
 
 def _last_id(value: str | None) -> int | None:
@@ -39,10 +54,11 @@ def _last_id(value: str | None) -> int | None:
         return -1  # basura: no se puede reanudar (resync)
 
 
-@router.get("/events")
+@router.get("/events", dependencies=[gate("events.read")])
 async def get_events(
     request: Request,
     principal: Principal = Depends(require_scope(CONVERSATIONS_READ)),
+    actor: Actor = Depends(current_actor),
     last_event_id: str | None = Header(default=None),
     audio: bool = Query(default=False),
 ) -> StreamingResponse:
@@ -54,6 +70,9 @@ async def get_events(
     except (ClientNotFound, ClientInactive):  # retirado entre medias
         raise HTTPException(status_code=401, detail="not_authenticated") from None
     hub: ev.EventHub = request.app.state.events
+    # Los `device_*` de los aparatos personales solo llegan a quien puede leerlos (admin/owner con
+    # `home:admin`); decidido una vez por stream, sin fila de auditoría (reconecta cada ~25 s).
+    personal_ok = safe_authorize(actor, HOME_DEVICES_PERSONAL_READ).effect == "allow"
     resume = _last_id(last_event_id)
     ready = {"type": "ready", "protocol": PROTOCOL_VERSION, "device_id": client.id}
 
@@ -61,9 +80,16 @@ async def get_events(
         # Dentro del generador: si el cliente se va antes de que empiece, no queda un oyente
         # colgado (su `finally` no correría). Sin await hasta registrarlo: nada se pierde entre
         # la reanudación y la cola.
-        device = hub.open(client, config, audio=audio)
+        device = hub.open(client, config, audio=audio, personal_ok=personal_ok)
         replay = device.replay(resume) if resume is not None else None
         listener = device.listen()
+        # #473: un stream abierto cuenta como conexión; al cerrarse, con margen para reconectar.
+        presence: DevicePresence | None = getattr(request.app.state, "presence", None)
+        fresh = (
+            presence.connect(client.id, listener, personal=client.user_id is not None)
+            if presence is not None
+            else False
+        )
         head = ["retry: 1000\n\n"]
         if resume is not None and replay is not None:
             head.append(ev.sse(ready))  # sin id: el cliente ya sabe desde dónde va
@@ -74,6 +100,10 @@ async def get_events(
             if resume is not None:
                 head.append(ev.sse({"type": "resync"}, now))
         try:
+            if fresh:
+                # Una racha nueva (no cada reconexión de 25 s): `last_seen_at`, como al abrir
+                # /ws/stream o /ws/ha (#473, opción 3).
+                await _touch(client.id)
             for line in head:
                 yield line
             deadline = time.monotonic() + ev.STREAM_MAX_S
@@ -90,6 +120,11 @@ async def get_events(
                 yield item[1]
         finally:
             device.unlisten(listener)
+            if presence is not None:
+                presence.disconnect(client.id, listener, grace=EVENTS_GRACE_S)
+            if not device.connected:
+                # #480: sin `/events` abierto sus herramientas pasan a la gracia de reconexión.
+                tools_routes.mark_disconnected(request.app, client.id)
 
     return StreamingResponse(
         stream(),

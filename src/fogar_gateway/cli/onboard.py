@@ -39,6 +39,7 @@ from fogar_gateway.cli import api
 from fogar_gateway.cli import config as cfg
 from fogar_gateway.cli.access import gateway_instance_id, show_routes
 from fogar_gateway.cli.output import MUTED, Out
+from fogar_gateway.services.scopes import OWNER
 
 NO_OPENCLAW = "Sin OpenClaw no se instala el servicio. Vuelve a ejecutar `fogar-gw onboard`."
 # `openclaw config get` siempre lo enseña redactado y no resuelve SecretRefs; `auth-token --show`
@@ -281,7 +282,7 @@ def _owner(ctx: click.Context, out: Out, answers: Any) -> str | None:
     la CLI y la recuperación. Si ya hay un dueño activo, no pregunta. Devuelve su usuario."""
     client = api.from_context(ctx)
     owner = next((u for u in client.request("GET", "/home/users")
-                  if u["role"] == "owner" and u["is_active"]), None)
+                  if u["role"] == OWNER and u["is_active"]), None)
     if owner is not None:
         out.ok(f"Ya hay dueño: «{owner['username']}».")
         return str(owner["username"])
@@ -289,7 +290,7 @@ def _owner(ctx: click.Context, out: Out, answers: Any) -> str | None:
         if answers.owner is None:
             out.message("Sin dueño: créalo con `fogar-gw users add NOMBRE --role owner`.", MUTED)
             return None
-        body = {**answers.owner.model_dump(), "role": "owner"}
+        body = {**answers.owner.model_dump(), "role": OWNER}
         return str(client.request("POST", "/home/users", body)["username"])
     import getpass
     import re
@@ -305,7 +306,7 @@ def _owner(ctx: click.Context, out: Out, answers: Any) -> str | None:
             continue
         try:
             created = client.request("POST", "/home/users", {
-                "username": username, "display_name": name, "password": password, "role": "owner",
+                "username": username, "display_name": name, "password": password, "role": OWNER,
             })
         except api.ApiError as e:  # contraseña corta, nombre no válido o ya usado: se repite
             out.warn(e.message)
@@ -452,8 +453,8 @@ def _dashboard(ctx: click.Context, out: Out, answers: Any, settings: Any,
 
     port = urlsplit(ctx.find_root().obj["url"]).port or serve.PORT  # --no-service: el de --url
     bind = settings.GATEWAY_HOST
-    routes = collect(bind, port, configured_public_urls(),
-                     gateway_instance_id(ctx.find_root().obj["url"]))
+    iid = gateway_instance_id(ctx.find_root().obj["url"])
+    routes = collect(bind, port, configured_public_urls(), iid, listening=iid is not None)
     rec = next((r for r in routes if r.recommended), None)
     url = rec.url if rec else None
     lan = next((r for r in routes if r.kind == "lan"), None)
@@ -489,7 +490,8 @@ def _read_answers(path: Path) -> Any:
 
     from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-    from fogar_gateway.models.admin_schemas import ClientType, _Name
+    from fogar_gateway.models.admin_schemas import _Name
+    from fogar_gateway.services.scopes import ClientType
 
     try:
         with open(path, "rb") as f:

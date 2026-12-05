@@ -24,11 +24,15 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
 
 from fogar_gateway._version import __version__
-from fogar_gateway.api.deps import require_admin, require_scope
+from fogar_gateway.api.deps import current_actor, gate, require_scope, sees
+from fogar_gateway.services.audit import audit_required
+from fogar_gateway.services.authz import Actor, Decision
+from fogar_gateway.services.authz.registry import SYSTEM_ACCESS_READ, SYSTEM_SESSIONS_READ
 from fogar_gateway.services.openclaw.models import OrchestratorAccess, access_texts
-from fogar_gateway.services.reconnection import ServiceStatus
+from fogar_gateway.services.reconnection import ConnectionState, ServiceStatus
 from fogar_gateway.services.scopes import (
     HOME_READ,
 )
@@ -46,6 +50,8 @@ logger = logging.getLogger(__name__)
 
 # Leer es `home:read`; reconectar OpenClaw, `home:admin` (5.0, #411).
 router = APIRouter(prefix="/system", dependencies=[Depends(require_scope(HOME_READ))])
+_STATE_READ = gate("system.state.read")
+_SERVICES_READ = gate("system.services.read")
 
 
 # ---------------------------------------------------------------------------
@@ -120,7 +126,9 @@ def _session_detail(record) -> dict:
     }
 
 
-@router.get("/sessions")
+# Las sesiones de todos los aparatos (quién habla y cuándo, también de las personas): lectura
+# sensible, solo admin/owner.
+@router.get("/sessions", dependencies=[gate(SYSTEM_SESSIONS_READ)])
 async def list_sessions(request: Request) -> dict:
     registry = request.app.state.session_registry
     sessions = registry.get_all()
@@ -132,7 +140,7 @@ async def list_sessions(request: Request) -> dict:
     }
 
 
-@router.get("/sessions/{session_id}")
+@router.get("/sessions/{session_id}", dependencies=[gate(SYSTEM_SESSIONS_READ)])
 async def get_session(session_id: str, request: Request) -> dict:
     registry = request.app.state.session_registry
     record = registry.get(session_id)
@@ -146,7 +154,7 @@ async def get_session(session_id: str, request: Request) -> dict:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/services/orchestrator")
+@router.get("/services/orchestrator", dependencies=[_SERVICES_READ])
 async def get_orchestrator_status(request: Request) -> dict:
     s = request.app.state.openclaw.status()
     return {
@@ -158,15 +166,23 @@ async def get_orchestrator_status(request: Request) -> dict:
     }
 
 
-@router.post(
-    "/services/orchestrator/reconnect", status_code=202, dependencies=[Depends(require_admin)]
-)
-async def post_orchestrator_reconnect(request: Request) -> dict:
+@router.post("/services/orchestrator/reconnect", status_code=202)
+async def post_orchestrator_reconnect(
+    request: Request,
+    decision: Decision = gate("system.orchestrator.reconnect"),
+    actor: Actor = Depends(current_actor),
+) -> dict:
     """Retry now: cuts the reconnect loop's wait short (#272). Does not block on the handshake.
 
     `{"accepted": false}` when nothing was done: OpenClaw is already CONNECTED (reconnecting
-    would tear down a healthy socket and fail in-flight turns) or the gateway is shutting down."""
-    return {"accepted": request.app.state.openclaw.trigger_reconnect()}
+    would tear down a healthy socket and fail in-flight turns) or the gateway is shutting down.
+    Un `manage`: sin fila en la auditoría no se hace (503 `audit_unavailable`); si no hay nada que
+    hacer (ya conectado) no cambia nada y no deja fila."""
+    openclaw = request.app.state.openclaw
+    if openclaw.status().state == ConnectionState.CONNECTED:
+        return {"accepted": False}
+    await audit_required(actor, decision, resource_type="orchestrator")
+    return {"accepted": openclaw.trigger_reconnect()}
 
 
 # ---------------------------------------------------------------------------
@@ -174,7 +190,7 @@ async def post_orchestrator_reconnect(request: Request) -> dict:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/services/transcriber")
+@router.get("/services/transcriber", dependencies=[_SERVICES_READ])
 async def get_transcriber_status(request: Request) -> dict:
     """Transcriber has no process-level connection (one instance per audio
     session) — this reports live readiness via the STT provider's probe, wrapped
@@ -196,7 +212,7 @@ async def get_transcriber_status(request: Request) -> dict:
     return body
 
 
-@router.get("/services/tts")
+@router.get("/services/tts", dependencies=[_SERVICES_READ])
 async def get_tts_status(request: Request) -> dict:
     tts = request.app.state.speech.tts
     s = tts.status()
@@ -219,7 +235,7 @@ async def get_tts_status(request: Request) -> dict:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/speech")
+@router.get("/speech", dependencies=[_SERVICES_READ])
 async def get_speech(request: Request) -> dict:
     speech = request.app.state.speech
     return {
@@ -239,11 +255,19 @@ def _service_state(s: ServiceStatus) -> dict[str, Any]:
     return {"state": s.state.value, "last_error": s.last_error}
 
 
-def _build_state(app: FastAPI) -> dict[str, Any]:
+def _build_state(
+    app: FastAPI, with_sessions: bool = True, with_access: bool = True
+) -> dict[str, Any]:
+    """`with_sessions=False` para quien no puede leer las sesiones (`system.sessions.read`): el
+    recuento va en `totals`, pero no quién está conectado ni qué hace. `with_access=False` para
+    quien no puede leer el acceso (`system.access.read`): el orquestador solo con `state` y
+    `last_error` (sin permisos concedidos, token ni emparejamiento) y sin el bloque `mdns`
+    (direcciones de red, lo mismo que `/system/access`)."""
     speech = app.state.speech
     access = getattr(app.state, "openclaw_access", OrchestratorAccess()).as_dict()
-    sessions = []
-    for bridge in app.state.client_registry.bridges():
+    bridges = app.state.client_registry.bridges()
+    sessions: list[dict[str, Any]] = []
+    for bridge in bridges if with_sessions else ():
         try:
             row = bridge.snapshot()
             record = app.state.session_registry.get(row["session_id"])
@@ -265,39 +289,115 @@ def _build_state(app: FastAPI) -> dict[str, Any]:
         "services": {
             "orchestrator": {
                 **_service_state(app.state.openclaw.status()),
-                # Permisos concedidos, admin, token en uso y emparejamiento (M19); sin secretos.
-                **access,
-                **access_texts(access),
+                # Permisos concedidos, admin, token en uso y emparejamiento (M19); sin secretos,
+                # pero es la postura de seguridad: solo para quien lee el acceso.
+                **({**access, **access_texts(access)} if with_access else {}),
             },
             "stt": {"provider": speech.stt.name, **_service_state(speech.stt.status())},
             "tts": {"provider": speech.tts.name, **_service_state(speech.tts.status())},
         },
-        "totals": {**gateway_stats.snapshot(), "sessions_active": len(sessions)},
+        "totals": {
+            **gateway_stats.snapshot(),
+            "sessions_active": len(sessions) if with_sessions else len(bridges),
+        },
         "sessions": sessions,
+        "home_assistant": _home_assistant(app),
+        # El anuncio mDNS (#472); un app sin él (tests sin lifespan) no lo manda.
+        **(
+            {"mdns": app.state.mdns.snapshot()}
+            if with_access and hasattr(app.state, "mdns")
+            else {}
+        ),
+        # Las herramientas de los aparatos (#480); sin lifespan, sin bloque.
+        **({"tools": _tools(app)} if hasattr(app.state, "tool_link") else {}),
     }
 
 
-@router.get("/state")
-async def get_state(request: Request) -> dict:
-    return _build_state(request.app)
+def _tools(app: FastAPI) -> dict[str, Any]:
+    """El plugin Fogar (`status`, versión, familias, nombres desconocidos) y cuántos aparatos
+    ofrecen herramientas ahora."""
+    return {
+        **app.state.tool_link.state(),
+        "devices": app.state.tool_catalog.device_count(time.monotonic()),
+    }
 
 
-@router.get("/state/stream")
-async def get_state_stream(request: Request) -> StreamingResponse:
+def _home_assistant(app: FastAPI) -> dict[str, Any]:
+    """El puente (#457) y, si está conectado, el túnel de su API (#462)."""
+    block = app.state.ha_link.snapshot()
+    if block.get("connected"):
+        summary = app.state.ha_home.summary()
+        block["tunnel"] = {
+            "status": summary["status"],
+            "synced_at": summary["synced_at"],
+            "entities": summary["counts"]["entities"],
+        }
+    return block
+
+
+@router.get("/state", dependencies=[_STATE_READ])
+async def get_state(
+    request: Request,
+    with_sessions: bool = Depends(sees(SYSTEM_SESSIONS_READ)),
+    with_access: bool = Depends(sees(SYSTEM_ACCESS_READ)),
+) -> dict:
+    return _build_state(request.app, with_sessions, with_access)
+
+
+# Los streams abiertos por aparato: `close_state_streams` los corta al cambiar su rol o sus scopes
+# (lo que ya pasa con `/events` y `/home/ha/stream`), porque `with_sessions`/`with_access` se
+# decidieron al abrirlo.
+_state_cuts: dict[str, set[asyncio.Event]] = defaultdict(set)
+
+
+def close_state_streams(client_id: str) -> None:
+    """Corta ya los `/system/state/stream` abiertos de un aparato: al reconectar se rehacen con sus
+    permisos de ahora."""
+    for cut in _state_cuts.get(client_id, ()):
+        cut.set()
+
+
+@router.get("/state/stream", dependencies=[_STATE_READ])
+async def get_state_stream(
+    request: Request,
+    with_sessions: bool = Depends(sees(SYSTEM_SESSIONS_READ)),
+    with_access: bool = Depends(sees(SYSTEM_ACCESS_READ)),
+    actor: Actor = Depends(current_actor),
+) -> StreamingResponse:
+    # El corte se registra aquí, antes de devolver la respuesta: un generador no arranca hasta que se
+    # lee, y un `close_state_streams` entre medias no encontraría nada que cortar (el stream seguiría
+    # con los permisos viejos).
+    cut = asyncio.Event()
+    device_id = actor.device_id  # la máquina no tiene aparato: nada que cortar
+    if device_id is not None:
+        _state_cuts[device_id].add(cut)
+
+    def forget() -> None:  # idempotente: lo llaman el generador y, si nunca arrancó, la respuesta
+        if device_id is not None:
+            _state_cuts[device_id].discard(cut)
+            if not _state_cuts[device_id]:
+                del _state_cuts[device_id]
+
     async def state_stream():
         global _open_streams
         _open_streams += 1
         try:
             deadline = time.monotonic() + STATE_STREAM_MAX_S
-            while time.monotonic() < deadline and not await request.is_disconnected():
-                yield f"data: {json.dumps(_build_state(request.app))}\n\n"
-                await asyncio.sleep(STATE_STREAM_INTERVAL_S)
+            while not cut.is_set() and time.monotonic() < deadline and not await request.is_disconnected():
+                body = _build_state(request.app, with_sessions, with_access)
+                yield f"data: {json.dumps(body)}\n\n"
+                try:  # el corte despierta la espera; sin corte, es el intervalo de siempre
+                    await asyncio.wait_for(cut.wait(), STATE_STREAM_INTERVAL_S)
+                except TimeoutError:
+                    continue
         finally:
             _open_streams -= 1
+            forget()
 
     return StreamingResponse(
         state_stream(),
         media_type="text/event-stream",
+        background=BackgroundTask(forget),
         # D-r6-5: que un proxy (nginx) no retenga los eventos.
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -307,7 +407,7 @@ _ACCESS_TTL_S = 15.0
 _access_cache: tuple[float, dict] | None = None  # (monotonic, respuesta)
 
 
-@router.get("/access")
+@router.get("/access", dependencies=[gate(SYSTEM_ACCESS_READ)])
 async def get_access() -> dict:
     """Vías de acceso verificadas; `collect` abre sockets y subprocesos, va a un hilo."""
     global _access_cache
@@ -319,12 +419,20 @@ async def get_access() -> dict:
     )
     from fogar_gateway.cli.serve import PORT
     from fogar_gateway.core.config import settings
+    from fogar_gateway.services.mdns import uvicorn_listen
 
     now = time.monotonic()
     if _access_cache and now - _access_cache[0] < _ACCESS_TTL_S:
         return _access_cache[1]
+    # El puerto con el que escucha ESTE proceso (`uvicorn --port N`); 8004 solo si no se sabe.
+    listen = uvicorn_listen()
     routes = await run_in_threadpool(
-        access.collect, settings.GATEWAY_HOST, PORT, access.configured_public_urls(), INSTANCE_ID
+        access.collect,
+        settings.GATEWAY_HOST,
+        listen.port if listen else PORT,
+        access.configured_public_urls(),
+        INSTANCE_ID,
+        listening=True,  # quien responde es este proceso: el gateway escucha
     )
     body = {"docker": access.in_docker(), "routes": [r.as_dict() for r in routes]}
     _access_cache = (now, body)

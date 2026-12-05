@@ -1,0 +1,218 @@
+"""Política de control de Home Assistant (#464, I3): la tabla entera, quién es admin y que
+falla cerrado."""
+
+import inspect
+import logging
+from itertools import product
+
+import pytest
+
+from fogar_gateway.api.deps import Caller, Machine
+from fogar_gateway.db.models import MembershipRecord, UserRecord
+from fogar_gateway.models.schemas import Client
+from fogar_gateway.services.ha import policy
+from fogar_gateway.services.ha.policy import Decision, actor_kind, decide, safe_decide
+from fogar_gateway.services.stats import gateway_stats
+
+ACTORS = ("machine", "admin", "limited")
+LEVELS = ("everyday", "delicate")
+EXPOSED = (True, False, None)
+OVERRIDES = (None, "all_delicate", "blocked")
+
+
+def _expected(actor, level, exposed, override) -> Decision:
+    """El orden de la spec, escrito aparte de la implementación."""
+    if override == "blocked":
+        return Decision("deny", "entity_blocked")
+    delicate = level == "delicate" or override == "all_delicate"
+    if actor in ("machine", "admin"):
+        return Decision("confirm") if delicate else Decision("allow")
+    if exposed is not True:
+        return Decision("deny", "not_exposed")
+    if delicate:
+        return Decision("deny", "delicate_requires_admin")
+    return Decision("allow")
+
+
+@pytest.mark.parametrize(
+    ("actor", "level", "exposed", "override"), list(product(ACTORS, LEVELS, EXPOSED, OVERRIDES))
+)
+def test_decision_table(actor, level, exposed, override):
+    assert decide(actor, level, exposed, override) == _expected(actor, level, exposed, override)
+
+
+def test_decision_table_covers_every_combination():
+    assert len(list(product(ACTORS, LEVELS, EXPOSED, OVERRIDES))) == 54
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        # La tabla de la spec, fila a fila y a mano.
+        (("machine", "everyday", None, None), Decision("allow")),
+        (("machine", "delicate", False, None), Decision("confirm")),
+        (("admin", "everyday", False, None), Decision("allow")),
+        (("admin", "delicate", None, None), Decision("confirm")),
+        (("limited", "everyday", True, None), Decision("allow")),
+        (("limited", "everyday", False, None), Decision("deny", "not_exposed")),
+        (("limited", "everyday", None, None), Decision("deny", "not_exposed")),
+        (("limited", "delicate", True, None), Decision("deny", "delicate_requires_admin")),
+        # La exposición va antes que el nivel.
+        (("limited", "delicate", False, None), Decision("deny", "not_exposed")),
+        # Encima de la tabla.
+        (("machine", "everyday", True, "blocked"), Decision("deny", "entity_blocked")),
+        (("admin", "everyday", True, "blocked"), Decision("deny", "entity_blocked")),
+        (("limited", "everyday", True, "blocked"), Decision("deny", "entity_blocked")),
+        (("admin", "everyday", True, "all_delicate"), Decision("confirm")),
+        (("machine", "everyday", None, "all_delicate"), Decision("confirm")),
+        (
+            ("limited", "everyday", True, "all_delicate"),
+            Decision("deny", "delicate_requires_admin"),
+        ),
+    ],
+)
+def test_decision_spec_rows(args, expected):
+    assert decide(*args) == expected
+
+
+def test_reason_only_on_deny():
+    for combo in product(ACTORS, LEVELS, EXPOSED, OVERRIDES):
+        decision = decide(*combo)
+        assert (decision.reason is not None) == (decision.kind == "deny")
+
+
+def test_decide_is_pure_sync():
+    assert not inspect.iscoroutinefunction(decide)
+    assert not inspect.iscoroutinefunction(safe_decide)
+
+
+def _caller(scopes: set[str], *, role: str | None = None) -> Caller:
+    device = Client(
+        id="c1",
+        key_hash="h",
+        is_active=True,
+        user_id="u1" if role else None,
+        scopes=frozenset(scopes),
+    )
+    if role is None:
+        return Caller(device=device)
+    return Caller(
+        device=device,
+        user=UserRecord(id="u1", username="ana", display_name="Ana", password_hash="x"),
+        membership=MembershipRecord(user_id="u1", home_id="home", role=role),
+    )
+
+
+def test_actor_kind():
+    assert actor_kind(Machine()) == "machine"
+    assert actor_kind(_caller({"home:admin", "home:read", "home:control"}, role="owner")) == "admin"
+    # Manda el aparato, no la persona: el móvil de una dueña que solo pidió home:control.
+    assert actor_kind(_caller({"home:control"}, role="owner")) == "limited"
+    assert actor_kind(_caller({"home:control", "home:read"})) == "limited"
+    assert actor_kind(_caller(set())) == "limited"
+
+
+def test_safe_decide_matches_decide():
+    for combo in product(ACTORS, LEVELS, EXPOSED, OVERRIDES):
+        assert safe_decide(*combo) == decide(*combo)
+    assert gateway_stats.snapshot()["home_assistant"]["policy_errors"] == 0
+
+
+def test_safe_decide_fails_closed(monkeypatch, caplog):
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("texto que no debe salir")
+
+    monkeypatch.setattr(policy, "decide", boom)
+    with caplog.at_level(logging.DEBUG, logger=policy.__name__):
+        assert safe_decide("machine", "everyday", True, None) == Decision("deny", "policy_error")
+    assert gateway_stats.snapshot()["home_assistant"]["policy_errors"] == 1
+    assert "RuntimeError" in caplog.text
+    assert "texto que no debe salir" not in caplog.text
+
+
+def _physical_security_actions():
+    """Abrir una cerradura, desarmar la alarma, abrir un garaje, una cancela o una puerta: lo que
+    el catálogo ya marca `delicate` (ADR §2.4, suelo `sensitive` de seguridad física)."""
+    from fogar_gateway.services.ha.actions import CATALOG, level_of
+
+    def ent(entity_id, device_class=None):
+        return {"entity_id": entity_id, "domain": entity_id.split(".")[0], "device_class": device_class}
+
+    rows = [
+        (CATALOG["lock"]["unlock"], ent("lock.puerta")),
+        (CATALOG["lock"]["open"], ent("lock.puerta")),
+        (CATALOG["alarm_control_panel"]["alarm_disarm"], ent("alarm_control_panel.casa")),
+    ]
+    for cls in ("garage", "gate", "door"):
+        for action in ("open_cover", "set_cover_position"):
+            rows.append((CATALOG["cover"][action], ent("cover.x", cls)))
+    return [(spec, entity, level_of(spec, entity)) for spec, entity in rows]
+
+
+def test_security_floor_is_a_rule_of_authorize_not_only_of_the_catalog():
+    """ADR §2.4: aunque el catálogo dijera `everyday` (un error, un cambio), `authorize` no deja
+    abrir una cerradura, desarmar la alarma ni abrir el garaje por debajo de `sensitive`."""
+    from fogar_gateway.services.ha.policy import security_floor
+
+    for spec, entity, _level in _physical_security_actions():
+        assert security_floor(spec.domain, spec.action, entity["device_class"]), spec
+        for override in (None, "all_delicate"):
+            assert decide("limited", "everyday", True, override, security=True) == Decision(
+                "deny", "delicate_requires_admin"
+            )
+            assert decide("admin", "everyday", True, override, security=True).kind == "confirm"
+            assert decide("machine", "everyday", True, override, security=True).kind == "confirm"
+    # Lo cotidiano de esas mismas entidades no lleva suelo: cerrar, armar, cerrar el garaje.
+    for domain, action, cls in (
+        ("lock", "lock", None), ("alarm_control_panel", "alarm_arm_away", None),
+        ("cover", "close_cover", "garage"), ("cover", "open_cover", "shutter"),
+        ("light", "turn_on", None),
+    ):
+        assert not security_floor(domain, action, cls), (domain, action, cls)
+
+
+def test_locks_alarm_and_garage_have_a_sensitive_floor_that_no_override_lowers():
+    rows = _physical_security_actions()
+    assert len(rows) == 9
+    for spec, _entity, level in rows:
+        assert level == "delicate", (spec.domain, spec.action)
+    for (spec, _entity, level), exposed, override in product(rows, EXPOSED, OVERRIDES):
+        # Un override solo sube a delicado o bloquea; nunca baja de `delicate`.
+        for actor in ACTORS:
+            d = decide(actor, level, exposed, override)
+            assert d.kind != "allow", (spec.domain, spec.action, actor, exposed, override)
+            if actor == "limited":
+                assert d.kind == "deny"  # un miembro o un aparato del hogar, nunca
+            elif override != "blocked":
+                assert d.kind == "confirm"  # admin/máquina: con confirmación expresa
+            else:
+                assert d == Decision("deny", "entity_blocked")
+
+
+def test_the_only_overrides_are_all_delicate_and_blocked():
+    # No existe un valor que baje un nivel: cualquier otro es un error que no abre nada.
+    from typing import get_args
+
+    from fogar_gateway.services.authz import Override
+
+    assert set(get_args(Override)) == {"all_delicate", "blocked"}
+    for weird in ("everyday", "allow", "none", ""):
+        assert safe_decide("admin", "delicate", True, weird).kind != "allow"  # type: ignore[arg-type]
+        assert safe_decide("limited", "delicate", True, weird).kind == "deny"  # type: ignore[arg-type]
+
+
+def test_unknown_values_fail_closed():
+    # Un valor fuera de los literales nunca acaba en allow.
+    assert safe_decide("otro", "everyday", True, None).kind == "deny"  # type: ignore[arg-type]
+    assert safe_decide("limited", "raro", True, None).kind == "deny"  # type: ignore[arg-type]
+    assert safe_decide("admin", "raro", True, None).kind != "allow"  # type: ignore[arg-type]
+    assert safe_decide("admin", "everyday", True, "raro").kind != "allow"  # type: ignore[arg-type]
+
+
+def test_security_cover_tables_match_the_catalog():
+    # El suelo tiene su propia tabla (a propósito: no se fía del catálogo), pero las dos deben
+    # decir lo mismo: si una cambia sin la otra, el suelo y el catálogo divergen en silencio.
+    from fogar_gateway.services.ha import actions
+
+    assert policy._SECURITY_COVERS == actions._DELICATE_COVER_CLASSES
+    assert policy._SECURITY_COVER_ACTIONS == actions._DELICATE_COVER_ACTIONS

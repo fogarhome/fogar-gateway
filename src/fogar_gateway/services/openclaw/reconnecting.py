@@ -132,7 +132,8 @@ class ReconnectingOpenClawClient:
         return True
 
     async def request(self, method: str, params: dict, timeout: float = 10.0) -> dict:
-        """Petición de lectura (`OpenClawClient.request`); sin conexión, `orchestrator_unavailable`."""
+        """Petición de lectura o del plugin Fogar (`OpenClawClient.request`); sin conexión,
+        `orchestrator_unavailable`."""
         if self.state != ConnectionState.CONNECTED:
             raise OrchestratorRequestError(ORCHESTRATOR_UNAVAILABLE_ERROR)
         return await self._client.request(method, params, timeout)

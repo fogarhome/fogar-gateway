@@ -2,10 +2,19 @@ import json
 import uuid
 from datetime import UTC, date, datetime
 
-from sqlalchemy import DDL, ForeignKey, ForeignKeyConstraint, Index, UniqueConstraint, event
+from sqlalchemy import (
+    DDL,
+    CheckConstraint,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    String,
+    UniqueConstraint,
+    event,
+)
 from sqlmodel import Field, SQLModel
 
-from fogar_gateway.services.scopes import DEFAULT_SCOPES, to_list
+from fogar_gateway.services.scopes import DEFAULT_SCOPES, Role, to_list
 
 
 def _gen_uuid() -> str:
@@ -64,7 +73,9 @@ class MembershipRecord(SQLModel, table=True):
 
     user_id: str = Field(foreign_key="users.id", primary_key=True, ondelete="CASCADE")
     home_id: str = Field(foreign_key="homes.id", primary_key=True, ondelete="CASCADE")
-    role: str
+    # SQLModel no mapea Literal: la columna sigue siendo VARCHAR y no se valida al leer, así que una
+    # fila antigua puede traer otro valor; `scope_cap` lo trata como sin permisos (falla cerrado).
+    role: Role = Field(sa_type=String)
     agent: str | None = Field(default=None)
     notify_client_id: str | None = Field(
         default=None,
@@ -146,6 +157,154 @@ class ConversationRecord(SQLModel, table=True):
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     last_turn_at: datetime | None = Field(default=None)
     turn_count: int = Field(default=0)
+
+
+class HaEntityPolicyRecord(SQLModel, table=True):
+    """El ajuste de una entidad de Home Assistant (I3, #464), que pone un admin: `mode` es
+    `all_delicate` (todas sus acciones cuentan como delicadas) o `blocked` (nadie actúa desde
+    Fogar). Sin fila = el catálogo. Es configuración, no la copia de la casa: el `entity_id` se
+    guarda a propósito, y la fila de una entidad que ya no está en HA se conserva.
+    `updated_by_actor` dice quién lo puso (`machine` o `device`) y no se pierde nunca;
+    `updated_by_client_id` es NULL para la máquina y para un aparato ya borrado."""
+
+    __tablename__ = "ha_entity_policies"
+
+    home_id: str = Field(default=DEFAULT_HOME_ID, foreign_key="homes.id", primary_key=True)
+    entity_id: str = Field(primary_key=True)
+    mode: str
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    updated_by_actor: str
+    updated_by_client_id: str | None = Field(
+        default=None, foreign_key="clients.id", ondelete="SET NULL"
+    )
+
+
+class HomeActionRecord(SQLModel, table=True):
+    """Una orden a la casa que llegó a la política (I3, #464): quién, sobre qué entidad, qué
+    acción y cómo acabó (`outcome`, y `reason` si lo hay: siempre códigos, nunca texto de HA).
+    Sin parámetros. `actor` (`machine` o `device`) dice quién fue y no se pierde nunca.
+    `client_id` y `user_id` son NULL para la máquina; un aparato retirado sigue ahí, así que su
+    fila conserva quién fue, y solo borrar a la persona (que se lleva sus aparatos personales)
+    los pone a NULL: por eso «fue la máquina» se lee de `actor`, nunca de esos dos."""
+
+    __tablename__ = "home_actions"
+
+    id: int | None = Field(default=None, primary_key=True)
+    home_id: str = Field(default=DEFAULT_HOME_ID, foreign_key="homes.id")
+    at: datetime = Field(default_factory=lambda: datetime.now(UTC), index=True)
+    actor: str
+    client_id: str | None = Field(default=None, foreign_key="clients.id", ondelete="SET NULL")
+    user_id: str | None = Field(default=None, foreign_key="users.id", ondelete="SET NULL")
+    entity_id: str
+    action: str
+    outcome: str
+    reason: str | None = Field(default=None)
+
+
+class ToolCallRecord(SQLModel, table=True):
+    """Una llamada de un agente a una herramienta de un aparato (#480): quién, qué herramienta y
+    cómo acabó (`outcome`, siempre un código). Sin argumentos ni resultados. Sin FK: el registro
+    sobrevive a la conversación, al aparato y a la persona, y guarda sus ids tal cual."""
+
+    __tablename__ = "tool_calls"
+
+    id: int | None = Field(default=None, primary_key=True)
+    at: datetime = Field(default_factory=lambda: datetime.now(UTC), index=True)
+    conversation_id: str | None = Field(default=None)
+    user_id: str | None = Field(default=None)
+    provider_client_id: str | None = Field(default=None)
+    tool: str
+    outcome: str
+    ms: int | None = Field(default=None)
+
+
+class AuditEventRecord(SQLModel, table=True):
+    """La auditoría unificada (ADR de autorización, §2.7): una decisión de `authorize` y, si se sabe,
+    cómo acabó. Solo ids y códigos: nunca argumentos, resultados, texto del usuario ni secretos.
+    Sin FK: sobrevive a la persona, al aparato y a la conversación, y guarda sus ids tal cual.
+    `detail` es un JSON acotado (`services/audit.py`: claves de una lista cerrada)."""
+
+    __tablename__ = "audit_events"
+
+    id: int | None = Field(default=None, primary_key=True)
+    ts: datetime = Field(default_factory=lambda: datetime.now(UTC), index=True)
+    trace_id: str
+    home_id: str | None = Field(default=None)
+    actor_kind: str
+    user_id: str | None = Field(default=None)
+    role: str
+    device_id: str | None = Field(default=None)
+    channel: str
+    agent_id: str | None = Field(default=None)
+    run_id: str | None = Field(default=None)
+    action: str
+    level: str
+    resource_type: str | None = Field(default=None)
+    resource_id: str | None = Field(default=None)
+    effect: str
+    reason: str | None = Field(default=None)
+    outcome: str | None = Field(default=None)
+    duration_ms: int | None = Field(default=None)
+    conversation_id: str | None = Field(default=None)
+    provider_device_id: str | None = Field(default=None)
+    target: str | None = Field(default=None)
+    call_id: str | None = Field(default=None)
+    detail: str | None = Field(default=None)
+
+
+class DeviceProfileRecord(SQLModel, table=True):
+    """Un perfil personal de un aparato (Netflix, más adelante Spotify…), enlazado como mucho a
+    una persona (#480). El aparato los publica; los que desaparecen se conservan (`seen_at` dice
+    cuándo se vieron por última vez). Borrar a la persona deja el perfil sin enlazar."""
+
+    __tablename__ = "device_profiles"
+
+    client_id: str = Field(foreign_key="clients.id", primary_key=True)
+    profile_id: str = Field(primary_key=True)
+    label: str
+    seen_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    user_id: str | None = Field(default=None, foreign_key="users.id", ondelete="SET NULL")
+
+
+class DisabledToolRecord(SQLModel, table=True):
+    """Una herramienta de un aparato que un admin desactivó: no se ofrece al agente ni se puede
+    llamar. Sin fila, activa. Retirar el aparato borra las suyas."""
+
+    __tablename__ = "device_disabled_tools"
+
+    client_id: str = Field(foreign_key="clients.id", primary_key=True, ondelete="CASCADE")
+    tool: str = Field(primary_key=True)
+    disabled_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class ToolFamilyRecord(SQLModel, table=True):
+    """Qué aparato del hogar tiene una familia del hogar (`tv`, `HOUSEHOLD_FAMILIES`): la que eligió
+    un admin (`assigned`) o, si nadie la eligió, el primero que la declaró. Sobrevive a reinicios.
+    `client_id` NULL = **vacante**: tuvo dueño y lo perdió (retirado, o un admin la dejó libre);
+    nadie la toma hasta que un admin la asigne. Sin fila = nunca tuvo dueño (la toma el primero)."""
+
+    __tablename__ = "tool_families"
+
+    home_id: str = Field(foreign_key="homes.id", primary_key=True, ondelete="CASCADE")
+    family: str = Field(primary_key=True)
+    client_id: str | None = Field(default=None, foreign_key="clients.id", ondelete="SET NULL")
+    assigned: bool = False  # True = un admin; False = el primero que la declaró
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class GatewayIdentityRecord(SQLModel, table=True):
+    """La identidad fija del gateway (#472): `gateway_id`, un UUID que se genera una vez y no
+    cambia al reiniciar ni si cambia la IP. Lo publican `/.well-known/fogar-gateway` y el TXT del
+    anuncio mDNS, y Home Assistant lo usa de `unique_id`. Una sola fila (`id` = 1). Va en la BD
+    y no en un archivo aparte: es la BD la que hace que un gateway sea el mismo (sus aparatos y
+    sus claves), y una copia de seguridad o un traslado de gateway.db se lo lleva consigo."""
+
+    __tablename__ = "gateway_identity"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_gateway_identity_single_row"),)
+
+    id: int = Field(default=1, primary_key=True)
+    gateway_id: str = Field(default_factory=_gen_uuid)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
 # El hogar existe siempre: lo crea la migración inicial y, para `create_all` (tests), este DDL.

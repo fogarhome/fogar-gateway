@@ -3,22 +3,24 @@ y el reparto del push (`ClientRegistry`). services/conversations.py."""
 
 import asyncio
 from datetime import UTC, date, datetime
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, create_engine
 
+from fogar_gateway.api.deps import open_conversation
 from fogar_gateway.core.config import settings
 from fogar_gateway.db.models import ClientRecord, ConversationRecord
 from fogar_gateway.services import conversations as conv_mod
 from fogar_gateway.services.auth import hash_key
+from fogar_gateway.services.authz import ACTIONS, Actor
 from fogar_gateway.services.channel import ChannelHub
 from fogar_gateway.services.conversations import (
     Conversation,
     ConversationClientMissing,
     ConversationIndex,
-    ConversationNotFound,
     ConversationService,
     SessionConversation,
     TitleCache,
@@ -28,6 +30,7 @@ from fogar_gateway.services.conversations import (
     session_title,
 )
 from fogar_gateway.services.openclaw.registry import ClientRegistry
+from fogar_gateway.services.scopes import ALL_SCOPES
 
 
 @pytest.fixture
@@ -127,13 +130,16 @@ async def test_created_conversations_are_always_new(service):
     assert a.id != b.id and a.kind == b.kind == "created" and a.day is None
 
 
-async def test_a_home_conversation_opens_from_any_home_device(service):
+async def test_a_home_conversation_opens_from_any_home_device(service, monkeypatch):
     """M20: la del hogar se abre desde cualquier dispositivo del hogar (antes, solo desde el suyo).
     Lo privado: tests/unit/test_conversation_visibility.py."""
+    monkeypatch.setattr("fogar_gateway.api.deps.audit", AsyncMock())
     web = await service.create("web", "main")
-    assert (await service.get_visible(web.id, "home", None)) == web
-    with pytest.raises(ConversationNotFound):
-        await service.get_visible("does-not-exist", "home", None)
+    device = Actor("unknown", "member", "home", None, "other-tv", ALL_SCOPES, "http", "t")
+    read = ACTIONS["conversations.read"]
+    assert (await open_conversation(service, device, read, web.id)) == web
+    with pytest.raises(HTTPException):
+        await open_conversation(service, device, read, "does-not-exist")
 
 
 async def test_note_turn_counts_and_stamps(service, engine):
@@ -144,6 +150,54 @@ async def test_note_turn_counts_and_stamps(service, engine):
     assert row.record.turn_count == 2
     assert row.record.last_turn_at is not None
     assert row.client_name == "WEB"
+
+
+async def test_the_index_knows_the_last_activity(service, engine, monkeypatch):
+    """#480: `active_at` (último turno o creación) está al día en el índice sin leer la BD;
+    un turno avisa al índice solo si cambia el día de la actividad."""
+
+    class _Midday(datetime):  # `note_turn` usa `datetime.now(UTC)`: sin cruzar la medianoche
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 3, 12, 0, tzinfo=tz)
+
+    monkeypatch.setattr(conv_mod, "datetime", _Midday)
+    conv = await service.create("web", "main")
+    assert conv.active_at is not None and conv.active_at.tzinfo is not None
+    fired: list[int] = []
+    service.index.on_change = lambda: fired.append(1)
+    old = datetime(2026, 1, 1, tzinfo=UTC)
+    service.index.touch(conv.id, old)
+    assert service.index.get(conv.session_key).active_at == old
+    assert fired == [1]
+    await service.note_turn(conv.id)
+    first = service.index.get(conv.session_key).active_at
+    assert first > old and fired == [1, 1]
+    await service.note_turn(conv.id)  # el mismo día: sin aviso
+    assert service.index.get(conv.session_key).active_at >= first and fired == [1, 1]
+    service.index.touch("does-not-exist", old)  # no está en el índice: nada
+    assert fired == [1, 1]
+    fresh = ConversationService(engine)
+    await fresh.load()
+    loaded = fresh.index.get(conv.session_key)
+    assert loaded == conv  # `active_at` no cuenta para la igualdad
+    (row,) = await service.list_rows("web")
+    assert loaded.active_at == row.record.last_turn_at.replace(tzinfo=UTC)
+
+
+async def test_a_default_conversation_nobody_spoke_in_has_no_activity(service):
+    """#480: la del día que crea el handshake no cuenta como actividad (si no desplazaría a las
+    reales del top de audiencias); la primera palabra la mete en el índice y avisa."""
+    conv = await service.default_for("web", "main")
+    assert conv.active_at is None
+    assert service.index.get(conv.session_key).active_at is None
+    fired: list[int] = []
+    service.index.on_change = lambda: fired.append(1)
+    await service.note_turn(conv.id)
+    assert service.index.get(conv.session_key).active_at is not None and fired == [1]
+    fresh = ConversationService(service._engine)
+    await fresh.load()
+    assert fresh.index.get(conv.session_key).active_at is not None  # ya tiene `last_turn_at`
 
 
 async def test_list_puts_the_last_spoken_first(service):
