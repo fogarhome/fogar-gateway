@@ -1,6 +1,5 @@
 """`fogar-gw access`: desde dónde se llega al gateway, verificado y con una vía recomendada."""
 
-import getpass
 import json
 import re
 import shutil
@@ -131,6 +130,7 @@ def _tailscale(out: Out, interactive: bool, gw_port: int) -> bool:
     que se elija. True si `tailscale serve` queda sirviendo."""
     from fogar_gateway import access as acc
     from fogar_gateway.cli.onboard import _ask, _choose
+    from fogar_gateway.cli.service import real_user
 
     while (status := acc.tailscale_status()) is None or status.get("BackendState") != "Running":
         out.message("Tailscale no está instalado o no está conectado. Instálalo y conéctalo:")
@@ -193,14 +193,15 @@ def _tailscale(out: Out, interactive: bool, gw_port: int) -> bool:
                 _disable_old(out, gw_port)
             return True
         if result == "permiso":
+            user = real_user()
             out.message("Tailscale necesita permiso para que tu usuario lo configure: "
-                        "`sudo tailscale set --operator=$USER`")
+                        f"`sudo tailscale set --operator={user}`")
             if not interactive or sudo_done or _choose(
                     "¿Lo ejecuto?", [("Ejecutarlo ahora", "sudo"), ("Saltar", "skip")]) == "skip":
                 return legacy
             sudo_done = True  # un solo reintento tras el sudo
             try:
-                subprocess.run(["sudo", "tailscale", "set", f"--operator={getpass.getuser()}"],
+                subprocess.run(["sudo", "tailscale", "set", f"--operator={user}"],
                                check=False)
             except OSError as e:  # sin sudo: se explica y se sigue
                 out.error(f"No he podido ejecutar sudo ({type(e).__name__})")

@@ -1,6 +1,7 @@
 """Servicio de usuario de systemd: unidad y elección del ejecutable (M14d, #296)."""
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -348,8 +349,16 @@ def test_install_overwrite_needs_confirm(svc):
     assert svc.unit.read_text() == _unit_text(svc)
 
 
+def test_real_user_ignores_the_environment(monkeypatch):
+    import pwd
+
+    monkeypatch.setenv("USER", "otro")
+    assert service.real_user() == pwd.getpwuid(os.getuid()).pw_name
+
+
 def test_install_warns_without_linger(svc, monkeypatch):
-    monkeypatch.setenv("USER", "sito")
+    monkeypatch.setenv("USER", "otro")  # $USER no manda: cuenta el uid real
+    monkeypatch.setattr(service, "real_user", lambda: "sito")
     monkeypatch.setattr(service, "linger_enabled", lambda user: False)
     r = run("install", "--exe", EXE)
     assert r.exit_code == 0, r.output
