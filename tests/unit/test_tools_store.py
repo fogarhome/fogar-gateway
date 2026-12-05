@@ -16,11 +16,13 @@ from fogar_gateway.db.models import (
     ToolCallRecord,
     UserRecord,
 )
+from fogar_gateway.services.authz import Actor
 from fogar_gateway.services.tools import store
 from fogar_gateway.services.tools.catalog import DeviceProfile
 
 HOME = DEFAULT_HOME_ID
 NOW = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+SYSTEM = Actor("system", "owner", None, None, None, frozenset(), "http", "t")  # ve todos los ids
 
 
 @pytest.fixture()
@@ -57,6 +59,69 @@ def _call_at(engine, at: datetime, tool: str = "tv_play") -> None:
         s.commit()
 
 
+def _role(engine, user_id: str, role: str) -> None:
+    with Session(engine) as s:
+        m = s.get(MembershipRecord, (user_id, HOME))
+        m.role = role
+        s.add(m)
+        s.commit()
+
+
+def _origin(engine, client_id: str, scopes: str, *, user_id: str | None = None, active: bool = True):
+    with Session(engine) as s:
+        s.add(ClientRecord(
+            id=client_id, name=client_id, key_hash=f"h-{client_id}", user_id=user_id,
+            scopes=scopes, is_active=active,
+        ))
+        s.commit()
+
+
+def test_turn_identity_reads_the_role_of_now_and_the_origin_scopes(engine):
+    _user(engine, "ana", "Ana")
+    _role(engine, "ana", "admin")
+    _origin(engine, "phone", '["conversations:write", "home:admin", "tools:provide"]', user_id="ana")
+    role, scopes = store.turn_identity(HOME, "ana", "phone")
+    assert role == "admin" and "home:admin" in scopes
+    _role(engine, "ana", "member")  # le bajan el rol: se ve en la siguiente lectura
+    role, scopes = store.turn_identity(HOME, "ana", "phone")
+    assert role == "member" and "home:admin" not in scopes  # y el tope recorta sus aparatos
+
+
+def test_turn_identity_without_an_owner_or_with_a_dead_origin(engine):
+    _user(engine, "ana", "Ana")
+    _user(engine, "baja", "Baja", active=False)
+    _user(engine, "fuera", "Fuera", member=False)
+    _origin(engine, "off", '["home:admin"]', active=False)
+    assert store.turn_identity(HOME, "baja", "x") is None  # inactiva
+    assert store.turn_identity(HOME, "fuera", "x") is None  # no es del hogar
+    assert store.turn_identity(HOME, "nadie", "x") is None
+    assert store.turn_identity(HOME, "ana", "no-existe") == ("member", frozenset())
+    assert store.turn_identity(HOME, "ana", "off") == ("member", frozenset())  # sin scopes, nunca de más
+
+
+def test_turn_identity_the_origin_device_must_be_the_owners_or_the_homes(engine):
+    _user(engine, "ana", "Ana")
+    _user(engine, "bea", "Bea")
+    _role(engine, "ana", "admin")
+    scopes = '["conversations:write", "home:admin"]'
+    _origin(engine, "ana-phone", scopes, user_id="ana")
+    _origin(engine, "bea-phone", scopes, user_id="bea")
+    _origin(engine, "tele", '["conversations:write"]')  # del hogar: sin persona
+    # el personal de otra persona no presta sus scopes a la conversación de Ana
+    assert store.turn_identity(HOME, "ana", "bea-phone") == ("admin", frozenset())
+    role, own = store.turn_identity(HOME, "ana", "ana-phone")
+    assert role == "admin" and "home:admin" in own
+    # uno del hogar vale (la tele de la sala): sus scopes de hogar, nunca `home:admin`
+    role, home_scopes = store.turn_identity(HOME, "ana", "tele")
+    assert role == "admin" and "home:admin" not in home_scopes
+
+
+def test_turn_identity_unknown_role_is_member(engine):
+    _user(engine, "ana", "Ana")
+    _role(engine, "ana", "superuser")
+    assert store.turn_identity(HOME, "ana", "x")[0] == "member"
+
+
 def test_record_and_list_calls_newest_first(engine):
     _device(engine, "tv", "Tele")
     _user(engine, "ana", "Ana")
@@ -68,27 +133,27 @@ def test_record_and_list_calls_newest_first(engine):
         conversation_id=None, user_id=None, provider_client_id=None, tool="tv_stop",
         outcome="device_offline", ms=None,
     )
-    rows = store.list_calls(None, 10)
+    rows = store.list_calls(SYSTEM, None, 10)
     assert [r["tool"] for r in rows] == ["tv_stop", "tv_play"]
     assert rows[1]["device"] == {"id": "tv", "name": "Tele"}
     assert rows[1]["user"] == {"id": "ana", "name": "Ana"}
     assert rows[1]["ms"] == 120 and rows[1]["at"].tzinfo is not None
     assert rows[0]["device"] is None and rows[0]["user"] is None
-    page = store.list_calls(rows[0]["id"], 10)
+    page = store.list_calls(SYSTEM, rows[0]["id"], 10)
     assert [r["tool"] for r in page] == ["tv_play"]
-    assert len(store.list_calls(None, 1)) == 1
+    assert len(store.list_calls(SYSTEM, None, 1)) == 1
 
 
 def test_prune_days_and_rows(engine, monkeypatch):
     _call_at(engine, NOW - timedelta(days=store.CALLS_KEEP_DAYS + 1), "old")
     _call_at(engine, NOW - timedelta(days=1), "new")
     assert store.prune(NOW) == 1
-    assert [r["tool"] for r in store.list_calls(None, 10)] == ["new"]
+    assert [r["tool"] for r in store.list_calls(SYSTEM, None, 10)] == ["new"]
     monkeypatch.setattr(store, "CALLS_KEEP_ROWS", 2)
     for i in range(4):
         _call_at(engine, NOW, f"t{i}")
     assert store.prune(NOW) == 3
-    assert [r["tool"] for r in store.list_calls(None, 10)] == ["t3", "t2"]
+    assert [r["tool"] for r in store.list_calls(SYSTEM, None, 10)] == ["t3", "t2"]
 
 
 def test_sync_keeps_missing_profiles(engine):

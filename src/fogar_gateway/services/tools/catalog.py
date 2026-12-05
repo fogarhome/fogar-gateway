@@ -7,13 +7,15 @@ Nada de descripciones ni argumentos a los logs: solo ids y tipos.
 import json
 import logging
 import re
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from typing import Any
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, replace
+from types import MappingProxyType
+from typing import Any, Final
 
 from jsonschema import Draft202012Validator
 
 from fogar_gateway.models.schemas import Client
+from fogar_gateway.services.authz import LEVELS, Level
 from fogar_gateway.services.reconnection import describe_error
 
 logger = logging.getLogger(__name__)
@@ -27,6 +29,39 @@ DEFAULT_TIMEOUT_S = 20
 MIN_TIMEOUT_S, MAX_TIMEOUT_S = 1, 60
 GRACE_S = 5.0
 _PROFILE_ID = re.compile(r"[a-z0-9:_-]{1,64}")
+# Un nombre de herramienta que vale para logs y auditoría (lo que no encaja se apunta como `?`).
+TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+
+# Familias del hogar: solo un aparato del hogar las ofrece (un aparato personal que las declara no
+# registra nada). Qué aparato del hogar la tiene lo elige un admin o, si nunca tuvo dueño, el primero
+# que la declara; queda guardado (`tool_families`) y sobrevive a reinicios. La que pierde su dueño
+# (retirado, o un admin la deja libre) queda vacante: nadie la toma hasta que un admin la asigne.
+HOUSEHOLD_FAMILIES: Final = frozenset({"tv"})
+
+# El suelo de nivel de cada herramienta conocida (ADR 2026-12-04 §2.6): el aparato no decide su
+# propio nivel, el efectivo es `max(declarado, suelo)`. Una herramienta nueva de la tele se añade
+# aquí con su nivel; sin entrada ni `level` queda en `sensitive` (ADR §2.6).
+# Los suelos son una constante del código: un admin no los edita, solo activa o desactiva herramientas.
+TOOL_FLOORS: Final[Mapping[str, Level]] = MappingProxyType({
+    # Solo leen el estado de la tele.
+    "tv_state": "read", "tv_events": "read", "tv_activity": "read", "tv_links": "read",
+    # Ven o actúan sobre lo que haya en pantalla, también en sesiones de cuentas ya abiertas
+    # (capturas, pulsar, pintar HTML propio).
+    "tv_screenshot": "sensitive", "tv_show_html": "sensitive",
+    "tv_click_at": "sensitive", "tv_click_text": "sensitive",
+    # Teclear y abrir una URL: `operate` para que el agente pueda buscar y abrir páginas
+    # (decisión de Sito, 2026-12-05). Riesgo aceptado: una inyección de prompt puede escribir en
+    # una cuenta con la sesión abierta en la tele; capturas y clics siguen fuera del agente.
+    "tv_type": "operate", "tv_open": "operate",
+    # Da acceso de administración a la tele.
+    "tv_admin_link": "manage",
+    # El resto del mando (volumen, reproducir, apps, canales, avisos…): cotidiano y reversible.
+    **dict.fromkeys((
+        "tv_channel", "tv_close", "tv_idle", "tv_key", "tv_media", "tv_nav", "tv_netflix",
+        "tv_open_app", "tv_power", "tv_present", "tv_source", "tv_spotify", "tv_toast",
+        "tv_update", "tv_volume", "tv_youtube",
+    ), "operate"),
+})
 
 
 class CatalogInvalid(Exception):
@@ -43,6 +78,8 @@ class ToolSpec:
     input_schema: dict[str, Any]
     confirm: bool
     timeout_s: int
+    level: Level = "operate"  # el efectivo (`effective_level`), nunca solo lo que dice el aparato
+    enabled: bool = True  # False = un admin la desactivó (lo pone `ToolCatalog`, no el aparato)
 
 
 @dataclass(frozen=True)
@@ -104,6 +141,17 @@ def _check_schema(schema: object, field: str) -> dict[str, Any]:
     return schema
 
 
+def effective_level(name: str, declared: object = None) -> Level:
+    """`max(declarado, suelo del gateway)`. Sin `level` (o `null`: una tele 5.3) vale el suelo y,
+    sin suelo (herramienta nueva), `sensitive`; un `level` que no es uno de los cuatro, `sensitive`.
+    Nunca baja del suelo."""
+    floor = TOOL_FLOORS.get(name)
+    if declared is None:
+        return floor or "sensitive"
+    level: Level = declared if isinstance(declared, str) and declared in LEVELS else "sensitive"  # type: ignore[assignment]
+    return level if floor is None else max(level, floor, key=LEVELS.index)
+
+
 def _parse_tool(raw: object, i: int, names: frozenset[str]) -> ToolSpec:
     p = f"tools[{i}]"
     if not isinstance(raw, dict):
@@ -127,7 +175,7 @@ def _parse_tool(raw: object, i: int, names: frozenset[str]) -> ToolSpec:
         or not MIN_TIMEOUT_S <= timeout <= MAX_TIMEOUT_S
     ):
         raise CatalogInvalid(f"{p}.timeout_s", "out_of_range")
-    return ToolSpec(name, desc, schema, confirm, timeout)
+    return ToolSpec(name, desc, schema, confirm, timeout, effective_level(name, raw.get("level")))
 
 
 def _parse_profile(raw: object, i: int) -> DeviceProfile:
@@ -193,7 +241,64 @@ class _Entry:
 class ToolCatalog:
     def __init__(self) -> None:
         self._entries: dict[str, _Entry] = {}
+        # Espejo en memoria de lo que guarda la BD (`services/tools/store.py`), cargado al arrancar
+        # (`load`) y al día en el event loop: quién tiene cada familia del hogar y qué herramientas
+        # desactivó un admin en cada aparato. Quien cambia la BD llama al método que le toca.
+        # `_owners`: familia → aparato; None = vacante; sin clave = nunca tuvo dueño.
+        # shortcut: la clave es solo `family` porque hoy hay un hogar (`DEFAULT_HOME_ID`) y la BD
+        # ya la guarda por (`home_id`, `family`); con multihogar, la clave pasa a ser (hogar,
+        # familia) aquí, en `load_settings`, `refusal`/`put` (el hogar del `client`) y `assign`.
+        self._owners: dict[str, str | None] = {}
+        self._disabled: dict[str, frozenset[str]] = {}
         self.on_change: Callable[[], None] | None = None
+
+    def load(self, owners: Mapping[str, str | None], disabled: Mapping[str, Iterable[str]]) -> None:
+        self._owners = dict(owners)
+        self._disabled = {cid: frozenset(tools) for cid, tools in disabled.items() if tools}
+        self._changed()
+
+    def owner_of(self, family: str) -> str | None:
+        return self._owners.get(family)
+
+    def owners(self) -> dict[str, str | None]:
+        return dict(self._owners)
+
+    def note_owner(self, family: str, client_id: str | None) -> None:
+        """La única vía del «primero que la declara»: `client_id` es lo que la BD tiene tras
+        `claim_family` (re-leído, no supuesto). Si entre medias un admin la asignó o la dejó
+        vacante (`assign`, `release`) en memoria, eso es más nuevo y se queda."""
+        self._owners.setdefault(family, client_id)
+
+    def assign(self, family: str, client_id: str | None) -> None:
+        """Un admin da la familia a `client_id` (None = vacante: nadie la toma hasta que un admin la
+        asigne). El catálogo de otro aparato con esa familia deja de servir al momento."""
+        self._owners[family] = client_id
+        for cid in [
+            c for c, e in self._entries.items() if e.catalog.family == family and c != client_id
+        ]:
+            del self._entries[cid]
+        self._changed()
+
+    def release(self, client_id: str) -> None:
+        """Retirado: fuera su catálogo y sus herramientas desactivadas; sus familias del hogar
+        quedan vacantes."""
+        self._owners = {f: None if c == client_id else c for f, c in self._owners.items()}
+        self._disabled.pop(client_id, None)
+        self.drop(client_id)
+
+    def set_enabled(self, client_id: str, tool: str, enabled: bool) -> None:
+        off = self._disabled.get(client_id, frozenset())
+        off = off - {tool} if enabled else off | {tool}
+        if off:
+            self._disabled[client_id] = off
+        else:
+            self._disabled.pop(client_id, None)
+        if client_id in self._entries:
+            self._changed()
+
+    def _view(self, client_id: str, spec: ToolSpec) -> ToolSpec:
+        """La herramienta como la ve el resto: con `enabled=False` si un admin la desactivó."""
+        return replace(spec, enabled=False) if spec.name in self._disabled.get(client_id, ()) else spec
 
     def _changed(self) -> None:
         cb = self.on_change
@@ -210,27 +315,39 @@ class ToolCatalog:
             return True
         return False if now - e.gone_at <= GRACE_S else None
 
+    def refusal(self, client: Client, family: str, now: float) -> str | None:
+        """Por qué `client` no puede ofrecer `family` (el aviso del 200), o None. Una familia del
+        hogar no la ofrece un aparato personal, y solo la ofrece su dueño (el que asignó un admin o
+        el primero que la declaró), esté conectado o no: la tele apagada una noche no la pierde.
+        Vacante, no la ofrece nadie. Otra familia no se la lleva nadie a quien la tiene viva
+        (conectado o en la gracia)."""
+        if family in HOUSEHOLD_FAMILIES:
+            if client.user_id is not None:
+                return "family_not_allowed"
+            owned = family in self._owners and self._owners[family] != client.id
+            return "family_in_use" if owned else None
+        for cid, e in self._entries.items():
+            if cid != client.id and e.catalog.family == family and self._live(e, now) is not None:
+                return "family_in_use"
+        return None
+
     def put(self, client: Client, catalog: DeviceCatalog, now: float) -> list[str]:
         for cid in [c for c, e in self._entries.items() if self._live(e, now) is None]:
             del self._entries[cid]
-        warnings: list[str] = []
-        displaced = [
-            c
-            for c, e in self._entries.items()
-            if c != client.id and e.catalog.family == catalog.family
-        ]
-        if displaced:
-            warnings.append("family_taken_over")
-            # Solo familia e ids de aparato: nunca herramientas, argumentos ni datos.
+        warning = self.refusal(client, catalog.family, now)
+        if catalog.family in HOUSEHOLD_FAMILIES and self._owners.get(catalog.family) != client.id:
+            # Solo la registra su dueño guardado (`note_owner`/`assign`/`load`), nunca por llegar.
+            warning = warning or "family_in_use"
+        if warning is not None:
+            # Solo familia e id de aparato: nunca herramientas, argumentos ni datos.
             logger.warning(
-                "tool catalog: family=%s taken over by client_id=%s from client_id=%s",
-                catalog.family, client.id, ",".join(displaced),
+                "tool catalog: family=%s refused (%s) to client_id=%s",
+                catalog.family, warning, client.id,
             )
-        for cid in displaced:
-            del self._entries[cid]
+            return [warning]
         self._entries[client.id] = _Entry(client, catalog)
         self._changed()
-        return warnings
+        return []
 
     def disconnected(self, client_id: str, now: float) -> None:
         e = self._entries.get(client_id)
@@ -249,15 +366,15 @@ class ToolCatalog:
                 continue
             for spec in e.catalog.tools:
                 if spec.name == tool:
-                    return e.client, spec, live
+                    return e.client, self._view(e.client.id, spec), live
         return None
 
     def catalog_of(self, client_id: str, now: float | None = None) -> DeviceCatalog | None:
-        """Su catálogo; con `now`, un aparato pasada la gracia ya no cuenta."""
+        """Su catálogo (con lo que desactivó un admin); con `now`, pasada la gracia ya no cuenta."""
         e = self._entries.get(client_id)
         if e is None or (now is not None and self._live(e, now) is None):
             return None
-        return e.catalog
+        return replace(e.catalog, tools=tuple(self._view(client_id, s) for s in e.catalog.tools))
 
     def device_count(self, now: float) -> int:
         """Aparatos con catálogo (conectados o en la gracia)."""
@@ -269,5 +386,5 @@ class ToolCatalog:
             live = self._live(e, now)
             if live is None:
                 continue
-            out.extend((e.client, spec, live) for spec in e.catalog.tools)
+            out.extend((e.client, self._view(e.client.id, spec), live) for spec in e.catalog.tools)
         return out

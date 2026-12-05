@@ -3,11 +3,13 @@ los perfiles personales. Todo síncrono sobre `get_engine()`; las rutas lo llama
 `asyncio.to_thread`. El registro no lleva argumentos ni resultados; los `label` de los perfiles
 son de la casa y nunca van a un log a INFO o más."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, delete, func
+from sqlalchemy import CursorResult, delete, exists, func, insert, literal, update
+from sqlalchemy import select as sa_select
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
 from fogar_gateway.db.database import get_engine
@@ -15,11 +17,17 @@ from fogar_gateway.db.models import (
     DEFAULT_HOME_ID,
     ClientRecord,
     DeviceProfileRecord,
+    DisabledToolRecord,
     MembershipRecord,
     ToolCallRecord,
+    ToolFamilyRecord,
     UserRecord,
 )
-from fogar_gateway.services.tools.catalog import DeviceProfile
+from fogar_gateway.services.audit import foreign_conversations
+from fogar_gateway.services.authz import Actor
+from fogar_gateway.services.db_client import effective_scopes
+from fogar_gateway.services.scopes import ADMIN_ROLES, MEMBER, Role
+from fogar_gateway.services.tools.catalog import HOUSEHOLD_FAMILIES, DeviceProfile
 
 # Retención del registro: lo que llegue antes.
 CALLS_KEEP_DAYS = 90
@@ -55,6 +63,38 @@ def _family(profile_id: str) -> str:
     return profile_id.partition(":")[0]
 
 
+# --- identidad del turno -----------------------------------------------------------------
+
+
+def turn_identity(
+    home_id: str, owner_user_id: str, origin_client_id: str
+) -> tuple[Role, frozenset[str]] | None:
+    """Lo que se lee EN LA LLAMADA para el `Actor` de un turno en una conversación privada: el rol
+    de su dueño hoy y los scopes efectivos del aparato que originó el turno. None si el dueño ya
+    no está activo o no es del hogar. Un aparato de origen que ya no existe o está inactivo no
+    tiene scopes (nunca de más), como el personal de otra persona; un rol que no es uno de los
+    tres es `member`."""
+    with Session(get_engine()) as s:
+        user = s.get(UserRecord, owner_user_id)
+        membership = s.get(MembershipRecord, (owner_user_id, home_id))
+        if user is None or not user.is_active or membership is None:
+            return None
+        origin = s.get(ClientRecord, origin_client_id)
+        scopes: frozenset[str] = frozenset()
+        # Un aparato personal solo vale si es del propio dueño (ya comprobado activo arriba): el
+        # de otra persona no presta sus scopes a una conversación ajena. Uno del hogar, sí.
+        if (
+            origin is not None and origin.is_active and origin.home_id == home_id
+            and origin.user_id in (None, owner_user_id)
+        ):
+            origin_membership = (
+                s.get(MembershipRecord, (origin.user_id, origin.home_id)) if origin.user_id else None
+            )
+            scopes = effective_scopes(origin, origin_membership)
+        role: Role = membership.role if membership.role in ADMIN_ROLES else MEMBER
+        return role, scopes
+
+
 # --- registro de llamadas ---------------------------------------------------------------
 
 
@@ -75,9 +115,10 @@ def record_call(
         session.commit()
 
 
-def list_calls(before: int | None, limit: int) -> list[dict[str, Any]]:
+def list_calls(viewer: Actor, before: int | None, limit: int) -> list[dict[str, Any]]:
     """El registro, lo más reciente primero (`id` descendente); `before` = solo las de `id`
-    menor (la página siguiente). Con el nombre del aparato y de la persona si siguen ahí."""
+    menor (la página siguiente). Con el nombre del aparato y de la persona si siguen ahí. Como en
+    `/home/audit`, el id de la conversación privada de otra persona va enmascarado (`null` + `masked`)."""
     query = (
         select(ToolCallRecord, ClientRecord.name, UserRecord.display_name)
         .join(
@@ -90,11 +131,15 @@ def list_calls(before: int | None, limit: int) -> list[dict[str, Any]]:
         query = query.where(col(ToolCallRecord.id) < before)
     with Session(get_engine()) as session:
         rows = session.exec(query.order_by(col(ToolCallRecord.id).desc()).limit(limit)).all()
+        foreign = foreign_conversations(
+            session, viewer, {record.conversation_id for record, _, _ in rows if record.conversation_id}
+        )
         return [
             {
                 "id": record.id,
                 "at": _aware(record.at),
-                "conversation_id": record.conversation_id,
+                "conversation_id": None if foreign(record.conversation_id) else record.conversation_id,
+                "masked": foreign(record.conversation_id),
                 "tool": record.tool,
                 "outcome": record.outcome,
                 "ms": record.ms,
@@ -126,6 +171,102 @@ def prune(now: datetime) -> int:
             removed += _deleted(session, col(ToolCallRecord.id) <= overflow)
         session.commit()
     return removed
+
+
+# --- lo que decide un admin: herramientas desactivadas y familias del hogar -------------
+# `ToolCatalog` lleva el espejo en memoria (`load` al arrancar); quien cambia esto se lo dice.
+
+
+def load_settings() -> tuple[dict[str, str | None], dict[str, set[str]]]:
+    """(familia del hogar → aparato o None si está vacante, aparato → herramientas desactivadas),
+    para `ToolCatalog.load`."""
+    with Session(get_engine()) as session:
+        owners = {r.family: r.client_id for r in session.exec(select(ToolFamilyRecord))}
+        disabled: dict[str, set[str]] = {}
+        for r in session.exec(select(DisabledToolRecord)):
+            disabled.setdefault(r.client_id, set()).add(r.tool)
+    return owners, disabled
+
+
+def set_tool_enabled(session: Session, client_id: str, tool: str, enabled: bool) -> bool:
+    """Activa o desactiva la herramienta del aparato en `session` (sin `commit`: la fila de
+    auditoría va en la misma transacción). False si ya estaba así."""
+    record = session.get(DisabledToolRecord, (client_id, tool))
+    if enabled == (record is None):
+        return False
+    if record is None:
+        session.add(DisabledToolRecord(client_id=client_id, tool=tool))
+    else:
+        session.delete(record)
+    return True
+
+
+def claim_family(home_id: str, family: str, client_id: str) -> tuple[bool, str | None]:
+    """El primero que declara una familia del hogar que nunca tuvo dueño se la queda, guardado, y
+    solo si sigue activo y sin retirar (en el mismo INSERT: un retiro a la vez no la deja a un
+    retirado). Devuelve lo que hay en la BD después: (hay fila, su aparato; None = vacante)."""
+    claimable = sa_select(
+        literal(home_id), literal(family), literal(client_id), literal(False),
+        literal(datetime.now(UTC), ToolFamilyRecord.__table__.c.updated_at.type),  # type: ignore[attr-defined]
+    ).where(
+        exists().where(
+            col(ClientRecord.id) == client_id, col(ClientRecord.home_id) == home_id,
+            col(ClientRecord.is_active), col(ClientRecord.retired_at).is_(None),
+        )
+    )
+    columns = ("home_id", "family", "client_id", "assigned", "updated_at")
+    with Session(get_engine()) as session:
+        if session.get(ToolFamilyRecord, (home_id, family)) is None:
+            try:
+                session.execute(insert(ToolFamilyRecord).from_select(columns, claimable))
+                session.commit()
+            except IntegrityError:  # otro hilo la guardó entre medias: manda la suya
+                session.rollback()
+        record = session.get(ToolFamilyRecord, (home_id, family), populate_existing=True)
+        return (False, None) if record is None else (True, record.client_id)
+
+
+def assign_family(session: Session, home_id: str, family: str, client_id: str | None) -> bool:
+    """Un admin da la familia a `client_id` (None = vacante: nadie la toma hasta que un admin la
+    asigne) en `session`, sin `commit`. False si ya estaba así."""
+    record = session.get(ToolFamilyRecord, (home_id, family))
+    if record is not None and record.client_id == client_id and (record.assigned or client_id is None):
+        return False
+    record = record or ToolFamilyRecord(home_id=home_id, family=family)
+    record.client_id, record.assigned = client_id, client_id is not None
+    record.updated_at = datetime.now(UTC)
+    session.add(record)
+    return True
+
+
+def list_families(home_id: str) -> list[dict[str, Any]]:
+    """Cada familia del hogar con su aparato (`device_id`, null = sin dueño o vacante) y si la
+    eligió un admin."""
+    with Session(get_engine()) as session:
+        rows = {
+            r.family: r for r in session.exec(
+                select(ToolFamilyRecord).where(ToolFamilyRecord.home_id == home_id)
+            )
+        }
+        return [
+            {
+                "family": family,
+                "device_id": rows[family].client_id if family in rows else None,
+                "assigned": family in rows and rows[family].assigned,
+            }
+            for family in sorted(HOUSEHOLD_FAMILIES)
+        ]
+
+
+def forget_device(session: Session, client_id: str) -> None:
+    """Un aparato retirado: sus familias del hogar quedan vacantes (nadie las toma hasta que un
+    admin las asigne) y fuera sus herramientas desactivadas (en la transacción de `retire_client`)."""
+    session.execute(
+        update(ToolFamilyRecord)
+        .where(col(ToolFamilyRecord.client_id) == client_id)
+        .values(client_id=None, assigned=False, updated_at=datetime.now(UTC))
+    )
+    session.execute(delete(DisabledToolRecord).where(col(DisabledToolRecord.client_id) == client_id))
 
 
 # --- perfiles personales ----------------------------------------------------------------
@@ -175,10 +316,14 @@ def list_profiles(client_id: str) -> list[dict[str, Any]]:
         ]
 
 
-def link_profile(client_id: str, profile_id: str, user_id: str | None) -> None:
+def link_profile(
+    client_id: str, profile_id: str, user_id: str | None,
+    on_change: Callable[[Session], None] | None = None,
+) -> None:
     """Enlaza el perfil con una persona (`None` = lo deja sin enlazar). `ProfileNotFound` si el
     aparato no lo tiene; `InvalidUser` si la persona no es del hogar del aparato o está de baja;
-    `ProfileConflict` si ya tiene otro perfil de la misma familia en ese aparato."""
+    `ProfileConflict` si ya tiene otro perfil de la misma familia en ese aparato. `on_change` escribe
+    la fila de auditoría en la transacción del cambio, solo si hay cambio."""
     with Session(get_engine()) as session:
         record = session.get(DeviceProfileRecord, (client_id, profile_id))
         if record is None:
@@ -204,16 +349,22 @@ def link_profile(client_id: str, profile_id: str, user_id: str | None) -> None:
                 raise ProfileConflict(profile_id)
         record.user_id = user_id
         session.add(record)
+        if on_change is not None:
+            on_change(session)
         session.commit()
 
 
-def delete_profile(client_id: str, profile_id: str) -> bool:
-    """Borra el perfil. False si no estaba."""
+def delete_profile(
+    client_id: str, profile_id: str, on_change: Callable[[Session], None] | None = None
+) -> bool:
+    """Borra el perfil. False si no estaba (y `on_change`, la fila de auditoría, no se llama)."""
     with Session(get_engine()) as session:
         record = session.get(DeviceProfileRecord, (client_id, profile_id))
         if record is None:
             return False
         session.delete(record)
+        if on_change is not None:
+            on_change(session)
         session.commit()
         return True
 

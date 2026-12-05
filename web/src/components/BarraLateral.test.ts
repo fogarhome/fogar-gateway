@@ -59,11 +59,18 @@ describe('BarraLateral: «Casa» para quien puede verla (#464)', () => {
     expect(enlaces(el)).toEqual(['Conversaciones', 'Mis dispositivos'])
   })
 
-  it('quien cuida del hogar la sigue viendo', async () => {
+  it('quien cuida del hogar (manage) la sigue viendo', async () => {
     const el = montar({})
-    useSessionStore().signIn('tok', 'd1', { ...MIEMBRO, role: 'admin' }, false, [])
+    useSessionStore().signIn('tok', 'd1', { ...MIEMBRO, role: 'admin' }, false, [], ['read', 'operate', 'sensitive', 'manage'])
     await nextTick()
     expect(enlaces(el)).toContain('Casa')
     expect(enlaces(el)).toContain('Estado')
+  })
+
+  it('un administrador cuyo aparato no llega a manage no ve lo del hogar: manda el gateway, no el rol', async () => {
+    const el = montar({})
+    useSessionStore().signIn('tok', 'd1', { ...MIEMBRO, role: 'admin' }, false, ['conversations:write'], ['read', 'operate'])
+    await nextTick()
+    expect(enlaces(el)).toEqual(['Conversaciones', 'Mis dispositivos'])
   })
 })

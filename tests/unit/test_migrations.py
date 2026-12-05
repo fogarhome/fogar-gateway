@@ -29,6 +29,34 @@ def test_fresh_db_upgrades_from_scratch(tmp_path, monkeypatch):
     assert {"homes", "users", "memberships", "conversations"} <= set(tables)
 
 
+def test_audit_events_migration_upgrades_and_downgrades(tmp_path, monkeypatch):
+    from alembic import command
+    from alembic.script import ScriptDirectory
+
+    db_path = tmp_path / "audit.db"
+    _point_at(monkeypatch, db_path)
+    # la cabeza vigente: test de tool_settings
+    assert len(ScriptDirectory.from_config(database._alembic_config()).get_heads()) == 1
+    database.run_migrations()
+    engine = create_engine(f"sqlite:///{db_path}")
+    columns = {c["name"] for c in inspect(engine).get_columns("audit_events")}
+    assert {
+        "id", "ts", "trace_id", "home_id", "actor_kind", "user_id", "role", "device_id", "channel",
+        "agent_id", "run_id", "action", "level", "resource_type", "resource_id", "effect", "reason",
+        "outcome", "duration_ms", "conversation_id", "provider_device_id", "target", "call_id",
+        "detail",
+    } == columns
+    assert "ix_audit_events_ts" in {i["name"] for i in inspect(engine).get_indexes("audit_events")}
+
+    command.downgrade(database._alembic_config(), "50a0e1f00008")
+    assert "audit_events" not in inspect(create_engine(f"sqlite:///{db_path}")).get_table_names()
+    assert {"home_actions", "tool_calls"} <= set(
+        inspect(create_engine(f"sqlite:///{db_path}")).get_table_names()
+    )  # las dos tablas viejas siguen
+    database.run_migrations()  # y vuelve a subir
+    assert "audit_events" in inspect(create_engine(f"sqlite:///{db_path}")).get_table_names()
+
+
 def test_already_versioned_db_is_a_clean_noop(tmp_path, monkeypatch):
     db_path = tmp_path / "versioned.db"
     _point_at(monkeypatch, db_path)
@@ -533,7 +561,7 @@ def test_load_gateway_id_creates_the_row_if_missing(tmp_path):
 
 
 def test_migration_agent_tools(tmp_path, monkeypatch):
-    """#480: una sola cabeza (50a0e1f00008); subir crea `tool_calls` y `device_profiles` con
+    """#480: subir crea `tool_calls` y `device_profiles` con
     `ON DELETE SET NULL` en la persona; bajar las quita."""
     from alembic import command
     from alembic.script import ScriptDirectory
@@ -541,7 +569,7 @@ def test_migration_agent_tools(tmp_path, monkeypatch):
 
     _point_at(monkeypatch, tmp_path / "tools.db")
     cfg = database._alembic_config()
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f00008"]
+    assert len(ScriptDirectory.from_config(cfg).get_heads()) == 1  # la cabeza vigente: test de audit_events
     command.upgrade(cfg, "50a0e1f00007")
     engine = database.get_engine()
     new = {"tool_calls", "device_profiles"}
@@ -562,3 +590,39 @@ def test_migration_agent_tools(tmp_path, monkeypatch):
     command.downgrade(cfg, "50a0e1f00007")
     with engine.connect() as c:
         assert not new & set(inspect(c).get_table_names())
+
+
+def test_migration_tool_settings(tmp_path, monkeypatch):
+    """Herramientas desactivadas y familias del hogar: subir crea las dos tablas (vacías, en
+    cascada con el aparato y el hogar), bajar las quita y vuelve a subir."""
+    from alembic import command
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import text
+
+    _point_at(monkeypatch, tmp_path / "settings.db")
+    cfg = database._alembic_config()
+    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f0000a"]
+    command.upgrade(cfg, "50a0e1f00009")
+    engine = database.get_engine()
+    new = {"device_disabled_tools", "tool_families"}
+    with engine.connect() as c:
+        assert not new & set(inspect(c).get_table_names())
+    database.run_migrations()
+    with engine.connect() as c:
+        insp = inspect(c)
+        assert new <= set(insp.get_table_names())
+        assert insp.get_pk_constraint("device_disabled_tools")["constrained_columns"] == ["client_id", "tool"]
+        assert insp.get_pk_constraint("tool_families")["constrained_columns"] == ["home_id", "family"]
+        for table in new:
+            for fk in insp.get_foreign_keys(table):
+                # La familia de un aparato que desaparece queda vacante, no se borra.
+                vacant = table == "tool_families" and fk["referred_table"] == "clients"
+                assert fk["options"].get("ondelete") == ("SET NULL" if vacant else "CASCADE"), (table, fk)
+        assert c.execute(text("SELECT count(*) FROM tool_families")).scalar() == 0
+        assert c.execute(text("PRAGMA foreign_key_check")).all() == []
+    command.downgrade(cfg, "50a0e1f00009")
+    with engine.connect() as c:
+        assert not new & set(inspect(c).get_table_names())
+    database.run_migrations()
+    with engine.connect() as c:
+        assert new <= set(inspect(c).get_table_names())

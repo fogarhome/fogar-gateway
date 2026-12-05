@@ -2,42 +2,72 @@
 
 Una herramienta hereda la visibilidad del aparato que la publica: las del hogar sirven en
 cualquier conversación del hogar; las de un aparato personal, solo en conversaciones privadas
-de su dueño. Nunca se registran argumentos ni resultados.
+de su dueño. Encima, el nivel de la herramienta pasa por `authorize` con el `Actor` del turno
+(canal `agent`, techo `operate`): `sensitive` y `manage` no las usa el agente, sea quien sea.
+Nunca se registran argumentos ni resultados.
 """
 
 import logging
-from typing import Any
+from typing import Any, Final
 
 from fogar_gateway.models.schemas import Client
+from fogar_gateway.services.authz import Actor, Decision, DenyReason, safe_authorize
+from fogar_gateway.services.authz.registry import TOOLS_CALL
 from fogar_gateway.services.conversations import Conversation
 from fogar_gateway.services.reconnection import describe_error
+from fogar_gateway.services.scopes import ADMIN_ROLES, HOME_ADMIN, MEMBER, Role
 from fogar_gateway.services.tools.catalog import ToolSpec
 
 logger = logging.getLogger(__name__)
 
-# {"kind": "household"} | {"kind": "person", "user_id": str, "profile": str | None}
+# {"kind": "household", "role": str} | {"kind": "person", "user_id": str, "profile": str | None, "role": str}
 Audience = dict[str, Any]
 
+_FALLBACK: Final = TOOLS_CALL["manage"]  # el nivel de lo que no se pudo decidir: el más alto
 
-def may_use(conversation: Conversation | None, provider: Client, tool: ToolSpec) -> bool:
-    """Falla cerrado: sin conversación, `confirm`, otro hogar o cualquier error → False."""
+
+def decide(conversation: Conversation | None, provider: Client, tool: ToolSpec, actor: Actor) -> Decision:
+    """¿Puede `actor` (quien habla en el turno) usar `tool` de `provider` en `conversation`?
+    Falla cerrado: sin conversación, `confirm` o desactivada por un admin, otro hogar, un aparato personal de otra persona,
+    un nivel fuera del registro o cualquier error → deny. Las reglas de recurso (hogar, dueño)
+    van antes; luego manda `authorize` (techo del agente)."""
+    action = _FALLBACK
+
+    def deny(reason: DenyReason) -> Decision:
+        return Decision("deny", reason, action.level, action.id)
+
     try:
-        if conversation is None or tool.confirm:
-            return False
-        if provider.home_id != conversation.home_id:
-            return False
-        if provider.user_id is None:
-            return True
-        return conversation.owner_user_id == provider.user_id
+        found = TOOLS_CALL.get(tool.level)
+        if found is None:
+            return deny("policy_error")
+        action = found
+        # `not_visible`: no es de este actor (también una herramienta desactivada: con `confirm` por
+        # el aparato o por un admin desde el panel).
+        if (
+            conversation is None or tool.confirm or not tool.enabled
+            or provider.home_id != conversation.home_id
+        ):
+            return deny("not_visible")
+        if provider.user_id is not None and conversation.owner_user_id != provider.user_id:
+            return deny("not_visible")
+        return safe_authorize(actor, action)
     except Exception as e:  # noqa: BLE001 — frontera de permisos: ante un fallo se deniega
         logger.warning("tool policy failed closed: %s", describe_error(e))
-        return False
+        return deny("policy_error")
 
 
-def audience_for(conversation: Conversation, profile: str | None) -> Audience:
+def audience_role(actor: Actor) -> Role:
+    """El rol efectivo de quien habla, acotado: admin/owner solo si el aparato que originó el turno
+    tiene `home:admin` (lo mismo que exige `authorize`); si no, `member`. Va en la `audience`."""
+    if actor.kind == "person" and actor.role in ADMIN_ROLES and HOME_ADMIN in actor.scopes:
+        return actor.role
+    return MEMBER
+
+
+def audience_for(conversation: Conversation, profile: str | None, role: Role = MEMBER) -> Audience:
     if conversation.owner_user_id is None:
-        return {"kind": "household"}
-    return {"kind": "person", "user_id": conversation.owner_user_id, "profile": profile}
+        return {"kind": "household", "role": role}
+    return {"kind": "person", "user_id": conversation.owner_user_id, "profile": profile, "role": role}
 
 
 def audience_name(user_id: str | None) -> str:

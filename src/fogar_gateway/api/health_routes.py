@@ -18,11 +18,12 @@ import logging
 
 from fastapi import APIRouter, Request, Response
 
+from fogar_gateway.api.deps import PUBLIC
 from fogar_gateway.services.reconnection import describe_error
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+router = APIRouter(dependencies=[PUBLIC])
 
 
 @router.get("/healthz")

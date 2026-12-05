@@ -33,6 +33,8 @@ interface Login {
   user: SessionUser
   /** Lo concedido: lo pedido, recortado al rol. */
   scopes?: string[]
+  /** Los niveles de acceso que esta sesión puede usar: lo que enseña la web (`manage` = lo del hogar). */
+  levels?: string[]
 }
 
 async function entrar(): Promise<void> {
@@ -58,7 +60,7 @@ async function entrar(): Promise<void> {
       }),
     })
     clave.value = ''
-    session.signIn(r.token, r.client_id, r.user, recordar.value, r.scopes ?? [])
+    session.signIn(r.token, r.client_id, r.user, recordar.value, r.scopes ?? [], r.levels ?? [])
     await router.replace(session.isAdmin ? '/' : '/conversaciones')
   } catch (e) {
     error.value = (e instanceof ApiError && MENSAJES[e.kind]) || 'Algo ha fallado al entrar. Prueba otra vez.'

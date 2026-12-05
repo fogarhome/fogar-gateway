@@ -100,4 +100,9 @@ export const getMe = () => api<Me>('/auth/me')
 export const updateMe = (body: { notify_client_id: string | null }) =>
   api<Me>('/auth/me', { method: 'PATCH', body: json(body) })
 export const listMyDevices = () => api<MyDevice[]>('/auth/devices')
-export const retireMyDevice = (id: string) => api<void>(`/auth/devices/${enc(id)}`, { method: 'DELETE' })
+/** Retirar otro aparato mío exige mi contraseña actual (403 `invalid_current_password`, 429 `too_many_attempts`); este, no. */
+export const retireMyDevice = (id: string, currentPassword?: string) =>
+  api<void>(`/auth/devices/${enc(id)}`, {
+    method: 'DELETE',
+    ...(currentPassword === undefined ? {} : { body: json({ current_password: currentPassword }) }),
+  })

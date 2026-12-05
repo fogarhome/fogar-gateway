@@ -16,7 +16,11 @@ docs/superpowers/specs/
 
 # salida de pip/setuptools y ajustes locales de Claude Code
 build/
-.claude/
+# de .claude/ se versiona solo lo que instala fogar-skills (skills, agentes y su lock)
+.claude/*
+!.claude/skills/
+!.claude/agents/
+!.claude/fogar-skills.lock.json
 
 # asset de cada release: lo genera semantic-release (.releaserc.json), no se versiona
 constraints.txt

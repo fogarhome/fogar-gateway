@@ -53,6 +53,7 @@ from fogar_gateway.db.database import (
 )
 from fogar_gateway.models.schemas import PROTOCOL_VERSION
 from fogar_gateway.services import device_feed
+from fogar_gateway.services.audit import AuditUnavailable, prune_audit_loop
 from fogar_gateway.services.auth import LoginLimiter
 from fogar_gateway.services.channel import ChannelHub
 from fogar_gateway.services.conversations import ConversationService, TitleCache, note_turn_safely
@@ -88,6 +89,7 @@ from fogar_gateway.services.teardown import Teardown
 from fogar_gateway.services.tools.calls import ToolCalls
 from fogar_gateway.services.tools.catalog import ToolCatalog
 from fogar_gateway.services.tools.plugin_link import PluginLink
+from fogar_gateway.services.tools.store import load_settings as load_tool_settings
 
 configure_logging(settings.LOG_FORMAT)
 logger = logging.getLogger(__name__)
@@ -242,7 +244,8 @@ async def _lifespan_body(app: FastAPI):
     app.state.presence = presence
     # Cada conexión o desconexión de un aparato, por /events a quien puede leer /home/devices.
     presence.on_change = lambda client_id, connected, since: events.publish_home(
-        device_feed.presence_event(client_id, connected, since)
+        device_feed.presence_event(client_id, connected, since),
+        personal=presence.is_personal(client_id),
     )
     # El dispositivo de avisos puede escuchar por /events?audio=1 (5c): sus adaptadores cuentan.
     channel_hub.sessions_of = lambda client_id: [
@@ -258,10 +261,19 @@ async def _lifespan_body(app: FastAPI):
     app.state.ha_actions_prune = asyncio.create_task(
         prune_actions_loop(), name="ha-actions-prune"
     )
+    # La auditoría unificada de la autorización: se poda al arrancar y una vez al día.
+    app.state.audit_prune = asyncio.create_task(prune_audit_loop(), name="audit-prune")
     # Las herramientas de los aparatos para el agente (#480): el catálogo vivo, las llamadas y el
     # enlace con el plugin Fogar de OpenClaw, y la poda diaria de su registro.
     tool_catalog = ToolCatalog()
-    tool_calls = ToolCalls(tool_catalog, events, conversations.index)
+    # Lo que decidió un admin (familias del hogar, herramientas desactivadas): sin poder leerlo no
+    # se arranca, como sin `gateway_id` (empezar sin ello volvería a activar lo desactivado).
+    tool_catalog.load(*load_tool_settings())
+    tool_calls = ToolCalls(
+        tool_catalog, events, conversations.index,
+        # El turno abierto de la conversación: de quién es la llamada del agente (`Actor`).
+        turn_of=lambda key: getattr(channel_hub.get(key), "current_turn", None),
+    )
     tool_link = PluginLink(openclaw, tool_calls, tool_catalog, conversations.index)
 
     def _tools_changed() -> None:
@@ -317,6 +329,7 @@ async def _lifespan_body(app: FastAPI):
             await td.step(app.state.ha_home.aclose(), "copia de la casa de Home Assistant")
             await td.cancel(app.state.ha_actions_prune, "poda del registro de la casa")
             await td.cancel(app.state.tools_prune, "poda del registro de herramientas")
+            await td.cancel(app.state.audit_prune, "poda de la auditoría")
             # Antes que OpenClaw: sus llamadas en vuelo se cierran y se registran.
             await td.step(tool_link.aclose(), "enlace con el plugin Fogar")
             # Los turnos que siguen en los canales (sin nadie adjunto) antes que OpenClaw.
@@ -392,6 +405,12 @@ async def _validation_error_handler(request: Request, exc: RequestValidationErro
         status_code=422,
         content=jsonable_encoder({"detail": _json_safe(errors)}),
     )
+
+
+@app.exception_handler(AuditUnavailable)
+async def _audit_unavailable_handler(request: Request, exc: AuditUnavailable):
+    # Un acto de `manage` que no se pudo apuntar no se hace (ADR §2.7): mismo cuerpo que `/home/ha`.
+    return JSONResponse(status_code=503, content={"detail": {"code": "audit_unavailable"}})
 
 
 app.add_middleware(RequestIdMiddleware)

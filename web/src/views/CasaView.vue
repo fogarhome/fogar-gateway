@@ -21,9 +21,10 @@ import { useSessionStore } from '@/stores/session'
 const live = useLiveStore()
 const session = useSessionStore()
 const router = useRouter()
-// Lo de admin de la casa lo decide el permiso de ESTE aparato (`home:admin`), no el rol de la
-// persona: un aparato con menos scopes que su dueño no debe enseñar lo que el gateway le negará.
-const esAdmin = computed(() => session.scopes.includes('home:admin'))
+// Lo de admin de la casa lo decide el gateway (`manage` entre los niveles de ESTE aparato, de
+// /auth/me), no el rol de la persona ni un scope suelto: un aparato con menos que su dueño no debe
+// enseñar lo que el gateway le negará.
+const esAdmin = computed(() => session.isAdmin)
 
 const resumen = shallowRef<HaSummary | null>(null)
 const snapshot = shallowRef<HaSnapshot | null>(null)

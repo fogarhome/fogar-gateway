@@ -16,7 +16,6 @@ Ni argumentos, ni resultados, ni etiquetas de perfil llegan a un log.
 
 import asyncio
 import logging
-import re
 import time
 from asyncio import sleep as _sleep
 from collections.abc import Callable, Mapping
@@ -25,14 +24,21 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response, status
 
-from fogar_gateway.api.deps import Caller, Principal, require_admin, require_scope
+from fogar_gateway.api.deps import Caller, Principal, current_actor, gate, require_scope
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
+from fogar_gateway.services.authz import Actor
 from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import TOOLS_PROVIDE
 from fogar_gateway.services.tools import store
 from fogar_gateway.services.tools.calls import ToolCalls
-from fogar_gateway.services.tools.catalog import CatalogInvalid, ToolCatalog, parse_catalog
+from fogar_gateway.services.tools.catalog import (
+    HOUSEHOLD_FAMILIES,
+    TOOL_NAME,
+    CatalogInvalid,
+    ToolCatalog,
+    parse_catalog,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["tools"])
@@ -41,7 +47,6 @@ CALLS_LIMIT_DEFAULT = 50
 CALLS_LIMIT_MAX = 200
 CALLS_PRUNE_EVERY_S = 86_400
 # Un nombre que un aparato declaró puede llegar a `status` y `doctor`: solo con forma de herramienta.
-_TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 
 
 def tool_catalog(app: FastAPI) -> ToolCatalog | None:
@@ -69,7 +74,7 @@ def _note_unknown(app: FastAPI, body: dict[str, Any], known: Mapping[str, frozen
     link.note_unknown(
         n for t in raw
         if isinstance(t, dict) and isinstance(n := t.get("name"), str)
-        and _TOOL_NAME.fullmatch(n) and n not in names
+        and TOOL_NAME.fullmatch(n) and n not in names
     )
 
 
@@ -85,6 +90,14 @@ def drop_device(app: FastAPI, client_id: str) -> None:
     catalog = tool_catalog(app)
     if catalog is not None:
         catalog.drop(client_id)
+
+
+def release_device(app: FastAPI, client_id: str) -> None:
+    """Retirado: también suelta sus familias del hogar y sus herramientas desactivadas (en la BD
+    ya lo hizo `retire_client`)."""
+    catalog = tool_catalog(app)
+    if catalog is not None:
+        catalog.release(client_id)
 
 
 def events_open(app: FastAPI, client_id: str) -> bool:
@@ -113,7 +126,7 @@ async def _json_object(request: Request) -> dict[str, Any]:
     return body
 
 
-@router.put("/tools/catalog")
+@router.put("/tools/catalog", dependencies=[gate("tools.catalog.put")])
 async def put_catalog(
     request: Request, principal: Principal = Depends(require_scope(TOOLS_PROVIDE))
 ) -> dict[str, list[str]]:
@@ -135,17 +148,33 @@ async def put_catalog(
         raise _error(503, "tools_unavailable")
     if not events_open(request.app, client.id):
         raise _error(409, "events_not_open")
-    # Sus herramientas son las suyas de hoy: `client` lleva sus scopes efectivos de ahora.
-    await asyncio.to_thread(store.sync_profiles, client.id, catalog.profiles, datetime.now(UTC))
-    # Otra vez, sin await hasta `put`: si su `/events` se cerró durante el await, su
-    # `mark_disconnected` no encontró entrada y esta quedaría en línea para siempre.
-    if not events_open(request.app, client.id):
-        raise _error(409, "events_not_open")
-    warnings = registry.put(client, catalog, time.monotonic())
-    return {"warnings": warnings}
+    # Una familia que no puede ofrecer no crea perfiles; `put` la rechaza con su aviso (la decide
+    # otra vez: entre medias hubo un await).
+    if (
+        catalog.family in HOUSEHOLD_FAMILIES and registry.owner_of(catalog.family) is None
+        and registry.refusal(client, catalog.family, time.monotonic()) is None
+    ):
+        # El primero que declara una familia del hogar que nunca tuvo dueño se la queda (una
+        # vacante ya la rechazó `refusal`), y queda guardado: tras reiniciar sigue siendo suya.
+        stored, owner = await asyncio.to_thread(
+            store.claim_family, client.home_id, catalog.family, client.id
+        )
+        if stored:  # sin fila: lo retiraron o desactivaron entre medias y `put` lo rechaza
+            registry.note_owner(catalog.family, owner)
+    if registry.refusal(client, catalog.family, time.monotonic()) is None:
+        # Sus herramientas son las suyas de hoy: `client` lleva sus scopes efectivos de ahora.
+        await asyncio.to_thread(store.sync_profiles, client.id, catalog.profiles, datetime.now(UTC))
+        # Otra vez, sin await hasta `put`: si su `/events` se cerró durante el await, su
+        # `mark_disconnected` no encontró entrada y esta quedaría en línea para siempre.
+        if not events_open(request.app, client.id):
+            raise _error(409, "events_not_open")
+    return {"warnings": registry.put(client, catalog, time.monotonic())}
 
 
-@router.post("/tools/calls/{call_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.post(
+    "/tools/calls/{call_id}", status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[gate("tools.result.post")],
+)
 async def post_call_result(
     call_id: str, request: Request, principal: Principal = Depends(require_scope(TOOLS_PROVIDE))
 ) -> Response:
@@ -157,12 +186,13 @@ async def post_call_result(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.get("/home/tools/calls", dependencies=[Depends(require_admin)])
+@router.get("/home/tools/calls", dependencies=[gate("tools.calls.read")])
 def list_calls(
     before: int | None = Query(default=None, ge=0),
     limit: int = Query(default=CALLS_LIMIT_DEFAULT, ge=1, le=CALLS_LIMIT_MAX),
+    actor: Actor = Depends(current_actor),
 ) -> list[dict[str, Any]]:
-    return store.list_calls(before, limit)
+    return store.list_calls(actor, before, limit)
 
 
 async def prune_calls_loop() -> None:

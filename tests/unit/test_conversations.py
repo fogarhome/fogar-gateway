@@ -3,22 +3,24 @@ y el reparto del push (`ClientRegistry`). services/conversations.py."""
 
 import asyncio
 from datetime import UTC, date, datetime
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, create_engine
 
+from fogar_gateway.api.deps import open_conversation
 from fogar_gateway.core.config import settings
 from fogar_gateway.db.models import ClientRecord, ConversationRecord
 from fogar_gateway.services import conversations as conv_mod
 from fogar_gateway.services.auth import hash_key
+from fogar_gateway.services.authz import ACTIONS, Actor
 from fogar_gateway.services.channel import ChannelHub
 from fogar_gateway.services.conversations import (
     Conversation,
     ConversationClientMissing,
     ConversationIndex,
-    ConversationNotFound,
     ConversationService,
     SessionConversation,
     TitleCache,
@@ -28,6 +30,7 @@ from fogar_gateway.services.conversations import (
     session_title,
 )
 from fogar_gateway.services.openclaw.registry import ClientRegistry
+from fogar_gateway.services.scopes import ALL_SCOPES
 
 
 @pytest.fixture
@@ -127,13 +130,16 @@ async def test_created_conversations_are_always_new(service):
     assert a.id != b.id and a.kind == b.kind == "created" and a.day is None
 
 
-async def test_a_home_conversation_opens_from_any_home_device(service):
+async def test_a_home_conversation_opens_from_any_home_device(service, monkeypatch):
     """M20: la del hogar se abre desde cualquier dispositivo del hogar (antes, solo desde el suyo).
     Lo privado: tests/unit/test_conversation_visibility.py."""
+    monkeypatch.setattr("fogar_gateway.api.deps.audit", AsyncMock())
     web = await service.create("web", "main")
-    assert (await service.get_visible(web.id, "home", None)) == web
-    with pytest.raises(ConversationNotFound):
-        await service.get_visible("does-not-exist", "home", None)
+    device = Actor("unknown", "member", "home", None, "other-tv", ALL_SCOPES, "http", "t")
+    read = ACTIONS["conversations.read"]
+    assert (await open_conversation(service, device, read, web.id)) == web
+    with pytest.raises(HTTPException):
+        await open_conversation(service, device, read, "does-not-exist")
 
 
 async def test_note_turn_counts_and_stamps(service, engine):

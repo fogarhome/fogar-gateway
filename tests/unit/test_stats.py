@@ -22,6 +22,8 @@ def test_stats_counts_and_snapshot():
     s.tool_call("timeout")
     s.tool_call("timeout")
     assert s.snapshot() == {
+        "audit": {"failed": 0, "dropped_deny": 0},
+        "authz": {"policy_errors": {}},
         "sessions_opened": 2,
         "sessions_closed": {"normal": 1},
         "handshake_rejected": {"bad_key": 1},
@@ -59,6 +61,8 @@ def test_reset_zeroes():
     s.tool_call("ok")
     s.reset()
     assert s.snapshot() == {
+        "audit": {"failed": 0, "dropped_deny": 0},
+        "authz": {"policy_errors": {}},
         "sessions_opened": 0,
         "sessions_closed": {},
         "handshake_rejected": {},
@@ -120,6 +124,21 @@ def test_ha_action_counters():
     ha = s.snapshot()["home_assistant"]
     assert ha["actions"] == {}
     assert ha["policy_errors"] == 0
+
+
+def test_audit_and_authz_counters_are_in_the_snapshot():
+    from fogar_gateway.services import audit
+    from fogar_gateway.services.authz import policy_errors
+
+    audit.counters["failed"] += 2
+    audit.counters["dropped_deny"] += 5
+    policy_errors["RuntimeError"] += 1
+    try:
+        snap = GatewayStats().snapshot()
+        assert snap["audit"] == {"failed": 2, "dropped_deny": 5}
+        assert snap["authz"] == {"policy_errors": {"RuntimeError": 1}}
+    finally:
+        policy_errors.clear()  # de proceso: que no se filtre a otros tests
 
 
 def test_singleton_exists():

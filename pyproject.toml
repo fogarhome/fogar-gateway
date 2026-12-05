@@ -21,6 +21,9 @@ dependencies = [
     "zeroconf>=0.148",
     "ifaddr>=0.2",
     "jsonschema>=4.23.0",
+    # Transitiva de la telemetría de fastapi: la 1.46.0 cambió `get_logger` y fastapi 0.165.x
+    # da 500 en cada petición HTTP. Quitar el tope cuando fastapi lo soporte.
+    "opentelemetry-api<1.46",
 ]
 
 [project.scripts]

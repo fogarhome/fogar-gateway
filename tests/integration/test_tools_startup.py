@@ -64,6 +64,29 @@ def test_state_reports_the_plugin_and_its_devices(
         assert tools()["devices"] == 0
 
 
+def test_startup_loads_family_owners_and_disabled_tools(
+    mock_services, mock_registry, seed_client, db_engine, monkeypatch
+):
+    # Lo que decidió un admin sobrevive a un reinicio: la familia `tv` sigue siendo del aparato
+    # guardado (no del primero que llegue) y lo desactivado sigue desactivado.
+    from sqlmodel import Session
+
+    from fogar_gateway.db.models import DisabledToolRecord, ToolFamilyRecord
+    from tests.integration.conftest import CLIENT_ID
+
+    with Session(db_engine) as s:
+        s.add(ToolFamilyRecord(home_id="home", family="tv", client_id=CLIENT_ID, assigned=True))
+        s.add(DisabledToolRecord(client_id=CLIENT_ID, tool="tv_open"))
+        s.commit()
+    _configure_app_mocks(mock_registry, monkeypatch)
+    from fogar_gateway.main import app
+
+    with TestClient(app):
+        catalog = app.state.tool_catalog
+        assert catalog.owner_of("tv") == CLIENT_ID
+        assert catalog._disabled == {CLIENT_ID: frozenset({"tv_open"})}
+
+
 def test_lifespan_closes_plugin_link(mock_services, mock_registry, seed_client, monkeypatch):
     order: list[str] = []
     real_aclose = PluginLink.aclose

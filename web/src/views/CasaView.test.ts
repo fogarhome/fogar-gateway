@@ -54,8 +54,9 @@ const snapshot: HaStreamEvent = {
 }
 
 const apps: { unmount: () => void }[] = []
-// Los scopes del aparato mandan en lo de admin: por defecto, los que tendría con ese rol.
-async function mount(role?: 'owner' | 'admin' | 'member', scopes?: string[]) {
+// Lo de admin lo manda el gateway (`manage` en los niveles de /auth/me): por defecto, los que tendría con ese rol.
+const NIVELES_ADMIN = ['read', 'operate', 'sensitive', 'manage']
+async function mount(role?: 'owner' | 'admin' | 'member', scopes?: string[], levels?: string[]) {
   const pinia = createPinia()
   const el = document.createElement('div')
   document.body.appendChild(el)
@@ -64,6 +65,7 @@ async function mount(role?: 'owner' | 'admin' | 'member', scopes?: string[]) {
   useSessionStore(pinia).token = 'tok'
   if (role) useSessionStore(pinia).user = { id: 'yo', username: 'yo', display_name: 'Yo', role }
   useSessionStore(pinia).scopes = scopes ?? (role === 'member' || !role ? ['home:read', 'home:control'] : ['home:read', 'home:control', 'home:admin'])
+  useSessionStore(pinia).levels = levels ?? (role === 'member' || !role ? ['read', 'operate'] : NIVELES_ADMIN)
   app.mount(el)
   await nextTick()
   apps.push(app)
@@ -580,18 +582,18 @@ describe('CasaView: ajuste por entidad y actividad, solo para admins (#464)', ()
     expect(getActions).not.toHaveBeenCalled()
   })
 
-  it('lo de admin sigue al permiso home:admin del aparato, no al rol de la persona', async () => {
+  it('lo de admin sigue a los niveles que da el gateway (manage), no al rol de la persona', async () => {
     getControls.mockResolvedValue({ 'light.salon': ON_OFF })
-    // Dueño, pero este aparato no tiene home:admin: no ve ni pide lo de admins.
-    let el = await lista(await mount('owner', ['home:read', 'home:control']), LUZ)
+    // Dueño, pero este aparato no llega a manage (sin home:admin): no ve ni pide lo de admins.
+    let el = await lista(await mount('owner', ['home:read', 'home:control'], ['read', 'operate']), LUZ)
     expect(el.textContent).not.toContain('Actividad de la casa')
     expect(boton(fila(el, 'light.salon'), 'Ajustes')).toBeUndefined()
     expect(getPolicies).not.toHaveBeenCalled()
     expect(getActions).not.toHaveBeenCalled()
-    // Miembro con un aparato que sí tiene home:admin: lo ve.
+    // Con `manage` en este aparato, lo ve (aunque el rol que guarda la web no se mire).
     apps.splice(0).forEach((a) => a.unmount())
     document.body.innerHTML = ''
-    el = await lista(await mount('member', ['home:read', 'home:admin']), LUZ)
+    el = await lista(await mount('member', ['home:read', 'home:admin'], NIVELES_ADMIN), LUZ)
     expect(el.textContent).toContain('Actividad de la casa')
     expect(getActions).toHaveBeenCalled()
   })

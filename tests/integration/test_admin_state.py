@@ -7,9 +7,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from fogar_gateway.services.authz import Actor
+from fogar_gateway.services.scopes import ALL_SCOPES
 from tests.integration.conftest import CLIENT_ID, CLIENT_NAME, VALID_KEY
 
 ROUTES = ["/system/state", "/system/state/stream"]
+_MACHINE = Actor("system", "owner", None, None, None, ALL_SCOPES, "http", "t")  # lo que da la máquina
 
 SNAPSHOT_KEYS = {
     "session_id",
@@ -97,7 +100,7 @@ async def test_state_stream_emits_and_stops_when_request_reports_disconnect(clie
     monkeypatch.setattr(system_routes, "STATE_STREAM_INTERVAL_S", 0.01)
     request = SimpleNamespace(app=app, is_disconnected=AsyncMock(side_effect=[False, False, True]))
 
-    resp = await system_routes.get_state_stream(request)
+    resp = await system_routes.get_state_stream(request, True, True, _MACHINE)
     assert resp.media_type == "text/event-stream"
     # D-r6-5: que un proxy (nginx) no retenga los eventos.
     assert resp.headers["cache-control"] == "no-cache"
@@ -121,6 +124,21 @@ async def test_state_stream_emits_and_stops_when_request_reports_disconnect(clie
     assert leftovers == []
 
 
+async def test_a_cut_before_the_first_read_still_stops_the_stream(client, monkeypatch):
+    """El corte se registra al crear la respuesta, no al arrancar el generador: cambiar los permisos
+    de un aparato entre las dos cosas no deja un stream con los permisos viejos."""
+    import fogar_gateway.api.system_routes as system_routes
+    from fogar_gateway.main import app
+
+    monkeypatch.setattr(system_routes, "STATE_STREAM_INTERVAL_S", 0.01)
+    request = SimpleNamespace(app=app, is_disconnected=AsyncMock(return_value=False))
+    device = Actor("unknown", "member", None, None, "tele-corte", ALL_SCOPES, "http", "t")
+    resp = await system_routes.get_state_stream(request, True, True, device)
+    system_routes.close_state_streams("tele-corte")  # el generador aún no ha empezado
+    assert [c async for c in resp.body_iterator] == []
+    assert "tele-corte" not in system_routes._state_cuts  # y no deja el corte registrado
+
+
 async def test_state_counts_open_streams_for_the_onboard(client, monkeypatch):
     """`gateway.dashboards`: flujos abiertos ahora (el onboard espera a que haya uno)."""
     import fogar_gateway.api.system_routes as system_routes
@@ -128,7 +146,7 @@ async def test_state_counts_open_streams_for_the_onboard(client, monkeypatch):
 
     monkeypatch.setattr(system_routes, "STATE_STREAM_INTERVAL_S", 0.01)
     request = SimpleNamespace(app=app, is_disconnected=AsyncMock(side_effect=[False, False, True]))
-    stream = (await system_routes.get_state_stream(request)).body_iterator
+    stream = (await system_routes.get_state_stream(request, True, True, _MACHINE)).body_iterator
 
     first = await anext(stream)
     text = first if isinstance(first, str) else first.decode()
@@ -147,7 +165,7 @@ async def test_state_stream_ends_by_itself_after_max_lifetime(client, monkeypatc
     monkeypatch.setattr(system_routes, "STATE_STREAM_MAX_S", 0.05)
     request = SimpleNamespace(app=app, is_disconnected=AsyncMock(return_value=False))
 
-    resp = await system_routes.get_state_stream(request)
+    resp = await system_routes.get_state_stream(request, True, True, _MACHINE)
 
     async def drain():
         return [c async for c in resp.body_iterator]
