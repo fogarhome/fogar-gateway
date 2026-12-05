@@ -94,10 +94,16 @@ def _url_seen(args, monkeypatch, tmp_path, *, env=None, config=None, gw_url=None
     return _SEEN[0]
 
 
+# Solo se sigue a una IP literal que esta máquina puede enlazar: la CLI manda X-Admin-Token por HTTP.
 @pytest.mark.parametrize("host, expected", [
-    ("192.168.1.20", "http://192.168.1.20:8004"),
-    ("fe80::1", "http://[fe80::1]:8004"),
-    ("gw.local", "http://gw.local:8004"),
+    ("127.0.0.2", "http://127.0.0.2:8004"),  # enlazable en Linux: es de esta máquina
+    ("::1", "http://[::1]:8004"),
+    ("192.0.2.1", "http://127.0.0.1:8004"),  # TEST-NET: no es de esta máquina
+    ("198.51.100.7", "http://127.0.0.1:8004"),
+    ("fe80::1", "http://127.0.0.1:8004"),  # sin %zona el bind falla
+    ("fe80::1%lo", "http://127.0.0.1:8004"),
+    ("gw.local", "http://127.0.0.1:8004"),  # un nombre puede resolver a otra máquina
+    ("localhost", "http://127.0.0.1:8004"),
     ("0.0.0.0", "http://127.0.0.1:8004"),
     ("::", "http://127.0.0.1:8004"),
     ("", "http://127.0.0.1:8004"),
@@ -108,8 +114,8 @@ def test_default_url_follows_gateway_host(host, expected, monkeypatch, tmp_path)
 
 
 def test_default_url_reads_gateway_host_from_config_env(monkeypatch, tmp_path):
-    assert _url_seen([], monkeypatch, tmp_path, config="GATEWAY_HOST=10.0.0.5\n") == "http://10.0.0.5:8004"
-    assert _url_seen([], monkeypatch, tmp_path) == "http://10.0.0.5:8004"
+    assert _url_seen([], monkeypatch, tmp_path, config="GATEWAY_HOST=127.0.0.2\n") == "http://127.0.0.2:8004"
+    assert _url_seen([], monkeypatch, tmp_path) == "http://127.0.0.2:8004"
     assert _url_seen([], monkeypatch, tmp_path, env="") == "http://127.0.0.1:8004"  # el entorno gana
 
 
@@ -119,8 +125,8 @@ def test_default_url_without_gateway_host_is_loopback(monkeypatch, tmp_path):
 
 def test_explicit_url_wins_over_gateway_host(monkeypatch, tmp_path):
     explicit = "http://127.0.0.1:8014"
-    assert _url_seen(["--url", explicit], monkeypatch, tmp_path, env="192.168.1.20") == explicit
-    assert _url_seen([], monkeypatch, tmp_path, env="192.168.1.20", gw_url=explicit) == explicit
+    assert _url_seen(["--url", explicit], monkeypatch, tmp_path, env="127.0.0.2") == explicit
+    assert _url_seen([], monkeypatch, tmp_path, env="127.0.0.2", gw_url=explicit) == explicit
 
 
 def test_token_option_warns_on_stderr_only_when_given_on_the_command_line(monkeypatch, tmp_path):

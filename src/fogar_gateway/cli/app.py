@@ -8,7 +8,7 @@ carga ni la API ni `rich` (objetivo < 150 ms, #293).
 import importlib
 import ipaddress
 import os
-import re
+import socket
 from pathlib import Path
 
 import click
@@ -81,8 +81,9 @@ def _set_home(ctx: click.Context, param: click.Parameter, value: str | None) -> 
 
 def _local_url() -> str:
     """URL por defecto del gateway local: si GATEWAY_HOST (entorno o config.env, como Settings) es
-    una IP o un nombre concretos, uvicorn no escucha en 127.0.0.1 y hay que llamar a esa; con
-    0.0.0.0, `::`, vacío o ausente, a 127.0.0.1. Nunca lanza: ante la duda, el valor por defecto."""
+    una IP literal de esta máquina, uvicorn no escucha en 127.0.0.1 y hay que llamar a esa. Con un
+    nombre, una IP ajena, 0.0.0.0, `::`, vacío o ausente, 127.0.0.1: la CLI manda X-Admin-Token por
+    HTTP y no debe salir a otra máquina (DNS/mDNS falsificado, IP reasignada). Nunca lanza."""
     from fogar_gateway.cli import api
 
     host = next((v for k, v in os.environ.items() if k.upper() == "GATEWAY_HOST"), None)
@@ -93,13 +94,17 @@ def _local_url() -> str:
             host = None
     host = (host or "").strip()
     try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        if not re.fullmatch(r"[A-Za-z0-9.-]+", host):  # vacío o algo que no cabe en una URL
+        ip = ipaddress.ip_address(host)  # un nombre o un IPv6 con %zona no son una IP aquí
+        if ip.is_unspecified:
             return DEFAULT_URL
-        return DEFAULT_URL.replace("127.0.0.1", host)
-    if ip.is_unspecified or "%" in host:
-        return DEFAULT_URL  # shortcut: un IPv6 con %zona no cabe en la URL, se prueba en loopback
+        # bind no toca la red; si falla, la IP no es de esta máquina y el gateway tampoco escucha ahí.
+        sock = socket.socket(socket.AF_INET6 if ip.version == 6 else socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.bind((str(ip), 0))
+        finally:
+            sock.close()
+    except (ValueError, OSError):
+        return DEFAULT_URL
     return DEFAULT_URL.replace("127.0.0.1", f"[{ip}]" if ip.version == 6 else str(ip))
 
 
