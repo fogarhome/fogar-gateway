@@ -333,6 +333,13 @@ def test_set_without_config_env_suggests_init(home):
     assert not _env(home).exists()
 
 
+def test_set_without_config_env_in_docker_does_not_suggest_init(home, monkeypatch):
+    monkeypatch.setattr("fogar_gateway.access.in_docker", lambda *a: True)
+    _env(home).unlink()
+    r = run("config", "set", "LOG_FORMAT", "json")
+    assert r.exit_code == 1 and "fogar-gw init" not in r.output and "docker-compose" in r.output
+
+
 def test_set_warns_when_environment_wins(home, monkeypatch):
     monkeypatch.setenv("TURN_TIMEOUT_S", "99")
     r = run("config", "set", "TURN_TIMEOUT_S", "30")

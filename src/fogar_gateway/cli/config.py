@@ -424,6 +424,11 @@ def _apply(out: Out, key: str, value: str | None) -> bool:
 
     path = paths.config_file()
     if not path.is_file():
+        from fogar_gateway.access import in_docker
+
+        if in_docker():  # allí la configuración va en el .env de compose, no en config.env
+            raise api.ApiError(f"No hay {path}: en Docker la configuración va en el .env de "
+                               "docker-compose; edítalo y recrea el contenedor.", 1)
         raise api.ApiError(f"No hay {path}. Prepara la instalación con `fogar-gw init`.", 1)
     # Una sola línea de config.env: splitlines también corta en \x0b, \x0c, \x85, \u2028... y un
     # NUL no se puede pasar a os.environ (F-r8-1, F-r8-3). También para `onboard`.
