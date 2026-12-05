@@ -10,6 +10,8 @@ from fogar_gateway.core.config import settings
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
 from fogar_gateway.models.close_codes import Close, CloseFrame, send_close
 from fogar_gateway.models.schemas import Client, ClientConfig, Handshake
+from fogar_gateway.services.audit import audit
+from fogar_gateway.services.authz import ACTIONS, channel_decision, device_actor
 from fogar_gateway.services.channel import ChannelHub, ConversationChannel
 from fogar_gateway.services.conversations import Conversation, SessionConversation
 from fogar_gateway.services.db_client import db_client
@@ -494,10 +496,13 @@ class FogarBridge:
                     # Borrado y recreado con la MISMA clave: es otro cliente.
                     await self._revoke_session()
                     return
-                if CONVERSATIONS_WRITE not in current.scopes:
+                actor = device_actor(current, "ws", self.tracker.session_id)
+                decision = channel_decision(actor, ACTIONS["conversations.stream"], CONVERSATIONS_WRITE)
+                if decision.effect != "allow":
                     # #410: le quitaron el permiso (o bajaron el rol a su persona); 4011, no 4200:
                     # la clave sigue valiendo.
                     logger.warning(f"[{self.client_id}] Sin permiso para conversar; se cierra.")
+                    await audit(actor, decision)
                     task = self._start_policy_close(
                         Close.MISSING_SCOPE, "scope_revoked", "scope_revoked", status="revoked"
                     )

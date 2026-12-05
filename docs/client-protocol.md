@@ -183,12 +183,22 @@ Content-Type: application/json
 
 | Respuesta | Qué significa |
 |-----------|---------------|
-| `201 {"client_id", "token", "scopes", "user": {"id", "username", "display_name", "role"}, "home": {"id", "name"}}` | Dentro. `token` es la credencial de este aparato: **solo llega aquí, una vez**. Guárdalo como una contraseña (en el Llavero, nunca en un log) y úsalo como `token` en el handshake (§1) y como `Authorization: Bearer` en HTTP. `scopes`, los permisos concedidos (ver «Permisos») |
+| `201 {"client_id", "token", "scopes", "levels", "user": {"id", "username", "display_name", "role"}, "home": {"id", "name"}}` | Dentro. `token` es la credencial de este aparato: **solo llega aquí, una vez**. Guárdalo como una contraseña (en el Llavero, nunca en un log) y úsalo como `token` en el handshake (§1) y como `Authorization: Bearer` en HTTP. `scopes`, los permisos concedidos (ver «Permisos»); `levels`, los niveles de acceso que puede usar (ver `GET /auth/me`) |
 | `401 {"detail": "invalid_credentials"}` | Usuario o contraseña incorrectos, o cuenta desactivada (siempre el mismo) |
 | `403 {"detail": "insecure_transport"}` | Por HTTP desde la red de casa la contraseña iría en claro: el gateway solo la acepta por HTTPS, o por HTTP desde su propia máquina o la tailnet. Usa la URL `https://` del gateway |
 | `429 {"detail": "too_many_attempts"}` + `Retry-After` | Demasiados fallos seguidos (por IP o por cuenta): espera esos segundos |
 
-**El token no caduca ni se refresca:** vale hasta que se retira. `GET /auth/me` (con Bearer) dice quién eres, tu rol y los `scopes` efectivos de este aparato; `POST /auth/logout` retira este aparato (al cerrar sesión, **borra también lo que tengas en caché de esa persona**: un iPad puede ser compartido); `GET /auth/devices` y `DELETE /auth/devices/{id}`, los aparatos de la persona; `PATCH /auth/me` con `{"notify_client_id"}` elige su dispositivo de avisos, uno de sus aparatos personales activos (`422 invalid_notify_device` si no). Una contraseña nunca va en el handshake ni se guarda en el cliente.
+**El token no caduca ni se refresca:** vale hasta que se retira. `/auth/*` son **acciones propias** (`self.*`): solo de la persona de ese aparato (la máquina y un aparato del hogar reciben `401 not_authenticated`), sin pedir ningún scope; las que cambian algo quedan en la auditoría.
+
+| Ruta | Qué hace |
+|---|---|
+| `GET /auth/me` | quién eres, tu rol, tu hogar, este aparato, sus `scopes` efectivos y **`levels`**: los niveles de acceso que puedes usar con este aparato, de menor a mayor (`["read", "operate"]`, o `["read", "operate", "sensitive", "manage"]` si eres owner/admin **y** el aparato tiene `home:admin`). Un cliente (el panel web) decide qué enseñar con `levels`, no calculando «admin» por el rol: `manage` = lo del hogar entero. Es lo mismo que contestará el gateway, pero **el gateway decide siempre** |
+| `PATCH /auth/me` | `{"notify_client_id"}` elige tu dispositivo de avisos, uno de tus aparatos personales activos (`422 invalid_notify_device` si no) |
+| `GET /auth/devices` | tus aparatos con sesión |
+| `DELETE /auth/devices/{id}` | retira uno de los tuyos. Si **no es el de esta petición**, exige `{"current_password"}` en el cuerpo (quitarle el acceso a otro aparato con solo un token robado no se puede). Retirar el de esta petición no pide nada. `404` si no es tuyo |
+| `POST /auth/logout` | retira este aparato (al cerrar sesión, **borra también lo que tengas en caché de esa persona**: un iPad puede ser compartido) |
+
+**La contraseña actual** (`DELETE /auth/devices/{id}` de otro aparato) solo viaja por un transporte que no la lleve en claro, como el login (`403 {"detail": "insecure_transport"}`), y usa el mismo limitador que el login (mismas llaves por IP y por cuenta: los fallos de uno cuentan para el otro; el intento cuenta antes de verificarla): `422 {"detail": "current_password_required"}` si falta, `403 {"detail": "invalid_current_password"}` si no es la actual (queda un deny `invalid_credential` en la auditoría, sin lo que se tecleó) y `429 {"detail": "too_many_attempts"}` + `Retry-After` tras demasiados fallos. **Cambio de contrato (5.4):** antes, `DELETE /auth/devices/{id}` de otro aparato propio devolvía 204 sin cuerpo; ahora, sin `current_password`, `422`. Una contraseña nunca va en el handshake ni se guarda en el cliente.
 
 ### Permisos (scopes, 5.0)
 
@@ -198,7 +208,7 @@ Cada aparato tiene **una sola credencial**, su `token`: el mismo en el handshake
 |---|---|
 | `conversations:read` | listar las conversaciones que el aparato puede ver y leer su historial |
 | `conversations:write` | crear conversaciones, escribir, parar, quitar un pendiente, la sesión de `/ws/stream` y `/v1`. Incluye `conversations:read` |
-| `home:read` | ver el hogar, sus personas y aparatos y el estado del sistema |
+| `home:read` | ver el hogar, sus aparatos del hogar y el estado del sistema. Ver a las personas, los aparatos personales, las sesiones y las vías de acceso exige además ser admin/owner con `home:admin` (ver «Quién ve qué»). Un aparato del hogar con `home:read` no las ve |
 | `home:control` | actuar sobre la casa de Home Assistant (§17, «Control de la casa») y verla (`GET /home/ha*`). No incluye ningún otro; solo `home:admin` lo incluye |
 | `home:admin` | administrar personas, aparatos, emparejamientos y ajustes. Incluye `home:read` y `home:control` |
 | `homeassistant:bridge` | abrir el puente `/ws/ha` (§17). No incluye ni lo incluye ningún otro; solo lo puede tener un aparato del hogar de tipo `ha` |
@@ -209,6 +219,33 @@ Cada aparato tiene **una sola credencial**, su `token`: el mismo en el handshake
 - **Tope:** un aparato personal, el rol de su persona (dueño y administrador, todos menos `homeassistant:bridge` y `home:announce`; miembro, `conversations:*`, `home:control` y `tools:provide`); uno del hogar, lo que aprobó el administrador, como mucho `conversations:*`, `home:read`, `home:control` y `tools:provide` (`home:admin` exige una persona detrás), más `homeassistant:bridge` y `home:announce` si es de tipo `ha` (§17, §18). Nadie gana un permiso solo porque su tope suba: vale lo guardado ∩ el tope, así que `home:control` hay que pedirlo (login) o concederlo (código de emparejamiento, edición del aparato). El tope se aplica en cada petición: si a una persona le bajan el rol, sus aparatos pierden al momento lo que ya no le toca (una sesión de `/ws/stream`, en la siguiente revalidación).
 - **Pedir más:** un aparato personal inicia sesión otra vez; a uno del hogar se los cambia un administrador.
 - **Sin el permiso:** HTTP `403 {"detail": "missing_scope"}` con `WWW-Authenticate: Bearer error="insufficient_scope", scope="<el que falta>"`; `/ws/stream` cierra con **4011** (§13), y `/ws/ha` también (§17). Los permisos no cambian qué conversaciones ves: una privada de otra persona nunca, ni siquiera con `home:admin`.
+
+### Quién ve qué (niveles de acceso, 5.4)
+
+El scope abre la puerta del canal; qué puede hacer quien pasa por ella lo decide su **nivel**, según *quién es*: una persona (con su rol, leído en cada petición), la máquina (`X-Admin-Token`) o un **desconocido** (un aparato del hogar, sin persona: cuenta como `member`). Cuatro niveles: `read`, `operate`, `sensitive` (datos personales o de terceros, seguridad física) y `manage` (cambiar configuración, personas, aparatos y accesos). `sensitive` y `manage` exigen **`home:admin` en el aparato y rol admin/owner** (o la máquina); un `member` y un desconocido nunca los obtienen. El agente de OpenClaw tiene como techo `operate`.
+
+Lo que cambia para un aparato del hogar con `home:read` (la tele, Home Assistant):
+
+| Ruta | Antes | Ahora |
+|---|---|---|
+| `GET /home/users` | lista de personas, roles y agentes | `403 {"detail": "missing_scope"}` (con `WWW-Authenticate`, `scope="home:admin"`) |
+| `GET /home/devices` | todos los aparatos, también los personales | solo los **del hogar** (`user_id: null`) |
+| `GET /home/devices/{id}` de un aparato personal | 200 | `404 {"detail": "Client not found"}`, como si no existiera |
+| `GET /system/sessions`, `GET /system/sessions/{id}`, `GET /system/access` | 200 | `403 {"detail": "missing_scope"}` (con `WWW-Authenticate`, `scope="home:admin"`) |
+| `GET /system/state` y `/system/state/stream` | con `sessions`, el acceso del gateway a OpenClaw y el anuncio mDNS | `sessions` vacío (el recuento sigue en `totals.sessions_active`); `services.orchestrator` solo con `state` y `last_error` (sin `scopes`, `admin`, `auth_method`, `pairing`, `pairing_request_id`, `identity_error`, `device_id`, `approve_command` ni `identity_error_text`) y sin el bloque `mdns`. `home_assistant`, `tools` y los demás servicios siguen |
+| `/events`: `device_added/updated/removed/connected/disconnected` de un aparato personal | los recibía | no los recibe (los del hogar, sí) |
+
+Quien es admin/owner **y** tiene `home:admin` en el aparato lo ve todo, y queda auditado. Un admin cuyo aparato solo pidió `home:read` recibe `403 {"detail": "missing_scope"}` (con `scope="home:admin"`): el aparato manda. Integraciones: la de Home Assistant sigue listando los aparatos del hogar para `fogar.announce`; deja de ver los aparatos personales (y sus sensores de conexión).
+
+**Cada punto de entrada declara su acción** (5.4): las rutas HTTP, los WebSocket (`/ws/stream`, `/speech/dictation`, `/ws/ha`: el handshake y la revalidación deciden con `authorize`, con los mismos cierres 4011 y 4200) y los publicadores de eventos; las únicas sin autorización son `GET /healthz`, `GET /ready`, `GET /.well-known/fogar-gateway`, `POST /pair`, `POST /auth/login` y la web. Los códigos de error no cambian: lo que fallaría por un motivo fino (`insufficient_role`, `owner_required`, `not_visible`…) sale con el código de siempre (`missing_scope` con su cabecera, `owner_only`, `404`); el motivo fino va solo a la auditoría.
+
+**Tocar a un dueño** (crear uno o dar ese rol, cambiar, borrar, cambiar su contraseña, o editar, retirar o rotar la clave de un aparato personal suyo) es de un owner o de la máquina: `403 {"detail": "owner_only"}` para un admin.
+
+**Auditoría de lo que cambia** (`manage`): la fila de `audit_events` va **en la misma transacción** que el cambio (personas, aparatos, `PATCH /home`, ajustes de entidades de HA, herramientas desactivadas y familias del hogar, §19); si no se puede escribir, no se hace y la respuesta es `503 {"detail": {"code": "audit_unavailable"}}` (se puede repetir). Abrir o cancelar un código de emparejamiento y reconectar OpenClaw (no tienen transacción propia) escriben la fila **justo antes** y se rechazan igual; retirar o enlazar un perfil de aparato la escribe en la transacción del perfil. Lo que no cambia nada no deja fila (cancelar un código que no está abierto, tocar un perfil que no existe, reconectar con OpenClaw ya conectado). La fila lleva quién (`actor_kind`, `user_id`, `role`, `device_id`, `channel`, `trace_id`), la acción, el recurso (solo ids) y un `detail` acotado: el delta de rol y de scopes (`role`, `was_role`, `active`, `scopes_added`, `scopes_removed`), el id del código de emparejamiento usado (`pairing_id`) y el origen (`loopback`/`lan`/`other`/`unattributed`); nunca nombres, contraseñas, claves, códigos ni texto. También dejan fila: el inicio de sesión (el fallo, sin lo tecleado) y `POST /pair` (con el código usado; va en la transacción del aparato nuevo: sin fila no hay aparato), `POST /home/devices/{id}/say` (con su resultado, nunca el texto), las acciones propias de `/auth/*` que cambian algo, todo `deny` (un scope que falta en la puerta del canal incluido, y la entidad de HA no expuesta que da 404; `GET /home/ha/controls` sin `home:control` responde 200 con `missing_scope` en el cuerpo y no deja fila) y la lectura de la propia auditoría.
+
+**`GET /home/audit?before=&limit=`** (`manage`: owner/admin con `home:admin`, o la máquina): `{"events": [...]}`, lo más nuevo primero (`limit` 1–200, 50 por defecto; `before` = un `id` para paginar). Cada evento trae las columnas de `audit_events` con `detail` ya como objeto. **Privacidad:** un admin no ve los ids de las conversaciones privadas de otra persona (ni de una que ya no existe): `conversation_id` (y `resource_id` si el recurso es una conversación) salen `null` y el evento lleva `"masked": true`. La máquina las ve todas, como en `/conversations`.
+
+**`/system/state/stream`** se corta al cambiar el rol de la persona o los scopes del aparato (como `/events` y `/home/ha/stream`): reconecta y vuelve a abrirse con los permisos de ahora, sin esperar a su plazo.
 
 ### Cuando la clave deja de valer
 
@@ -1350,6 +1387,7 @@ Desde la I3 (#464) Fogar también **actúa** sobre Home Assistant: el panel (vis
 | Un aparato con `home:control` y sin `home:admin` (un miembro, un aparato del hogar, o el de un dueño que no pidió `home:admin`) | `allow` solo si la entidad está expuesta a Assist (`exposed: true`); si no, para él no existe (404 en el `POST`; la política en sí diría `deny` `not_exposed`) | `deny` `delicate_requires_admin` |
 
 - **Admin lo decide el aparato, no la persona:** cuenta tener `home:admin` entre los permisos efectivos de ese aparato.
+- **Suelo de seguridad física y sus límites.** Aparte del catálogo, el gateway nunca deja por debajo de delicada (`sensitive`) `lock.unlock`, `lock.open`, `alarm_control_panel.alarm_disarm` y `open_cover`/`set_cover_position` de un `cover` con `device_class` `garage`, `gate` o `door`. Ese suelo se basa en el dominio y el `device_class`, así que **no cubre** lo que abre algo por otra vía: un garaje o una cancela expuestos como `switch` o `button`, un `cover` sin `device_class`, un `script`, `scene` o `input_button` que abra una puerta, ni `siren.turn_off` (callar una sirena). Para esas entidades, un admin les pone el ajuste `all_delicate` o `blocked` (abajo).
 - **Ajuste por entidad** (lo pone un admin, `/home/ha/policies`): `blocked` = nadie actúa sobre ella desde Fogar, tampoco un admin ni la máquina (`deny` `entity_blocked`; se sigue viendo); `all_delicate` = todas sus acciones cuentan como delicadas. Sin ajuste manda el catálogo.
 - **Falla cerrado:** `exposed` `false` o `null` (HA no dio la lista, o su relectura falló) es `not_exposed` para quien no es admin (en la política; en el `POST` ya es un 404, ver abajo); un ajuste guardado con un modo que el gateway no conoce cuenta como `blocked`; cualquier fallo al decidir es `deny` `policy_error`.
 - **Confirmación:** una acción `confirm` solo se manda a HA si el cuerpo trae `"confirm": true`. Es la confirmación de intención de la persona en pantalla (el cliente pregunta y repite la orden), no una segunda credencial. En una acción `allow`, `confirm` se ignora.
@@ -1374,6 +1412,7 @@ Desde la I3 (#464) Fogar también **actúa** sobre Home Assistant: el panel (vis
 | Parámetros inválidos | 422 `invalid_params` + `field` (el nombre del parámetro, o `params`) y `error` (`missing`, `unknown`, `type`, `range` o `choice`); nunca el valor |
 | La política deniega | 403 `action_not_allowed` + `reason` (`delicate_requires_admin`, `entity_blocked` o `policy_error`; `not_exposed` ya no sale en este `POST`: lo no expuesto es 404 para quien no es admin, y la política sigue denegándolo por si acaso) |
 | La política pide confirmación y no llega `confirm: true` | 409 `confirmation_required` (no se manda nada a HA) |
+| Un acto delicado (`sensitive`) confirmado, y el gateway no puede apuntarlo en la auditoría antes de mandarlo | 503 `audit_unavailable` (no se manda nada a HA; se puede repetir) |
 | HA no contesta en `HA_WS_REQUEST_TIMEOUT_S` (10 s) | 504 `ha_timeout` |
 | El túnel se cerró, se reabrió o se resincronizó con la orden en vuelo (o la copia dejó de estar lista justo antes de mandarla) | 503 `ha_unavailable` + `status`, enseguida, sin esperar el plazo |
 | HA devuelve un error | 502 `ha_action_failed`, con `ha_code` solo si el código de HA tiene la forma `[a-z_]{1,64}`; el mensaje de HA nunca sale |
@@ -1409,7 +1448,7 @@ Solo aparecen las entidades con alguna acción del catálogo que soporten, y de 
 ```
 
 - `limit`: por defecto 50; se recorta a 1–200 (no entero → `422 invalid_params`). `before`: el `id` de la última fila recibida, para la página siguiente (solo las de `id` menor; no es un entero positivo → `422 invalid_params`).
-- `outcome`: `ok`, `denied` (con su `reason`), `confirmation_required`, `ha_timeout`, `ha_unavailable` o `ha_action_failed` (`reason` = el `ha_code`, si lo hubo). `actor` dice quién dio la orden: `"machine"` (la máquina, `X-Admin-Token`) o `"device"` (un aparato). `device` y `user` son `{id, name}` o `null`: los dos son `null` para la máquina, `user` es `null` en un aparato del hogar, y los dos pasan a `null` cuando se borra a la persona (que se lleva sus aparatos personales). Por eso «fue la máquina» se lee solo de `actor`: una fila con `actor: "device"` y `device: null` es de un aparato que ya no existe.
+- `outcome`: `ok`, `denied` (con su `reason`), `confirmation_required`, `ha_timeout`, `ha_unavailable`, `audit_unavailable` (el acto delicado no se mandó: no se pudo auditar) o `ha_action_failed` (`reason` = el `ha_code`, si lo hubo). `actor` dice quién dio la orden: `"machine"` (la máquina, `X-Admin-Token`) o `"device"` (un aparato). `device` y `user` son `{id, name}` o `null`: los dos son `null` para la máquina, `user` es `null` en un aparato del hogar, y los dos pasan a `null` cuando se borra a la persona (que se lleva sus aparatos personales). Por eso «fue la máquina» se lee solo de `actor`: una fila con `actor: "device"` y `device: null` es de un aparato que ya no existe.
 - **Solo se apunta lo que llega a la política** (entidad y acción válidas): un 401, un 403 por permiso, un 404 o un 422 no dejan fila, y tampoco un `503 ha_unavailable` anterior a la política (la copia dejó de estar lista justo antes de decidir y mandar); el `503` de una orden ya enviada sí se apunta (`ha_unavailable`). **Sin parámetros**, nunca.
 - Se guarda 90 días o 10 000 filas, lo que llegue antes (se poda al arrancar y una vez al día).
 
@@ -1440,7 +1479,7 @@ Lo que necesita la integración de Home Assistant para enseñar cada aparato de 
 
 ### Quién está conectado (`/home/devices`)
 
-`GET /home/devices` y `GET /home/devices/{id}` (`home:read`) traen dos campos más:
+`GET /home/devices` y `GET /home/devices/{id}` (`home:read`; los aparatos personales solo los ve un admin/owner con `home:admin`, ver §0 «Quién ve qué») traen dos campos más:
 
 | Campo | Qué es |
 |---|---|
@@ -1457,7 +1496,7 @@ No cuentan un dictado (`/speech/dictation`) ni las peticiones HTTP sueltas (`/v1
 
 ### Eventos de aparatos (`/events`)
 
-Por el `/events` de cada aparato (§16) llegan, **solo si ese aparato tiene `home:read`** (quien puede leer `/home/devices`; `home:admin` lo incluye), estos eventos. No llevan `conversation`. Van con `id` y en el búfer como el resto: al reanudar con `Last-Event-ID` se reenvían; tras un `resync`, vuelve a pedir `GET /home/devices`.
+Por el `/events` de cada aparato (§16) llegan, **solo si ese aparato tiene `home:read`** (quien puede leer `/home/devices`; `home:admin` lo incluye), estos eventos. Los de un **aparato personal** solo los recibe quien puede leer los aparatos personales (admin/owner con `home:admin`); un aparato del hogar recibe los de los aparatos del hogar. No llevan `conversation`. Van con `id` y en el búfer como el resto: al reanudar con `Last-Event-ID` se reenvían; tras un `resync`, vuelve a pedir `GET /home/devices`.
 
 | Evento | Cuándo | Campos |
 |---|---|---|
@@ -1560,7 +1599,7 @@ PUT /tools/catalog
 {
   "family": "tv",
   "tools": [
-    {"name": "tv_netflix", "description": "…", "input_schema": {"type": "object", "properties": {}}, "confirm": false, "timeout_s": 20}
+    {"name": "tv_netflix", "description": "…", "input_schema": {"type": "object", "properties": {}}, "confirm": false, "timeout_s": 20, "level": "operate"}
   ],
   "profiles": [{"id": "netflix:carmen", "label": "Netflix · Carmen"}]
 }
@@ -1574,13 +1613,14 @@ PUT /tools/catalog
 | `tools[].input_schema` | ✓ | JSON Schema (2020-12) de tipo `object`, de hasta 16 KiB; sin `$ref` ni `$dynamicRef` que no sean locales (`#…`) |
 | `tools[].confirm` | — | `false` por defecto. Una herramienta `confirm: true` queda en el catálogo pero **nunca se ofrece al agente**; si una llamada llegase, el gateway responde `not_allowed` |
 | `tools[].timeout_s` | — | Entero de 1 a 60; 20 por defecto. Es lo que espera el gateway al aparato |
+| `tools[].level` | — | `read`, `operate`, `sensitive` o `manage` (ver «Niveles»). Opcional: un aparato 5.3 que no lo manda sigue funcionando (sus herramientas conocidas valen su mínimo). El aparato **no decide su nivel**: el efectivo es el más alto entre el declarado y el mínimo que el gateway tiene para esa herramienta. Un valor que no es uno de los cuatro (también un tipo que no es texto) la deja en `sensitive`; `null` cuenta como no declarado |
 | `profiles` | — | Hasta 32 perfiles personales del aparato (Netflix…), `id` con la forma `[a-z0-9:_-]{1,64}` y `label` de 1 a 64 caracteres; sin `id` repetidos. Ver «Visibilidad y perfiles» |
 
 Hasta 64 herramientas por catálogo (`MAX_TOOLS`). Un campo que no se conoce se ignora.
 
 | Respuesta | Qué significa |
 |---|---|
-| `200 {"warnings": []}` | Aceptado. `warnings` lleva `"family_taken_over"` si otro aparato tenía esa familia (ver abajo) |
+| `200 {"warnings": []}` | Aceptado. `warnings` lleva `"family_in_use"` o `"family_not_allowed"` si la familia no se registró (ver «Una familia por aparato»): el 200 es del `PUT`, no de que el catálogo valga. Con `family_in_use` no hace falta reintentar en bucle: reinténtalo en tu próxima reconexión (un admin puede darte la familia; entonces el gateway te corta el `/events` para que vuelvas a declarar) |
 | `401 {"detail": "not_authenticated"}` | Retirado o desactivado entre la autenticación y la petición; la clave ya no vale (§0, «Cuando la clave deja de valer») |
 | `403` `missing_scope` / `device_required` | Sin `tools:provide` / no es un aparato |
 | `422 {"detail": {"code": "invalid_body"}}` | El cuerpo no es un objeto JSON |
@@ -1588,23 +1628,49 @@ Hasta 64 herramientas por catálogo (`MAX_TOOLS`). Un campo que no se conoce se 
 | `409 {"detail": {"code": "events_not_open"}}` | El aparato no tiene un `/events` abierto: nadie recibiría las llamadas. Ábrelo (espera su `ready`, §16) y vuelve a declarar |
 | `503 {"detail": {"code": "tools_unavailable"}}` | El gateway arrancó sin el registro de herramientas |
 
+**Carrera conocida en el `PUT`.** El gateway comprueba la familia antes de sincronizar los perfiles y la vuelve a decidir al registrar: si otro aparato la toma entre medias, el `PUT` devuelve `family_in_use` pero los perfiles del rechazado ya se han añadido (sin enlazar, nunca se borran) y se limpian cuando el aparato se retira. No cambia lo que se sirve.
+
 **Disponibilidad.** Las herramientas de un aparato valen **mientras su `/events` está abierto**. Al cerrarse el último stream siguen en el catálogo, marcadas como desconectadas, **5 s** (el hueco de la reconexión de cada ~25 s): una llamada en ese hueco espera hasta 3 s a que el aparato vuelva; pasados los 5 s se pierde el catálogo y hay que volver a hacer el `PUT`. Un aparato retirado, desactivado o con la clave rotada lo pierde al momento, sin gracia; otro cambio de su configuración le corta el `/events` (§16) y cuenta como una desconexión normal.
 
-**Una familia por aparato.** Para cada familia vale **el último aparato que la declaró**: su `PUT` quita la familia al anterior, que no recibe aviso (su catálogo desaparece hasta que vuelva a declararlo, y entonces la quita al otro). Quien la toma recibe `warnings: ["family_taken_over"]` y el gateway lo apunta como aviso (solo la familia y los ids de aparato). Con dos teles, la última en abrir `/events` gana.
+**Una familia por aparato, y nadie se la quita a otro.** Cada familia la tiene **un solo aparato**. Cambia respecto a 5.3, donde el último en declararla desplazaba al anterior:
+
+- Si otro aparato ya la tiene, el `PUT` no registra nada: `200` con `warnings: ["family_in_use"]`. La conserva el que la tenía, que no se entera. No se sincronizan los perfiles del rechazado. El gateway lo apunta como aviso (solo la familia y el id del aparato).
+- Una familia **del hogar** (hoy `tv`) no la ofrece un aparato **personal**: `200` con `warnings: ["family_not_allowed"]`, sin registrar. Un aparato personal sigue pudiendo ofrecer otras familias en el privado de su dueño.
+- **Una familia del hogar la asigna un admin** (abajo, «Familias del hogar») o, si **nunca ha tenido dueño** en ese hogar, es del **primer aparato del hogar que la declara**. Las dos cosas quedan **guardadas**: sobreviven a la gracia, a que la tele esté apagada una noche y a un reinicio del gateway (otra pantalla del hogar recibe `family_in_use`; las herramientas de la dueña caída no se sirven: `device_offline`). Una tele que se reinicia o reconecta (mismo aparato) la mantiene; desactivarla o rotar su clave, también. La pierde si un admin la da a otro; **retirar el aparato** o que un admin la deje libre la dejan **vacante**: ningún aparato la toma por declararla (`family_in_use`: ni registra ni recibe llamadas), tampoco tras un reinicio, hasta que un admin la asigne.
+- **Cambiar de tele:** un admin le da la familia a la nueva desde el panel (ficha del aparato, «Familias del hogar») (retirar la anterior no basta: la deja vacante); la nueva la recibe al volver a declarar su catálogo.
+- Una familia que no es del hogar la tiene el aparato que la declaró mientras sigue vivo (conectado o en la gracia de 5 s); pasada la gracia ya no bloquea, y no se guarda.
+
+### Niveles y el techo del agente
+
+Cada herramienta tiene un **nivel** (`read` < `operate` < `sensitive` < `manage`), el mismo vocabulario que el resto del gateway (§0, «Quién ve qué»). El efectivo es `max(declarado, mínimo del gateway)`; sin `level` vale el mínimo y, sin mínimo (una herramienta nueva que el gateway aún no conoce), `sensitive`: hasta que se le dé un mínimo, el agente no la usa. Un `confirm: true` la deja desactivada siempre, con o sin `level`.
+
+| Mínimo del gateway (familia `tv`) | Herramientas | Por qué |
+|---|---|---|
+| `read` | `tv_state`, `tv_events`, `tv_activity`, `tv_links` | solo cuentan el estado de la tele |
+| `sensitive` | `tv_screenshot`, `tv_show_html`, `tv_click_at`, `tv_click_text` | ven o actúan sobre la pantalla, también en sesiones de cuentas ya abiertas (capturas, pulsar, pintar HTML propio) |
+| `manage` | `tv_admin_link` | da acceso de administración a la tele |
+| `operate` | `tv_type`, `tv_open` | teclear y abrir una URL, para que el agente pueda buscar y abrir páginas. Riesgo aceptado: una inyección de prompt podría escribir en una cuenta con la sesión abierta en la tele |
+| `operate` | las demás (`tv_channel`, `tv_close`, `tv_idle`, `tv_key`, `tv_media`, `tv_nav`, `tv_netflix`, `tv_open_app`, `tv_power`, `tv_present`, `tv_source`, `tv_spotify`, `tv_toast`, `tv_update`, `tv_volume`, `tv_youtube`) | mando cotidiano y reversible; los datos personales de Netflix los protege el `audience`/`profile` |
+
+La tabla es una constante del gateway (`TOOL_FLOORS`). Una herramienta nueva se añade a ella con su nivel. Lo que sí decide un admin es **desactivar** una herramienta de un aparato (abajo, «Lo que decide un admin»).
+
+**El agente tiene un techo: `operate`.** El gateway decide cada llamada con `authorize` y un actor del canal `agent`: `read` y `operate` se sirven; `sensitive` y `manage` **no** (`not_allowed`, y la fila de auditoría con `agent_ceiling`), tampoco a un owner en su conversación privada, hasta que exista una confirmación humana fuera del modelo. Hoy eso deja fuera del agente las herramientas `sensitive`/`manage` de la tele. El actor es **quien habla**, no el aparato que da la herramienta: una conversación del hogar, una llamada sin turno abierto (una tarea programada) o de otro run que el del turno abierto es `unknown` (member); una privada con turno, su dueño con el rol **que tiene en ese momento**, y como mucho lo que permiten los scopes del aparato que originó el turno. Las reglas de visibilidad de abajo siguen aplicándose.
+
+**Se revalida en la llamada** que el aparato siga activo, no retirado y con `tools:provide` (no basta con que lo tuviera al declarar): si no, `not_allowed`.
 
 ### Una llamada: `tool_call` y `POST /tools/calls/{call_id}`
 
 Cuando el agente usa una herramienta del aparato, le llega por su `/events` (§16) un evento **en vivo, sin `id` y sin búfer**: como el audio, nunca se repite al reconectar. Si el aparato no estaba conectado, esa llamada ya falló.
 
 ```json
-{"type": "tool_call", "call_id": "9f3c…", "tool": "tv_netflix", "args": {"action": "watching"}, "audience": {"kind": "person", "user_id": "u1", "profile": "netflix:carmen"}, "conversation": "c1", "deadline_ms": 1796312345678}
+{"type": "tool_call", "call_id": "9f3c…", "tool": "tv_netflix", "args": {"action": "watching"}, "audience": {"kind": "person", "user_id": "u1", "profile": "netflix:carmen", "role": "member"}, "conversation": "c1", "deadline_ms": 1796312345678}
 ```
 
 | Campo | Qué es |
 |---|---|
 | `call_id` | Id de esta llamada (el del gateway); con él se contesta |
 | `tool`, `args` | La herramienta y sus argumentos: un objeto que ya cumple su `input_schema` (el gateway lo valida antes de mandarlo, hasta 64 KiB) |
-| `audience` | Para quién es: `{"kind": "household"}` en una conversación del hogar, o `{"kind": "person", "user_id", "profile"}` en una privada, con el `id` del perfil del aparato enlazado a esa persona o `null` |
+| `audience` | Para quién es: `{"kind": "household", "role"}` en una conversación del hogar, o `{"kind": "person", "user_id", "profile", "role"}` en una privada, con el `id` del perfil del aparato enlazado a esa persona o `null`. `role` (`owner`, `admin` o `member`; **nuevo, opcional: un aparato 5.3 lo ignora**) es el rol efectivo de quien habla: `member` en el hogar o sin turno abierto, y en una privada el de su dueño en ese momento, acotado: `admin`/`owner` solo si el aparato que originó el turno tiene `home:admin`, si no `member`. Es una segunda barrera para la tele; el gateway ya ha decidido la llamada |
 | `conversation` | La conversación de Fogar |
 | `deadline_ms` | Hora límite (epoch en milisegundos): `timeout_s` de la herramienta desde que salió |
 
@@ -1642,7 +1708,19 @@ Los **perfiles** son del aparato (`profiles` del catálogo); el gateway añade l
 | `PUT /home/devices/{id}/profiles/{profile_id}` `{"user_id": "…" \| null}` | `204` (`null` lo deja sin enlazar); `404 profile_not_found`, `422 invalid_user` (la persona no existe, está de baja o no es del hogar), `409 profile_conflict` (ya tiene otro perfil de esa familia en el aparato) |
 | `DELETE /home/devices/{id}/profiles/{profile_id}` | `204`; `404 profile_not_found` |
 
-Si la persona se borra, su perfil queda sin enlazar; si el aparato se retira, se borran sus perfiles. En ambos casos el `audience` pasa a `profile: null`. `GET /home/devices/{id}` (`home:read`) trae además `tools`: `{"family", "tools": [{"name", "confirm"}], "online"}`, o `null` si el aparato no declaró nada o caducó; `online` es si tiene un `/events` abierto.
+Si la persona se borra, su perfil queda sin enlazar; si el aparato se retira, se borran sus perfiles. En ambos casos el `audience` pasa a `profile: null`. `GET /home/devices/{id}` (`home:read`) trae además `tools`: `{"family", "tools": [{"name", "confirm", "level", "enabled"}], "online"}` (`level` es el efectivo; `enabled: false` = un admin la desactivó), o `null` si el aparato no declaró nada o caducó; `online` es si tiene un `/events` abierto.
+
+### Lo que decide un admin: herramientas y familias del hogar
+
+Rutas **solo de administrador** (`home:admin` y rol admin/owner, o la máquina; cada cambio deja su fila en la auditoría en la misma transacción). El panel las enseña en la ficha del aparato a quien tiene `manage` en los `levels` de `/auth/me`; quien decide es el gateway.
+
+| Petición | Respuesta |
+|---|---|
+| `PUT /home/devices/{id}/tools/{tool}` `{"enabled": bool}` | `204`. Desactivada, la herramienta **no se ofrece al agente** (`fogar.catalog` no la lleva) y una llamada que llegase es `not_allowed`; se guarda aunque el aparato aún no la declare y no la reactiva volver a declararla. `422 {"detail": {"code": "invalid_tool"}}` si el nombre no tiene la forma `[A-Za-z0-9_.-]{1,64}`; `404`/`403 owner_only` como los perfiles. Se reenvía el catálogo al plugin al momento |
+| `GET /home/tools/families` | `[{"family": "tv", "device_id": "…" \| null, "assigned": bool}]`: cada familia del hogar, el aparato que la tiene (`null` = sin dueño: nunca lo tuvo, o vacante) y si la eligió un admin (`false` = la tomó el primero que la declaró) |
+| `PUT /home/tools/families/{family}` `{"device_id": "…" \| null}` | `200` con la fila nueva. El anterior deja de servirla al momento; a los dos se les corta el `/events` (§16) para que vuelvan a declarar su catálogo: el nuevo la registra y el anterior recibe `family_in_use`. **`null` la deja libre, es decir, vacante:** el aparato que la tenía deja de recibir esas herramientas (y el agente de poder usarlas) y ningún aparato la toma por declararla hasta que un admin la asigne. `404 {"detail": {"code": "family_not_found"}}` (no es una familia del hogar), `404` (aparato inexistente, retirado o de otro hogar), `422 {"detail": {"code": "family_not_allowed"}}` (un aparato personal), `422 {"detail": {"code": "device_cannot_provide"}}` (desactivado o sin `tools:provide`: no podría servirla) |
+
+Retirar un aparato deja vacantes sus familias y borra sus herramientas desactivadas.
 
 ### Qué recibe el agente
 
@@ -1650,7 +1728,7 @@ El plugin devuelve al agente, como texto JSON, `{"ok": true, "result": …}` o `
 
 | `error` | Cuándo |
 |---|---|
-| `not_allowed` | Los permisos no lo dejan: conversación desconocida, herramienta `confirm`, otro hogar o aparato personal de otra persona |
+| `not_allowed` | Los permisos no lo dejan: conversación desconocida, herramienta `confirm` o desactivada por un admin, otro hogar, aparato personal de otra persona, herramienta `sensitive`/`manage` (techo `operate` del agente) o un aparato que ya no está activo o no tiene `tools:provide` |
 | `device_offline` | Ningún aparato conectado la ofrece (o no volvió en los 3 s de la gracia) |
 | `invalid_args` | Los argumentos no cumplen el `input_schema` (o no son un objeto, o pasan de 64 KiB) |
 | `device_busy` | El aparato ya tiene 8 llamadas en vuelo |
@@ -1675,6 +1753,7 @@ En el registro (abajo) cada llamada acaba con `ok` o uno de estos códigos; solo
 
 ### Registro y estado
 
-- `GET /home/tools/calls?before=&limit=` (`home:admin`): el registro, lo más reciente primero (`limit` 1–200, 50 por defecto; `before` = solo los `id` menores). Cada fila: `id`, `at`, `conversation_id`, `tool`, `outcome`, `ms`, `device` y `user` (`{"id", "name"}` o `null`). **Sin argumentos ni resultados.** Se guarda 90 días o 10 000 filas.
+- `GET /home/tools/calls?before=&limit=` (`home:admin`): el registro, lo más reciente primero (`limit` 1–200, 50 por defecto; `before` = solo los `id` menores). Cada fila: `id`, `at`, `conversation_id` (`null` si es la conversación privada de otra persona, como en `GET /home/audit`), `masked` (`true` en ese caso), `tool`, `outcome`, `ms`, `device` y `user` (`{"id", "name"}` o `null`). **Sin argumentos ni resultados.** Se guarda 90 días o 10 000 filas.
 - `/system/state` trae el bloque `tools`: `status` (`ok`, `missing` = plugin no instalado, `unknown` = OpenClaw sin conexión, `error`), `version`, `families`, `unknown_tools` (lo que un aparato declaró y el plugin no conoce) y `devices`; `gateway_stats` cuenta las llamadas por `outcome` (`tools.calls`). `fogar-gw status` y `fogar-gw doctor` lo dicen en una frase.
+- **Auditoría:** cada llamada del agente deja además una fila en `audit_events` (canal `agent`): actor (`unknown` o la persona), `conversation_id`, `provider_device_id`, `target` (la herramienta), `call_id` (el del plugin), `run_id`, `agent_id`, `trace_id` (el id del turno, o el de la llamada sin turno), efecto, motivo (`agent_ceiling`, `not_visible`, `missing_scope`…), `outcome` y duración. Una llamada sin conversación del gateway ni herramienta resuelta no tiene nivel y se apunta como `tools.call.manage` (el más alto, falla cerrado). Nunca argumentos ni resultados. `tool_calls` (el registro de arriba) se sigue escribiendo igual.
 - Los argumentos, los resultados y las etiquetas de perfil **nunca van a un log** del gateway (a DEBUG, solo longitudes).

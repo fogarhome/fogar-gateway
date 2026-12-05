@@ -5,10 +5,13 @@ cuatro métodos que el plugin registra en OpenClaw (`PLUGIN_METHODS`):
 
 - `fogar.hello` `{}` → `{"version", "families": {"tv": ["tv_activity", …]}}`: qué familias y
   herramientas conoce el plugin (`known()`, lo que acepta `parse_catalog`).
-- `fogar.catalog` `{"tools": [...], "audiences": {sessionKey: "household" | "person:<id>"}}`:
-  el catálogo vivo (sin las herramientas `confirm`) y el público de las conversaciones con
-  actividad en los últimos `AUDIENCE_DAYS` días, la más reciente primero, como mucho
-  `MAX_AUDIENCES`. Coalescido: una ráfaga de cambios es un solo envío.
+- `fogar.catalog` `{"tools": [...], "audiences": {sessionKey: "household" | "person:<id>"}}`: el
+  catálogo vivo (sin las herramientas `confirm` ni las que desactivó un admin, cada una con su `level` efectivo) y el público
+  de las conversaciones con actividad en los últimos `AUDIENCE_DAYS` días, la más reciente
+  primero, como mucho `MAX_AUDIENCES`. Cada audiencia es un texto: el plugin 0.1.0 rechaza el
+  catálogo entero si un valor no lo es (un campo extra en una herramienta, como `level`, sí lo
+  ignora). El rol de quien habla va solo en la `audience` del `tool_call` al aparato.
+  Coalescido: una ráfaga de cambios es un solo envío.
 - `fogar.nextCall` `{"waitMs": 55000}` → `{"call": {...} | null}`: espera larga; hay siempre
   dos abiertas y cada llamada recibida se atiende en su propia tarea.
 - `fogar.result` `{"callId", "ok", "result"?, "error"?, "code"?}`: la respuesta de una llamada.
@@ -54,6 +57,8 @@ RETRY_S = 30.0  # sin conexión o con un hello fallido; la reconexión no espera
 POLL_ERROR_BACKOFF_S = 1.0  # una espera rechazada por otra causa: se reintenta sin martillear
 CLOSE_CALLS_S = 2.0  # lo que `aclose` deja a las llamadas en vuelo para registrarse
 MAX_UNKNOWN = 64
+# Niveles que el agente puede usar (su techo es `operate`, `authz/engine.py`): lo demás no va al plugin.
+AGENT_LEVELS = frozenset({"read", "operate"})
 AUDIENCE_DAYS = 7  # decisión de Sito: solo las conversaciones con actividad reciente
 MAX_AUDIENCES = 200
 
@@ -357,7 +362,7 @@ class PluginLink:
             # El plugin la dará por vencida en su plazo.
             logger.warning(
                 "tools: fogar.result no llegó tool=%s (%s, code=%s)",
-                call.tool, e, e.upstream_code,
+                call.tool_label, e, e.upstream_code,
             )
 
     # --- el catálogo -----------------------------------------------------------------------
@@ -370,26 +375,34 @@ class PluginLink:
                 return  # el próximo hello bueno lo manda
             await self._push_catalog()
 
-    def _catalog_payload(self) -> dict[str, Any]:
-        tools = [
-            {
-                "name": spec.name,
-                "description": spec.description,
-                "input_schema": spec.input_schema,
-                "timeout_s": spec.timeout_s,
-                "online": online,
-                "visibility": visibility_of(provider),
-            }
-            for provider, spec, online in self._catalog.snapshot(self._clock())
-            if not spec.confirm
-        ]
+    def _active(self) -> list[Conversation]:
+        """Las conversaciones con actividad en los últimos `AUDIENCE_DAYS` días, la más reciente
+        primero, como mucho `MAX_AUDIENCES`."""
         since = self._now() - timedelta(days=AUDIENCE_DAYS)
         active = sorted(
             (c for c in self._conversations if c.active_at is not None and c.active_at >= since),
             key=lambda c: c.active_at or since,
             reverse=True,
         )
-        audiences = {c.session_key: audience_key(c) for c in active[:MAX_AUDIENCES]}
+        return active[:MAX_AUDIENCES]
+
+    def _catalog_payload(self) -> dict[str, Any]:
+        # Solo lo que el agente puede llegar a usar: sin `confirm`, activas y bajo su techo.
+        # (`decide` vuelve a comprobarlo en cada llamada; esto evita ruido en el plugin.)
+        tools = [
+            {
+                "name": spec.name,
+                "description": spec.description,
+                "input_schema": spec.input_schema,
+                "timeout_s": spec.timeout_s,
+                "level": spec.level,  # el efectivo (suelo del gateway), no el declarado
+                "online": online,
+                "visibility": visibility_of(provider),
+            }
+            for provider, spec, online in self._catalog.snapshot(self._clock())
+            if not spec.confirm and spec.enabled and spec.level in AGENT_LEVELS
+        ]
+        audiences = {c.session_key: audience_key(c) for c in self._active()}
         return {"tools": tools, "audiences": audiences}
 
     async def _push_catalog(self) -> None:

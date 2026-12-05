@@ -1,0 +1,5 @@
+source: https://github.com/vercel-labs/agent-skills
+path: skills/web-design-guidelines
+commit: 5a37a6329fbad3666c3207392a6a7c0110e92efb
+license: MIT (stated in README; no LICENSE file)
+Vendored by fogarhome/fogar-skills (scripts/vendor.py). Do not edit here; edit upstream or fork.

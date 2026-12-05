@@ -3,9 +3,9 @@ device_feed.py
 ~~~~~~~~~~~~~~
 Los eventos de aparatos por `/events` (#473): alta, cambio, retirada, conexión y desconexión.
 
-Solo llegan a quien puede leer `/home/devices` (`EventHub.publish_home`: `home:read` efectivo) y
-llevan lo mismo que esa lista (el aparato tal cual lo da `GET /home/devices/{id}`), nunca su
-clave. Van con id y en el búfer del aparato, como el resto de `/events`; tras un `resync`, el
+Solo llegan a quien puede leer `/home/devices` (`EventHub.publish_home`: `home:read` efectivo; los
+de un aparato personal, solo a quien puede leer los personales) y llevan lo mismo que esa lista (el
+aparato tal cual lo da `GET /home/devices/{id}`), nunca su clave. Van con id y en el búfer del aparato, como el resto de `/events`; tras un `resync`, el
 cliente vuelve a pedir `GET /home/devices`.
 
 | Evento | Cuándo | Campos |
@@ -24,6 +24,9 @@ from fastapi import FastAPI
 from pydantic import TypeAdapter
 
 from fogar_gateway.models.admin_schemas import ClientResponse
+from fogar_gateway.services.authz import ACTIONS
+from fogar_gateway.services.authz.declare import publishes
+from fogar_gateway.services.authz.registry import HOME_DEVICES_PERSONAL_READ
 
 _DATETIME = TypeAdapter(datetime)
 
@@ -56,12 +59,14 @@ def removed_event(client_id: str) -> dict[str, Any]:
     return {"type": "device_removed", "device_id": client_id}
 
 
-def publish(app: FastAPI, data: dict[str, Any]) -> None:
-    """A los `/events` que pueden leer `/home/devices`. En el event loop (desde una ruta síncrona,
-    con `anyio.from_thread.run_sync`)."""
+@publishes(ACTIONS["home.devices.read"], HOME_DEVICES_PERSONAL_READ)
+def publish(app: FastAPI, data: dict[str, Any], personal: bool) -> None:
+    """A los `/events` que pueden leer `/home/devices`; si el aparato es `personal` (de una persona),
+    solo a los que pueden leer los personales. En el event loop (desde una ruta síncrona, con
+    `anyio.from_thread.run_sync`)."""
     events = getattr(app.state, "events", None)
     if events is not None:
-        events.publish_home(data)
+        events.publish_home(data, personal=personal)
 
 
 def presence_of(app: FastAPI, client_id: str) -> datetime | None:

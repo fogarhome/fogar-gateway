@@ -95,8 +95,10 @@ class PairingStore:
             self._close(item, "cancelled")
             return True
 
-    def redeem(self, code: str, create: Callable[[dict[str, Any]], ClientRecord]) -> ClientRecord:
-        """Canjea `code` llamando a `create(plantilla)` con el candado tomado, así que dos
+    def redeem(
+        self, code: str, create: Callable[[dict[str, Any], str], ClientRecord]
+    ) -> ClientRecord:
+        """Canjea `code` llamando a `create(plantilla, id_del_código)` con el candado tomado, así que dos
         canjes del mismo código crean un solo cliente. Si `create` falla, el código sigue
         abierto y no cuenta como fallo: no es culpa de quien lo escribió."""
         # «482 913», «482-913» o «482.913» valen igual que «482913»: copiar o dictar no falla por eso.
@@ -121,7 +123,7 @@ class PairingStore:
                         self._close(item, "cancelled")
                 self._failed = 0
                 raise InvalidCode(burned=True)
-            record = create(match.template)
+            record = create(match.template, match.id)
             match.client_id, match.client_name = record.id, record.name
             self._close(match, "used")
             self._failed = 0  # «5 fallos seguidos»: un canje correcto vuelve a empezar

@@ -3,8 +3,10 @@ import { computed, onMounted, ref, shallowRef } from 'vue'
 import { useRouter } from 'vue-router'
 import { getMe, listMyDevices, retireMyDevice, updateMe } from '@/api/admin'
 import type { MyDevice } from '@/api/types'
+import { ApiError } from '@/api/http'
 import AvisosEn from '@/components/AvisosEn.vue'
 import FgBoton from '@/components/FgBoton.vue'
+import FgCampo from '@/components/FgCampo.vue'
 import FgEstado from '@/components/FgEstado.vue'
 import { formatRelative } from '@/lib/format'
 import { opcionAvisos } from '@/lib/notifyDevice'
@@ -52,24 +54,52 @@ async function guardarAvisos(id: string | null): Promise<void> {
   avisos.value = (await updateMe({ notify_client_id: id })).notify_client_id
 }
 
+// Retirar OTRO aparato mío (quitarle el acceso) pide la contraseña actual: con solo un token robado no se
+// echa a su dueña. Este navegador (cerrar sesión) no la pide. `pendiente` es el aparato esperando clave.
+const pendiente = ref<MyDevice | null>(null)
+const clave = ref('')
+const errorClave = ref<string | null>(null)
+
 async function retirar(d: MyDevice): Promise<void> {
-  const aviso = d.current
-    ? 'Es este navegador: saldrás de la web.'
-    : `«${d.name}» deja de tener acceso y se desconecta ya.`
-  if (!window.confirm(`¿Retirar «${d.name}»? ${aviso}`)) return
+  if (!d.current) {
+    pendiente.value = d
+    clave.value = ''
+    errorClave.value = null
+    return
+  }
+  if (!window.confirm(`¿Retirar «${d.name}»? Es este navegador: saldrás de la web.`)) return
   retirando.value = d.id
   try {
     await retireMyDevice(d.id)
-    if (d.current) {
-      session.signOut()
-      await router.replace('/conectar')
-      return
-    }
+    session.signOut()
+    await router.replace('/conectar')
+  } catch {
+    toast('bad', 'No he podido retirarlo', 'Sigue con acceso. Prueba otra vez.')
+  } finally {
+    retirando.value = null
+  }
+}
+
+async function retirarConClave(): Promise<void> {
+  const d = pendiente.value
+  if (!d || retirando.value) return
+  if (!clave.value) {
+    errorClave.value = 'Escribe tu contraseña actual.'
+    return
+  }
+  retirando.value = d.id
+  errorClave.value = null
+  try {
+    await retireMyDevice(d.id, clave.value)
+    clave.value = ''
+    pendiente.value = null
     toast('ok', `«${d.name}» retirado`)
     // retirarlo lo quita de mis avisos si estaba elegido
     await cargar()
-  } catch {
-    toast('bad', 'No he podido retirarlo', 'Sigue con acceso. Prueba otra vez.')
+  } catch (e) {
+    if (e instanceof ApiError && e.message === 'invalid_current_password') errorClave.value = 'Esa no es tu contraseña actual.'
+    else if (e instanceof ApiError && e.kind === 'too-many') errorClave.value = 'Demasiados intentos. Espera un momento y prueba otra vez.'
+    else toast('bad', 'No he podido retirarlo', 'Sigue con acceso. Prueba otra vez.')
   } finally {
     retirando.value = null
   }
@@ -110,6 +140,14 @@ async function retirar(d: MyDevice): Promise<void> {
       </table>
     </div>
     <p v-else-if="loaded" class="fg-meta">No hay ninguno.</p>
+    <form v-if="pendiente" class="clave" novalidate @submit.prevent="retirarConClave">
+      <p class="fg-suave">«{{ pendiente.name }}» deja de tener acceso y se desconecta ya. Escribe tu contraseña para confirmar.</p>
+      <FgCampo v-model="clave" etiqueta="Tu contraseña actual" type="password" autocomplete="current-password" :error="errorClave" />
+      <div class="botones">
+        <FgBoton type="submit" variante="principal" :ocupado="retirando === pendiente.id">Retirar</FgBoton>
+        <FgBoton @click="pendiente = null">Cancelar</FgBoton>
+      </div>
+    </form>
     <AvisosEn
       v-if="!error && avisos !== undefined"
       etiqueta="Avisos en…"
@@ -133,5 +171,15 @@ header {
 }
 .accion {
   text-align: right;
+}
+.clave {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 420px;
+}
+.botones {
+  display: flex;
+  gap: 8px;
 }
 </style>

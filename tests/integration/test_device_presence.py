@@ -20,13 +20,17 @@ BLIND_ID = "tablet"
 BLIND_KEY = "fgr_blind-key-0123456789"
 BLIND = {"authorization": f"Bearer {BLIND_KEY}"}
 SPEAKER = {"authorization": f"Bearer {VALID_KEY}"}
+# El móvil de una dueña con `home:admin`: puede leer los aparatos personales (el del hogar, no).
+OWNER_ID = "movil-duena"
+OWNER_KEY = "fgr_owner-key-0123456789"
+OWNER = {"authorization": f"Bearer {OWNER_KEY}"}
 
 
-def _add(db_engine, client_id, key, *, client_type=None, scopes):
+def _add(db_engine, client_id, key, *, client_type=None, scopes, user_id=None):
     with Session(db_engine) as s:
         s.add(ClientRecord(
             id=client_id, name=client_id, key_hash=hash_key(key), is_active=True,
-            client_type=client_type, scopes=json.dumps(scopes),
+            client_type=client_type, scopes=json.dumps(scopes), user_id=user_id,
         ))
         s.commit()
 
@@ -227,9 +231,12 @@ def http(mock_services, mock_registry, monkeypatch, db_engine):
 
     from fogar_gateway.main import app
     from tests.integration.conftest import _configure_app_mocks
+    from tests.integration.test_auth import _add_user
 
     _add(db_engine, WATCHER_ID, WATCHER_KEY, client_type="ha",
          scopes=["conversations:read", "home:read"])
+    _add(db_engine, OWNER_ID, OWNER_KEY, user_id=_add_user(db_engine, "duena", "owner"),
+         scopes=["conversations:read", "home:read", "home:control", "home:admin"])
     _configure_app_mocks(mock_registry, monkeypatch)
     with TestClient(app, client=("127.0.0.1", 50000)) as c:
         yield c
@@ -241,21 +248,43 @@ def test_login_logout_and_deleting_a_person(http, admin_headers):
                                        "role": "member"}, headers=admin_headers)
     assert r.status_code == 201, r.text
     user_id = r.json()["id"]
-    with http.stream("GET", "/events", headers=WATCHER) as stream:
-        lines = _open(stream)
+    # A5: lo de un aparato personal lo ve quien puede leer los personales (la dueña con `home:admin`);
+    # un aparato del hogar con `home:read` (el HA) no recibe nada de él. Para probarlo, tras cada
+    # cambio personal el admin crea un aparato del HOGAR: el HA lo recibe, y en su búfer, por
+    # orden, no hay nada del personal antes.
+    def household_marker(name):
+        r = http.post("/home/devices", json={"name": name}, headers=admin_headers)
+        assert r.status_code == 201
+        return r.json()["id"]
+
+    with (
+        http.stream("GET", "/events", headers=OWNER) as owner_stream,
+        http.stream("GET", "/events", headers=WATCHER) as ha_stream,
+    ):
+        owner_lines, ha_lines = _open(owner_stream), _open(ha_stream)
         login = {"username": "ana", "password": pw, "device_name": "Móvil de Ana"}
         r = http.post("/auth/login", json=login)
         assert r.status_code == 201, r.text
         phone = r.json()["client_id"]
-        added = _events(lines, until=lambda e: e["type"] == "device_added")[-1]
+        added = _events(owner_lines, until=lambda e: e["type"] == "device_added")[-1]
         assert added["device_id"] == phone and added["device"]["user_id"] == user_id
         r = http.post("/auth/logout", headers={"authorization": f"Bearer {r.json()['token']}"})
         assert r.status_code == 204
-        removed = _events(lines, until=lambda e: e["type"] == "device_removed")[-1]
+        removed = _events(owner_lines, until=lambda e: e["type"] == "device_removed")[-1]
         assert removed == {"type": "device_removed", "device_id": phone}
-    with http.stream("GET", "/events", headers=WATCHER) as stream:
-        lines = _open(stream)
+        marker = household_marker("Altavoz del salón")
+        seen = _events(ha_lines, until=lambda e: e.get("device_id") == marker)
+        assert seen[-1]["type"] == "device_added"
+        assert phone not in json.dumps(seen) and user_id not in json.dumps(seen)
+    with (
+        http.stream("GET", "/events", headers=OWNER) as owner_stream,
+        http.stream("GET", "/events", headers=WATCHER) as ha_stream,
+    ):
+        owner_lines, ha_lines = _open(owner_stream), _open(ha_stream)
         tablet = http.post("/auth/login", json={**login, "device_name": "Tablet"}).json()["client_id"]
         assert http.delete(f"/home/users/{user_id}", headers=admin_headers).status_code == 204
-        removed = _events(lines, until=lambda e: e["type"] == "device_removed")[-1]
-    assert removed == {"type": "device_removed", "device_id": tablet}
+        removed = _events(owner_lines, until=lambda e: e["type"] == "device_removed")[-1]
+        assert removed == {"type": "device_removed", "device_id": tablet}
+        marker = household_marker("Altavoz del patio")
+        seen = _events(ha_lines, until=lambda e: e.get("device_id") == marker)
+        assert tablet not in json.dumps(seen)

@@ -5,6 +5,7 @@ El `entity_id` es contenido de HA: aquí se guarda a propósito (es configuraci�
 pero nunca va a un log a INFO o más. El registro no lleva parámetros."""
 
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast, get_args
 
@@ -76,10 +77,16 @@ def overrides(home_id: str) -> dict[str, Override]:
 
 
 def set_override(
-    home_id: str, entity_id: str, mode: Override, actor: Actor, by_client_id: str | None
+    home_id: str,
+    entity_id: str,
+    mode: Override,
+    actor: Actor,
+    by_client_id: str | None,
+    on_write: Callable[[Session], None] | None = None,
 ) -> None:
     """Pone o reemplaza el ajuste de una entidad. `actor` dice quién (`machine` o `device`);
-    `by_client_id` es None para la máquina."""
+    `by_client_id` es None para la máquina. `on_write(session)` escribe la fila de auditoría en la
+    misma transacción."""
     actor_value = _checked_actor(actor)
     with Session(get_engine()) as session:
         record = session.get(HaEntityPolicyRecord, (home_id, entity_id))
@@ -92,16 +99,22 @@ def set_override(
         record.updated_by_actor = actor_value
         record.updated_by_client_id = by_client_id
         session.add(record)
+        if on_write is not None:
+            on_write(session)
         session.commit()
 
 
-def delete_override(home_id: str, entity_id: str) -> bool:
+def delete_override(
+    home_id: str, entity_id: str, on_write: Callable[[Session], None] | None = None
+) -> bool:
     """Quita el ajuste (vuelve a mandar el catálogo). False si no lo había."""
     with Session(get_engine()) as session:
         record = session.get(HaEntityPolicyRecord, (home_id, entity_id))
         if record is None:
             return False
         session.delete(record)
+        if on_write is not None:
+            on_write(session)
         session.commit()
         return True
 

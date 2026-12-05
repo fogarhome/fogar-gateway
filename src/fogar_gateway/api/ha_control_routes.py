@@ -9,7 +9,8 @@ ha_control_routes.py
   404 `entity_not_found` (también un `entity_id` con forma rara, sin tocar la BD ni HA, y para
   quien no es admin una entidad no expuesta a Assist: no existe para él),
   503 `ha_unavailable`, 422 `unsupported_action` / `invalid_params`, 403 `action_not_allowed`
-  (+ `reason`), 409 `confirmation_required`, 504 `ha_timeout`, 502 `ha_action_failed`
+  (+ `reason`), 409 `confirmation_required`, 503 `audit_unavailable` (un acto sensible que no se
+  pudo apuntar antes: no se manda a HA), 504 `ha_timeout`, 502 `ha_action_failed`
   (+ `ha_code`), 200 `{"ok": true}`.
 - `GET /home/ha/controls` (`home:read` o `home:control`): para quien llama, las acciones de
   cada entidad con su decisión. Es lo que pinta el panel.
@@ -38,10 +39,23 @@ from fogar_gateway.api.deps import (
     MISSING_SCOPE,
     Caller,
     Principal,
+    current_actor,
+    current_principal,
+    declares,
+    gate,
     require_any_scope,
     require_scope,
 )
 from fogar_gateway.db.models import DEFAULT_HOME_ID
+from fogar_gateway.services.audit import (
+    AuditUnavailable,
+    add_audit,
+    audit,
+    audit_required,
+    worth_recording,
+)
+from fogar_gateway.services.authz import ACTIONS, Actor
+from fogar_gateway.services.authz import Decision as AuthzDecision
 from fogar_gateway.services.ha import actions as catalog
 from fogar_gateway.services.ha import store
 from fogar_gateway.services.ha.client import HaError
@@ -50,11 +64,13 @@ from fogar_gateway.services.ha.policy import (
     Decision,
     DenyReason,
     Override,
+    action_of,
     actor_kind,
     safe_decide,
+    security_floor,
 )
 from fogar_gateway.services.reconnection import describe_error
-from fogar_gateway.services.scopes import HOME_ADMIN, HOME_CONTROL, HOME_READ
+from fogar_gateway.services.scopes import HOME_CONTROL, HOME_READ
 from fogar_gateway.services.stats import HaActionOutcome, gateway_stats
 
 logger = logging.getLogger(__name__)
@@ -152,12 +168,20 @@ def _exposed(entity: dict) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
-def _visible_entity(home: HomeAssistantHome, entity_id: str, principal: Principal) -> dict:
+async def _visible_entity(
+    home: HomeAssistantHome, entity_id: str, principal: Principal, who: Actor
+) -> dict:
     """`_entity`, y para un `limited` lo no expuesto a Assist no existe (como en `/home/ha/home`,
-    el stream y `/controls`): el mismo 404, sin sondear con 422 vs 404 ni dejar fila en el registro.
-    El admin y la máquina siguen viendo los motivos de la política."""
+    el stream y `/controls`): el mismo 404, sin sondear con 422 vs 404 ni dejar fila en el registro
+    de acciones. El admin y la máquina siguen viendo los motivos de la política. El 404 deja un deny
+    `not_exposed` en la auditoría (quien llama no lo ve)."""
     entity = _entity(home, entity_id)
     if actor_kind(principal) == "limited" and _exposed(entity) is not True:
+        act = ACTIONS["ha.entity.act"]
+        await audit(
+            who, AuthzDecision("deny", "not_exposed", act.level, act.id),
+            resource_type="ha_entity", resource_id=entity_id,
+        )
         raise _error(404, "entity_not_found")
     return entity
 
@@ -165,8 +189,10 @@ def _visible_entity(home: HomeAssistantHome, entity_id: str, principal: Principa
 class _Order:
     """Una orden desde que se conocen su entidad y su acción: quién, sobre qué, y cómo acaba."""
 
-    def __init__(self, principal: Principal, entity_id: str, action: str) -> None:
+    def __init__(self, principal: Principal, who: Actor, entity_id: str, action: str) -> None:
         self.started = time.monotonic()
+        self.who = who  # la identidad completa, para la auditoría
+        self.decision: AuthzDecision | None = None  # la de la política, en cuanto se conoce
         device = principal.device if isinstance(principal, Caller) else None
         self.home_id = _home_id(principal)
         self.actor: store.Actor = "device" if device else "machine"
@@ -198,6 +224,11 @@ class _Order:
         )
         if not record:
             return
+        if self.decision is not None and worth_recording(self.who, self.decision):
+            await audit(
+                self.who, self.decision, resource_type="ha_entity", resource_id=self.entity_id,
+                outcome=outcome, duration_ms=ms, target=f"{self.domain}.{self.action}",
+            )
         global _recorded_since_prune
         try:
             await asyncio.to_thread(
@@ -230,11 +261,19 @@ async def _resolve(
 
 # `:path` en las rutas con `entity_id`: un id con barras (`light.x/../y`) llega aquí y es el
 # mismo 404 `entity_not_found`, en vez de caer en otra ruta.
-@router.post("/entities/{entity_id:path}/actions")
+# La política de HA es la vista de `authorize` sobre estas dos acciones (`safe_decide`): la ruta las
+# declara y decide ella (un `confirm`, una exposición, un ajuste por entidad).
+@router.post(
+    "/entities/{entity_id:path}/actions",
+    dependencies=[
+        Depends(declares(ACTIONS["ha.entity.act"], ACTIONS["ha.entity.act.delicate"]))
+    ],
+)
 async def post_action(
     entity_id: str,
     request: Request,
     principal: Principal = Depends(require_scope(HOME_CONTROL)),
+    who: Actor = Depends(current_actor),
 ) -> dict:
     # 1. Un id con forma rara no llega ni a la copia, ni a la BD, ni a HA.
     if not _ENTITY_ID.fullmatch(entity_id):
@@ -244,21 +283,26 @@ async def post_action(
     # copia y la entidad: el orden de las respuestas es el de la tabla.
     raw = await request.body()
     # 2 y 3. La copia lista y la entidad en ella (para un `limited`, solo si está expuesta).
-    entity = _visible_entity(home, entity_id, principal)
+    entity = await _visible_entity(home, entity_id, principal, who)
     body = _parse(ActionRequest, raw)
-    order = _Order(principal, entity_id, body.action)
+    order = _Order(principal, who, entity_id, body.action)
     # 4. El catálogo: la acción existe para esta entidad y sus parámetros valen.
     await _resolve(order, entity, body)
     # 5. La política. Leer el ajuste es un `await`: después se vuelve a mirar la copia, para
     # decidir y mandar con la entidad (y su exposición a Assist) de este mismo instante.
     overrides = await asyncio.to_thread(store.overrides, order.home_id)
-    entity = _visible_entity(home, entity_id, principal)
+    entity = await _visible_entity(home, entity_id, principal, who)
     spec, data = await _resolve(order, entity, body)
     decision = safe_decide(
         actor_kind(principal),
         catalog.level_of(spec, entity),
         _exposed(entity),
         overrides.get(entity_id),
+        security=security_floor(spec.domain, spec.action, entity.get("device_class")),
+    )
+    # El motivo fino va a la auditoría; si la política falló, un deny `policy_error`.
+    order.decision = decision.fine or AuthzDecision(
+        "deny", "policy_error", "sensitive", action_of("delicate").id
     )
     if decision.kind == "deny":
         reason: DenyReason = decision.reason or "policy_error"
@@ -267,7 +311,18 @@ async def post_action(
     if decision.kind != "allow" and not (decision.kind == "confirm" and body.confirm is True):
         await order.finish("confirmation_required")
         raise _error(409, "confirmation_required")
-    # 6. HA. `call_service` comprueba el túnel antes de su primer `await`.
+    # 6. Un acto sensible queda apuntado ANTES de mandarlo (fila `executing`; `finish` apunta el
+    # resultado en una segunda): si no se puede apuntar, no se manda (503, sin tocar HA).
+    if order.decision.level == "sensitive":
+        try:
+            await audit_required(
+                order.who, order.decision, resource_type="ha_entity", resource_id=entity_id,
+                outcome="executing", target=f"{order.domain}.{order.action}",
+            )
+        except AuditUnavailable:
+            await order.finish("audit_unavailable")
+            raise _error(503, "audit_unavailable") from None
+    # HA. `call_service` comprueba el túnel antes de su primer `await`.
     try:
         await home.call_service(spec.domain, spec.service, data, entity_id)
     except HaError as e:
@@ -280,12 +335,11 @@ async def post_action(
         ha_code = e.code if e.code != "error" and _HA_CODE.fullmatch(e.code) else None
         await order.finish("ha_action_failed", ha_code)
         raise _error(502, "ha_action_failed", **({"ha_code": ha_code} if ha_code else {})) from None
-    # 7.
     await order.finish("ok")
     return {"ok": True}
 
 
-@router.get("/controls")
+@router.get("/controls", dependencies=[gate("ha.home.read")])
 async def get_controls(
     request: Request,
     principal: Principal = Depends(require_any_scope(HOME_READ, HOME_CONTROL)),
@@ -298,7 +352,8 @@ async def get_controls(
         raise _unavailable(home)
     actor = actor_kind(principal)
     # Quien ve la casa sin `home:control` no puede actuar: lo mismo que le diría el `POST`,
-    # sin evaluar la política.
+    # sin evaluar la política: cada fila sale `deny missing_scope` en la respuesta (un 200, no un
+    # acceso denegado: no deja fila de auditoría).
     can_act = not isinstance(principal, Caller) or HOME_CONTROL in principal.device.scopes
     out: dict[str, list[dict]] = {}
     for entity in home.entities():
@@ -314,7 +369,10 @@ async def get_controls(
         for spec in specs:
             level = catalog.level_of(spec, entity)
             decision = (
-                safe_decide(actor, level, exposed, override)
+                safe_decide(
+                    actor, level, exposed, override,
+                    security=security_floor(spec.domain, spec.action, entity.get("device_class")),
+                )
                 if can_act else Decision("deny", MISSING_SCOPE)
             )
             rows.append({
@@ -325,8 +383,8 @@ async def get_controls(
     return {"entities": out}
 
 
-@router.get("/policies")
-async def get_policies(principal: Principal = Depends(require_scope(HOME_ADMIN))) -> dict:
+@router.get("/policies", dependencies=[gate("ha.policies.read")])
+async def get_policies(principal: Principal = Depends(current_principal)) -> dict:
     rows = await asyncio.to_thread(store.list_overrides, _home_id(principal))
     # `mode` es lo guardado tal cual; `known: false` = un valor fuera del contrato (la política
     # lo trata como `blocked`), para que el panel lo señale.
@@ -337,7 +395,9 @@ async def get_policies(principal: Principal = Depends(require_scope(HOME_ADMIN))
 async def put_policy(
     entity_id: str,
     request: Request,
-    principal: Principal = Depends(require_scope(HOME_ADMIN)),
+    principal: Principal = Depends(current_principal),
+    actor: Actor = Depends(current_actor),
+    decision: AuthzDecision = gate("ha.policies.set"),
 ) -> dict:
     if not _ENTITY_ID.fullmatch(entity_id):
         raise _error(404, "entity_not_found")
@@ -348,9 +408,12 @@ async def put_policy(
     if body.mode not in _MODES:
         raise _invalid("mode", "choice")
     by = principal.device.id if isinstance(principal, Caller) else None
-    actor: store.Actor = "device" if by else "machine"
+    by_kind: store.Actor = "device" if by else "machine"
     await asyncio.to_thread(
-        store.set_override, _home_id(principal), entity_id, cast(Override, body.mode), actor, by
+        store.set_override, _home_id(principal), entity_id, cast(Override, body.mode), by_kind, by,
+        lambda s: add_audit(  # `manage`: la fila va en la transacción del ajuste
+            s, actor, decision, resource_type="ha_entity", resource_id=entity_id, target=body.mode
+        ),
     )
     logger.info("ha: ajuste de entidad puesto client_id=%s mode=%s", by or "machine", body.mode)
     return {"ok": True}
@@ -358,11 +421,15 @@ async def put_policy(
 
 @router.delete("/policies/{entity_id:path}")
 async def delete_policy(
-    entity_id: str, principal: Principal = Depends(require_scope(HOME_ADMIN))
+    entity_id: str,
+    principal: Principal = Depends(current_principal),
+    actor: Actor = Depends(current_actor),
+    decision: AuthzDecision = gate("ha.policies.delete"),
 ) -> dict:
     # No mira la copia: la fila de una entidad que ya no está en HA se puede borrar.
     if not _ENTITY_ID.fullmatch(entity_id) or not await asyncio.to_thread(
-        store.delete_override, _home_id(principal), entity_id
+        store.delete_override, _home_id(principal), entity_id,
+        lambda s: add_audit(s, actor, decision, resource_type="ha_entity", resource_id=entity_id),
     ):
         raise _error(404, "entity_not_found")
     by = principal.device.id if isinstance(principal, Caller) else None
@@ -376,11 +443,11 @@ def _positive_int(field: str, value: str) -> int:
     return int(value)
 
 
-@router.get("/actions")
+@router.get("/actions", dependencies=[gate("ha.actions.read")])
 async def get_actions(
     before: str | None = None,
     limit: str | None = None,
-    principal: Principal = Depends(require_scope(HOME_ADMIN)),
+    principal: Principal = Depends(current_principal),
 ) -> dict:
     # `before`: un `id` (entero positivo) o nada. `limit`: se recorta a 1..200.
     before_id = None if before is None else _positive_int("before", before)

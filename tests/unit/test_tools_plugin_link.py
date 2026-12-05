@@ -104,8 +104,8 @@ def client(cid: str = "tv1", user: str | None = None) -> Client:
     return Client(id=cid, key_hash="h", is_active=True, user_id=user, home_id="home")
 
 
-def spec(name: str, *, confirm: bool = False) -> ToolSpec:
-    return ToolSpec(name, f"{name} desc", SCHEMA, confirm, 20)
+def spec(name: str, *, confirm: bool = False, level: str = "operate") -> ToolSpec:
+    return ToolSpec(name, f"{name} desc", SCHEMA, confirm, 20, level)  # type: ignore[arg-type]
 
 
 def wire_call(call_id: str = "p1", tool: str = "tv_netflix") -> dict:
@@ -136,6 +136,7 @@ def env():
     orch = FakeOrchestrator()
     calls = FakeCalls()
     catalog = ToolCatalog()
+    catalog.note_owner("tv", "tv1")  # `tv` es de la tele `tv1` (lo que guarda `claim_family`)
     index = ConversationIndex()
     now = datetime.now(UTC)
     index.add(Conversation("house", "panel", "main", "agent:main:fogar-house", "panel", None, "home", None, now))
@@ -401,7 +402,10 @@ async def test_confirm_tools_not_sent(env):
         DeviceCatalog("tv", (spec("tv_netflix"), spec("tv_off", confirm=True)), ()),
         0.0,
     )
-    catalog.put(client("phone", user="u1"), DeviceCatalog("phone", (spec("ph_ring"),), ()), 0.0)
+    catalog.put(
+        client("phone", user="u1"),
+        DeviceCatalog("phone", (spec("ph_ring", level="read"),), ()), 0.0,
+    )
     catalog.disconnected("phone", time.monotonic())  # en su gracia: sale como offline
     link.start()
     try:
@@ -412,17 +416,46 @@ async def test_confirm_tools_not_sent(env):
     assert payload["tools"] == [
         {
             "name": "tv_netflix", "description": "tv_netflix desc", "input_schema": SCHEMA,
-            "timeout_s": 20, "online": True, "visibility": "household",
+            "timeout_s": 20, "level": "operate", "online": True, "visibility": "household",
         },
         {
             "name": "ph_ring", "description": "ph_ring desc", "input_schema": SCHEMA,
-            "timeout_s": 20, "online": False, "visibility": "person:u1",
+            "timeout_s": 20, "level": "read", "online": False, "visibility": "person:u1",
         },
     ]
+    # Cada audiencia es un TEXTO, como en 5.3: el plugin 0.1.0 rechaza el catálogo entero si un
+    # valor no lo es. El rol no viaja aquí.
     assert payload["audiences"] == {
         "agent:main:fogar-house": "household",
         "agent:main:fogar-mine": "person:u1",
     }
+    assert all(isinstance(v, str) for v in payload["audiences"].values())
+
+
+async def test_tools_above_the_agent_ceiling_are_not_sent(env):
+    # El agente nunca podrá usar `sensitive`/`manage` (techo `operate`): no se le ofrecen.
+    orch, _, catalog, _, _, link = env
+    tools = (spec("tv_state", level="read"), spec("tv_netflix"),
+             spec("tv_type", level="sensitive"), spec("tv_admin_link", level="manage"))
+    catalog.put(client("tv1"), DeviceCatalog("tv", tools, ()), 0.0)
+    link.start()
+    try:
+        await until(lambda: len(orch.catalogs) == 1)
+    finally:
+        await link.aclose()
+    assert [t["name"] for t in orch.catalogs[0]["tools"]] == ["tv_state", "tv_netflix"]
+
+
+async def test_tools_disabled_by_an_admin_are_not_sent(env):
+    orch, _, catalog, _, _, link = env
+    catalog.put(client("tv1"), DeviceCatalog("tv", (spec("tv_netflix"), spec("tv_power")), ()), 0.0)
+    catalog.set_enabled("tv1", "tv_power", False)
+    link.start()
+    try:
+        await until(lambda: len(orch.catalogs) == 1)
+    finally:
+        await link.aclose()
+    assert [t["name"] for t in orch.catalogs[0]["tools"]] == ["tv_netflix"]
 
 
 def test_audiences_last_7_days_newest_first_at_most_200():
@@ -442,6 +475,7 @@ def test_audiences_last_7_days_newest_first_at_most_200():
         index.add(conv(i, timedelta(minutes=i)))
     link = PluginLink(FakeOrchestrator(), FakeCalls(), ToolCatalog(), index, now=lambda: now)
     audiences = link._catalog_payload()["audiences"]
+    assert all(a == "household" for a in audiences.values())
     assert link_mod.AUDIENCE_DAYS == 7 and link_mod.MAX_AUDIENCES == 200
     assert list(audiences) == [f"agent:main:fogar-c{i}" for i in (*range(3, 202), 2)]
     index.add(conv(500, timedelta(seconds=1)))  # la más reciente entra y echa a la más antigua

@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 
 from fogar_gateway.api.openai_routes import V1Caller, _ChatCompletionRequest, chat_completions
 from fogar_gateway.models.schemas import Client, ClientConfig
+from fogar_gateway.services.authz import Actor
 from fogar_gateway.services.channel import ChannelHub
 from fogar_gateway.services.conversations import Conversation
 from fogar_gateway.services.protocol import OrchestratorProtocol
@@ -61,7 +62,8 @@ class _Conversations:
 
 def _caller() -> V1Caller:
     client = Client(id="tv", key_hash="h", is_active=True, scopes=DEFAULT_SCOPES)
-    return V1Caller(client=client, config=ClientConfig())
+    actor = Actor("unknown", "member", client.home_id, None, client.id, client.scopes, "v1", "t")
+    return V1Caller(client=client, config=ClientConfig(), actor=actor)
 
 
 def _body(stream: bool) -> _ChatCompletionRequest:

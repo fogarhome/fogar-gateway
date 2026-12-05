@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from fogar_gateway.core.session_key import AGENT_ID_PATTERN
 from fogar_gateway.db.models import ClientRecord
 from fogar_gateway.models.schemas import CREDENTIAL_MAX_LEN, Capabilities, OutputMode
+from fogar_gateway.services.authz import Level
 from fogar_gateway.services.scopes import MEMBER, ClientType, Role, Scope
 
 # Scopes pedidos o concedidos (#410): sin repetir de más; `write`/`admin` incluyen su `read`.
@@ -112,6 +113,22 @@ class ClientUpdate(BaseModel):
 class DeviceToolSpec(BaseModel):
     name: str
     confirm: bool
+    level: Level  # el efectivo (suelo del gateway), no el declarado
+    enabled: bool = True  # False = un admin la desactivó: ni se ofrece al agente ni se llama
+
+
+class ToolSwitch(BaseModel):
+    """`PUT /home/devices/{id}/tools/{tool}`: activar o desactivar una herramienta del aparato."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: bool
+
+
+class FamilyAssign(BaseModel):
+    """`PUT /home/tools/families/{family}`: el aparato del hogar que la tiene (null = libre)."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    device_id: str | None = Field(max_length=64)
 
 
 class DeviceTools(BaseModel):
@@ -279,6 +296,14 @@ class MeUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     notify_client_id: NotifyClientId | None = None
+
+
+class CurrentPassword(BaseModel):
+    """El cuerpo de `DELETE /auth/devices/{id}` de otro aparato: la contraseña actual."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: Annotated[str, StringConstraints(min_length=1, max_length=1024)]
 
 
 class PasswordSet(BaseModel):

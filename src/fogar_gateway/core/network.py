@@ -14,6 +14,7 @@ origen de confianza ni `TRUSTED_NETWORKS`/`TRUST_LOOPBACK`.
 import functools
 import ipaddress
 import logging
+from typing import Literal
 
 from starlette.requests import HTTPConnection
 
@@ -209,6 +210,29 @@ def resolve_client_ip(connection: HTTPConnection) -> str:
     if foreign_hop or any(h in connection.headers for h in _TUNNEL_HEADERS):
         return NO_REAL_IP
     return ip
+
+
+def origin_class(connection: HTTPConnection) -> Literal["loopback", "lan", "other", "unattributed"]:
+    """De dónde llega, para la auditoría (sin IP): `loopback`, `lan` (privada o local de enlace),
+    `other`, o `unattributed` si no se puede atribuir (detrás de un proxy o túnel).
+
+    shortcut: un par de loopback sin cabeceras de proxy es la CLI en el mismo host (`resolve_client_ip`
+    lo trata como un proxy sin `X-Real-IP`); un proxy local que no añada ninguna cabecera se ve igual,
+    y la auditoría lo llamará `loopback`. Mejorarlo si el gateway se pone detrás de uno así."""
+    ip_text = resolve_client_ip(connection)
+    if ip_text == NO_REAL_IP:
+        peer = connection.client.host if connection.client else ""
+        proxied = any(
+            h in connection.headers for h in ("x-real-ip", "x-forwarded-for", *_TUNNEL_HEADERS)
+        )
+        return "loopback" if _is_loopback(peer) and not proxied else "unattributed"
+    try:
+        ip = ipaddress.ip_address(ip_text)
+    except ValueError:
+        return "unattributed"
+    if ip.is_loopback:
+        return "loopback"
+    return "lan" if ip.is_private or ip.is_link_local else "other"
 
 
 def client_ip_for_log(connection: HTTPConnection) -> str:

@@ -266,17 +266,6 @@ class ConversationService:
             record = s.get(ConversationRecord, conversation_id)
             return Conversation.from_record(record) if record is not None else None
 
-    async def get_visible(
-        self, conversation_id: str, home_id: str, user_id: str | None
-    ) -> Conversation:
-        """La conversación si la puede abrir quien la pide (`Conversation.visible_to`); si no,
-        ConversationNotFound."""
-        conv = await self.get(conversation_id)
-        if conv is None or not conv.visible_to(home_id, user_id):
-            raise ConversationNotFound()
-        self.index.add(conv)
-        return conv
-
     async def note_turn(self, conversation_id: str) -> None:
         """Un turno empieza en la conversación: `turn_count + 1` y `last_turn_at` (también
         en el índice, antes de escribir: la actividad vale aunque falle la BD)."""
