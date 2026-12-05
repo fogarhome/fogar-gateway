@@ -19,28 +19,23 @@ function mount(props: Partial<Props>) {
 }
 
 describe('MensajeConversacion: el progreso', () => {
-  it('la región viva está desde el principio y solo cambia su texto', async () => {
+  it('lo enseña en una línea visual oculta al lector y no lleva región viva propia', async () => {
     const { el, state } = mount({ escribiendo: true, progreso: null })
-    const live = el.querySelector('[aria-live="polite"]')
-    expect(live).not.toBeNull()
-    expect(live!.textContent).toBe('')
+    expect(el.querySelector('[aria-live]')).toBeNull() // lo anuncia ConversacionView, una sola vez
+    expect(el.querySelector('.progreso')).toBeNull()
 
     state.progreso = 'Pensando…'
     await nextTick()
-    expect(el.querySelector('[aria-live="polite"]')).toBe(live) // el mismo nodo, no uno nuevo
-    expect(live!.textContent).toBe('Pensando…')
-    expect(el.querySelector('.progreso')!.textContent).toBe('Pensando…')
-
-    state.progreso = 'Usando ha_call_service…'
-    await nextTick()
-    expect(live!.textContent).toBe('Usando ha_call_service…')
+    const visual = el.querySelector('.progreso')!
+    expect(visual.textContent).toBe('Pensando…')
+    expect(visual.getAttribute('aria-hidden')).toBe('true')
+    expect(el.querySelector('[aria-live]')).toBeNull()
   })
 
-  it('al terminar la respuesta se vacía y la línea visible desaparece', async () => {
+  it('al terminar la respuesta la línea visible desaparece', async () => {
     const { el, state } = mount({ escribiendo: true, progreso: 'Pensando…' })
     state.escribiendo = false
     await nextTick()
-    expect(el.querySelector('[aria-live="polite"]')!.textContent).toBe('')
     expect(el.querySelector('.progreso')).toBeNull()
   })
 })
