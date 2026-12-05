@@ -109,7 +109,7 @@ def test_whole_surface_rejected(raw, reason):
 
 HIDDEN = ("\x07\r\x85\x9b\xad\U0000034f\U0000061c\U0000115f\U0000180b\U0000200b\U0000200e\U00002028"
           "\U00002029\U0000202e\U00002060\U00002066\U0000206a\U00002800\U00003164\U0000feff\U0000ffa0\U0000fff9"
-          "\U00013430\U0001bca0\U0001d173\U000e0041\U000e007f\ud800")
+          "\U00013430\U0001bca0\U0001d173\U000e0041\U000e007f\U000e0100\U000e01ef\ud800")
 
 
 @pytest.mark.parametrize("ch", HIDDEN, ids=lambda c: f"U+{ord(c):04X}")
@@ -121,6 +121,17 @@ def test_emoji_joiners_and_variation_selectors_are_kept():
     # ZWJ (emoji compuesto), VS16 (emoji) y ZWNJ (persa), más \n y \t
     text = "\U0001f469\U0000200d\U0001f4bb \U00002764\U0000fe0f \U00000645\U000006cc\U0000200c\U0000062e\n\tok"
     assert ui.parse_surface(_surface(_md("blk-1", text)))["blocks"][0]["text"] == text
+
+
+@pytest.mark.parametrize("blank", [" ", "\t", "\U00002003", "\U00003000"])
+def test_blank_labels_and_titles_are_rejected(blank):
+    for block in ({"type": "approval", "id": "blk-1", "title": blank}, {**_opts("blk-1", "a", "b"), "prompt": blank}):
+        with pytest.raises(ui.SurfaceInvalid):
+            ui.parse_surface(_surface(block))
+    opts = _opts("blk-1", "a", "b")
+    opts["options"][0]["label"] = blank
+    with pytest.raises(ui.SurfaceInvalid):
+        ui.parse_surface(_surface(opts))
 
 
 def test_repeated_option_value_drops_the_block_also_inside_a_card():
@@ -142,7 +153,11 @@ def test_https_links_with_host_are_accepted(link):
     assert ui.parse_surface(_surface(_md("blk-1", f"[x]({link}) y 3 < 5")))
 
 
-@pytest.mark.parametrize("text", ["[x][]", "[x]\n[x]: https://a.example", "<http://a.example>", "<br>", "![x](https://a.example/p.png)"])
+@pytest.mark.parametrize(
+    "text",
+    ["[x][]", "[x]\n[x]: https://a.example", "> [r]: http://e.example\n\n[r]", "- [r]: http://e.example\n\n[r]",
+     "[a\\]b]: http://e.example\n\n[a\\]b]", "<http://a.example>", "<br>", "![x](https://a.example/p.png)"],
+)
 def test_markdown_constructs_outside_the_subset_are_rejected(text):  # C8
     with pytest.raises(ui.SurfaceInvalid):
         ui.parse_surface(_surface(_md("blk-1", text)))

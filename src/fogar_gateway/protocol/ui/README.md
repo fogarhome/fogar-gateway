@@ -15,6 +15,8 @@ Rules for renderers:
   links). Turn off everything else your markdown library does: reference links, autolinks,
   linkify of bare URLs, images, raw HTML. Next to each link show its parsed host.
 - `text` is plain text: never render it as markdown.
+- Agents: in `markdown`, `][`, `]:`, `![` and `<` followed by a letter, `/`, `!` or `?` reject the
+  block (they would open references, autolinks, images or HTML). Write `a < b`, not `a<b`.
 - A block type you do not support: skip it. If you support none, show `text`.
 - A new surface with the same `surfaceId` replaces the old one entirely.
 - Ids and option values are for replies to the gateway; never show or speak them.

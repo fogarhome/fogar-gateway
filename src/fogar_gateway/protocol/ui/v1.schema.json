@@ -14,7 +14,7 @@
   },
   "$defs": {
     "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}(?![\\s\\S])" },
-    "line": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "line": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "\\S" },
     "block": {
       "oneOf": [
         { "$ref": "#/$defs/markdown" },
@@ -34,7 +34,7 @@
       ]
     },
     "markdown": {
-      "description": "Subset: **bold**, *italic*, `code`, lists and [text](https://host/...) links with an ASCII host. Rejected: any other link target, userinfo (@), reference links and definitions, autolinks and HTML tags (<...), images. Renderers render natively, never HTML, and never linkify bare URLs.",
+      "description": "Subset: **bold**, *italic*, `code`, lists and [text](https://host/...) links with an ASCII host. Rejected: any other link target, userinfo (@), reference links and definitions (`][`, `]:`), autolinks and HTML tags (`<` + letter, `/`, `!`, `?`), images (`![`). Text like `a<b` or `x]: y` is rejected too: write `a < b`. Renderers render natively, never HTML, and never linkify bare URLs.",
       "type": "object",
       "additionalProperties": false,
       "required": ["type", "id", "text"],
@@ -45,7 +45,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 4000,
-          "not": { "pattern": "\\]\\((?!https://[A-Za-z0-9.-]+(?::[0-9]+)?[/?#)])|\\]\\[|(?:^|\\n) {0,3}\\[[^\\]]*\\]:|<[A-Za-z/!?]|!\\[" }
+          "not": { "pattern": "\\]\\((?!https://[A-Za-z0-9.-]+(?::[0-9]+)?[/?#)])|\\]\\[|\\]:|<[A-Za-z/!?]|!\\[" }
         }
       }
     },
@@ -68,7 +68,7 @@
             "required": ["value", "label"],
             "properties": {
               "value": { "$ref": "#/$defs/id" },
-              "label": { "type": "string", "minLength": 1, "maxLength": 80 }
+              "label": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "\\S" }
             }
           }
         }
