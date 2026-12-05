@@ -123,6 +123,22 @@ def test_explicit_url_wins_over_gateway_host(monkeypatch, tmp_path):
     assert _url_seen([], monkeypatch, tmp_path, env="192.168.1.20", gw_url=explicit) == explicit
 
 
+def test_token_option_warns_on_stderr_only_when_given_on_the_command_line(monkeypatch, tmp_path):
+    from fogar_gateway.cli import app
+
+    monkeypatch.setitem(app.COMMANDS, "probe", (f"{__name__}:_probe", "x"))
+    monkeypatch.delenv("FOGAR_GW_TOKEN", raising=False)
+    r = CliRunner().invoke(app.cli, ["--token", "secreto-largo", "--json", "probe"])
+    assert r.exit_code == 0, r.output
+    assert "FOGAR_GW_TOKEN" in r.stderr and "secreto-largo" not in r.stderr
+    assert r.stdout == ""  # --json: nada en stdout
+    monkeypatch.setenv("FOGAR_GW_TOKEN", "secreto-largo")
+    r = CliRunner().invoke(app.cli, ["probe"])
+    assert r.exit_code == 0 and r.stderr == ""  # por entorno, sin aviso
+    r = CliRunner().invoke(app.cli, ["--token", "x", "probe"], obj={})  # anidada, la del menú
+    assert r.exit_code == 0 and r.stderr == ""
+
+
 def test_serve_still_invocable():
     from fogar_gateway.cli.app import cli
 

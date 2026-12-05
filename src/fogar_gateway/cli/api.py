@@ -66,7 +66,7 @@ def resolve_token(explicit: str | None) -> str:
         if token:
             return token
     raise ApiError(
-        "Falta el token de administración: usa --token o la variable FOGAR_GW_TOKEN.", 2
+        "Falta el token de administración: define la variable FOGAR_GW_TOKEN (o --token).", 2
     )
 
 

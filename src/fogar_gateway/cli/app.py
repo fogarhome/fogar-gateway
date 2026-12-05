@@ -108,7 +108,9 @@ def _local_url() -> str:
               help="Directorio base (por defecto FOGAR_GATEWAY_HOME o ~/.fogar-gateway).")
 @click.option("--url", envvar="FOGAR_GW_URL", default=DEFAULT_URL, show_default=True,
               help="Dirección del gateway.")
-@click.option("--token", envvar="FOGAR_GW_TOKEN", help="Token de administración.")
+@click.option("--token", envvar="FOGAR_GW_TOKEN",
+              help="Token de administración. Mejor con FOGAR_GW_TOKEN: aquí queda en el historial "
+                   "de la shell y en `ps`.")
 @click.option("--json", "as_json", is_flag=True, help="Salida JSON, sin estilo.")
 @click.option("--yes", "-y", is_flag=True, help="No preguntar en lo destructivo.")
 @click.pass_context
@@ -116,6 +118,9 @@ def cli(ctx: click.Context, url: str, token: str | None, as_json: bool, yes: boo
     """Administra el gateway de Fogar."""
     if ctx.get_parameter_source("url") == click.core.ParameterSource.DEFAULT:
         url = _local_url()  # el único sitio: todos los comandos leen obj["url"]
+    if ctx.obj is None and ctx.get_parameter_source("token") == click.core.ParameterSource.COMMANDLINE:
+        click.echo("Aviso: --token queda en el historial de la shell y en `ps`; usa la variable "
+                   "FOGAR_GW_TOKEN.", err=True)  # stderr: nunca ensucia la salida de --json
     ctx.obj = {"url": url, "token": token, "json": as_json, "yes": yes}
     if ctx.invoked_subcommand is None:
         from fogar_gateway.cli import menu
