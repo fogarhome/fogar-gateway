@@ -118,6 +118,9 @@ Las personas se gestionan desde la web (Personas) o con `fogar-gw users`. **Si e
 | `/system/sessions/{id}` | GET | Detalle con eventos y latencias por turno. Mismo requisito que el listado |
 | `/system/services/orchestrator` | GET | Estado del orquestador (CONNECTED / RECONNECTING) |
 | `/system/services/orchestrator/reconnect` | POST | Reintenta ya (corta la espera del backoff) — responde 202 con `{"accepted": true}`; `{"accepted": false}` si ya está CONNECTED |
+| `/system/orchestrator/plugin` | GET | Con `home:admin` y rol admin/owner (`manage`): el plugin Fogar de OpenClaw, versión instalada y publicadas (GitHub Releases de `fogarhome/fogar-openclaw`, caché 6 h) con sus notas, `can_install` (+ `reason`), el trabajo de instalación y `checked_at`/`warning` |
+| `/system/orchestrator/plugin/check` | POST | Lo mismo preguntando ya a GitHub (como mucho 1 vez por minuto) |
+| `/system/orchestrator/plugin/install` | POST | `{"version", "confirm": true}` → `202 {"job"}`: instala en segundo plano una versión de la lista oficial (comprueba su sha256; solo con OpenClaw en esta máquina). `409 confirmation_required`/`install_in_progress`, `422 unknown_version`, `503 cannot_install`/`audit_unavailable`. Ver [`docs/client-protocol.md` §19](docs/client-protocol.md#actualizar-el-plugin-fogar) |
 | `/system/services/transcriber` | GET | Estado del proveedor STT activo (`provider`; con fogar, reachability en vivo; con ElevenLabs, salud cacheada + `counters`) |
 | `/system/services/tts` | GET | Estado del proveedor TTS activo (`provider`, breaker, último error; con ElevenLabs, `counters`) |
 | `/system/speech` | GET | Proveedores de voz activos (`stt`, `tts`) y puerta de audio efectiva |
@@ -183,6 +186,8 @@ fogar-gw access                 # por dónde entrar: la URL del panel, verificad
 fogar-gw access setup           # activa HTTPS (Tailscale en el primer puerto libre de 8444, 8445, 9443, 10443, 18443, o tu dominio) y después lista las vías
 fogar-gw serve [--create-db]    # arranca el gateway (puerto 8004, host GATEWAY_HOST); lo usa el servicio, no hace falta lanzarlo a mano y no sale en `--help`
 fogar-gw doctor                 # diagnóstico: configuración, BD, permisos, candado, gateway y servicios
+fogar-gw plugin check           # el plugin Fogar de OpenClaw: instalado, publicadas y sus notas
+fogar-gw plugin update [VERSIÓN] [--yes]   # instala la última (o VERSIÓN) y espera; sin OpenClaw aquí, dice cómo hacerlo a mano
 fogar-gw config show            # ajustes efectivos y su origen (entorno, config.env o por defecto)
 fogar-gw config get <AJUSTE> | validate
 fogar-gw config set <AJUSTE> [VALOR|-]   # escribe en config.env; unset <AJUSTE> lo quita
@@ -397,7 +402,7 @@ El gateway se conecta a OpenClaw como `gateway-client`/`backend` pidiendo `opera
 
 - **OpenClaw en esta máquina:** basta el token compartido (`OPENCLAW_TOKEN`); OpenClaw se fía de la conexión local y concede los permisos pedidos, sin emparejar.
 - **OpenClaw en otra máquina** (Tailscale, LAN, o en Docker con el puerto publicado): la primera vez OpenClaw pide aprobar el gateway como dispositivo. El gateway lo dice en el log, en `fogar-gw status`/`doctor` y en `/system/state`, con el comando exacto: `openclaw devices approve <id>`, en la máquina de OpenClaw. Tras aprobarlo, el gateway recibe un **token de dispositivo**, lo guarda en ese fichero y conecta con él (aunque cambie el token compartido); si OpenClaw lo revoca, vuelve al token compartido y, si hace falta, a pedir aprobación.
-- **Herramientas de los aparatos (#480):** para que el agente use las de la tele, instala a mano el plugin `fogar` en OpenClaw desde [fogarhome/fogar-openclaw](https://github.com/fogarhome/fogar-openclaw) (sigue sus instrucciones; necesita el `gatewayDeviceId` del gateway) y dale `tools:provide` a la tele; `fogar-gw status` dice «plugin Fogar v… (tv)», o «plugin no instalado». Protocolo: [`docs/client-protocol.md` §19](docs/client-protocol.md#19-herramientas-para-el-agente-480) y [`docs/openclaw-protocol.md`](docs/openclaw-protocol.md).
+- **Herramientas de los aparatos (#480):** para que el agente use las de la tele, instala a mano el plugin `fogar` en OpenClaw desde [fogarhome/fogar-openclaw](https://github.com/fogarhome/fogar-openclaw) (sigue sus instrucciones; necesita el `gatewayDeviceId` del gateway) y dale `tools:provide` a la tele; `fogar-gw status` dice «plugin Fogar v… (tv)», o «plugin no instalado». Con él instalado, las versiones nuevas se ven en `status`/`doctor` («hay plugin X.Y.Z») y se instalan con `fogar-gw plugin update` (con OpenClaw en esta máquina; si no, el comando dice cómo hacerlo allí). Protocolo: [`docs/client-protocol.md` §19](docs/client-protocol.md#19-herramientas-para-el-agente-480) y [`docs/openclaw-protocol.md`](docs/openclaw-protocol.md).
 - **Por Tailscale (lo recomendado para otra máquina):** si OpenClaw se publica en la tailnet con su `tailscale serve` (`gateway.tailscale.mode: serve`), sigue escuchando solo en loopback y se llega con TLS: `OPENCLAW_HOST=<máquina>.<tailnet>.ts.net`, `OPENCLAW_PORT=443` y `OPENCLAW_TLS=true`. No abras el puerto 18789 a la red ni lo pongas detrás de otro proxy inverso: con cabeceras de proxy y sin `gateway.trustedProxies`, OpenClaw responde 403.
 
 > **El gateway nunca crea una BD por su cuenta.** Si no la encuentra en `<base>/data/gateway.db`
@@ -544,6 +549,7 @@ Variables de entorno o, si no, de `<base>/config.env` (instalación nativa). En 
 | `OPENCLAW_PORT` | `18789` | Puerto de OpenClaw |
 | `OPENCLAW_TLS` | `false` | `true` = conecta por `wss://` (OpenClaw de otra máquina tras TLS, p. ej. Tailscale) |
 | `OPENCLAW_TOKEN` | — | Token de OpenClaw. Sin él el gateway arranca con un aviso, pero OpenClaw rechaza la conexión (`/ready` 503) |
+| `OPENCLAW_BIN` | — | Ruta absoluta del comando de OpenClaw con el que el gateway instala el plugin Fogar (`fogar-gw plugin update`). Vacío = `openclaw` del `PATH` o, si no está (el servicio systemd no suele tenerlo), `node ~/.openclaw/git-install/openclaw-launcher.mjs`. Solo cuenta con OpenClaw en esta máquina (`OPENCLAW_HOST` loopback) |
 | `ADMIN_TOKEN` | — | Token de la máquina (`X-Admin-Token`, puede todo: la CLI y la recuperación); la web ya no lo usa, entra con usuario y contraseña. Vacío lo deshabilita. Al menos 32 caracteres (uno más corto arranca con un aviso, pero `doctor` lo marca como fallo) |
 | `DEFAULT_AGENT` | — | Agente por defecto de la instalación (#245): en la cascada, después del `default_agent` del cliente y antes del de OpenClaw; también el de una conversación nueva. Vacío = el de OpenClaw. Si no está en OpenClaw, avisa al conectar. Es un id de agente de OpenClaw (letras, cifras, `_` y `-`, hasta 64, empezando por letra o cifra), la misma regla que `default_agent` y `allowed_agents` de un cliente. Sin distinguir mayúsculas: se usa en minúsculas, como en OpenClaw (`Main` es `main`); `/home/devices` guarda y devuelve también en minúsculas `default_agent` y `allowed_agents` |
 | `CONVERSATION_DAY_START_HOUR` | `5` | Hora local (0–23) a la que empieza el día de las conversaciones por defecto. En Docker la hora local es la de `TZ` (ver [Docker](#docker-alternativa)) |
