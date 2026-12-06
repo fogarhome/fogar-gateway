@@ -55,7 +55,8 @@ def filter_lines(lines: Iterable[str], min_level: str | None, session: str | Non
         if text.startswith("{") or _level_of(text) is not None:
             keep, in_tb = matches(text, min_level, session), False
             ok = keep
-        elif text in _TB_START or text.startswith((" ", "\t")) or (in_tb and not text):
+        # Una línea en blanco hereda siempre: separa los tracebacks encadenados tras `Error: …`.
+        elif text in _TB_START or text.startswith((" ", "\t")) or not text:
             in_tb = in_tb or text in _TB_START
             ok = matches(text, min_level, session) if keep is None else keep
         elif in_tb and _EXC_LINE.match(text):

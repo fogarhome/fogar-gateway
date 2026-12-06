@@ -57,6 +57,17 @@ def test_info_header_drops_its_traceback_with_level_error():
     assert _filter([TEXT.format("INFO"), *TB, TEXT.format("ERROR")], "ERROR") == [TEXT.format("ERROR")]
 
 
+CHAINED = [*TB, "", "During handling of the above exception, another exception occurred:", "", *TB]
+
+
+def test_chained_traceback_follows_its_header_as_a_whole():
+    # la línea en blanco tras `ZeroDivisionError: …` no corta el bloque
+    assert _filter([TEXT.format("INFO"), *CHAINED, TEXT.format("ERROR")], "ERROR") == [TEXT.format("ERROR")]
+    other = "2026-11-03 10:00:00,123 | fogar_gateway.core | INFO | otra sid-2"
+    lines = [TEXT.format("ERROR"), *CHAINED]
+    assert _filter([*lines, other], None, "sid-1") == lines
+
+
 def test_lines_without_level_outside_a_traceback_are_judged_alone():
     """Lo que Python imprime fuera de logging no hereda el INFO anterior."""
     for odd in ("Fatal Python error: Segmentation fault", "Exception ignored in: <x>",
