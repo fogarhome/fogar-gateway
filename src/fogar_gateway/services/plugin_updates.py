@@ -113,14 +113,10 @@ def version_key(version: str) -> tuple[int, ...]:
     return tuple(int(p) for p in version.split("."))
 
 
-def _official(url: object) -> bool:
-    """Un fichero de una release de `REPO` en github.com (lo que da `browser_download_url`)."""
-    if not isinstance(url, str):
-        return False
-    parts = urlsplit(url)
-    return parts.scheme == "https" and parts.netloc == "github.com" and parts.path.startswith(
-        _DOWNLOAD_PREFIX
-    )
+def _official(url: object, tag: str, name: str) -> bool:
+    """Exactamente el fichero `name` de la release `tag` de `REPO` en github.com (lo que da
+    `browser_download_url`); `tag` ya es `vX.Y.Z` o `X.Y.Z`, así que no cabe un `..`."""
+    return url == f"https://github.com{_DOWNLOAD_PREFIX}{tag}/{name}"
 
 
 def _trusted(url: str, *, api: bool) -> bool:
@@ -153,7 +149,7 @@ def parse_releases(payload: object) -> list[Release]:
             if isinstance(a, dict)
         }
         package, sums = urls.get(package_name(version)), urls.get(SUMS_NAME)
-        if not (_official(package) and _official(sums)):
+        if not (_official(package, tag, package_name(version)) and _official(sums, tag, SUMS_NAME)):
             continue
         notes = raw.get("body")
         published = raw.get("published_at")

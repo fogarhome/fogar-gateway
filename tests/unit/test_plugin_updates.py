@@ -154,6 +154,23 @@ async def test_overview_lists_official_versions_newest_first(env, gh):
     assert body["job"] is None
 
 
+@pytest.mark.parametrize("url", [
+    f"{DL}/v4.0.0/../../../evil/repo/releases/download/v4.0.0/{pu.package_name('4.0.0')}",
+    f"{DL}/v3.9.0/{pu.package_name('4.0.0')}",  # el paquete de otra release
+    f"{DL}/v4.0.0/{pu.package_name('4.0.0')}?x=1",
+    f"{DL}/v4.0.0/sub/{pu.package_name('4.0.0')}",
+])
+def test_only_the_exact_release_url_is_official(url):
+    raw = release("4.0.0")
+    raw["assets"][0]["browser_download_url"] = url
+    assert pu.parse_releases([raw]) == []
+    assert [r.version for r in pu.parse_releases([release("4.0.0")])] == ["4.0.0"]
+    bare = {**release("4.0.0"), "tag_name": "4.0.0"}  # un tag sin `v`: su URL, tal cual
+    for asset in bare["assets"]:
+        asset["browser_download_url"] = asset["browser_download_url"].replace("/v4.0.0/", "/4.0.0/")
+    assert [r.version for r in pu.parse_releases([bare])] == ["4.0.0"]
+
+
 async def test_the_list_is_cached_six_hours(env, gh):
     updates, _, clock, _ = env
     await updates.overview()
