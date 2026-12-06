@@ -380,6 +380,28 @@ async def test_hello_is_retried_until_the_new_version_answers(gh):
     assert (await finished(updates))["status"] == "done"
 
 
+async def test_hello_waits_about_90_s_for_openclaw_to_reload(gh):
+    """OpenClaw puede tardar ~60 s en recargar el plugin: se sigue preguntando ~90 s y se para en
+    cuanto contesta la versión nueva."""
+    answers = iter(["0.2.1"] * 10 + ["0.3.0"])
+    slept: list[float] = []
+
+    async def hello() -> str | None:
+        return next(answers)
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    updates = PluginUpdates(
+        lambda: "0.2.1", hello, transport=httpx.MockTransport(gh.handler),
+        command=lambda: (["/x/openclaw"], None), run=FakeRun(), sleep=sleep,
+    )
+    await updates.install("0.3.0", ok_audit)
+    assert (await finished(updates))["status"] == "done"
+    assert slept == [pu.HELLO_RETRY_S] * 10
+    assert pu.HELLO_TRIES * pu.HELLO_RETRY_S >= 90
+
+
 async def test_summary_has_no_network(env, gh):
     updates, _, _, _ = env
     assert updates.summary() == {"latest": None, "job": None}

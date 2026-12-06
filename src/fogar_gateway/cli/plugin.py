@@ -13,7 +13,7 @@ from fogar_gateway.cli.tools import newer
 PATH = "/system/orchestrator/plugin"
 API_TIMEOUT_S = 15.0  # el gateway puede estar preguntando a GitHub (10 s como mucho)
 POLL_S = 1.0
-WAIT_S = 6 * 60.0  # el plazo de OpenClaw (5 min) y la comprobación de después
+WAIT_S = 10 * 60.0  # el plazo de OpenClaw (5 min) y la comprobación de después (~90 s y cada hello)
 
 CANNOT = {
     "remote_orchestrator": "OpenClaw está en otra máquina: actualízalo allí",

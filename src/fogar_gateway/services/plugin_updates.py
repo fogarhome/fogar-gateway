@@ -12,8 +12,10 @@ Instalar solo acepta una **versión** de esa lista (nunca una URL ni una ruta: l
 (`installing` → `done` | `failed` + `reason`): descarga los dos ficheros (≤ `MAX_BYTES`, solo
 `github.com` y `*.githubusercontent.com`, también en cada redirección), comprueba el sha256 con la
 línea de `SHA256SUMS`, lo escribe en un directorio temporal nuevo y ejecuta
-`<openclaw> plugins install npm-pack:<tgz> --force` sin shell y con plazo. Después, otro
-`fogar.hello` (que reenvía el catálogo): `done` solo si contesta la versión pedida.
+`<openclaw> plugins install npm-pack:<tgz> --force` sin shell y con plazo. Después, un
+`fogar.hello` (que reenvía el catálogo) cada `HELLO_RETRY_S` (6 s) hasta `HELLO_TRIES` (15) veces,
+unos 90 s, porque OpenClaw tarda hasta ~60 s en recargar el plugin: `done` en cuanto contesta la
+versión pedida, `not_applied` si no llega.
 
 Solo se instala con OpenClaw en esta máquina (`OPENCLAW_HOST` loopback) y su comando a mano
 (`OPENCLAW_BIN`, `openclaw` del PATH o el launcher de la instalación local). De la salida del
@@ -59,8 +61,9 @@ MAX_LIST_BYTES = 2 * 1024 * 1024
 MAX_REDIRECTS = 5
 MAX_NOTES = 8000
 INSTALL_TIMEOUT_S = 300.0
-HELLO_TRIES = 3
-HELLO_RETRY_S = 2.0
+# ~90 s: OpenClaw drena el plugin hasta 60 s al recargarlo (esperas de 25 s incluidas).
+HELLO_TRIES = 15
+HELLO_RETRY_S = 6.0
 FIRST_CHECK_S = 60.0  # la primera consulta del bucle, ya con el gateway en marcha
 LAUNCHER = Path(".openclaw/git-install/openclaw-launcher.mjs")  # bajo el HOME
 
