@@ -4,6 +4,25 @@
 from typing import Any
 
 
+def newer(latest: Any, installed: Any) -> bool:
+    """¿Es `latest` (X.Y.Z) posterior a `installed`? False si alguna no es una versión."""
+    try:
+        return tuple(map(int, str(latest).split("."))) > tuple(map(int, str(installed).split(".")))
+    except ValueError:
+        return False
+
+
+def _update_note(block: dict[str, Any]) -> str:
+    """La instalación en curso o la versión nueva publicada (`latest`, `job`); "" si nada."""
+    job = block.get("job")
+    if isinstance(job, dict) and job.get("status") == "installing":
+        return f" · instalando el plugin {job.get('version')}"
+    latest = block.get("latest")
+    if newer(latest, block.get("version")):
+        return f" · hay plugin {latest} · fogar-gw plugin update"
+    return ""
+
+
 def describe(block: Any) -> tuple[str, str] | None:
     """`(nivel, texto)` del bloque; None si el gateway no lo manda (anterior a las herramientas)
     o con otra forma. Nivel: ok, info o warn (nombres desconocidos)."""
@@ -15,7 +34,7 @@ def describe(block: Any) -> tuple[str, str] | None:
     if status == "unknown":
         return "info", "sin comprobar (OpenClaw no está conectado)"
     if status != "ok":
-        return "warn", "el plugin Fogar no responde bien"
+        return "warn", "el plugin Fogar no responde bien" + _update_note(block)
     families = block.get("families")
     names = ", ".join(families) if isinstance(families, dict) else ""
     devices = block.get("devices")
@@ -29,6 +48,7 @@ def describe(block: Any) -> tuple[str, str] | None:
     if shown:
         return "warn", (
             f"{text} · hay aparatos con herramientas que el plugin no conoce ({', '.join(shown)}): "
-            "actualiza el plugin Fogar"
+            "actualiza el plugin Fogar" + (_update_note(block) or " (fogar-gw plugin check)")
         )
-    return "ok", text
+    note = _update_note(block)
+    return ("info" if note else "ok"), text + note

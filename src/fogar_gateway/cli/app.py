@@ -29,6 +29,7 @@ COMMANDS: dict[str, tuple[str, str]] = {
     "migrate": ("fogar_gateway.cli.migrate:migrate", "Copia una instalación Docker a la nativa."),
     "onboard": ("fogar_gateway.cli.onboard:onboard", "Asistente: OpenClaw, voz, servicio y dashboard."),
     "pair": ("fogar_gateway.cli.pair:pair", "Empareja un cliente con un código."),
+    "plugin": ("fogar_gateway.cli.plugin:plugin", "El plugin Fogar de OpenClaw: check, update."),
     "serve": ("fogar_gateway.cli.serve:serve", "Arranca el gateway."),
     "start": ("fogar_gateway.cli.service:start", "Arranca el servicio."),
     "status": ("fogar_gateway.cli.status:status", "Estado del gateway y sus servicios."),
@@ -46,7 +47,7 @@ SECTIONS: list[tuple[str, list[str]]] = [
     ("Día a día", ["status", "pair", "users", "clients", "logs"]),
     ("Entrar", ["access"]),
     ("Servicio", ["start", "stop", "restart", "install", "uninstall"]),
-    ("Avanzado", ["config", "doctor", "token", "migrate", "version", "init"]),
+    ("Avanzado", ["config", "doctor", "plugin", "token", "migrate", "version", "init"]),
 ]
 # Invocables pero fuera de la ayuda: `serve` lo lanza el servicio, no hace falta a mano.
 HIDDEN = {"serve"}
