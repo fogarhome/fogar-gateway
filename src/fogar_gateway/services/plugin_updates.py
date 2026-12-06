@@ -139,8 +139,7 @@ def parse_releases(payload: object) -> list[Release]:
         if not isinstance(raw, dict) or raw.get("draft") is not False or raw.get("prerelease"):
             continue
         tag = raw.get("tag_name")
-        version = tag.removeprefix("v") if isinstance(tag, str) else ""
-        if not VERSION.fullmatch(version):
+        if not isinstance(tag, str) or not VERSION.fullmatch(version := tag.removeprefix("v")):
             continue
         assets = raw.get("assets")
         urls = {
