@@ -31,9 +31,12 @@ jobs:
         > src/fogar_gateway/_version.py &&
         sed -i "s/^FOGAR_RELEASE=.*/FOGAR_RELEASE=$VERSION/" install.sh &&
         grep -qx "FOGAR_RELEASE=$VERSION" install.sh
-      # Sin secretos. uv y pnpm fijados (pnpm, el de packageManager de web/package.json).
+      # Sin secretos. uv fijado con su hash (wheel manylinux x86_64 de PyPI); pnpm, el de packageManager
+      # de web/package.json (verificado contra la integridad del registro de npm).
       build: >-
-        python3 -m venv "$RUNNER_TEMP/uv" && "$RUNNER_TEMP/uv/bin/pip" install --quiet uv==0.13.7 &&
+        python3 -m venv "$RUNNER_TEMP/uv" &&
+        echo "uv==0.13.7 --hash=sha256:2c9bdc4a872b60a93c5f26c0791089ea11585a4f9d3b3c017d78eb8487505e25" > "$RUNNER_TEMP/uv-req.txt" &&
+        "$RUNNER_TEMP/uv/bin/pip" install --quiet --only-binary :all: --require-hashes -r "$RUNNER_TEMP/uv-req.txt" &&
         export PATH="$RUNNER_TEMP/uv/bin:$PATH" &&
         npm install -g --ignore-scripts "pnpm@$(jq -r '.packageManager | sub("^pnpm@"; "")' web/package.json)" &&
         uv export --frozen --no-dev --no-emit-project --no-hashes -o constraints.txt &&

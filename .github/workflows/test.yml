@@ -484,7 +484,7 @@ jobs:
       - name: shellcheck install.sh
         run: uvx --from shellcheck-py==0.11.0.1 shellcheck install.sh
 
-      # El prepareCmd compila la web y construye el wheel de la release (M18).
+      # El build de la release compila la web y construye el wheel (M18).
       - uses: pnpm/action-setup@v6
         with:
           package_json_file: web/package.json
