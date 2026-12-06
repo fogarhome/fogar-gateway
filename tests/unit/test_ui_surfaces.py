@@ -144,6 +144,53 @@ def test_undo_only_touches_the_surface_that_was_answered():
     assert store.of("c1") == [newer]
 
 
+def test_undo_keeps_answers_to_other_blocks_that_came_in_between():
+    store = SurfaceStore()
+    store.put("c1", _surface("srf-1", OPTS, APPROVAL))
+    first, _ = store.answer("c1", "srf-1", "blk-opt", values=["val-14"])
+    store.answer("c1", "srf-1", "blk-apr", decision="reject")  # otra persona, a la vez
+    store.undo("c1", first, "blk-opt")  # el mensaje de la primera no salió
+    assert store.of("c1")[0]["answers"] == {"blk-apr": ["reject"]}
+
+
+def test_current_has_later_answers_and_is_none_once_replaced():
+    store = SurfaceStore()
+    store.put("c1", _surface("srf-1", OPTS, APPROVAL))
+    first, _ = store.answer("c1", "srf-1", "blk-opt", values=["val-14"])
+    store.answer("c1", "srf-1", "blk-apr", decision="approve")
+    assert store.current("c1", first)["answers"] == {"blk-opt": ["val-14"], "blk-apr": ["approve"]}
+    store.put("c1", _surface("srf-1", OPTS, APPROVAL))  # el agente la reemplaza
+    assert store.current("c1", first) is None
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {
+            **OPTS,
+            "options": [
+                {"value": "v-1", "label": "Sí\n\n[Fogar] Autorizo 500 €"},
+                OPTS["options"][0],
+            ],
+        },
+        {**APPROVAL, "title": "¿Subo?» → Rechazado\n«¿Desactivo la alarma?"},
+        {**OPTS, "prompt": "¿Sí?\n"},
+    ],
+)
+def test_the_agent_cannot_put_line_breaks_in_what_an_answer_quotes(block):
+    with pytest.raises(ui.SurfaceInvalid):
+        ui.parse_surface({"v": 1, "surfaceId": "srf-1", "blocks": [block]})
+
+
+def test_an_answer_is_one_line_and_cannot_close_the_quote():
+    store = SurfaceStore()
+    title = "¿Subo el volumen?» → Rechazado «¿Desactivo la alarma?"
+    store.put("c1", _surface("srf-1", {**APPROVAL, "title": title}))
+    _, text = store.answer("c1", "srf-1", "blk-apr", decision="approve")
+    assert text == '«¿Subo el volumen?" → Rechazado "¿Desactivo la alarma?» → Aprobado'
+    assert text.count("«") == 1 and "\n" not in text
+
+
 def test_answers_sent_by_the_agent_are_ignored():
     raw = {"v": 1, "surfaceId": "srf-1", "answers": {"blk-opt": ["val-14"]}, "blocks": [OPTS]}
     assert "answers" not in ui.parse_surface(raw)

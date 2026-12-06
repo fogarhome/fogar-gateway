@@ -20,7 +20,7 @@
   },
   "$defs": {
     "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}(?![\\s\\S])" },
-    "line": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "\\S" },
+    "line": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "^[^\\n]*\\S[^\\n]*(?![\\s\\S])", "description": "One visible line: no line breaks (an answer quotes it to the agent)." },
     "block": {
       "oneOf": [
         { "$ref": "#/$defs/markdown" },
@@ -74,7 +74,7 @@
             "required": ["value", "label"],
             "properties": {
               "value": { "$ref": "#/$defs/id" },
-              "label": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "\\S" }
+              "label": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[^\\n]*\\S[^\\n]*(?![\\s\\S])" }
             }
           }
         }

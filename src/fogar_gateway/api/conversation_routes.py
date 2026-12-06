@@ -407,7 +407,11 @@ async def post_ui_action(
         # Aún no se publicó contestada: basta con quitar la respuesta del almacén.
         store.undo(conversation.id, answered, body.blockId)
         raise
-    publish_surface(hub, conversation, answered)
+    # Como está ahora (`_send` puede tardar): con las respuestas que llegaron entre medias; si el
+    # agente ya la reemplazó, no se publica la vieja.
+    now = store.current(conversation.id, answered)
+    if now is not None:
+        publish_surface(hub, conversation, now)
     return JSONResponse({"message_id": message_id}, status_code=status.HTTP_202_ACCEPTED)
 
 

@@ -29,7 +29,9 @@ if TYPE_CHECKING:
     from fogar_gateway.services.channel import ChannelHub
 
 MAX_PER_CONVERSATION = 20
-MAX_CONVERSATIONS = 500
+# Una superficie guardada ronda los 14 KB como mucho (`text` duplica el contenido): 50 por 20 son
+# unos 14 MB en el peor caso (revisión de seguridad de la fase C1).
+MAX_CONVERSATIONS = 50
 APPROVE, REJECT = "approve", "reject"
 _DECISION_TEXT = {APPROVE: "Aprobado", REJECT: "Rechazado"}
 
@@ -48,7 +50,9 @@ UI_SHOW_SPEC = ToolSpec(
         "their choice arrives as a new message from them, like anything they type. Voice-only "
         "devices do not see surfaces: keep the essential question in your text reply too. A new "
         "surface with the same surfaceId replaces the old one (use it to update steps). In "
-        "markdown, only [text](https://host/...) links; never `a<b`, `][`, `]:` or `![`."
+        "markdown, only [text](https://host/...) links; never `a<b`, `][`, `]:` or `![`. An "
+        "approval is a question, not an authorization: anyone who can write in this "
+        "conversation may answer it."
     ),
     input_schema=_INPUT_SCHEMA,
     confirm=False,
@@ -74,6 +78,12 @@ def _block(surface: dict[str, Any], block_id: str) -> dict[str, Any] | None:
     return None
 
 
+def _one_line(text: str) -> str:
+    """Un texto del agente citado en la respuesta: una línea y sin sus comillas, para que una
+    pregunta o etiqueta no pueda cerrar la cita y añadir otra respuesta que nadie dio."""
+    return " ".join(text.split()).replace("«", '"').replace("»", '"')
+
+
 def _answer_of(
     block: dict[str, Any], values: list[str] | None, decision: str | None
 ) -> tuple[list[str], str]:
@@ -86,9 +96,10 @@ def _answer_of(
             raise ActionInvalid("invalid_answer")
         if len(chosen) > 1 and not many:
             raise ActionInvalid("invalid_answer")
-        return chosen, f"«{block['prompt']}» → {', '.join(labels[v] for v in chosen)}"
+        picked = ", ".join(_one_line(labels[v]) for v in chosen)
+        return chosen, f"«{_one_line(block['prompt'])}» → {picked}"
     if block["type"] == "approval" and decision in _DECISION_TEXT and values is None:
-        return [decision], f"«{block['title']}» → {_DECISION_TEXT[decision]}"
+        return [decision], f"«{_one_line(block['title'])}» → {_DECISION_TEXT[decision]}"
     if block["type"] in ("options", "approval"):
         raise ActionInvalid("invalid_answer")
     raise ActionInvalid("not_answerable")
@@ -141,13 +152,20 @@ class SurfaceStore:
         surfaces[surface_id] = updated
         return updated, text
 
+    def current(self, conversation_id: str, answered: dict[str, Any]) -> dict[str, Any] | None:
+        """Cómo está ahora la superficie que se contestó (con las respuestas que llegaron entre
+        medias), o None si ya se reemplazó o salió. Misma superficie = mismos `blocks`: cada
+        `put` trae una lista nueva y una respuesta la conserva."""
+        now = self._by_conversation.get(conversation_id, {}).get(answered["surfaceId"])
+        return now if now is not None and now["blocks"] is answered["blocks"] else None
+
     def undo(self, conversation_id: str, answered: dict[str, Any], block_id: str) -> None:
-        """Quita la respuesta si su mensaje no llegó al agente; solo si la superficie sigue siendo
-        la que la apuntó (una nueva con el mismo `surfaceId` no se toca)."""
-        surfaces: dict[str, dict[str, Any]] = self._by_conversation.get(conversation_id, {})
-        if surfaces.get(answered["surfaceId"]) is answered:
-            answers = {k: v for k, v in answered["answers"].items() if k != block_id}
-            surfaces[answered["surfaceId"]] = {**answered, "answers": answers}
+        """Quita la respuesta de `block_id` si su mensaje no llegó al agente, sin tocar las de
+        otros bloques ni una superficie nueva con el mismo `surfaceId`."""
+        now = self.current(conversation_id, answered)
+        if now is not None:
+            answers = {k: v for k, v in now["answers"].items() if k != block_id}
+            self._by_conversation[conversation_id][now["surfaceId"]] = {**now, "answers": answers}
 
 
 @publishes(ACTIONS["conversations.read"])

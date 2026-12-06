@@ -321,13 +321,17 @@ def test_a_private_conversation_of_someone_else_is_a_404_for_everyone_but_the_ma
     for path in (f"/conversations/{hers}", f"/conversations/{hers}/messages", "/conversations/no-existe"):
         r = client.get(path, headers=owner)  # ni siquiera una dueña ve la privada de otra
         assert r.status_code == 404 and r.json()["detail"] == "Conversation not found"
+    # Ni contestar una superficie de UI suya (fogar.ui): el mismo 404, antes de mirar el cuerpo.
+    answer = {"surfaceId": "srf-1", "blockId": "blk-1", "decision": "approve"}
+    r = client.post(f"/conversations/{hers}/ui-actions", json=answer, headers=owner)
+    assert r.status_code == 404 and r.json()["detail"] == "Conversation not found"
     assert client.get(f"/conversations/{hers}", headers=admin_headers).status_code != 404  # la máquina, todas
     # Visible para el aparato del hogar solo la del hogar.
     assert client.get(f"/conversations/{home}", headers=world["unknown"]).status_code != 404
     assert client.get(f"/conversations/{mine}", headers=world["unknown"]).status_code == 404
     # Quien lo intenta queda en la auditoría (no el que pregunta por un id que no existe).
     denies = [r for r in _rows(db_engine) if r.reason == "not_visible"]
-    assert {r.resource_id for r in denies} == {hers, mine}
+    assert {r.resource_id for r in denies} == {hers, mine}  # `hers`, también por ui-actions
     assert {r.device_id for r in denies} == {"movil-duena", "tele"}
 
 

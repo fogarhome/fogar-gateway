@@ -1792,7 +1792,8 @@ entry with `online: true`, `visibility: "household"` (every Fogar conversation),
 is refused (`unknown_tool`), so nobody can take `ui_show`. A call is decided like any other
 (`authorize` at `read`, audited and recorded with no provider), validated with
 `services/ui.py` (`invalid_args` if the surface is invalid) and answered at once with
-`{"shown": true}`: the person's answer reaches the agent later as a new user message.
+`{"shown": true}`: the person's answer reaches the agent later as a new user message. It is not
+in any device's catalog, so an admin cannot disable it from the panel like a device tool.
 
 **What the plugin does with it** (the contract the gateway expects; written in task 11, not
 observed against a real run of the final plugin yet). Its tool factory runs every turn with the
