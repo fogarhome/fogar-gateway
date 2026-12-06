@@ -59,6 +59,8 @@ MISSING_RETRY_S = 300.0
 RETRY_S = 30.0  # sin conexión o con un hello fallido; la reconexión no espera a esto
 POLL_ERROR_BACKOFF_S = 1.0  # una espera rechazada por otra causa: se reintenta sin martillear
 CLOSE_CALLS_S = 2.0  # lo que `aclose` deja a las llamadas en vuelo para registrarse
+# Un `needCatalog` como mucho cada tanto: un plugin que lo pide en bucle no martillea OpenClaw.
+NEED_CATALOG_MIN_S = 5.0
 MAX_UNKNOWN = 64
 # Niveles que el agente puede usar (su techo es `operate`, `authz/engine.py`): lo demás no va al plugin.
 AGENT_LEVELS = frozenset({"read", "operate"})
@@ -134,6 +136,7 @@ class PluginLink:
         self._dropped = False  # `fail_all` ya se hizo por esta caída
         self._wake = asyncio.Event()
         self._catalog_dirty = False
+        self._need_catalog_at: float | None = None  # el último `needCatalog` atendido
         self._supervisor: asyncio.Task[None] | None = None
         self._polls: list[asyncio.Task[None]] = []
         self._push_task: asyncio.Task[None] | None = None
@@ -330,10 +333,19 @@ class PluginLink:
                 continue
             refused = 0
             if payload.get("needCatalog") is True:
-                self.catalog_changed()  # el plugin se recargó y está vacío
+                self._on_need_catalog()
             raw = payload.get("call")
             if raw is not None:
                 self._dispatch(raw)
+
+    def _on_need_catalog(self) -> None:
+        """El plugin se recargó y está vacío: otro catálogo, salvo si ya se atendió uno hace menos
+        de `NEED_CATALOG_MIN_S` (el siguiente que pida tras la ventana sí se atiende)."""
+        now = self._clock()
+        if self._need_catalog_at is not None and now - self._need_catalog_at < NEED_CATALOG_MIN_S:
+            return
+        self._need_catalog_at = now
+        self.catalog_changed()
 
     # --- las llamadas ----------------------------------------------------------------------
 

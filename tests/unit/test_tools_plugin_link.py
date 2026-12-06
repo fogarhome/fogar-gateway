@@ -179,6 +179,27 @@ async def test_need_catalog_resends_it_once_per_burst(env):
         await link.aclose()
 
 
+async def test_need_catalog_in_a_loop_is_at_most_one_send_per_window(env):
+    """Un plugin que contesta `needCatalog` en el acto, una y otra vez, no provoca más de un
+    envío por ventana de `NEED_CATALOG_MIN_S`."""
+    orch, calls, catalog, index, gate, _ = env
+    now = [1000.0]
+    link = PluginLink(orch, calls, catalog, index, sleep=gate, debounce_s=0.01, clock=lambda: now[0])
+    link.start()
+    try:
+        await until(lambda: orch.open_polls == 2 and len(orch.catalogs) == 1)  # el del hello
+        for _ in range(5):  # cada una después del debounce: sin freno, un envío por respuesta
+            orch.polls.put_nowait({"call": None, "needCatalog": True})
+            await until(lambda: orch.open_polls == 2 and orch.polls.empty())
+            await asyncio.sleep(0.05)
+        assert len(orch.catalogs) == 2
+        now[0] += link_mod.NEED_CATALOG_MIN_S  # pasa la ventana: el siguiente sí se atiende
+        orch.polls.put_nowait({"call": None, "needCatalog": True})
+        await until(lambda: len(orch.catalogs) == 3)
+    finally:
+        await link.aclose()
+
+
 async def test_refresh_says_hello_again_and_resends_the_catalog(env):
     """Tras instalar el plugin: otro hello, su versión y el catálogo; None si no contesta bien."""
     orch, _, _, _, _, link = env
