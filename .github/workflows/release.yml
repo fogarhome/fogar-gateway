@@ -1,61 +1,43 @@
-name: Semantic Release
+# Release común de fogarhome (fogarhome/.github): versión, CHANGELOG, tag y GitHub Release con
+# los mismos ficheros de siempre (los nombres los usan install.sh y el README), más SHA256SUMS y
+# attestation de procedencia:
+#   fogar_gateway-<versión>-py3-none-any.whl  el paquete, con la web compilada dentro
+#   constraints.txt                            versiones fijadas, exportadas de uv.lock
+#   install.sh                                 el instalador, con FOGAR_RELEASE sellado
+name: release
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
 
 jobs:
   release:
-    name: Release and Changelog
-    runs-on: ubuntu-latest
-    environment: release
+    uses: fogarhome/.github/.github/workflows/release.yml@main
+    # Los secretos del environment release (clave del bot) solo llegan a un workflow de otro repo así.
+    secrets: inherit
     permissions:
       contents: write
-      issues: write
-      pull-requests: write
-
-    steps:
-      - name: Generate token from the release GitHub App
-        id: generate_token
-        uses: tibdex/github-app-token@v2
-        with:
-          app_id: ${{ secrets.APP_ID }}
-          private_key: ${{ secrets.APP_PRIVATE_KEY }}
-
-      - name: Checkout code
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          token: ${{ steps.generate_token.outputs.token }}
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 'lts/*'
-
-      # La web se compila en el prepareCmd (scripts/build-web.sh) para meterla en el wheel.
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          package_json_file: web/package.json
-
-      # constraints.txt (prepareCmd de .releaserc.json) se exporta de uv.lock.
-      - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          version: "0.13.7"
-
-      - name: Install Semantic Release
-        run: |
-          npm install -g semantic-release \
-          @semantic-release/changelog \
-          @semantic-release/exec \
-          @semantic-release/git \
-          @semantic-release/github \
-          conventional-changelog-conventionalcommits
-
-      - name: Run Semantic Release
-        env:
-          GITHUB_TOKEN: ${{ steps.generate_token.outputs.token }}
-        run: npx semantic-release
+      id-token: write
+      attestations: write
+    with:
+      node-version: "22" # web/package.json engines: >=22.12
+      # Va también junto al token del bot: solo printf y sed, nada del proyecto.
+      # install.sh se sella pero no se commitea: en el repo FOGAR_RELEASE queda vacío.
+      version-cmd: >-
+        printf '# Lo reescribe la release común en cada versión (.github/workflows/release.yml).\n__version__ = "%s"\n' "$VERSION"
+        > src/fogar_gateway/_version.py &&
+        sed -i "s/^FOGAR_RELEASE=.*/FOGAR_RELEASE=$VERSION/" install.sh &&
+        grep -qx "FOGAR_RELEASE=$VERSION" install.sh
+      # Sin secretos. uv y pnpm fijados (pnpm, el de packageManager de web/package.json).
+      build: >-
+        python3 -m venv "$RUNNER_TEMP/uv" && "$RUNNER_TEMP/uv/bin/pip" install --quiet uv==0.13.7 &&
+        export PATH="$RUNNER_TEMP/uv/bin:$PATH" &&
+        npm install -g --ignore-scripts "pnpm@$(jq -r '.packageManager | sub("^pnpm@"; "")' web/package.json)" &&
+        uv export --frozen --no-dev --no-emit-project --no-hashes -o constraints.txt &&
+        sh scripts/build-web.sh &&
+        uv build --wheel -o dist && rm -f dist/.gitignore &&
+        cp constraints.txt install.sh dist/
+      commit-assets: CHANGELOG.md src/fogar_gateway/_version.py

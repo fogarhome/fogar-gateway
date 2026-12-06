@@ -10,7 +10,7 @@
 # LANG: Spanish for «es*», English otherwise.
 # FOGAR_INSTALL_LIB=1 (solo tests): define las funciones y no ejecuta `main`.
 
-# La sella el prepareCmd de .releaserc.json en el asset de la release; en el repo, vacía.
+# La sella el version-cmd de .github/workflows/release.yml en el asset de la release; en el repo, vacía.
 FOGAR_RELEASE=
 
 REPO=https://github.com/fogarhome/fogar-gateway
