@@ -17,6 +17,9 @@ línea de `SHA256SUMS`, lo escribe en un directorio temporal nuevo y ejecuta
 unos 90 s, porque OpenClaw tarda hasta ~60 s en recargar el plugin: `done` en cuanto contesta la
 versión pedida, `not_applied` si no llega.
 
+`SHA256SUMS` garantiza la integridad de la descarga, no su autenticidad: viene de la misma release,
+así que quien pueda publicar releases en `fogarhome/fogar-openclaw` controla lo que se instala.
+
 Solo se instala con OpenClaw en esta máquina (`OPENCLAW_HOST` loopback) y su comando a mano
 (`OPENCLAW_BIN`, `openclaw` del PATH o el launcher de la instalación local). De la salida del
 comando no se guarda nada: el código de salida y un motivo estable.
