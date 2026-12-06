@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.5.0](https://github.com/fogarhome/fogar-gateway/compare/v5.4.3...v5.5.0) (2026-12-06)
+
+### Features
+
+* **plugin:** ver e instalar las versiones del plugin Fogar desde el gateway ([#509](https://github.com/fogarhome/fogar-gateway/issues/509)) ([8a8d3c9](https://github.com/fogarhome/fogar-gateway/commit/8a8d3c9b7274b637ed999f0807db943875ad40c2))
+
 ## [5.4.3](https://github.com/fogarhome/fogar-gateway/compare/v5.4.2...v5.4.3) (2026-12-06)
 
 ### Bug Fixes
