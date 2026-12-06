@@ -4,10 +4,12 @@
 La lista sale del inventario de rutas: una ruta `manage` de escritura nueva sin su prueba en `PROBES`
 rompe `test_every_manage_write_route_has_a_probe` (hay que escribir su petición válida aquí)."""
 
+import httpx
 import pytest
 from sqlmodel import Session, select
 
 from fogar_gateway.db.models import AuditEventRecord, DeviceProfileRecord
+from fogar_gateway.services.plugin_updates import PluginUpdates
 from fogar_gateway.services.reconnection import ConnectionState, ServiceStatus
 from tests.integration.test_auth import PASSWORD, _add_user
 from tests.integration.test_ha_control_api import (  # noqa: F401 — fixtures de HA
@@ -16,6 +18,11 @@ from tests.integration.test_ha_control_api import (  # noqa: F401 — fixtures d
     ready,
 )
 from tests.unit.test_authz_inventory import inventory
+from tests.unit.test_plugin_updates import FakeGitHub, FakeRun, no_sleep
+
+
+async def _hello() -> str:
+    return "0.3.0"
 
 # MÉTODO ruta → (cliente, cabeceras de la dueña, contexto) → respuesta. Peticiones válidas que cambian algo.
 PROBES = {
@@ -39,6 +46,8 @@ PROBES = {
         "/home/users", json={"username": "tercera", "display_name": "T", "password": PASSWORD}, headers=h),
     "POST /system/services/orchestrator/reconnect": lambda c, h, x: c.post(
         "/system/services/orchestrator/reconnect", headers=x["machine"]),
+    "POST /system/orchestrator/plugin/install": lambda c, h, x: c.post(
+        "/system/orchestrator/plugin/install", json={"version": "0.3.0", "confirm": True}, headers=h),
     "PUT /home/devices/{client_id}/profiles/{profile_id}": lambda c, h, x: c.put(
         f"/home/devices/{x['device']}/profiles/tv:ana", json={"user_id": x["user"]}, headers=h),
     "PUT /home/devices/{client_id}/tools/{tool}": lambda c, h, x: c.put(
@@ -83,6 +92,11 @@ def context(client, owner, ready, db_engine, mock_registry, admin_headers):
     mock_registry.status.return_value = ServiceStatus(
         name="openclaw", state=ConnectionState.RECONNECTING, connected_at=None,
         reconnect_attempts=1, last_error=None,
+    )
+    # Un GitHub y un OpenClaw falsos para instalar el plugin (nunca el `openclaw` de verdad).
+    client.app.state.plugin_updates = PluginUpdates(
+        lambda: "0.2.1", _hello, transport=httpx.MockTransport(FakeGitHub().handler),
+        command=lambda: (["/x/openclaw"], None), run=FakeRun(), sleep=no_sleep,
     )
     pairing = client.post("/home/pairing", json={}, headers=owner).json()["id"]
     client.put("/home/ha/policies/light.salon", json={"mode": "all_delicate"}, headers=owner)  # que borrar

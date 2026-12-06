@@ -31,6 +31,14 @@ CODES = {
     "owner_only": "Eso solo lo puede hacer un dueño.",
     "username_taken": "Ese nombre de usuario ya existe.",
     "user_required": "Hace falta una persona con sesión, no la máquina.",
+    "audit_unavailable": "El gateway no puede apuntarlo en la auditoría, así que no lo hace.",
+    "confirmation_required": "Hace falta confirmarlo.",
+    # El plugin Fogar (`fogar-gw plugin`).
+    "unknown_version": "Esa versión no está entre las publicadas del plugin Fogar: "
+                       "`fogar-gw plugin check`.",
+    "install_in_progress": "Ya hay una instalación del plugin Fogar en curso.",
+    "cannot_install": "Desde aquí no se puede instalar el plugin Fogar: `fogar-gw plugin check` "
+                      "dice por qué y cómo hacerlo a mano.",
 }
 
 
@@ -162,11 +170,15 @@ class Api:
         if e.code == 401:
             return ApiError("El token de administración no es válido.")
         detail = _detail(e)
+        # Un código estable viene como texto o, en las rutas más nuevas, como `{"code": …}`.
+        code = detail.get("code") if isinstance(detail, dict) else detail
+        if str(code) in CODES:
+            return ApiError(CODES[str(code)], 2 if e.code == 422 else 1)
         if e.code == 422:
             return ApiError(_validation_message(detail), 2)
         if e.code >= 500:
             return ApiError(f"Error del gateway ({e.code}).")
-        return ApiError(CODES.get(str(detail), str(detail or f"Error {e.code}.")))
+        return ApiError(str(code or f"Error {e.code}."))
 
 
 def from_context(ctx: click.Context) -> Api:

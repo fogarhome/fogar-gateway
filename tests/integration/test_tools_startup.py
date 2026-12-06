@@ -37,6 +37,7 @@ def test_state_reports_plugin_missing(mock_services, mock_registry, seed_client,
         _wait(lambda: tools()["status"] == "missing")
         assert tools() == {
             "status": "missing", "version": None, "families": {}, "unknown_tools": [], "devices": 0,
+            "latest": None, "job": None,
         }
 
 

@@ -75,6 +75,7 @@ from fogar_gateway.services.openclaw.models import OrchestratorAccess
 from fogar_gateway.services.openclaw.reconnecting import ReconnectingOpenClawClient
 from fogar_gateway.services.openclaw.registry import ClientRegistry, TurnRegistry
 from fogar_gateway.services.pairing import PairingStore
+from fogar_gateway.services.plugin_updates import PluginUpdates
 from fogar_gateway.services.presence import DevicePresence
 from fogar_gateway.services.reconnection import (
     ConnectionState,
@@ -294,6 +295,12 @@ async def _lifespan_body(app: FastAPI):
     app.state.tools_known = tool_link.known
     app.state.tools_prune = asyncio.create_task(prune_calls_loop(), name="tools-calls-prune")
     tool_link.start()
+    # Las versiones publicadas del plugin y su instalación desde el gateway.
+    plugin_updates = PluginUpdates(lambda: tool_link.state()["version"], tool_link.refresh)
+    app.state.plugin_updates = plugin_updates
+    app.state.plugin_check = asyncio.create_task(
+        plugin_updates.refresh_loop(), name="plugin-releases"
+    )
     app.state.pairing = PairingStore()  # códigos de emparejamiento, en memoria (#317)
     app.state.login_limiter = LoginLimiter()  # intentos de inicio de sesión, en memoria (M20)
     # Anuncio mDNS para Home Assistant (#472): se registra en segundo plano y nunca para el
@@ -330,6 +337,8 @@ async def _lifespan_body(app: FastAPI):
             await td.cancel(app.state.ha_actions_prune, "poda del registro de la casa")
             await td.cancel(app.state.tools_prune, "poda del registro de herramientas")
             await td.cancel(app.state.audit_prune, "poda de la auditoría")
+            await td.cancel(app.state.plugin_check, "consulta de versiones del plugin")
+            await td.step(plugin_updates.aclose(), "instalación del plugin Fogar")
             # Antes que OpenClaw: sus llamadas en vuelo se cierran y se registran.
             await td.step(tool_link.aclose(), "enlace con el plugin Fogar")
             # Los turnos que siguen en los canales (sin nadie adjunto) antes que OpenClaw.

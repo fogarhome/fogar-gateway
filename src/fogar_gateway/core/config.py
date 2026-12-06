@@ -140,6 +140,10 @@ class Settings(BaseSettings):
     # wss:// en vez de ws:// (OpenClaw de otra máquina tras TLS, p. ej. su `tailscale serve`).
     OPENCLAW_TLS: bool = False
     OPENCLAW_TOKEN: str = ""
+    # Comando de OpenClaw para instalar el plugin Fogar (`services/plugin_updates.py`). Vacío =
+    # `openclaw` del PATH o el launcher de la instalación local (el servicio systemd no tiene
+    # `openclaw` en su PATH). Solo una ruta: nunca pasa por una shell.
+    OPENCLAW_BIN: str = ""
     # Agente por defecto de la instalación (#245): entra en la cascada de resolve_agent() entre
     # el `default_agent` del cliente y el agente por defecto de OpenClaw. Vacío = el de OpenClaw.
     # Misma regla que el `default_agent` de un cliente (admin_schemas.AgentName), la de un id de

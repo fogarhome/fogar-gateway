@@ -12,8 +12,10 @@ cuatro métodos que el plugin registra en OpenClaw (`PLUGIN_METHODS`):
   catálogo entero si un valor no lo es (un campo extra en una herramienta, como `level`, sí lo
   ignora). El rol de quien habla va solo en la `audience` del `tool_call` al aparato.
   Coalescido: una ráfaga de cambios es un solo envío.
-- `fogar.nextCall` `{"waitMs": 55000}` → `{"call": {...} | null}`: espera larga; hay siempre
-  dos abiertas y cada llamada recibida se atiende en su propia tarea.
+- `fogar.nextCall` `{"waitMs": 25000, "catalogAware": true}` → `{"call": {...} | null,
+  "needCatalog"?: true}`: espera larga; hay siempre dos abiertas y cada llamada recibida se
+  atiende en su propia tarea. `needCatalog` (plugin ≥ 0.3.0, recién recargado y sin catálogo)
+  programa otro `fogar.catalog`, coalescido como los demás; el plugin 0.2.x ignora la clave.
 - `fogar.result` `{"callId", "ok", "result"?, "error"?, "code"?}`: la respuesta de una llamada.
 
 Sin plugin (OpenClaw contesta `INVALID_REQUEST` al `fogar.hello`) el estado es `missing`: se
@@ -48,14 +50,17 @@ from fogar_gateway.services.tools.policy import audience_key, visibility_of
 
 logger = logging.getLogger(__name__)
 
-POLL_WAIT_MS = 55000
-POLL_TIMEOUT_S = 60.0
+# 25 s: el plugin 0.3.0 recorta ahí, para que una recarga de OpenClaw (60 s) drene las esperas.
+POLL_WAIT_MS = 25000
+POLL_TIMEOUT_S = 30.0
 POLLS = 2
 REQUEST_TIMEOUT_S = 10.0
 MISSING_RETRY_S = 300.0
 RETRY_S = 30.0  # sin conexión o con un hello fallido; la reconexión no espera a esto
 POLL_ERROR_BACKOFF_S = 1.0  # una espera rechazada por otra causa: se reintenta sin martillear
 CLOSE_CALLS_S = 2.0  # lo que `aclose` deja a las llamadas en vuelo para registrarse
+# Un `needCatalog` como mucho cada tanto: un plugin que lo pide en bucle no martillea OpenClaw.
+NEED_CATALOG_MIN_S = 5.0
 MAX_UNKNOWN = 64
 # Niveles que el agente puede usar (su techo es `operate`, `authz/engine.py`): lo demás no va al plugin.
 AGENT_LEVELS = frozenset({"read", "operate"})
@@ -131,6 +136,7 @@ class PluginLink:
         self._dropped = False  # `fail_all` ya se hizo por esta caída
         self._wake = asyncio.Event()
         self._catalog_dirty = False
+        self._need_catalog_at: float | None = None  # el último `needCatalog` atendido
         self._supervisor: asyncio.Task[None] | None = None
         self._polls: list[asyncio.Task[None]] = []
         self._push_task: asyncio.Task[None] | None = None
@@ -193,6 +199,14 @@ class PluginLink:
     def on_reconnected(self) -> None:
         """OpenClaw volvió: hello, catálogo y esperas de nuevo, sin aguardar al reintento."""
         self._wake.set()
+
+    async def refresh(self) -> str | None:
+        """Otro `fogar.hello` ya (tras instalar el plugin): la versión que contesta, o None si no
+        contesta bien. Uno bueno reenvía el catálogo y reabre las esperas, que la recarga corta;
+        uno fallido también despierta al supervisor, que si no seguiría en esperas sin hello."""
+        ok = await self._hello()
+        self._wake.set()
+        return self._version if ok else None
 
     def catalog_changed(self) -> None:
         """Programa un `fogar.catalog`; los cambios seguidos salen en un solo envío."""
@@ -297,7 +311,9 @@ class PluginLink:
         while True:
             try:
                 payload = await self._orchestrator.request(
-                    "fogar.nextCall", {"waitMs": POLL_WAIT_MS}, POLL_TIMEOUT_S
+                    "fogar.nextCall",
+                    {"waitMs": POLL_WAIT_MS, "catalogAware": True},
+                    POLL_TIMEOUT_S,
                 )
             except OrchestratorRequestError as e:
                 if e.timed_out:
@@ -316,9 +332,20 @@ class PluginLink:
                 await asyncio.sleep(POLL_ERROR_BACKOFF_S)
                 continue
             refused = 0
+            if payload.get("needCatalog") is True:
+                self._on_need_catalog()
             raw = payload.get("call")
             if raw is not None:
                 self._dispatch(raw)
+
+    def _on_need_catalog(self) -> None:
+        """El plugin se recargó y está vacío: otro catálogo, salvo si ya se atendió uno hace menos
+        de `NEED_CATALOG_MIN_S` (el siguiente que pida tras la ventana sí se atiende)."""
+        now = self._clock()
+        if self._need_catalog_at is not None and now - self._need_catalog_at < NEED_CATALOG_MIN_S:
+            return
+        self._need_catalog_at = now
+        self.catalog_changed()
 
     # --- las llamadas ----------------------------------------------------------------------
 

@@ -1773,7 +1773,7 @@ connection already holds (it asks for read, write and admin). The gateway calls 
 |---|---|---|
 | `fogar.hello` | `{}` | `{"version": str, "families": {"tv": ["tv_activity", …]}}`: the families and tool names the plugin knows (they go with the plugin: its manifest `contracts.tools` has no wildcards). The gateway only accepts from a device the names of its family |
 | `fogar.catalog` | `{"tools": [{name, description, input_schema, timeout_s, level, online, visibility}], "audiences": {sessionKey: "household" \| "person:<user_id>"}}` | ignored. The live catalog, **without** the `confirm` tools, those an admin disabled from the panel nor those whose effective level is `sensitive` or `manage` (the agent's ceiling is `operate`: it could never use them), and who each conversation is. Every audience is a **string**, as in 5.3: plugin 0.1.0 rejects the whole catalog if a value is not (it ignores extra fields of a tool object, so `level` is safe). `visibility` is `household` or `person:<user_id>` (the provider device's owner). `level` is the tool's **effective** level (`read` < `operate` < `sensitive` < `manage`: the device's declared one raised to the gateway's floor for that tool, `client-protocol.md` §19 «Niveles»). The speaker's role is **not** here: it only travels in the `audience` of the `tool_call` event to the device (`client-protocol.md` §19). Sent after every good `fogar.hello` and on every change (a burst is one send, 0.2 s debounce) |
-| `fogar.nextCall` | `{"waitMs": 55000}` | `{"call": {callId, tool, args, sessionKey, agentId, runId} \| null}`: a long wait; `null` when it ran out without a call. The gateway reads those six fields only (`args` missing = `{}`; `toolCallId` is not read) |
+| `fogar.nextCall` | `{"waitMs": 25000, "catalogAware": true}` | `{"call": {callId, tool, args, sessionKey, agentId, runId} \| null, "needCatalog"?: true}`: a long wait; `null` when it ran out without a call. The gateway reads those six fields only (`args` missing = `{}`; `toolCallId` is not read). `catalogAware` tells plugin ≥ 0.3.0 that this gateway resends the catalog when asked; while a freshly loaded plugin instance has no catalog it adds `needCatalog: true` (at once on its first wait, then at the end of each one), and the gateway schedules one more `fogar.catalog`, coalesced with any other (only the literal `true` counts; at most one every `NEED_CATALOG_MIN_S` 5 s, so a plugin asking in a loop cannot hammer OpenClaw). Plugin 0.2.x ignores the extra key |
 | `fogar.result` | `{"callId", "ok": true, "result"}` or `{"callId", "ok": false, "error", "code"?}` | ignored. `error` is one of the stable codes of `client-protocol.md` §19 |
 
 **Audiences.** `audiences` lists the Fogar conversations (the gateway's `ConversationIndex`) with
@@ -1790,7 +1790,9 @@ or equals `audiences[sessionKey]`, and nothing if the key is not in `audiences` 
 `fogar.nextCall` reached it for more than 60 s (the gateway is gone). `execute` queues the call
 and waits; it gives up at `timeout_s` + 5 s with `{"error": "timeout"}`, answers
 `{"error": "fogar_unavailable"}` without a gateway and removes its call from the queue when the
-agent's `signal` aborts. `waitMs` is capped at 55 000.
+agent's `signal` aborts. `waitMs` is capped at 25 000 since plugin 0.3.0 (55 000 before): an open
+wait is admitted work, and OpenClaw drains a plugin within 60 s when it reloads it (`openclaw
+plugins install --force`, `reload.turnHandover`).
 
 **The long wait (observed 2026-12-02, server 2026.11.13, green-house, a throwaway spike plugin).**
 A call from an `e2e` turn arrived in ~7 s with `sessionKey`, `agentId` and `runId`; an idle
@@ -1798,7 +1800,8 @@ A call from an `e2e` turn arrived in ~7 s with `sessionKey`, `agentId` and `runI
 On 2026-12-03 the same was repeated with the gateway's own device identity at `operator.write`
 (call in 9.1 s, `sessionKey` and `agentId` present), which is what allowed the design to go on.
 The gateway therefore keeps **two** waits open (so a slow call never blocks the next), each with
-`waitMs: 55000` and a 60 s deadline for the answer (`POLL_WAIT_MS`, `POLL_TIMEOUT_S`), and renews
+`waitMs: 25000` and a 30 s deadline for the answer (`POLL_WAIT_MS`, `POLL_TIMEOUT_S`; 55 000 and
+60 s before plugin 0.3.0, see above), and renews
 each as it returns; every call it receives is served in its own task. The waits travel on the same
 multiplexed connection as turns, outside the turn path. Not recorded: which `profileAccess` the
 spike plugin declared for these methods (the plan asked to check `profileAccess: "required"` with
@@ -1821,7 +1824,7 @@ with the connection alive):
   reconnect).
 - When the connection drops (`_listen` now fails every pending `request()`, `ping()` and
   `abort_run()` future with `orchestrator_disconnected`; before this, a long wait hung until its
-  60 s deadline), `ToolCalls.fail_all("orchestrator_disconnected")` closes the calls in flight
+  deadline), `ToolCalls.fail_all("orchestrator_disconnected")` closes the calls in flight
   once per drop: each is recorded with that outcome and **no `fogar.result` is sent** (there is
   nobody to answer; the plugin gives up at `timeout_s` + 5 s). A call still waiting to be sent
   (in the 3 s grace, or looking up a profile) ends the same way before it reaches a device. The
