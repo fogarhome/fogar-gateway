@@ -6,10 +6,14 @@ carga ni la API ni `rich` (objetivo < 150 ms, #293).
 """
 
 import importlib
+import ipaddress
 import os
+import socket
 from pathlib import Path
 
 import click
+
+from fogar_gateway import paths
 
 DEFAULT_URL = "http://127.0.0.1:8004"
 
@@ -75,18 +79,56 @@ def _set_home(ctx: click.Context, param: click.Parameter, value: str | None) -> 
         os.environ["FOGAR_GATEWAY_HOME"] = str(Path(value).expanduser().absolute())
 
 
+def _local_url() -> str:
+    """URL por defecto del gateway local: si GATEWAY_HOST (entorno o config.env, como Settings) es
+    una IP literal de esta máquina, uvicorn no escucha en 127.0.0.1 y hay que llamar a esa. Con un
+    nombre, una IP ajena, 0.0.0.0, `::`, vacío o ausente, 127.0.0.1: la CLI manda X-Admin-Token por
+    HTTP y no debe salir a otra máquina (DNS/mDNS falsificado, IP reasignada). Nunca lanza."""
+    from fogar_gateway.cli import api
+
+    host = next((v for k, v in os.environ.items() if k.upper() == "GATEWAY_HOST"), None)
+    if host is None:
+        try:
+            host = api.read_env_file(paths.config_file()).get("GATEWAY_HOST")
+        except api.ApiError:
+            host = None
+    host = (host or "").strip()
+    try:
+        ip = ipaddress.ip_address(host)  # un nombre o un IPv6 con %zona no son una IP aquí
+        if ip.is_unspecified:
+            return DEFAULT_URL
+        # bind no toca la red; si falla, la IP no es de esta máquina y el gateway tampoco escucha ahí.
+        sock = socket.socket(socket.AF_INET6 if ip.version == 6 else socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.bind((str(ip), 0))
+        finally:
+            sock.close()
+    except (ValueError, OSError):
+        return DEFAULT_URL
+    return DEFAULT_URL.replace("127.0.0.1", f"[{ip}]" if ip.version == 6 else str(ip))
+
+
 @click.group(cls=LazyGroup, invoke_without_command=True)
 @click.option("--home", metavar="DIR", callback=_set_home, is_eager=True, expose_value=False,
               help="Directorio base (por defecto FOGAR_GATEWAY_HOME o ~/.fogar-gateway).")
 @click.option("--url", envvar="FOGAR_GW_URL", default=DEFAULT_URL, show_default=True,
               help="Dirección del gateway.")
-@click.option("--token", envvar="FOGAR_GW_TOKEN", help="Token de administración.")
+@click.option("--token", envvar="FOGAR_GW_TOKEN",
+              help="Token de administración. Mejor con FOGAR_GW_TOKEN: aquí queda en el historial "
+                   "de la shell y en `ps`.")
 @click.option("--json", "as_json", is_flag=True, help="Salida JSON, sin estilo.")
 @click.option("--yes", "-y", is_flag=True, help="No preguntar en lo destructivo.")
 @click.pass_context
 def cli(ctx: click.Context, url: str, token: str | None, as_json: bool, yes: bool) -> None:
     """Administra el gateway de Fogar."""
-    ctx.obj = {"url": url, "token": token, "json": as_json, "yes": yes}
+    url_default = ctx.get_parameter_source("url") == click.core.ParameterSource.DEFAULT
+    if url_default:
+        url = _local_url()  # el único sitio: todos los comandos leen obj["url"]
+    if ctx.obj is None and ctx.get_parameter_source("token") == click.core.ParameterSource.COMMANDLINE:
+        click.echo("Aviso: --token queda en el historial de la shell y en `ps`; usa la variable "
+                   "FOGAR_GW_TOKEN.", err=True)  # stderr: nunca ensucia la salida de --json
+    # url_default: la URL es la calculada, no la del usuario (config set GATEWAY_HOST la recalcula).
+    ctx.obj = {"url": url, "url_default": url_default, "token": token, "json": as_json, "yes": yes}
     if ctx.invoked_subcommand is None:
         from fogar_gateway.cli import menu
 

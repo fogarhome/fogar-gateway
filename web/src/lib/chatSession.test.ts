@@ -134,6 +134,14 @@ describe('createChatSession', () => {
     expect(h.deps.cancelTurn).not.toHaveBeenCalled()
   })
 
+  it('un push sin conversación (`conversation: null`, §5) no se pinta en la abierta (#364)', async () => {
+    const h = harness()
+    h.chat.start()
+    await flush()
+    h.emit({ type: 'turn_start', turn_id: 'A', conversation: null, origin: 'push' }, 11)
+    expect(h.chat.state.log.lines).toEqual([])
+  })
+
   it('un resync cierra lo abierto, vuelve a leer el estado y pide releer lo dicho', async () => {
     const h = harness()
     h.chat.start()

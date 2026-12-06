@@ -391,6 +391,13 @@ def test_db_in_the_working_directory_is_ignored(base, monkeypatch, tmp_path):
     assert "fogar-gw init" in found["base de datos"]["detail"]
 
 
+def test_missing_db_in_docker_does_not_suggest_init(base, monkeypatch):
+    (base / "data" / "gateway.db").unlink()
+    monkeypatch.setattr("fogar_gateway.access.in_docker", lambda *a: True)
+    detail = checks(run("--json", "doctor"))["base de datos"]["detail"]
+    assert "serve --create-db" in detail and "fogar-gw init" not in detail
+
+
 def test_paths_not_owned_by_the_user_are_not_flagged(base, monkeypatch):
     base.chmod(0o755)
     real = doctor.os.getuid()

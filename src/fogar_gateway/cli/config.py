@@ -424,6 +424,11 @@ def _apply(out: Out, key: str, value: str | None) -> bool:
 
     path = paths.config_file()
     if not path.is_file():
+        from fogar_gateway.access import in_docker
+
+        if in_docker():  # allí la configuración va en el .env de compose, no en config.env
+            raise api.ApiError(f"No hay {path}: en Docker la configuración va en el .env de "
+                               "docker-compose; edítalo y recrea el contenedor.", 1)
         raise api.ApiError(f"No hay {path}. Prepara la instalación con `fogar-gw init`.", 1)
     # Una sola línea de config.env: splitlines también corta en \x0b, \x0c, \x85, \u2028... y un
     # NUL no se puede pasar a os.environ (F-r8-1, F-r8-3). También para `onboard`.
@@ -497,11 +502,13 @@ def _offer_restart(ctx: click.Context, out: Out) -> bool:
 
 def _restart(ctx: click.Context) -> None:
     """Como `fogar-gw restart`; config.env ya está escrito, así que un fallo lo dice."""
-    from fogar_gateway.cli import service
+    from fogar_gateway.cli import app, service
 
+    obj = ctx.find_root().obj
     try:
         service.systemctl_or_fail("restart", service.UNIT_NAME)
-        service.wait_healthy(ctx.find_root().obj["url"])
+        # El cambio pudo ser GATEWAY_HOST: la URL calculada antes de escribirlo ya no vale.
+        service.wait_healthy(app._local_url() if obj.get("url_default") else obj["url"])
     except api.ApiError as e:
         hint = "" if "logs -n 50" in e.message else " Mira los registros con `fogar-gw logs -n 50`."
         raise api.ApiError("El cambio está guardado en config.env, pero el servicio no ha "

@@ -51,12 +51,26 @@ def _ensure_sqlite_dir(database_url: str) -> None:
     Path(url.database).parent.mkdir(parents=True, exist_ok=True)
 
 
+def _in_docker() -> bool:
+    from fogar_gateway.access import in_docker  # import local: evita ciclos al cargar este módulo
+
+    return in_docker()
+
+
+def _init_hint() -> str:
+    # En Docker no hay `fogar-gw init`: la imagen crea la BD con `serve --create-db`.
+    if _in_docker():
+        return ("la imagen la crea al arrancar con `serve --create-db`: revisa que el volumen de "
+                "datos de docker-compose esté montado")
+    return "créala con `fogar-gw init`"
+
+
 def _require_db() -> None:
     db = paths.sqlite_file(settings.DATABASE_URL)
     if db is not None and not db.exists() and not CREATE_DB:
         raise DatabaseMissing(
-            f"No existe la base de datos {db}. Si es una instalación nueva, créala con "
-            "`fogar-gw init`. Si ya tenías una, copia aquí su gateway.db (o usa "
+            f"No existe la base de datos {db}. Si es una instalación nueva, {_init_hint()}. "
+            "Si ya tenías una, copia aquí su gateway.db (o usa "
             "FOGAR_GATEWAY_HOME/--home para apuntar a su directorio base)."
         )
 
@@ -129,8 +143,10 @@ def _refuse_old_schema(cfg: Config) -> None:
     if any(rev not in known for rev in current):
         raise DatabaseFromOldVersion(
             "La base de datos es de una versión anterior a la 4.0 y no se convierte. "
-            "Instala de cero en otro directorio base (`fogar-gw --home DIR init`) o mueve "
-            "este gateway.db a otro sitio y ejecuta `fogar-gw init`."
+            + ("Mueve este gateway.db a otro sitio y reinicia el contenedor para crear una nueva."
+               if _in_docker() else
+               "Instala de cero en otro directorio base (`fogar-gw --home DIR init`) o mueve "
+               "este gateway.db a otro sitio y ejecuta `fogar-gw init`.")
         )
 
 
