@@ -21,6 +21,9 @@ Rules for renderers:
   block (they would open references, autolinks, images or HTML). Write `a < b`, not `a<b`.
 - A block type you do not support: skip it. If you support none, show `text`.
 - A new surface with the same `surfaceId` replaces the old one entirely.
+- `answers` (written by the gateway) lists the answered blocks: mark the choice and disable their
+  buttons. Answer a block with `POST /conversations/{id}/ui-actions` (client-protocol.md §20);
+  each block takes one answer.
 - Ids and option values are for replies to the gateway; never show or speak them.
 
 The gateway validates (`services/ui.py`): it strips control, bidi and invisible characters, drops

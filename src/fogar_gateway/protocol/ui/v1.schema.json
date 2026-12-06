@@ -10,11 +10,17 @@
     "v": { "const": 1 },
     "surfaceId": { "$ref": "#/$defs/id" },
     "text": { "type": "string", "description": "Plain-text fallback, written by the gateway (whatever the agent sends here is replaced). Show it as plain text, never as markdown." },
+    "answers": {
+      "type": "object",
+      "description": "Written by the gateway (whatever the agent sends here is ignored): blockId of an answered options or approval block → the chosen option values, or [\"approve\"] / [\"reject\"]. Show that block as answered: the choice marked, its buttons disabled.",
+      "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": { "type": "array", "minItems": 1, "maxItems": 10, "items": { "$ref": "#/$defs/id" } }
+    },
     "blocks": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "$ref": "#/$defs/block" } }
   },
   "$defs": {
     "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}(?![\\s\\S])" },
-    "line": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "\\S" },
+    "line": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "^[^\\n]*\\S[^\\n]*(?![\\s\\S])", "description": "One visible line: no line breaks (an answer quotes it to the agent)." },
     "block": {
       "oneOf": [
         { "$ref": "#/$defs/markdown" },
@@ -68,7 +74,7 @@
             "required": ["value", "label"],
             "properties": {
               "value": { "$ref": "#/$defs/id" },
-              "label": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "\\S" }
+              "label": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[^\\n]*\\S[^\\n]*(?![\\s\\S])" }
             }
           }
         }

@@ -26,9 +26,13 @@ Chat por HTTP (5.0, #412; lo que pasa después llega por `GET /events`):
   POST   /conversations/{id}/cancel              — para el turno en curso (o el siguiente sin
                                                    empezar), para todos; con `turn_id`, solo
                                                    ese turno si sigue abierto
+  POST   /conversations/{id}/ui-actions          — contesta un bloque de una superficie de UI
+                                                   (§20): le llega al agente como mensaje de
+                                                   quien contesta → 202 `{message_id}`
 
 El gateway no guarda texto: títulos y mensajes se leen de OpenClaw en cada petición y nunca se
-registran en el log.
+registran en el log. Las superficies de UI vigentes sí se guardan, en memoria
+(`services/ui_surfaces.py`), y tampoco van al log.
 """
 
 import asyncio
@@ -62,6 +66,7 @@ from fogar_gateway.models.admin_schemas import (
     ConversationResponse,
     HistoryLimit,
     MessageCreate,
+    UiActionCreate,
 )
 from fogar_gateway.models.schemas import ClientConfig
 from fogar_gateway.services import events as ev
@@ -78,6 +83,8 @@ from fogar_gateway.services.openclaw.client import OrchestratorRequestError
 from fogar_gateway.services.openclaw.failures import ORCHESTRATOR_ERROR
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import CONVERSATIONS_READ, CONVERSATIONS_WRITE
+from fogar_gateway.services.ui_surfaces import ActionInvalid
+from fogar_gateway.services.ui_surfaces import publish as publish_surface
 
 logger = logging.getLogger(__name__)
 
@@ -329,8 +336,15 @@ async def get_conversation(
     if turn is not None and turn.cancel_reason is None:
         live_turn = {**ev.turn_payload(turn, me), "text": turn.text}
     pending = [ev.message_payload(m, me) for m in channel.pending_messages()] if channel else []
+    stored = request.app.state.ui_surfaces.of(conversation.id)
+    if isinstance(principal, Caller):  # como le llegan por /events; la máquina, tal cual
+        shown = (ev.surface_payload(s, principal.device, conversation.id) for s in stored)
+        surfaces = [p["surface"] for p in shown if p is not None]
+    else:
+        surfaces = stored
     return ConversationLive(
-        **base.model_dump(), turn=live_turn, pending=pending, as_of=ev.current_id()
+        **base.model_dump(), turn=live_turn, pending=pending, surfaces=surfaces,
+        as_of=ev.current_id(),
     )
 
 
@@ -351,6 +365,53 @@ async def post_message(
         request, caller, config, conversation, body.text, interrupt=body.interrupt,
         speak=body.speak,
     )
+    return JSONResponse({"message_id": message_id}, status_code=status.HTTP_202_ACCEPTED)
+
+
+# 404: no existe o ya no está vigente; 409: ya tiene respuesta; 422: lo elegido no vale.
+_ACTION_STATUS = {
+    "surface_not_found": 404, "block_not_found": 404, "already_answered": 409,
+    "not_answerable": 422, "invalid_answer": 422,
+}
+
+
+@router.post(
+    "/{conversation_id}/ui-actions", status_code=status.HTTP_202_ACCEPTED, dependencies=[_WRITE]
+)
+async def post_ui_action(
+    conversation_id: ConversationIdPath,
+    body: UiActionCreate,
+    request: Request,
+    principal: Principal = Depends(require_scope(CONVERSATIONS_WRITE)),
+    actor: Actor = Depends(current_actor),
+) -> JSONResponse:
+    """Contesta un bloque `options` o `approval` (una vez por bloque). La respuesta le llega al
+    agente como un mensaje de quien contesta, con las etiquetas elegidas; la superficie se vuelve
+    a publicar con `answers`. Si el mensaje no sale, la respuesta se deshace."""
+    caller = _device(principal)
+    conversation = await _conversation(request, actor, _WRITE_ACTION, conversation_id)
+    config = await _caller_config(caller)
+    store = request.app.state.ui_surfaces
+    hub = request.app.state.channel_hub
+    try:
+        answered, text = store.answer(
+            conversation.id, body.surfaceId, body.blockId,
+            values=body.values, decision=body.decision,
+        )
+    except ActionInvalid as e:
+        raise HTTPException(_ACTION_STATUS[e.reason], detail={"code": e.reason}) from None
+    # Desde aquí el bloque está contestado: otra respuesta a la vez ya recibe 409.
+    try:
+        message_id = await _send(request, caller, config, conversation, text)
+    except BaseException:
+        # Aún no se publicó contestada: basta con quitar la respuesta del almacén.
+        store.undo(conversation.id, answered, body.blockId)
+        raise
+    # Como está ahora (`_send` puede tardar): con las respuestas que llegaron entre medias; si el
+    # agente ya la reemplazó, no se publica la vieja.
+    now = store.current(conversation.id, answered)
+    if now is not None:
+        publish_surface(hub, conversation, now)
     return JSONResponse({"message_id": message_id}, status_code=status.HTTP_202_ACCEPTED)
 
 

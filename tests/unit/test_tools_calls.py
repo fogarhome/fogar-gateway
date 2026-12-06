@@ -876,3 +876,45 @@ async def test_a_failing_audit_does_not_change_the_call(monkeypatch):
     res = await env.calls.handle(call())
     assert res.error == "device_offline" and len(env.records) == 1
     assert audit_mod.counters["failed"] == before + 1
+
+
+# --- ui_show (familia `ui`): la atiende el gateway, sin aparato (fogar.ui, fase C) ---
+
+SURFACE = {"v": 1, "surfaceId": "srf-1", "blocks": [{"type": "markdown", "id": "blk-1", "text": "hola"}]}
+
+
+def _with_surfaces(env: Env) -> list[tuple[str, dict]]:
+    shown: list[tuple[str, dict]] = []
+    env.calls._show_surface = lambda conv, s: shown.append((conv.id, s))
+    return shown
+
+
+async def test_ui_show_paints_in_the_call_conversation_without_any_device(monkeypatch):  # C10
+    env = Env(monkeypatch)
+    shown = _with_surfaces(env)
+    res = await env.calls.handle(call("ui_show", SURFACE))
+    assert res.ok and res.result == {"shown": True}
+    assert shown == [("house", {**SURFACE, "text": "hola"})]  # la superficie ya validada
+    assert env.records[0]["outcome"] == "ok" and env.records[0]["provider_client_id"] is None
+    decision = env.audits[0][1]
+    assert (decision.effect, decision.level) == ("allow", "read")
+
+
+@pytest.mark.parametrize(
+    "args", [{"v": 1, "surfaceId": "srf-1", "blocks": []}, [], {"v": 2, "surfaceId": "s", "blocks": []}]
+)
+async def test_ui_show_with_an_invalid_surface_is_invalid_args(monkeypatch, caplog, args):  # C10
+    env = Env(monkeypatch)
+    shown = _with_surfaces(env)
+    with caplog.at_level(logging.DEBUG):
+        res = await env.calls.handle(call("ui_show", args))
+    assert res.error == "invalid_args" and shown == []
+    assert "srf-1" not in caplog.text  # solo el código del motivo, nunca contenido
+
+
+async def test_ui_show_needs_a_fogar_conversation_and_a_store(monkeypatch):
+    env = Env(monkeypatch)
+    assert (await env.calls.handle(call("ui_show", SURFACE))).error == "not_allowed"  # sin almacén
+    shown = _with_surfaces(env)
+    res = await env.calls.handle(call("ui_show", SURFACE, sk="agent:main:cron"))
+    assert res.error == "not_allowed" and shown == []

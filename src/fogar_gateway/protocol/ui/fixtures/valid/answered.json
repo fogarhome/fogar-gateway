@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "surfaceId": "srf-answered",
+  "answers": { "blk-ans-opt": ["val-21"], "blk-ans-apr": ["approve"] },
+  "blocks": [
+    {
+      "type": "options",
+      "id": "blk-ans-opt",
+      "prompt": "¿A qué hora reservo?",
+      "options": [
+        { "value": "val-14", "label": "14:00" },
+        { "value": "val-21", "label": "21:00" }
+      ]
+    },
+    { "type": "approval", "id": "blk-ans-apr", "title": "¿Pago la señal de 10 €?" }
+  ]
+}

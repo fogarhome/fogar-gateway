@@ -24,6 +24,9 @@ class Client(BaseModel):
     home_id: str = "home"
     # 5.0 (#410): los efectivos ahora, lo concedido ∩ el tope de hoy (services/scopes.py).
     scopes: frozenset[str] = frozenset()
+    # Lo que dijo que sabe hacer (handshake o inicio de sesión); las `ui1-*` deciden qué
+    # superficies de UI recibe (`services/ui.py`).
+    capabilities: frozenset[str] = frozenset()
 
     model_config = ConfigDict(extra="allow")
 

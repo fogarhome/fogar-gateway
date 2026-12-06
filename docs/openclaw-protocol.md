@@ -1783,6 +1783,18 @@ Fogar tools. This is a convenience filter: the gateway checks every call again, 
 the tool and the agent's ceiling (`operate`: a `sensitive` or `manage` tool is never served to the
 agent, whoever speaks), so a plugin that offers a tool above `operate` only gets `not_allowed`.
 
+**The `ui` family: served by the gateway itself (fogar.ui, phase C, 2026-12-06).** `ui_show`
+paints a chat surface (`client-protocol.md` §20) in the conversation of the call. No device
+provides it: when `fogar.hello` lists `"ui": ["ui_show", …]`, `fogar.catalog` carries a `ui_show`
+entry with `online: true`, `visibility: "household"` (every Fogar conversation), `level: "read"`,
+`timeout_s: 5` and as `input_schema` the contract's schema without the gateway's fields (`text`,
+`answers`). A plugin without the family never gets it, and a device that declares the family `ui`
+is refused (`unknown_tool`), so nobody can take `ui_show`. A call is decided like any other
+(`authorize` at `read`, audited and recorded with no provider), validated with
+`services/ui.py` (`invalid_args` if the surface is invalid) and answered at once with
+`{"shown": true}`: the person's answer reaches the agent later as a new user message. It is not
+in any device's catalog, so an admin cannot disable it from the panel like a device tool.
+
 **What the plugin does with it** (the contract the gateway expects; written in task 11, not
 observed against a real run of the final plugin yet). Its tool factory runs every turn with the
 `sessionKey` and returns only the tools that are `online` and whose `visibility` is `household`
