@@ -4,10 +4,16 @@
 from typing import Any
 
 
+def version_key(version: str) -> tuple[int, ...]:
+    """`X.Y.Z` como tupla para comparar; ValueError si no es una versión. También la usa el
+    gateway (`services/plugin_updates.py`)."""
+    return tuple(map(int, version.split(".")))
+
+
 def newer(latest: Any, installed: Any) -> bool:
     """¿Es `latest` (X.Y.Z) posterior a `installed`? False si alguna no es una versión."""
     try:
-        return tuple(map(int, str(latest).split("."))) > tuple(map(int, str(installed).split(".")))
+        return version_key(str(latest)) > version_key(str(installed))
     except ValueError:
         return False
 

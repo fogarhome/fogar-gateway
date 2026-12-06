@@ -46,6 +46,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from fogar_gateway._version import __version__
+from fogar_gateway.cli.tools import version_key  # solo stdlib: la CLI y el gateway comparan igual
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.teardown import Teardown
 
@@ -110,10 +111,6 @@ class Release:
 
     def public(self) -> dict[str, Any]:
         return {"version": self.version, "published_at": self.published_at, "notes": self.notes}
-
-
-def version_key(version: str) -> tuple[int, ...]:
-    return tuple(int(p) for p in version.split("."))
 
 
 def _official(url: object, tag: str, name: str) -> bool:
@@ -233,10 +230,6 @@ async def run_command(argv: list[str], timeout: float) -> int | None:
                 logger.debug("plugin: el grupo de OpenClaw ya había acabado")
 
 
-def _iso(dt: datetime) -> str:
-    return dt.isoformat()
-
-
 class PluginUpdates:
     def __init__(
         self,
@@ -283,7 +276,7 @@ class PluginUpdates:
             "available": [r.public() for r in self._releases],
             "can_install": argv is not None,
             "job": self._job_view(),
-            "checked_at": _iso(self._checked_at) if self._checked_at else None,
+            "checked_at": self._checked_at.isoformat() if self._checked_at else None,
         }
         if reason:
             body["reason"] = reason
@@ -389,7 +382,7 @@ class PluginUpdates:
         if self._busy():  # otra petición empezó mientras se leía la lista
             raise PluginUpdateError("install_in_progress")
         previous = self._job
-        self._job = {"version": version, "status": INSTALLING, "started_at": _iso(self._now())}
+        self._job = {"version": version, "status": INSTALLING, "started_at": self._now().isoformat()}
         try:
             await audit()
         except BaseException:
@@ -411,7 +404,7 @@ class PluginUpdates:
             **self._job,
             "status": DONE if reason is None else FAILED,
             **({"reason": reason} if reason else {}),
-            "finished_at": _iso(self._now()),
+            "finished_at": self._now().isoformat(),
         }
         logger.info(
             "plugin: instalación de %s → %s%s en %.1f s",
