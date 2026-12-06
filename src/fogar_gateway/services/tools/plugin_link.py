@@ -199,11 +199,11 @@ class PluginLink:
 
     async def refresh(self) -> str | None:
         """Otro `fogar.hello` ya (tras instalar el plugin): la versión que contesta, o None si no
-        contesta bien. Uno bueno reenvía el catálogo y reabre las esperas, que la recarga corta."""
-        if not await self._hello():
-            return None
+        contesta bien. Uno bueno reenvía el catálogo y reabre las esperas, que la recarga corta;
+        uno fallido también despierta al supervisor, que si no seguiría en esperas sin hello."""
+        ok = await self._hello()
         self._wake.set()
-        return self._version
+        return self._version if ok else None
 
     def catalog_changed(self) -> None:
         """Programa un `fogar.catalog`; los cambios seguidos salen en un solo envío."""

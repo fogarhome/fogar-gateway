@@ -195,6 +195,25 @@ async def test_refresh_says_hello_again_and_resends_the_catalog(env):
         await link.aclose()
 
 
+async def test_failed_refresh_does_not_leave_the_link_stuck(env):
+    """Un `refresh()` fallido (OpenClaw recargando) despierta al supervisor: reintenta el hello y,
+    cuando el plugin contesta, el estado vuelve a `ok` y llega un catálogo nuevo."""
+    orch, _, _, _, gate, link = env
+    link.start()
+    try:
+        await until(lambda: orch.open_polls == 2 and len(orch.catalogs) == 1)
+        orch.hello = OrchestratorRequestError("orchestrator_error", upstream_code="BOOM")
+        assert await link.refresh() is None
+        assert link.state()["status"] == "error"
+        await until(lambda: gate.asked == [30.0])  # el supervisor rehízo el ciclo y espera
+        orch.hello = {**HELLO, "version": "1.1.0"}
+        gate.release()
+        await until(lambda: link.state()["status"] == "ok" and len(orch.catalogs) == 2)
+        assert link.state()["version"] == "1.1.0"
+    finally:
+        await link.aclose()
+
+
 async def test_known_is_empty_before_hello(env):
     orch, _, _, _, _, link = env
     orch.hello = OrchestratorRequestError("orchestrator_unavailable")
