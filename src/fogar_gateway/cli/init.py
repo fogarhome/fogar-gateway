@@ -13,6 +13,7 @@ import click
 
 from fogar_gateway import paths
 from fogar_gateway.cli import config as cfg
+from fogar_gateway.cli.api import ApiError
 from fogar_gateway.cli.output import Out
 
 
@@ -20,6 +21,14 @@ from fogar_gateway.cli.output import Out
 @click.pass_context
 def init(ctx: click.Context) -> None:
     """Prepara una instalación nueva; no toca lo que ya exista."""
+    try:
+        _init(ctx)
+    except OSError as e:  # base sin permiso de escritura, disco lleno…: sin traceback
+        raise ApiError(f"No se puede preparar {e.filename or paths.home()}: {e.strerror or e}. "
+                       "Revisa los permisos de la base (--home o FOGAR_GATEWAY_HOME).") from None
+
+
+def _init(ctx: click.Context) -> None:
     out = Out(ctx.find_root().obj["json"])
     os.umask(0o077)  # 700 y 600 desde el primer momento
     paths.home().mkdir(parents=True, exist_ok=True)

@@ -5,6 +5,8 @@ import sys
 import tomllib
 from pathlib import Path
 
+import click
+import pytest
 from click.testing import CliRunner
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -63,6 +65,84 @@ def test_help_hides_serve():
 
     out = CliRunner().invoke(cli, ["--help"]).output
     assert not any(line.startswith("  serve") for line in out.splitlines())
+
+
+_SEEN: list[str] = []
+
+
+@click.command()
+@click.pass_context
+def _probe(ctx):
+    _SEEN.append(ctx.find_root().obj["url"])
+
+
+def _url_seen(args, monkeypatch, tmp_path, *, env=None, config=None, gw_url=None):
+    """La `url` que reciben los subcomandos con GATEWAY_HOST del entorno o de config.env."""
+    from fogar_gateway.cli import app
+
+    monkeypatch.setenv("FOGAR_GATEWAY_HOME", str(tmp_path))
+    for name, value in (("GATEWAY_HOST", env), ("FOGAR_GW_URL", gw_url)):
+        monkeypatch.delenv(name, raising=False)
+        if value is not None:
+            monkeypatch.setenv(name, value)
+    if config is not None:
+        (tmp_path / "config.env").write_text(config)
+    monkeypatch.setitem(app.COMMANDS, "probe", (f"{__name__}:_probe", "x"))
+    _SEEN.clear()
+    r = CliRunner().invoke(app.cli, [*args, "probe"])
+    assert r.exit_code == 0, r.output
+    return _SEEN[0]
+
+
+# Solo se sigue a una IP literal que esta máquina puede enlazar: la CLI manda X-Admin-Token por HTTP.
+@pytest.mark.parametrize("host, expected", [
+    ("127.0.0.2", "http://127.0.0.2:8004"),  # enlazable en Linux: es de esta máquina
+    ("::1", "http://[::1]:8004"),
+    ("192.0.2.1", "http://127.0.0.1:8004"),  # TEST-NET: no es de esta máquina
+    ("198.51.100.7", "http://127.0.0.1:8004"),
+    ("fe80::1", "http://127.0.0.1:8004"),  # sin %zona el bind falla
+    ("fe80::1%lo", "http://127.0.0.1:8004"),
+    ("gw.local", "http://127.0.0.1:8004"),  # un nombre puede resolver a otra máquina
+    ("localhost", "http://127.0.0.1:8004"),
+    ("0.0.0.0", "http://127.0.0.1:8004"),
+    ("::", "http://127.0.0.1:8004"),
+    ("", "http://127.0.0.1:8004"),
+    ("no es un host", "http://127.0.0.1:8004"),
+])
+def test_default_url_follows_gateway_host(host, expected, monkeypatch, tmp_path):
+    assert _url_seen([], monkeypatch, tmp_path, env=host) == expected
+
+
+def test_default_url_reads_gateway_host_from_config_env(monkeypatch, tmp_path):
+    assert _url_seen([], monkeypatch, tmp_path, config="GATEWAY_HOST=127.0.0.2\n") == "http://127.0.0.2:8004"
+    assert _url_seen([], monkeypatch, tmp_path) == "http://127.0.0.2:8004"
+    assert _url_seen([], monkeypatch, tmp_path, env="") == "http://127.0.0.1:8004"  # el entorno gana
+
+
+def test_default_url_without_gateway_host_is_loopback(monkeypatch, tmp_path):
+    assert _url_seen([], monkeypatch, tmp_path) == "http://127.0.0.1:8004"
+
+
+def test_explicit_url_wins_over_gateway_host(monkeypatch, tmp_path):
+    explicit = "http://127.0.0.1:8014"
+    assert _url_seen(["--url", explicit], monkeypatch, tmp_path, env="127.0.0.2") == explicit
+    assert _url_seen([], monkeypatch, tmp_path, env="127.0.0.2", gw_url=explicit) == explicit
+
+
+def test_token_option_warns_on_stderr_only_when_given_on_the_command_line(monkeypatch, tmp_path):
+    from fogar_gateway.cli import app
+
+    monkeypatch.setitem(app.COMMANDS, "probe", (f"{__name__}:_probe", "x"))
+    monkeypatch.delenv("FOGAR_GW_TOKEN", raising=False)
+    r = CliRunner().invoke(app.cli, ["--token", "secreto-largo", "--json", "probe"])
+    assert r.exit_code == 0, r.output
+    assert "FOGAR_GW_TOKEN" in r.stderr and "secreto-largo" not in r.stderr
+    assert r.stdout == ""  # --json: nada en stdout
+    monkeypatch.setenv("FOGAR_GW_TOKEN", "secreto-largo")
+    r = CliRunner().invoke(app.cli, ["probe"])
+    assert r.exit_code == 0 and r.stderr == ""  # por entorno, sin aviso
+    r = CliRunner().invoke(app.cli, ["--token", "x", "probe"], obj={})  # anidada, la del menú
+    assert r.exit_code == 0 and r.stderr == ""
 
 
 def test_serve_still_invocable():

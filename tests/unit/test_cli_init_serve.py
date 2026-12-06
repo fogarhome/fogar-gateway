@@ -70,6 +70,33 @@ def test_init_with_invalid_config_creates_no_db(tmp_path):
     assert not (base / "data").exists()
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignora los permisos")
+def test_init_without_write_permission_exits_1_without_traceback(tmp_path):
+    ro = tmp_path / "ro"
+    ro.mkdir(mode=0o500)
+    base = ro / "base"
+    try:
+        r = _cli("--home", str(base), "init", cwd=tmp_path)
+    finally:
+        ro.chmod(0o700)
+    assert r.returncode == 1
+    assert str(base) in r.stderr and "Permission denied" in r.stderr
+    assert "Traceback" not in r.stderr
+
+
+def test_init_db_oserror_exits_1_without_traceback(tmp_path, monkeypatch):
+    def boom() -> None:
+        raise PermissionError(13, "Permission denied", str(tmp_path / "data"))
+
+    monkeypatch.setenv("FOGAR_GATEWAY_HOME", str(tmp_path))
+    monkeypatch.setattr(database, "run_migrations", boom)
+    monkeypatch.setattr(database, "CREATE_DB", False)  # init lo pone a True: que no se filtre
+    monkeypatch.setattr(os, "umask", lambda mask: 0o022)
+    r = CliRunner().invoke(cli, ["init"])
+    assert r.exit_code == 1 and "Permission denied" in r.output
+    assert str(tmp_path / "data") in r.output and "Traceback" not in r.output
+
+
 def test_same_paths_from_any_working_directory(tmp_path):
     """Criterio de #295: arrancando desde dos directorios distintos, mismas rutas."""
     base = tmp_path / "base"

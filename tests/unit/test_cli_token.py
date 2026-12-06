@@ -42,3 +42,7 @@ def test_empty_token_says_how_to_fix_it(base, monkeypatch):
     (base / "config.env").write_text("ADMIN_TOKEN=\n")
     r = run("token")
     assert r.exit_code == 1 and "ADMIN_TOKEN está vacío" in r.output
+    assert "fogar-gw init" in r.output
+    monkeypatch.setattr("fogar_gateway.access.in_docker", lambda *a: True)
+    r = run("token")
+    assert "fogar-gw init" not in r.output and "docker-compose" in r.output

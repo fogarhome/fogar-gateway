@@ -9,6 +9,7 @@ import FgEstado from '@/components/FgEstado.vue'
 import FgIcono from '@/components/FgIcono.vue'
 import MensajeConversacion from '@/components/MensajeConversacion.vue'
 import MensajeVivo from '@/components/MensajeVivo.vue'
+import { progressText } from '@/lib/chat'
 import { createChatSession, type ChatSession } from '@/lib/chatSession'
 import { conversationTitle, historyAuthor } from '@/lib/conversations'
 import { formatClock, formatRelative } from '@/lib/format'
@@ -131,6 +132,11 @@ const pasados = computed(() =>
 )
 // Las líneas en vivo, tal cual: cada MensajeVivo calcula lo suyo.
 const vivos = computed(() => chat.value?.state.log.lines ?? [])
+// En qué está Fogar ahora, para el lector de pantalla: lo anuncia una sola región viva (fuera de `.vivos`).
+const progresoVivo = computed(() => {
+  const p = vivos.value.filter((x) => x.state === 'streaming' && x.progress).at(-1)?.progress
+  return p ? progressText(p) : ''
+})
 const vacia = computed(() => historia.value && !pasados.value.length && !vivos.value.length)
 
 // Estado del chat en una línea, y lo que se puede hacer.
@@ -215,6 +221,8 @@ watch(firma, () => {
       </div>
       <p v-else-if="!historia && cargando" class="fg-meta">Leyendo lo que se dijo…</p>
       <p v-else-if="vacia" class="fg-meta">Todavía no habéis hablado. Escribe abajo para empezar.</p>
+      <!-- Siempre en el DOM y solo cambia su texto: una región creada con su texto ya puesto no se anuncia. -->
+      <span class="fg-solo-lector" aria-live="polite">{{ progresoVivo }}</span>
       <div v-if="vivos.length" class="vivos" aria-live="polite" aria-relevant="additions text">
         <MensajeVivo
           v-for="l in vivos"
