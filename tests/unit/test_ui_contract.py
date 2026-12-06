@@ -9,7 +9,10 @@ from jsonschema import Draft202012Validator
 
 from fogar_gateway.services import ui
 
-FIXTURES = Path(ui.__file__).resolve().parents[1] / "protocol" / "ui" / "fixtures"
+# Las fixtures no van en el wheel: se leen del repo, no del paquete instalado.
+FIXTURES = (
+    Path(__file__).resolve().parents[2] / "src" / "fogar_gateway" / "protocol" / "ui" / "fixtures"
+)
 VALID = sorted((FIXTURES / "valid").glob("*.json"))
 INVALID = sorted((FIXTURES / "invalid").glob("*.json"))
 SCHEMA = Draft202012Validator(ui.SCHEMA)
@@ -35,8 +38,12 @@ def _nested(depth: int) -> list:
 
 
 def _opts(block_id: str, *values: str) -> dict:
-    return {"type": "options", "id": block_id, "prompt": "¿Cuál?",
-            "options": [{"value": v, "label": f"L{i}"} for i, v in enumerate(values)]}
+    return {
+        "type": "options",
+        "id": block_id,
+        "prompt": "¿Cuál?",
+        "options": [{"value": v, "label": f"L{i}"} for i, v in enumerate(values)],
+    }
 
 
 def test_schema_is_valid_draft_2020_12():
@@ -94,7 +101,10 @@ def test_repeated_id_drops_the_later_block_including_card_children():
         ({**_surface(_md("blk-1")), "extra": 1}, "invalid_envelope"),
         (_surface(*[_md(f"blk-{i}") for i in range(21)]), "invalid_envelope"),
         (_surface({"type": "html", "id": "blk-1"}), "no_valid_blocks"),
-        (_surface(_md("blk-1", "a" * 4000), _md("blk-2", "b" * 4000), _md("blk-3", "c" * 400)), "too_large"),
+        (
+            _surface(_md("blk-1", "a" * 4000), _md("blk-2", "b" * 4000), _md("blk-3", "c" * 400)),
+            "too_large",
+        ),
         # se limpiaría a casi nada, pero no se llega a recorrer
         (_surface(_md("blk-1", "x" + "\U0000200b" * 70_000)), "too_large"),
         ({**_surface(_md("blk-1")), "extra": _nested(5000)}, "malformed"),
@@ -107,9 +117,11 @@ def test_whole_surface_rejected(raw, reason):
     assert e.value.reason == reason
 
 
-HIDDEN = ("\x07\r\x85\x9b\xad\U0000034f\U0000061c\U0000115f\U0000180b\U0000200b\U0000200e\U00002028"
-          "\U00002029\U0000202e\U00002060\U00002066\U0000206a\U00002800\U00003164\U0000feff\U0000ffa0\U0000fff9"
-          "\U00013430\U0001bca0\U0001d173\U000e0041\U000e007f\U000e0100\U000e01ef\ud800")
+HIDDEN = (
+    "\x07\r\x85\x9b\xad\U0000034f\U0000061c\U0000115f\U0000180b\U0000200b\U0000200e\U00002028"
+    "\U00002029\U0000202e\U00002060\U00002066\U0000206a\U00002800\U00003164\U0000feff\U0000ffa0\U0000fff9"
+    "\U00013430\U0001bca0\U0001d173\U000e0041\U000e007f\U000e0100\U000e01ef\ud800"
+)
 
 
 @pytest.mark.parametrize("ch", HIDDEN, ids=lambda c: f"U+{ord(c):04X}")
@@ -125,7 +137,10 @@ def test_emoji_joiners_and_variation_selectors_are_kept():
 
 @pytest.mark.parametrize("blank", [" ", "\t", "\U00002003", "\U00003000"])
 def test_blank_labels_and_titles_are_rejected(blank):
-    for block in ({"type": "approval", "id": "blk-1", "title": blank}, {**_opts("blk-1", "a", "b"), "prompt": blank}):
+    for block in (
+        {"type": "approval", "id": "blk-1", "title": blank},
+        {**_opts("blk-1", "a", "b"), "prompt": blank},
+    ):
         with pytest.raises(ui.SurfaceInvalid):
             ui.parse_surface(_surface(block))
     opts = _opts("blk-1", "a", "b")
@@ -147,7 +162,13 @@ def test_agent_text_is_replaced_by_the_gateway_fallback():
 
 
 @pytest.mark.parametrize(
-    "link", ["https://a.example", "https://a.example/b?c=d#e", "https://a.example:8443/", "https://xn--pple-43d.com"]
+    "link",
+    [
+        "https://a.example",
+        "https://a.example/b?c=d#e",
+        "https://a.example:8443/",
+        "https://xn--pple-43d.com",
+    ],
 )
 def test_https_links_with_host_are_accepted(link):
     assert ui.parse_surface(_surface(_md("blk-1", f"[x]({link}) y 3 < 5")))
@@ -155,8 +176,16 @@ def test_https_links_with_host_are_accepted(link):
 
 @pytest.mark.parametrize(
     "text",
-    ["[x][]", "[x]\n[x]: https://a.example", "> [r]: http://e.example\n\n[r]", "- [r]: http://e.example\n\n[r]",
-     "[a\\]b]: http://e.example\n\n[a\\]b]", "<http://a.example>", "<br>", "![x](https://a.example/p.png)"],
+    [
+        "[x][]",
+        "[x]\n[x]: https://a.example",
+        "> [r]: http://e.example\n\n[r]",
+        "- [r]: http://e.example\n\n[r]",
+        "[a\\]b]: http://e.example\n\n[a\\]b]",
+        "<http://a.example>",
+        "<br>",
+        "![x](https://a.example/p.png)",
+    ],
 )
 def test_markdown_constructs_outside_the_subset_are_rejected(text):  # C8
     with pytest.raises(ui.SurfaceInvalid):
