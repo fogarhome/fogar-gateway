@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "surfaceId": "srf-options",
+  "blocks": [
+    {
+      "type": "options",
+      "id": "blk-opt",
+      "prompt": "¿Qué luces apago?",
+      "multiSelect": true,
+      "options": [
+        { "value": "val-salon", "label": "Salón" },
+        { "value": "val-cocina", "label": "Cocina" },
+        { "value": "val-todas", "label": "Todas" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "v": 1,
+  "surfaceId": "srf-all",
+  "blocks": [
+    { "type": "markdown", "id": "blk-all-md", "text": "Tengo tres sitios libres el sábado." },
+    {
+      "type": "options",
+      "id": "blk-all-opt",
+      "prompt": "¿A qué hora reservo?",
+      "options": [
+        { "value": "val-14", "label": "14:00" },
+        { "value": "val-21", "label": "21:00" }
+      ]
+    },
+    { "type": "approval", "id": "blk-all-apr", "title": "¿Pago la señal de 10 €?" },
+    { "type": "steps", "id": "blk-all-steps", "items": [{ "label": "Buscar mesa", "status": "completed" }] },
+    { "type": "card", "id": "blk-all-card", "title": "Restaurante Lúa", "tone": "info" }
+  ]
+}

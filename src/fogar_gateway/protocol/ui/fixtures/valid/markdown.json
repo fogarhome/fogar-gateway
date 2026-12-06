@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "surfaceId": "srf-markdown",
+  "blocks": [
+    {
+      "type": "markdown",
+      "id": "blk-md",
+      "text": "**Hecho.** He creado `notas.md` para 👨‍👩‍👧 con:\n\n- la lista de la compra\n- *tres* recordatorios\n\nMás en [la ayuda](https://docs.example.com/ayuda)."
+    }
+  ]
+}

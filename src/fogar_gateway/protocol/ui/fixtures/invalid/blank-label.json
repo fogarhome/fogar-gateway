@@ -1,0 +1,7 @@
+{
+  "v": 1,
+  "surfaceId": "srf-x",
+  "blocks": [
+    { "type": "options", "id": "blk-x", "prompt": "¿Cuál?", "options": [{ "value": "a", "label": " " }, { "value": "b", "label": "B" }] }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "v": 1,
+  "surfaceId": "srf-steps",
+  "blocks": [
+    {
+      "type": "steps",
+      "id": "blk-steps",
+      "title": "Instalando la integración",
+      "items": [
+        { "label": "Descargar", "status": "completed" },
+        { "label": "Configurar", "status": "in_progress" },
+        { "label": "Probar", "status": "pending" }
+      ]
+    }
+  ]
+}

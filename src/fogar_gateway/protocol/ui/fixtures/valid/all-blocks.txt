@@ -1,0 +1,11 @@
+Tengo tres sitios libres el sábado.
+
+¿A qué hora reservo?
+1. 14:00
+2. 21:00
+
+¿Pago la señal de 10 €?
+
+- [x] Buscar mesa
+
+Restaurante Lúa
