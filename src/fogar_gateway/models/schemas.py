@@ -94,8 +94,9 @@ class Handshake(BaseModel):
     ) = None
     # Id de una conversación del cliente o "new"; None → la conversación por defecto (M19).
     conversation: Annotated[str, StringConstraints(min_length=1, max_length=64)] | None = None
-    # Lo que el aparato sabe hacer (pantalla, micrófono…; M20): se guarda y se enseña, aún no
-    # decide nada. Sin el campo, se conservan las que ya tenía.
+    # Lo que el aparato sabe hacer (pantalla, micrófono…; M20): se guarda y se enseña; solo las
+    # `ui1-*` deciden algo (qué superficies de UI recibe, `services/ui.py`). Sin el campo, se
+    # conservan las que ya tenía.
     capabilities: Capabilities | None = None
 
     model_config = ConfigDict(extra="allow")
