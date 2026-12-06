@@ -22,7 +22,7 @@ build/
 !.claude/agents/
 !.claude/fogar-skills.lock.json
 
-# asset de cada release: lo genera semantic-release (.releaserc.json), no se versiona
+# asset de cada release: lo genera la release (.github/workflows/release.yml), no se versiona
 constraints.txt
 
 # web compilada dentro del paquete: la genera scripts/build-web.sh, no se versiona

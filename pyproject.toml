@@ -56,7 +56,7 @@ fogar_gateway = [
     "web/*", "web/assets/*", "web/fonts/*",
 ]
 
-# La versión real es el tag de semantic-release, que la escribe en _version.py (.releaserc.json).
+# La versión real es el tag de semantic-release, que la escribe en _version.py (.github/workflows/release.yml).
 [tool.setuptools.dynamic]
 version = {attr = "fogar_gateway._version.__version__"}
 
