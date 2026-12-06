@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.4.1](https://github.com/fogarhome/fogar-gateway/compare/v5.4.0...v5.4.1) (2026-12-06)
+
+### Bug Fixes
+
+* **web:** arreglos pequeños del panel ([#345](https://github.com/fogarhome/fogar-gateway/issues/345), [#346](https://github.com/fogarhome/fogar-gateway/issues/346), [#364](https://github.com/fogarhome/fogar-gateway/issues/364)) ([#500](https://github.com/fogarhome/fogar-gateway/issues/500)) ([3963e1c](https://github.com/fogarhome/fogar-gateway/commit/3963e1c959eece6152b426ec63d2f15ea85a1040))
+
 ## [5.4.0](https://github.com/fogarhome/fogar-gateway/compare/v5.3.0...v5.4.0) (2026-12-05)
 
 ### Features

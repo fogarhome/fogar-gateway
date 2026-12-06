@@ -57,7 +57,9 @@ export function openStateStream(options: StateStreamOptions): () => void {
         signal: ctrl.signal,
       })
       if (response.status === 401) {
-        stopped = true
+        // Se para del todo antes de avisar: quien llama no vuelve a llamar a stop tras el 401 y el
+        // listener de visibilidad quedaría colgado (con el token) para siempre.
+        stop()
         options.onUnauthorized()
         return
       }
@@ -95,14 +97,16 @@ export function openStateStream(options: StateStreamOptions): () => void {
     }
   }
 
-  document.addEventListener('visibilitychange', onVisibility)
-  options.onConnection('connecting')
-  void connect()
-
-  return () => {
+  function stop(): void {
     stopped = true
     controller?.abort()
     if (retryTimer) clearTimeout(retryTimer)
     document.removeEventListener('visibilitychange', onVisibility)
   }
+
+  document.addEventListener('visibilitychange', onVisibility)
+  options.onConnection('connecting')
+  void connect()
+
+  return stop
 }
