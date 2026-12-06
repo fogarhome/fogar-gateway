@@ -1,0 +1,1 @@
+El schema la deja pasar, pero no es una URL: [ver](https://h.example:99999) y [ip](https://999.1.1.1). Píntalas como texto, sin romper el bloque.

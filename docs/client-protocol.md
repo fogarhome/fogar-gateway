@@ -64,6 +64,7 @@ Reglas para que el protocolo crezca sin romper a nadie:
 17. [Puente de Home Assistant (`/ws/ha`)](#17-puente-de-home-assistant-wsha)
 18. [Aparatos: quién está conectado y hablar por ellos](#18-aparatos-quién-está-conectado-y-hablar-por-ellos-471-473)
 19. [Herramientas para el agente](#19-herramientas-para-el-agente-480)
+20. [Superficies de UI del chat (`fogar.ui`)](#20-superficies-de-ui-del-chat-fogarui)
 
 ---
 
@@ -273,7 +274,7 @@ El **primer mensaje** que envíes DEBE ser el handshake. Es el único mensaje si
 |-------|------|-----------|-------------|
 | `token` | string | ✓ | Clave del dispositivo: la de un dispositivo **emparejado** (`/pair`, del hogar) o el token de uno **con sesión** (`/auth/login`, personal; 4.0). La web entra igual: ya no hay `admin_token` |
 | `protocol` | int | ✓ | Versión del protocolo que implementa el cliente: `5`. Sin él, o con otra versión, el gateway cierra con 4003 |
-| `capabilities` | string[] | — | Lo que sabe hacer el aparato (`screen`, `mic`, `speaker`…; minúsculas, cifras, `_` y `-`, hasta 32 de hasta 32 caracteres). El gateway las guarda y las enseña; aún no decide nada con ellas. Sin el campo se conservan las que tenía |
+| `capabilities` | string[] | — | Lo que sabe hacer el aparato (`screen`, `mic`, `speaker`…; minúsculas, cifras, `_` y `-`, hasta 32 de hasta 32 caracteres). El gateway las guarda y las enseña; solo decide con las `ui1-*` (qué superficies de UI recibe, §20). Sin el campo se conservan las que tenía |
 | `input_mode` | `"audio"` \| `"text"` | ✓ | Cómo enviará datos este cliente |
 | `output_mode` | array | ✓ | Qué quiere recibir: `"text"` (mensajes `token`), `"audio"` (frames TTS), `"status"` (mensajes `turn_progress`, §5, y `pipeline_event`, §15). Los `status` de servicios, `error`, `transcription*` y el control de turnos llegan siempre |
 | `agent` | string | — | Agente OpenClaw a usar; omitir (o vacío) para usar el agente por defecto (ver "Selección de agente" abajo). Un id de OpenClaw: letra o cifra y luego letras, cifras, `_` o `-`, hasta 64; otro valor (con `:`, espacios…) es 4000. Sin distinguir mayúsculas: el gateway lo pasa a minúsculas, como OpenClaw (`"Main"` es `main`, y así llega en `ready.agent`) |
@@ -1757,3 +1758,23 @@ En el registro (abajo) cada llamada acaba con `ok` o uno de estos códigos; solo
 - `/system/state` trae el bloque `tools`: `status` (`ok`, `missing` = plugin no instalado, `unknown` = OpenClaw sin conexión, `error`), `version`, `families`, `unknown_tools` (lo que un aparato declaró y el plugin no conoce) y `devices`; `gateway_stats` cuenta las llamadas por `outcome` (`tools.calls`). `fogar-gw status` y `fogar-gw doctor` lo dicen en una frase.
 - **Auditoría:** cada llamada del agente deja además una fila en `audit_events` (canal `agent`): actor (`unknown` o la persona), `conversation_id`, `provider_device_id`, `target` (la herramienta), `call_id` (el del plugin), `run_id`, `agent_id`, `trace_id` (el id del turno, o el de la llamada sin turno), efecto, motivo (`agent_ceiling`, `not_visible`, `missing_scope`…), `outcome` y duración. Una llamada sin conversación del gateway ni herramienta resuelta no tiene nivel y se apunta como `tools.call.manage` (el más alto, falla cerrado). Nunca argumentos ni resultados. `tool_calls` (el registro de arriba) se sigue escribiendo igual.
 - Los argumentos, los resultados y las etiquetas de perfil **nunca van a un log** del gateway (a DEBUG, solo longitudes).
+
+---
+
+## 20. Superficies de UI del chat (`fogar.ui`)
+
+Además de texto, el agente puede mandar **superficies**: bloques declarativos (`markdown`, `options`, `approval`, `steps`, `card`) que cada cliente pinta en nativo, nunca como HTML. El contrato (JSON Schema, reglas para pintar y fixtures con su texto de respaldo esperado) está en `src/fogar_gateway/protocol/ui/`; cópialo tal cual y prueba tu cliente con sus fixtures.
+
+### Anunciar qué bloques pintas
+
+Cada tipo de bloque que tu cliente sabe pintar va en `capabilities` (handshake §1 o inicio de sesión §0) como `ui1-<tipo>`: `ui1-markdown`, `ui1-options`, `ui1-approval`, `ui1-steps`, `ui1-card`. El gateway adapta cada superficie a ese aparato:
+
+| El aparato pinta… | Recibe |
+|---|---|
+| Todos los bloques de la superficie (también el hijo de una `card`) | La superficie tal cual |
+| Algunos, pero no todos | La superficie con `blocks: []`: enseña `text` |
+| Ninguno (sin `ui1-*`) | Ninguna superficie: le llega solo el texto, como cualquier respuesta |
+
+Es todo o nada a propósito: un cliente nunca recibe un bloque que no conoce ni trozos de respaldo mezclados con bloques. `text` es texto plano: nunca lo pintes como markdown.
+
+> Las `capabilities` de un aparato con sesión (§0, inicio de sesión) se guardan al iniciarla: un panel que ya tenía sesión antes de anunciar `ui1-*` recibe texto hasta que vuelva a iniciarla.

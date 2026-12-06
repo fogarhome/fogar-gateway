@@ -190,3 +190,33 @@ def test_https_links_with_host_are_accepted(link):
 def test_markdown_constructs_outside_the_subset_are_rejected(text):  # C8
     with pytest.raises(ui.SurfaceInvalid):
         ui.parse_surface(_surface(_md("blk-1", text)))
+
+
+def test_supported_blocks_reads_only_known_ui1_capabilities():
+    caps = ["screen", "ui1-markdown", "ui1-options", "ui1-table", "ui2-card", "markdown"]
+    assert ui.supported_blocks(caps) == {"markdown", "options"}
+    assert ui.supported_blocks(None) == frozenset()
+
+
+def test_client_missing_a_block_gets_the_text_not_the_block():  # C4
+    surface = ui.parse_surface(_surface(_md("blk-1"), _opts("blk-2", "a", "b")))
+    out = ui.for_client(surface, frozenset({"markdown"}))
+    assert out == {**surface, "blocks": []}
+    assert "L0" in out["text"] and "L1" in out["text"]
+
+
+def test_card_child_counts_as_a_block_the_client_must_paint():  # C4
+    card = {"type": "card", "id": "blk-1", "title": "T", "child": _opts("blk-2", "a", "b")}
+    surface = ui.parse_surface(_surface(card))
+    assert ui.for_client(surface, frozenset({"card"}))["blocks"] == []
+    assert ui.for_client(surface, frozenset({"card", "options"})) is surface
+
+
+@pytest.mark.parametrize("path", VALID, ids=lambda p: p.stem)
+def test_client_painting_every_block_gets_the_surface_as_is(path):
+    surface = ui.parse_surface(_load(path))
+    assert ui.for_client(surface, ui.BLOCK_TYPES) is surface
+
+
+def test_client_painting_no_block_gets_no_surface():
+    assert ui.for_client(ui.parse_surface(_surface(_md("blk-1"))), frozenset()) is None

@@ -7,6 +7,7 @@ import FgCampo from '@/components/FgCampo.vue'
 import FondoVivo from '@/components/FondoVivo.vue'
 import LineaViva from '@/components/LineaViva.vue'
 import { deviceName } from '@/lib/device'
+import { UI_CAPABILITIES } from '@/lib/ui'
 import { type SessionUser, useSessionStore } from '@/stores/session'
 
 // Cada persona entra con su cuenta (4.0). Este navegador pasa a ser uno de sus dispositivos.
@@ -54,7 +55,8 @@ async function entrar(): Promise<void> {
         password: clave.value,
         device_name: deviceName(navigator.userAgent),
         client_type: 'web',
-        capabilities: ['screen'],
+        // Los bloques de UI que pinta (`ui1-*`, client-protocol.md §20).
+        capabilities: ['screen', ...UI_CAPABILITIES],
         // Pide todo: el gateway lo recorta al rol de la persona (5.0, #410).
         scopes: ['conversations:write', 'home:admin', 'home:control'],
       }),

@@ -13,7 +13,9 @@ Rules for renderers:
 
 - Never render HTML. Markdown is a subset (bold, italic, code, lists, `[text](https://host/...)`
   links). Turn off everything else your markdown library does: reference links, autolinks,
-  linkify of bare URLs, images, raw HTML. Next to each link show its parsed host.
+  linkify of bare URLs, images, raw HTML. Next to each link show its parsed host. A link your URL
+  parser rejects (port over 65535, `https://999.1.1.1`) stays as plain text and never breaks the
+  block (`fixtures/valid/link-unparseable.json`).
 - `text` is plain text: never render it as markdown.
 - Agents: in `markdown`, `][`, `]:`, `![` and `<` followed by a letter, `/`, `!` or `?` reject the
   block (they would open references, autolinks, images or HTML). Write `a < b`, not `a<b`.

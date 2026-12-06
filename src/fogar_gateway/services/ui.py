@@ -7,12 +7,14 @@ copian el resto de clientes. Aquí el gateway:
 - valida el sobre y luego cada bloque por separado: un bloque inválido o con un `id` repetido se
   descarta entero y los demás siguen; nunca se «arregla»;
 - escribe `text`, el respaldo en texto plano para los clientes que no pintan bloques. Nunca lleva
-  ids ni `value` de opciones (en voz no se leen callbacks). Los clientes no lo pintan como markdown.
+  ids ni `value` de opciones (en voz no se leen callbacks). Los clientes no lo pintan como markdown;
+- adapta cada superficie a lo que pinta el aparato (`for_client`), según sus `capabilities`.
 """
 
 import json
 import logging
 import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +30,10 @@ SCHEMA: dict[str, Any] = json.loads(
 MAX_SURFACE_BYTES = 8192
 # Antes de limpiar: la limpieza recorre la entrada entera y puede encoger mucho (millones de U+200B).
 MAX_RAW_BYTES = 65536
+BLOCK_TYPES = frozenset({"markdown", "options", "approval", "steps", "card"})
+# Un aparato anuncia cada bloque que pinta como capacidad `ui1-<tipo>` (handshake o inicio de sesión).
+# Una v2 que cambie un bloque usará `ui2-`: un cliente viejo nunca recibe lo que no conoce.
+CAPABILITY_PREFIX = "ui1-"
 
 _BLOCKS_ARRAY = {k: v for k, v in SCHEMA["properties"]["blocks"].items() if k != "items"}
 _ENVELOPE = Draft202012Validator(
@@ -133,3 +139,27 @@ def _block_text(b: dict[str, Any]) -> str:
 def fallback_text(blocks: list[dict[str, Any]]) -> str:
     """Texto plano determinista de unos bloques ya validados (un párrafo por bloque)."""
     return "\n\n".join(_block_text(b) for b in blocks)
+
+
+def supported_blocks(capabilities: Iterable[str] | None) -> frozenset[str]:
+    """Los tipos de bloque que pinta un aparato, de sus `capabilities` (`ui1-markdown`…)."""
+    return BLOCK_TYPES.intersection(
+        c.removeprefix(CAPABILITY_PREFIX) for c in capabilities or () if c.startswith(CAPABILITY_PREFIX)
+    )
+
+
+def for_client(surface: dict[str, Any], supported: frozenset[str]) -> dict[str, Any] | None:
+    """La superficie (ya de `parse_surface`) tal como la recibe un aparato que pinta `supported`.
+
+    - Pinta todos sus bloques (también el hijo de una card): la superficie tal cual.
+    - Le falta alguno: `blocks` vacío y el aparato enseña `text`. Todo o nada a propósito: mezclar
+      bloques y trozos de respaldo descolocaría la superficie, y pintar el respaldo como markdown
+      se saltaría el filtro de enlaces (las etiquetas y títulos no lo pasan).
+    - No pinta ningún bloque: None; le llega como texto normal, no como superficie.
+    """
+    if not supported:
+        return None
+    used = {b["type"] for b in surface["blocks"]} | {
+        b["child"]["type"] for b in surface["blocks"] if "child" in b
+    }
+    return surface if used <= supported else {**surface, "blocks": []}
