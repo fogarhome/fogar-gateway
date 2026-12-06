@@ -118,14 +118,20 @@ def update(ctx: click.Context, version: str | None, yes: bool) -> None:
     out = Out(root["json"])
     client = _client(ctx)
     body = client.request("GET", PATH)
-    version = version or body.get("latest")
+    installed, latest = body.get("installed"), body.get("latest")
+    if version is None and installed and latest and not newer(latest, installed):
+        if out.as_json:
+            out.json({"installed": installed, "latest": latest, "up_to_date": True})
+        else:
+            out.ok(f"El plugin {installed} ya está al día.")
+        return
+    version = version or latest
     if not version:
         raise api.ApiError("No hay versiones publicadas a la vista (¿GitHub no responde?): "
                            "prueba `fogar-gw plugin check`.")
     if not body.get("can_install"):
         _show_manual(out, body, version)
         raise click.exceptions.Exit(1)
-    installed = body.get("installed")
     confirm(ctx, f"¿Instalar el plugin Fogar {version} (ahora {installed or 'no se sabe'})? "
                  "OpenClaw lo recarga y una herramienta en curso puede fallar una vez.")
     client.request("POST", f"{PATH}/install", {"version": version, "confirm": True})

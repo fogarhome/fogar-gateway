@@ -129,6 +129,23 @@ def test_update_when_it_cannot_install_shows_the_manual_way(use_api):
     assert not any(m == "POST" for m, _, _ in fake.calls)
 
 
+@pytest.mark.parametrize("installed", ["0.3.0", "0.4.0"])
+def test_update_without_version_when_up_to_date_installs_nothing(use_api, monkeypatch, installed):
+    monkeypatch.setattr(plugin_cli, "WAIT_S", 0)  # si instalara, que no se quede esperando
+    fake = use_api(SequenceApi([{**OVERVIEW, "installed": installed}]))
+    r = run("plugin", "update", "--yes")
+    assert r.exit_code == 0, r.output
+    assert "ya está al día" in r.output
+    assert not any(m == "POST" for m, _, _ in fake.calls)
+
+
+def test_update_an_explicit_version_reinstalls_even_if_up_to_date(use_api):
+    fake = use_api(SequenceApi([{**OVERVIEW, "installed": "0.3.0"}, _job("done")]))
+    r = run("plugin", "update", "0.3.0", "--yes")
+    assert r.exit_code == 0, r.output
+    assert ("POST", f"{PATH}/install", {"version": "0.3.0", "confirm": True}) in fake.calls
+
+
 def test_update_without_versions(use_api):
     use_api(SequenceApi([{**OVERVIEW, "latest": None, "available": []}]))
     r = run("plugin", "update", "--yes")
