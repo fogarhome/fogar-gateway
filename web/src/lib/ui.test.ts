@@ -25,6 +25,8 @@ describe('parseInline', () => {
     '[x](//h.example)',
     'https://h.example',
     '<https://h.example>',
+    '[x](https://999.1.1.1)',
+    '[x](https://h.example:99999)',
   ])('%s no es un enlace', (text) => {
     expect(JSON.stringify(parseInline(text))).not.toContain('"link"')
   })
@@ -35,6 +37,10 @@ describe('parseInline', () => {
       { t: 'link', c: [{ t: 'text', v: 'a [b' }], href: 'https://x.example', host: 'x.example' },
     ])
   })
+})
+
+it('_ dentro de una palabra no es cursiva', () => {
+  expect(parseInline('mi_fichero_viejo.txt')).toEqual([{ t: 'text', v: 'mi_fichero_viejo.txt' }])
 })
 
 describe('parseMarkdown', () => {

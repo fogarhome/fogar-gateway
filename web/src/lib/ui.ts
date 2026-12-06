@@ -41,9 +41,17 @@ export type MdBlock = { t: 'p'; c: Inline[] } | { t: 'ul' | 'ol'; items: Inline[
 // Lo mismo que admite el schema: https y host ASCII, sin usuario. Un enlace que no encaje se queda en texto.
 const LINK_TARGET = 'https://[A-Za-z0-9.-]+(?::[0-9]+)?(?:[/?#][^\\s)]*)?'
 const INLINE = new RegExp(
-  '`([^`\\n]+)`|\\*\\*(.+?)\\*\\*|\\*([^*\\n]+)\\*|_([^_\\n]+)_|\\[([^\\]\\n]+)\\]\\((' + LINK_TARGET + ')\\)',
+  '`([^`\\n]+)`|\\*\\*(.+?)\\*\\*|\\*([^*\\n]+)\\*|(?<![A-Za-z0-9])_([^_\\n]+)_(?![A-Za-z0-9])|\\[([^\\]\\n]+)\\]\\((' + LINK_TARGET + ')\\)',
   'g',
 )
+
+function hostOf(href: string): string | null {
+  try {
+    return new URL(href).host
+  } catch {
+    return null
+  }
+}
 
 /** El texto de un renglón como nodos en línea: código, negrita, cursiva y enlaces https. El texto de
  *  un enlace no admite `]`, así que nunca lleva otro enlace dentro. */
@@ -57,8 +65,11 @@ export function parseInline(text: string): Inline[] {
     if (code !== undefined) out.push({ t: 'code', v: code })
     else if (strong !== undefined) out.push({ t: 'strong', c: parseInline(strong) })
     else if (em !== undefined) out.push({ t: 'em', c: parseInline(em) })
-    else if (label !== undefined && href !== undefined)
-      out.push({ t: 'link', c: parseInline(label), href, host: new URL(href).host })
+    else if (label !== undefined && href !== undefined) {
+      const host = hostOf(href)
+      // Una URL que el navegador no entiende (`https://999.1.1.1`) se queda en texto, sin romper el bloque.
+      out.push(host ? { t: 'link', c: parseInline(label), href, host } : { t: 'text', v: whole })
+    }
     last = m.index + whole.length
   }
   if (last < text.length) out.push({ t: 'text', v: text.slice(last) })
