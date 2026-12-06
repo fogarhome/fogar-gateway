@@ -95,9 +95,10 @@ def _local_url() -> str:
     host = (host or "").strip()
     try:
         ip = ipaddress.ip_address(host)  # un nombre no es una IP: ValueError
+        v4 = getattr(ip, "ipv4_mapped", None) or ip  # ::ffff:a.b.c.d se juzga como a.b.c.d
         # Una IPv6 con %zona no sirve en la URL; multicast y broadcast se pueden enlazar pero no
         # son el gateway.
-        if (ip.is_unspecified or ip.is_multicast or ip == ipaddress.IPv4Address("255.255.255.255")
+        if (ip.is_unspecified or ip.is_multicast or v4 == ipaddress.IPv4Address("255.255.255.255")
                 or (ip.version == 6 and ip.scope_id)):
             return DEFAULT_URL
         # bind no toca la red; si falla, la IP no es de esta máquina y el gateway tampoco escucha ahí.

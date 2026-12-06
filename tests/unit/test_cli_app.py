@@ -108,6 +108,7 @@ linux_only = pytest.mark.skipif(sys.platform != "linux", reason="127.0.0.2/::1 e
     ("fe80::1%lo", "http://127.0.0.1:8004"),  # con %zona no se usa, aunque la interfaz exista
     ("224.0.0.1", "http://127.0.0.1:8004"),  # multicast y broadcast se enlazan, pero no son el gateway
     ("255.255.255.255", "http://127.0.0.1:8004"),
+    ("::ffff:255.255.255.255", "http://127.0.0.1:8004"),
     ("ff02::1", "http://127.0.0.1:8004"),
     ("gw.local", "http://127.0.0.1:8004"),  # un nombre puede resolver a otra máquina
     ("localhost", "http://127.0.0.1:8004"),
