@@ -498,6 +498,36 @@ def test_openclaw_command(tmp_path, monkeypatch):
     assert pu.openclaw_command("[::1]", "", tmp_path) == (["/usr/bin/node", str(launcher)], None)
 
 
+async def test_run_command_does_not_pass_the_gateway_secrets(monkeypatch):
+    """OpenClaw solo recibe `CHILD_ENV`: ni el token de administración ni el de OpenClaw."""
+    monkeypatch.setenv("ADMIN_TOKEN", "secreto-admin")
+    monkeypatch.setenv("OPENCLAW_TOKEN", "secreto-openclaw")
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setenv("HOME", "/home/fogar")
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    seen: dict = {}
+
+    class Proc:
+        pid = 0
+        returncode = 0
+
+        async def wait(self) -> int:
+            return 0
+
+    async def fake_exec(*argv, **kwargs):
+        seen.update(kwargs)
+        return Proc()
+
+    monkeypatch.setattr(pu.asyncio, "create_subprocess_exec", fake_exec)
+    assert await pu.run_command(["/x/openclaw", "plugins"], 5) == 0
+    env = seen.get("env")
+    assert env is not None, "sin env, el subproceso hereda todo el entorno del gateway"
+    assert "ADMIN_TOKEN" not in env and "OPENCLAW_TOKEN" not in env
+    assert env["PATH"] == "/usr/bin:/bin" and env["HOME"] == "/home/fogar"
+    assert "XDG_RUNTIME_DIR" not in env
+    assert set(env) <= set(pu.CHILD_ENV)
+
+
 async def test_run_command_real_subprocess_and_timeout(tmp_path):
     """El ejecutor de verdad con `true`/`sleep` (nunca OpenClaw): código y plazo."""
     assert await pu.run_command(["true"], 5) == 0

@@ -66,6 +66,8 @@ HELLO_TRIES = 15
 HELLO_RETRY_S = 6.0
 FIRST_CHECK_S = 60.0  # la primera consulta del bucle, ya con el gateway en marcha
 LAUNCHER = Path(".openclaw/git-install/openclaw-launcher.mjs")  # bajo el HOME
+# Lo único del entorno del gateway que ve OpenClaw: nada de ADMIN_TOKEN, OPENCLAW_TOKEN ni claves.
+CHILD_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "USER", "TMPDIR", "XDG_RUNTIME_DIR")
 
 VERSION = re.compile(r"\d{1,6}\.\d{1,6}\.\d{1,6}", re.ASCII)
 _SHA256 = re.compile(r"[0-9a-f]{64}", re.ASCII)
@@ -211,9 +213,10 @@ def settings_command() -> tuple[list[str] | None, str | None]:
 
 async def run_command(argv: list[str], timeout: float) -> int | None:
     """El código de salida, o None si pasó el plazo (se mata su grupo). Sin shell y sin guardar
-    la salida: OpenClaw puede escribir rutas y datos de la máquina."""
+    la salida: OpenClaw puede escribir rutas y datos de la máquina. Del entorno, solo `CHILD_ENV`."""
     proc = await asyncio.create_subprocess_exec(
         *argv,
+        env={k: v for k in CHILD_ENV if (v := os.environ.get(k)) is not None},
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.DEVNULL,
