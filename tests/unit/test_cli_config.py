@@ -333,6 +333,13 @@ def test_set_without_config_env_suggests_init(home):
     assert not _env(home).exists()
 
 
+def test_set_without_config_env_in_docker_does_not_suggest_init(home, monkeypatch):
+    monkeypatch.setattr("fogar_gateway.access.in_docker", lambda *a: True)
+    _env(home).unlink()
+    r = run("config", "set", "LOG_FORMAT", "json")
+    assert r.exit_code == 1 and "fogar-gw init" not in r.output and "docker-compose" in r.output
+
+
 def test_set_warns_when_environment_wins(home, monkeypatch):
     monkeypatch.setenv("TURN_TIMEOUT_S", "99")
     r = run("config", "set", "TURN_TIMEOUT_S", "30")
@@ -484,6 +491,22 @@ def test_set_restart_waits_for_healthz(home, systemd, monkeypatch):
     r = run("--yes", "config", "set", "LOG_FORMAT", "text")
     assert r.exit_code == 0, r.output
     assert list(answers) == []
+
+
+def test_restart_after_gateway_host_change_waits_on_the_new_url(home, systemd, monkeypatch):
+    monkeypatch.delenv("GATEWAY_HOST", raising=False)
+    seen = []
+    monkeypatch.setattr(service_mod(), "_probe", lambda url: seen.append(url) or True)
+    r = run("--yes", "config", "set", "GATEWAY_HOST", "127.0.0.2")  # enlazable en Linux
+    assert r.exit_code == 0, r.output
+    assert seen[-1] == "http://127.0.0.2:8004"
+    seen.clear()
+    r = run("--yes", "config", "unset", "GATEWAY_HOST")
+    assert r.exit_code == 0, r.output
+    assert seen[-1] == "http://127.0.0.1:8004"
+    seen.clear()
+    r = run("--url", "http://127.0.0.1:8014", "--yes", "config", "set", "GATEWAY_HOST", "127.0.0.2")
+    assert seen[-1] == "http://127.0.0.1:8014"  # la del usuario no se recalcula
 
 
 def service_mod():

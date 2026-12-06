@@ -88,10 +88,13 @@ def _invoke(ctx: click.Context, argv: list[str]) -> None:
     from fogar_gateway.cli.app import cli
 
     obj = ctx.find_root().obj
-    base = ["--url", obj["url"], *(["--token", obj["token"]] if obj["token"] else [])]
+    # Solo la --url del usuario: una calculada se recalcula en la llamada anidada (puede haber cambiado).
+    base = [*([] if obj.get("url_default") else ["--url", obj["url"]]),
+            *(["--token", obj["token"]] if obj["token"] else [])]
     try:
+        # obj={}: llamada anidada, el aviso de --token ya salió una vez (app.cli)
         cli.main(args=[*base, *(["--yes"] if obj["yes"] else []), *argv],
-                 prog_name="fogar-gw", standalone_mode=False)
+                 prog_name="fogar-gw", standalone_mode=False, obj={})
     except click.ClickException as e:
         e.show()
     except click.Abort:

@@ -103,6 +103,20 @@ def test_an_error_is_shown_and_the_menu_goes_on(answers, use_api):
     assert "no responde" in r.output
 
 
+def test_menu_forwards_only_an_explicit_url(monkeypatch):
+    import click
+
+    seen = []
+    monkeypatch.setattr(app.cli, "main", lambda args, **kw: seen.append(args))
+    for default, forwarded in ((True, False), (False, True)):
+        seen.clear()
+        obj = {"url": "http://127.0.0.1:8014", "url_default": default, "token": None,
+               "json": False, "yes": False}
+        menu._invoke(click.Context(click.Command("x"), obj=obj), ["version"])
+        # una --url calculada se recalcula en la llamada anidada (puede haber cambiado)
+        assert ("--url" in seen[0]) is forwarded
+
+
 def test_menu_module_import_is_light():
     import subprocess
     import sys

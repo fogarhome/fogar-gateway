@@ -1163,7 +1163,7 @@ def test_onboard_answers_tailscale_permission_never_runs_sudo(gw, tmp_path, monk
     r = onboard(write_answers(tmp_path, access={"tailscale_serve": True}))
     assert r.exit_code == 0, r.output
     assert tried == [8444]
-    assert "sudo tailscale set --operator=$USER" in r.output
+    assert f"sudo tailscale set --operator={service.real_user()}" in r.output
 
 
 @pytest.mark.parametrize("url", ["", "   "])

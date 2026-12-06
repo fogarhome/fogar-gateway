@@ -377,12 +377,12 @@ def test_setup_serve_declined_does_nothing(st):
 
 
 def test_setup_permission_offers_sudo_and_retries(st, monkeypatch):
-    monkeypatch.setattr(cli_access.getpass, "getuser", lambda: "sito")
+    monkeypatch.setattr("fogar_gateway.cli.service.real_user", lambda: "sito")
     st.enable = [("permiso", ""), ("ok", "")]
     st.queue = ["tailscale", True, "sudo"]
     r = setup()
     assert r.exit_code == 0, r.output
-    assert "sudo tailscale set --operator=$USER" in r.output
+    assert "sudo tailscale set --operator=sito" in r.output
     assert st.sudo == [["sudo", "tailscale", "set", "--operator=sito"]]
     assert st.enabled == [(8444, 8004), (8444, 8004)]  # un reintento
 
