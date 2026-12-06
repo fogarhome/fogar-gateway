@@ -152,10 +152,29 @@ async def test_two_polls_open(env):
     try:
         await until(lambda: orch.open_polls == 2)
         polls = [(p, t) for m, p, t in orch.calls if m == "fogar.nextCall"]
-        assert polls == [({"waitMs": 55000}, 60.0)] * 2
+        assert polls == [({"waitMs": 25000, "catalogAware": True}, 30.0)] * 2
         assert link.state()["status"] == "ok"
         assert link.state()["version"] == "1.0.0"
         assert link.known() == {"tv": frozenset({"tv_activity", "tv_netflix", "tv_off"})}
+    finally:
+        await link.aclose()
+
+
+async def test_need_catalog_resends_it_once_per_burst(env):
+    """Un plugin recién recargado pide su catálogo con `needCatalog`: un envío más, coalescido, y
+    una espera sin la clave no manda nada."""
+    orch, _, _, _, _, link = env
+    link.start()
+    try:
+        await until(lambda: orch.open_polls == 2 and len(orch.catalogs) == 1)  # el del hello
+        orch.polls.put_nowait({"call": None, "needCatalog": True})
+        orch.polls.put_nowait({"call": None, "needCatalog": True})  # las dos esperas a la vez
+        await until(lambda: len(orch.catalogs) == 2)
+        orch.polls.put_nowait({"call": None})
+        orch.polls.put_nowait({"call": None, "needCatalog": "yes"})  # solo `true` cuenta
+        await until(lambda: orch.open_polls == 2 and orch.polls.empty())
+        await asyncio.sleep(0.05)  # más que el debounce
+        assert len(orch.catalogs) == 2
     finally:
         await link.aclose()
 
@@ -571,8 +590,8 @@ async def test_aclose_closes_in_flight_calls_without_sending(env):
 
 def test_default_intervals():
     assert link_mod.MISSING_RETRY_S == 300.0
-    assert link_mod.POLL_WAIT_MS == 55000
-    assert link_mod.POLL_TIMEOUT_S == 60.0
+    assert link_mod.POLL_WAIT_MS == 25000  # el tope del plugin 0.3.0
+    assert link_mod.POLL_TIMEOUT_S == 30.0
 
 
 def test_conversation_index_on_change_and_iteration():

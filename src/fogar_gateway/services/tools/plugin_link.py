@@ -12,8 +12,10 @@ cuatro métodos que el plugin registra en OpenClaw (`PLUGIN_METHODS`):
   catálogo entero si un valor no lo es (un campo extra en una herramienta, como `level`, sí lo
   ignora). El rol de quien habla va solo en la `audience` del `tool_call` al aparato.
   Coalescido: una ráfaga de cambios es un solo envío.
-- `fogar.nextCall` `{"waitMs": 55000}` → `{"call": {...} | null}`: espera larga; hay siempre
-  dos abiertas y cada llamada recibida se atiende en su propia tarea.
+- `fogar.nextCall` `{"waitMs": 25000, "catalogAware": true}` → `{"call": {...} | null,
+  "needCatalog"?: true}`: espera larga; hay siempre dos abiertas y cada llamada recibida se
+  atiende en su propia tarea. `needCatalog` (plugin ≥ 0.3.0, recién recargado y sin catálogo)
+  programa otro `fogar.catalog`, coalescido como los demás; el plugin 0.2.x ignora la clave.
 - `fogar.result` `{"callId", "ok", "result"?, "error"?, "code"?}`: la respuesta de una llamada.
 
 Sin plugin (OpenClaw contesta `INVALID_REQUEST` al `fogar.hello`) el estado es `missing`: se
@@ -48,8 +50,9 @@ from fogar_gateway.services.tools.policy import audience_key, visibility_of
 
 logger = logging.getLogger(__name__)
 
-POLL_WAIT_MS = 55000
-POLL_TIMEOUT_S = 60.0
+# 25 s: el plugin 0.3.0 recorta ahí, para que una recarga de OpenClaw (60 s) drene las esperas.
+POLL_WAIT_MS = 25000
+POLL_TIMEOUT_S = 30.0
 POLLS = 2
 REQUEST_TIMEOUT_S = 10.0
 MISSING_RETRY_S = 300.0
@@ -297,7 +300,9 @@ class PluginLink:
         while True:
             try:
                 payload = await self._orchestrator.request(
-                    "fogar.nextCall", {"waitMs": POLL_WAIT_MS}, POLL_TIMEOUT_S
+                    "fogar.nextCall",
+                    {"waitMs": POLL_WAIT_MS, "catalogAware": True},
+                    POLL_TIMEOUT_S,
                 )
             except OrchestratorRequestError as e:
                 if e.timed_out:
@@ -316,6 +321,8 @@ class PluginLink:
                 await asyncio.sleep(POLL_ERROR_BACKOFF_S)
                 continue
             refused = 0
+            if payload.get("needCatalog") is True:
+                self.catalog_changed()  # el plugin se recargó y está vacío
             raw = payload.get("call")
             if raw is not None:
                 self._dispatch(raw)
