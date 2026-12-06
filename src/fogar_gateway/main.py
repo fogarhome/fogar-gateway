@@ -90,6 +90,8 @@ from fogar_gateway.services.tools.calls import ToolCalls
 from fogar_gateway.services.tools.catalog import ToolCatalog
 from fogar_gateway.services.tools.plugin_link import PluginLink
 from fogar_gateway.services.tools.store import load_settings as load_tool_settings
+from fogar_gateway.services.ui_surfaces import SurfaceStore
+from fogar_gateway.services.ui_surfaces import publish as publish_surface
 
 configure_logging(settings.LOG_FORMAT)
 logger = logging.getLogger(__name__)
@@ -269,10 +271,16 @@ async def _lifespan_body(app: FastAPI):
     # Lo que decidió un admin (familias del hogar, herramientas desactivadas): sin poder leerlo no
     # se arranca, como sin `gateway_id` (empezar sin ello volvería a activar lo desactivado).
     tool_catalog.load(*load_tool_settings())
+    # Las superficies de UI del chat (`fogar.ui`, §20): `ui_show` del agente y sus respuestas.
+    surfaces = SurfaceStore()
+    app.state.ui_surfaces = surfaces
     tool_calls = ToolCalls(
         tool_catalog, events, conversations.index,
         # El turno abierto de la conversación: de quién es la llamada del agente (`Actor`).
         turn_of=lambda key: getattr(channel_hub.get(key), "current_turn", None),
+        show_surface=lambda conv, surface: publish_surface(
+            channel_hub, conv, surfaces.put(conv.id, surface)
+        ),
     )
     tool_link = PluginLink(openclaw, tool_calls, tool_catalog, conversations.index)
 

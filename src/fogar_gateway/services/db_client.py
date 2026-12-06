@@ -131,6 +131,7 @@ class DbClient:
             is_active=record.is_active,
             name=record.name,
             scopes=effective_scopes(record, membership),
+            capabilities=_capabilities(record.capabilities),
         )
         # `include` explícito: ClientConfig es extra="allow" y no debe recibir id/client_key.
         config = ClientConfig(
@@ -142,6 +143,15 @@ class DbClient:
 
 
 _CONFIG_COLUMNS = set(ClientConfig.model_fields) - {"allowed_agents", "household_agent"}
+
+
+def _capabilities(raw: str | None) -> frozenset[str]:
+    """Las capacidades guardadas (lista JSON); una fila rara no tumba la sesión: sin capacidades."""
+    try:
+        value = json.loads(raw) if raw else []
+    except ValueError:
+        return frozenset()
+    return frozenset(c for c in value if isinstance(c, str)) if isinstance(value, list) else frozenset()
 
 
 def effective_scopes(record: ClientRecord, membership: MembershipRecord | None) -> frozenset[str]:

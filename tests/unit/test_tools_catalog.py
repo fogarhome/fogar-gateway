@@ -55,6 +55,13 @@ def test_rejects_unknown_family():
     assert e.error == "unknown_tool"
 
 
+def test_no_device_can_declare_the_gateway_ui_family():
+    # Aunque el plugin la conozca: `ui_show` la atiende el gateway y nadie se la puede quedar.
+    with pytest.raises(CatalogInvalid) as e:
+        parse_catalog({"family": "ui", "tools": [tool("ui_show")]}, {**KNOWN, "ui": frozenset({"ui_show"})})
+    assert (e.value.field, e.value.error) == ("family", "unknown_tool")
+
+
 def test_limits():
     bad({"family": "tv", "tools": [tool()] * 65}, "tools")
     bad({"family": "tv", "tools": [tool(description="a" * 2049)]}, "tools[0].description")

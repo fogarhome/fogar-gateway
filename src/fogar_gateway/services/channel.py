@@ -105,6 +105,8 @@ from uuid import uuid4
 
 from fogar_gateway.core.config import settings
 from fogar_gateway.services import orchestration
+from fogar_gateway.services.authz import ACTIONS
+from fogar_gateway.services.authz.declare import publishes
 from fogar_gateway.services.openclaw.chat_text import ChatTextTracker, extract_message_text
 from fogar_gateway.services.openclaw.dispatcher import push_route
 from fogar_gateway.services.openclaw.failures import classify_failure, fallback_reason
@@ -901,6 +903,16 @@ class ConversationChannel:
         on_message = getattr(subscription.subscriber, "on_message", None)
         if on_message is not None:
             self._call(subscription, "on_message", partial(on_message, message))
+
+    @publishes(ACTIONS["conversations.read"])
+    def publish_surface(self, surface: dict) -> None:
+        """A UI surface of the conversation (`services/ui_surfaces.py`), to every subscriber that
+        paints them (`on_surface`; today the `/events` adapters, attached only to channels their
+        device may see). It carries agent content: to the client only, never to logs."""
+        for subscription in list(self._subscriptions):
+            on_surface = getattr(subscription.subscriber, "on_surface", None)
+            if subscription.active and on_surface is not None:
+                self._call(subscription, "on_surface", partial(on_surface, surface))
 
     # -- sending (2b: OpenClaw's queue) ------------------------------------------------
 

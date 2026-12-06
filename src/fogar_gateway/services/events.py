@@ -53,6 +53,7 @@ from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import HOME_READ
 from fogar_gateway.services.speech.ports import TextToSpeechProvider, TtsStream
 from fogar_gateway.services.turns import EndReason, _tool_call_message
+from fogar_gateway.services.ui import for_client, supported_blocks
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +119,14 @@ def turn_payload(turn: ChannelTurn, client_id: str) -> dict:
         "origin": turn.origin,
         "by": _by(turn, client_id),
     }
+
+
+def surface_payload(surface: dict, client: Client, conversation_id: str) -> dict | None:
+    """El evento `ui_surface` de una superficie para `client` (None si no pinta bloques)."""
+    shown = for_client(surface, supported_blocks(client.capabilities))
+    if shown is None:
+        return None
+    return {"type": "ui_surface", "conversation": conversation_id, "surface": shown}
 
 
 def _agent_allowed(config: ClientConfig, session_key: str) -> bool:
@@ -355,6 +364,13 @@ class _Adapter:
 
     def on_message(self, message: ChannelMessage) -> None:
         self._device.publish(message_payload(message, self.client.id))
+
+    def on_surface(self, surface: dict) -> None:
+        """Una superficie de UI (§20), adaptada a lo que pinta este aparato (`ui1-*`); sin
+        ninguna, nada: le basta el texto del agente. Con id y en su búfer, como un `message`."""
+        shown = surface_payload(surface, self.client, self.conversation_id)
+        if shown is not None:
+            self._device.publish(shown)
 
     def _token(self, turn: ChannelTurn, text: str) -> None:
         self._device.publish({

@@ -43,8 +43,9 @@ from fogar_gateway.services.tools.calls import (
     CallResult,
     PluginCall,
 )
-from fogar_gateway.services.tools.catalog import ToolCatalog
+from fogar_gateway.services.tools.catalog import UI_FAMILY, UI_SHOW, ToolCatalog
 from fogar_gateway.services.tools.policy import audience_key, visibility_of
+from fogar_gateway.services.ui_surfaces import UI_SHOW_SPEC
 
 logger = logging.getLogger(__name__)
 
@@ -402,6 +403,15 @@ class PluginLink:
             for provider, spec, online in self._catalog.snapshot(self._clock())
             if not spec.confirm and spec.enabled and spec.level in AGENT_LEVELS
         ]
+        if UI_SHOW in self._known.get(UI_FAMILY, frozenset()):
+            # La atiende el gateway (`ToolCalls._ui_show`): siempre en línea y en toda conversación
+            # de Fogar. Un plugin que no conoce la familia `ui` no la recibe.
+            spec = UI_SHOW_SPEC
+            tools.append({
+                "name": spec.name, "description": spec.description,
+                "input_schema": spec.input_schema, "timeout_s": spec.timeout_s,
+                "level": spec.level, "online": True, "visibility": "household",
+            })
         audiences = {c.session_key: audience_key(c) for c in self._active()}
         return {"tools": tools, "audiences": audiences}
 

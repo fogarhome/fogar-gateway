@@ -484,6 +484,17 @@ def test_audiences_last_7_days_newest_first_at_most_200():
     assert len(audiences) == 200 and "agent:main:fogar-c2" not in audiences
 
 
+def test_ui_show_is_offered_only_when_the_plugin_knows_the_ui_family():  # C10
+    link = PluginLink(FakeOrchestrator(), FakeCalls(), ToolCatalog(), ConversationIndex())
+    assert link._catalog_payload()["tools"] == []  # plugin viejo (solo `tv`): no se ofrece
+    link._known = {"tv": frozenset({"tv_netflix"}), "ui": frozenset({"ui_show"})}
+    [tool] = link._catalog_payload()["tools"]
+    assert (tool["name"], tool["level"], tool["online"], tool["visibility"]) == (
+        "ui_show", "read", True, "household",
+    )
+    assert "text" not in tool["input_schema"]["properties"]
+
+
 async def test_catalog_push_failure_is_logged_and_retried_on_next_change(env):
     orch, _, _, _, _, link = env
     orch.catalog_error = OrchestratorRequestError("orchestrator_error")

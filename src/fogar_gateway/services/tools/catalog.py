@@ -38,6 +38,11 @@ TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 # (retirado, o un admin la deja libre) queda vacante: nadie la toma hasta que un admin la asigne.
 HOUSEHOLD_FAMILIES: Final = frozenset({"tv"})
 
+# La familia que atiende el propio gateway (superficies de UI del chat, `services/ui_surfaces.py`):
+# ningún aparato la declara, aunque el plugin la conozca, así que nadie puede hacerse con `ui_show`.
+UI_FAMILY: Final = "ui"
+UI_SHOW: Final = "ui_show"
+
 # El suelo de nivel de cada herramienta conocida (ADR 2026-12-04 §2.6): el aparato no decide su
 # propio nivel, el efectivo es `max(declarado, suelo)`. Una herramienta nueva de la tele se añade
 # aquí con su nivel; sin entrada ni `level` queda en `sensitive` (ADR §2.6).
@@ -192,7 +197,7 @@ def _parse_profile(raw: object, i: int) -> DeviceProfile:
 
 def parse_catalog(body: dict[str, Any], known: Mapping[str, frozenset[str]]) -> DeviceCatalog:
     family = body.get("family")
-    if not isinstance(family, str) or family not in known:
+    if not isinstance(family, str) or family not in known or family == UI_FAMILY:
         raise CatalogInvalid("family", "unknown_tool")
     raw_tools = body.get("tools")
     if not isinstance(raw_tools, list):

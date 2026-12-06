@@ -356,6 +356,23 @@ class MessageCreate(BaseModel):
     speak: bool = False
 
 
+# Los ids de `fogar.ui` (surfaceId, blockId, value): como en `protocol/ui/v1.schema.json`. Pydantic
+# usa el motor de Rust, donde `$` es el final del texto (sin el `\n` final que admite el de Python).
+UiId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
+
+
+class UiActionCreate(BaseModel):
+    """`POST /conversations/{id}/ui-actions` (§20): la respuesta a un bloque de una superficie.
+    `values` para un `options` (las de sus opciones), `decision` para un `approval`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    surfaceId: UiId
+    blockId: UiId
+    values: Annotated[list[UiId], Field(min_length=1, max_length=10)] | None = None
+    decision: Literal["approve", "reject"] | None = None
+
+
 class CancelTurn(BaseModel):
     """`POST /conversations/{id}/cancel`: `turn_id` (el de /events y del estado al entrar) para
     solo ese turno; si ya no es el abierto, no se para nada (ni el siguiente pendiente)."""
@@ -388,6 +405,8 @@ class ConversationLive(ConversationResponse):
 
     turn: dict | None = None  # el turno en curso: turn_start de /events + `text` que lleva
     pending: list[dict] = []  # sus mensajes pendientes (el `message` de /events)
+    # Sus superficies de UI vigentes (§20), adaptadas al aparato que pregunta (como `ui_surface`).
+    surfaces: list[dict] = []
     as_of: int
 
 

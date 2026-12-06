@@ -27,7 +27,7 @@ from typing import Any, Protocol
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
 from fogar_gateway.models.schemas import Client
 from fogar_gateway.services.audit import audit
-from fogar_gateway.services.authz import Actor, Decision
+from fogar_gateway.services.authz import Actor, Decision, safe_authorize
 from fogar_gateway.services.authz.registry import TOOLS_CALL
 from fogar_gateway.services.conversations import Conversation
 from fogar_gateway.services.db_client import db_client
@@ -35,8 +35,15 @@ from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import MEMBER, TOOLS_PROVIDE
 from fogar_gateway.services.stats import gateway_stats
 from fogar_gateway.services.tools import store
-from fogar_gateway.services.tools.catalog import TOOL_NAME, ToolCatalog, ToolSpec, validate_args
+from fogar_gateway.services.tools.catalog import (
+    TOOL_NAME,
+    UI_SHOW,
+    ToolCatalog,
+    ToolSpec,
+    validate_args,
+)
 from fogar_gateway.services.tools.policy import audience_for, audience_role, decide
+from fogar_gateway.services.ui import SurfaceInvalid, parse_surface
 
 logger = logging.getLogger(__name__)
 
@@ -149,8 +156,12 @@ class ToolCalls:
         *,
         clock: Callable[[], float] = time.monotonic,
         turn_of: Callable[[str], _Turn | None] = lambda _: None,
+        show_surface: Callable[[Conversation, dict], None] | None = None,
     ) -> None:
         self._catalog = catalog
+        # `ui_show` (familia `ui`): la atiende el gateway, sin aparato. Guarda y publica la
+        # superficie ya validada (`ui_surfaces`); sin ella, `ui_show` es `not_allowed`.
+        self._show_surface = show_surface
         self._events = events_hub
         self._conversations = conversations
         self._clock = clock
@@ -246,6 +257,9 @@ class ToolCalls:
         generation = self._generation
         if conversation is None:
             return CallResult(False, error=NOT_ALLOWED), None, _UNRESOLVED
+        if call.tool == UI_SHOW:
+            result, decision = self._ui_show(call, conversation, actor)
+            return result, None, decision
         found = self._catalog.provider_of(call.tool, self._clock())
         if found is None:
             return CallResult(False, error=DEVICE_OFFLINE), None, _UNRESOLVED
@@ -334,6 +348,22 @@ class ToolCalls:
                 self._in_flight[provider.id] = left
             else:
                 self._in_flight.pop(provider.id, None)
+
+    def _ui_show(
+        self, call: PluginCall, conversation: Conversation, actor: Actor
+    ) -> tuple[CallResult, Decision]:
+        """Pinta una superficie en el chat de la conversación de la llamada (nunca en otra).
+        Nivel `read`; la decisión y la auditoría, como las demás. Síncrona: vuelve al momento."""
+        decision = safe_authorize(actor, TOOLS_CALL["read"])
+        if decision.effect != "allow" or self._show_surface is None:
+            return CallResult(False, error=NOT_ALLOWED), decision
+        try:
+            surface = parse_surface(call.args)
+        except SurfaceInvalid as e:
+            logger.info("tools: ui_show rechazada (%s)", e.reason)  # un código, nunca contenido
+            return CallResult(False, error=INVALID_ARGS), decision
+        self._show_surface(conversation, surface)
+        return CallResult(True, result={"shown": True}), decision
 
     async def _wait_connected(self, tool: str) -> tuple[Client, ToolSpec, bool] | None:
         """El proveedor conectado de `tool`; en la gracia espera hasta `GRACE_WAIT_S`."""

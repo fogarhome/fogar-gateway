@@ -1007,6 +1007,7 @@ El cliente escribe; el gateway sintetiza audio con el texto de la respuesta.
 | `ready` | `{"type":"ready","protocol":5,"session_id":"...","agent":"...","conversation":{"id":"...","agent":"..."},"input_mode":"...","output_mode":[...],"requested_capabilities":{...},"live_capabilities":{...}}` | Tras handshake exitoso; puede ir precedido de `status` |
 | `turn_start` | `{"type":"turn_start","turn_id":"t-N","turn_seq":N mod 65536,"conversation":"..."\|null,"origin":"user"\|"push","by":{"device_id":"...","name":"...","self":bool}\|null}` | Inicio de cada turno |
 | `message` | `{"type":"message","id":"...","conversation":"...","text":"...","from":{"source":"device","device_id":"...","name":"...","self":bool},"state":"pending"\|"delivered"\|"withdrawn"}` | Cada mensaje de usuario aceptado de la conversación y cada cambio de su estado, a todas las sesiones (§5). Nuevo en 5.0 |
+| `ui_surface` | `{"type":"ui_surface","conversation":"...","surface":{"v":1,"surfaceId":"...","text":"...","answers":{...},"blocks":[...]}}` | Solo por `/events` y solo a aparatos con `ui1-*` (§20). Una superficie del agente o su respuesta |
 | `token` | `{"type":"token","turn_id":"t-N","text":"..."}` | `"text"` en `output_mode` — tokens en streaming |
 | `turn_end` | `{"type":"turn_end","turn_id":"t-N","reason":"done"\|"error"\|"cancelled"\|"interrupted"\|"replaced"\|"timeout"\|"closed","message_id"?:"…"}` | Fin de cada turno (§5); `message_id`, el de la respuesta en el historial, si se conoce (#465) |
 | `tool_call` | `{"type":"tool_call","turn_id":"t-N","phase":"start"\|"result","name":"...","tool_call_id":"...","args":{...}\|null,"result":"..."\|null,"is_error":bool\|null}` | Solo si `tool_calls_enabled=True` para el cliente — uso de herramientas del agente |
@@ -1778,3 +1779,35 @@ Cada tipo de bloque que tu cliente sabe pintar va en `capabilities` (handshake �
 Es todo o nada a propósito: un cliente nunca recibe un bloque que no conoce ni trozos de respaldo mezclados con bloques. `text` es texto plano: nunca lo pintes como markdown.
 
 > Las `capabilities` de un aparato con sesión (§0, inicio de sesión) se guardan al iniciarla: un panel que ya tenía sesión antes de anunciar `ui1-*` recibe texto hasta que vuelva a iniciarla.
+
+### Recibir superficies: `ui_surface` y `surfaces`
+
+El agente pinta con su herramienta `ui_show` (la atiende el propio gateway, §19 y [`openclaw-protocol.md`](openclaw-protocol.md)). Cada superficie llega por `/events` (§16), con `id` y en el búfer como un `message`:
+
+```json
+{"type": "ui_surface", "conversation": "c1", "surface": {"v": 1, "surfaceId": "srf-1", "text": "…", "answers": {}, "blocks": […]}}
+```
+
+- Una con el mismo `surfaceId` **reemplaza** a la anterior entera (así se actualiza una lista de pasos o se marca una respuesta).
+- `answers` lo escribe el gateway: `blockId` → los `value` elegidos, o `["approve"]`/`["reject"]`. Un bloque que aparece ahí está contestado: marca la elección y desactiva sus botones.
+- `GET /conversations/{id}` trae `surfaces`: las vigentes, la más antigua primero, adaptadas a tu aparato como por `/events`. Píntalas al entrar o al recibir `resync`.
+- El gateway guarda como mucho 20 por conversación, **en memoria**: un reinicio las pierde (la persona puede contestar escribiendo).
+
+### Contestar: `POST /conversations/{id}/ui-actions`
+
+```json
+{"surfaceId": "srf-1", "blockId": "blk-opt", "values": ["val-21"]}
+{"surfaceId": "srf-1", "blockId": "blk-apr", "decision": "approve"}
+```
+
+`values` para un `options` (uno, o varios si `multiSelect`), `decision` (`approve` o `reject`) para un `approval`. Pide `conversations:write` y poder escribir en la conversación, como `POST …/messages`. **Cada bloque se contesta una vez.** El gateway manda al agente un mensaje de quien contesta con la pregunta y las **etiquetas** elegidas (`«¿A qué hora reservo?» → 21:00`; nunca `value` ni ids): llega a todos como cualquier `message`, y después la superficie se vuelve a publicar con su `answers`. Escribir en el chat en vez de pulsar es un mensaje normal: no hace falta nada más.
+
+| Respuesta | Qué significa |
+|---|---|
+| `202 {"message_id"}` | Contestado; el mensaje salió hacia el agente |
+| `404 {"detail": {"code": "surface_not_found" \| "block_not_found"}}` | No existe o ya no está vigente (reemplazada, o perdida en un reinicio) |
+| `409 {"detail": {"code": "already_answered"}}` | Ese bloque ya tiene respuesta |
+| `422 {"detail": {"code": "invalid_answer" \| "not_answerable"}}` | Lo elegido no es de sus opciones, sobra o falta algo, o el bloque no se contesta (`markdown`, `steps`, `card`) |
+| `422` (validación) | Campos de más o ids con otra forma |
+| `403 user_required`, `404` | Como `POST …/messages` |
+| `503`/`502` | El mensaje no salió (como `POST …/messages`); la respuesta se deshace y se puede volver a contestar |
