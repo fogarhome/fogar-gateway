@@ -179,6 +179,22 @@ async def test_need_catalog_resends_it_once_per_burst(env):
         await link.aclose()
 
 
+async def test_refresh_says_hello_again_and_resends_the_catalog(env):
+    """Tras instalar el plugin: otro hello, su versión y el catálogo; None si no contesta bien."""
+    orch, _, _, _, _, link = env
+    link.start()
+    try:
+        await until(lambda: orch.open_polls == 2 and len(orch.catalogs) == 1)
+        orch.hello = {**HELLO, "version": "1.1.0"}
+        assert await link.refresh() == "1.1.0"
+        assert link.state()["version"] == "1.1.0"
+        await until(lambda: len(orch.catalogs) >= 2 and orch.open_polls == 2)
+        orch.hello = OrchestratorRequestError("orchestrator_error")
+        assert await link.refresh() is None
+    finally:
+        await link.aclose()
+
+
 async def test_known_is_empty_before_hello(env):
     orch, _, _, _, _, link = env
     orch.hello = OrchestratorRequestError("orchestrator_unavailable")

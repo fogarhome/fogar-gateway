@@ -197,6 +197,14 @@ class PluginLink:
         """OpenClaw volvió: hello, catálogo y esperas de nuevo, sin aguardar al reintento."""
         self._wake.set()
 
+    async def refresh(self) -> str | None:
+        """Otro `fogar.hello` ya (tras instalar el plugin): la versión que contesta, o None si no
+        contesta bien. Uno bueno reenvía el catálogo y reabre las esperas, que la recarga corta."""
+        if not await self._hello():
+            return None
+        self._wake.set()
+        return self._version
+
     def catalog_changed(self) -> None:
         """Programa un `fogar.catalog`; los cambios seguidos salen en un solo envío."""
         self._catalog_dirty = True
