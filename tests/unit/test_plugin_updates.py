@@ -402,6 +402,45 @@ async def test_hello_waits_about_90_s_for_openclaw_to_reload(gh):
     assert pu.HELLO_TRIES * pu.HELLO_RETRY_S >= 90
 
 
+async def test_refresh_loop_survives_an_unexpected_error(env, monkeypatch):
+    """Un fallo inesperado de una comprobación se registra y el bucle sigue con la siguiente."""
+    updates, _, _, _ = env
+    tries: list[int] = []
+
+    async def boom(force: bool) -> None:
+        tries.append(1)
+        raise RuntimeError("inesperado")
+
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        if len(slept) == 3:
+            raise asyncio.CancelledError  # el apagado
+
+    monkeypatch.setattr(updates, "_refresh", boom)
+    monkeypatch.setattr(updates, "_sleep", sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await updates.refresh_loop()
+    assert len(tries) == 2
+    assert slept == [pu.FIRST_CHECK_S, pu.CACHE_S, pu.CACHE_S]
+
+
+async def test_an_invalid_url_is_a_failed_download(env, gh, monkeypatch):
+    """`httpx.InvalidURL` no es un `HTTPError`: sin tratarla, la instalación acababa en
+    `internal_error`."""
+    updates, run, _, _ = env
+    await updates.overview()
+
+    async def bad(*_args, **_kwargs) -> bytes:
+        raise httpx.InvalidURL("mal")
+
+    monkeypatch.setattr(updates, "_get", bad)
+    await updates.install("0.3.0", ok_audit)
+    assert (await finished(updates))["reason"] == "download_failed"
+    assert run.argv == []
+
+
 async def test_summary_has_no_network(env, gh):
     updates, _, _, _ = env
     assert updates.summary() == {"latest": None, "job": None}

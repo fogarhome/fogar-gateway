@@ -319,7 +319,9 @@ class PluginUpdates:
                 async with asyncio.timeout(TIMEOUT_S):
                     raw = await self._get(RELEASES_URL, MAX_LIST_BYTES, api=True)
                 releases = parse_releases(json.loads(raw))
-            except (TimeoutError, httpx.HTTPError, ValueError, _Refused, _TooLarge) as e:
+            except (
+                TimeoutError, httpx.HTTPError, httpx.InvalidURL, ValueError, _Refused, _TooLarge
+            ) as e:
                 logger.warning("plugin: no se pudo leer la lista de GitHub (%s)", describe_error(e))
                 self._warning = "github_unavailable"
                 return
@@ -333,7 +335,10 @@ class PluginUpdates:
         """Mantiene la lista al día para los avisos de `status`, `doctor` y el panel."""
         await self._sleep(FIRST_CHECK_S)
         while True:
-            await self._refresh(False)
+            try:
+                await self._refresh(False)
+            except Exception as e:  # noqa: BLE001 — frontera: un fallo no debe matar los avisos
+                logger.error("plugin: la comprobación periódica falló (%s)", describe_error(e))
             await self._sleep(CACHE_S)
 
     async def _get(self, url: str, limit: int, *, api: bool = False) -> bytes:
@@ -420,7 +425,7 @@ class PluginUpdates:
                 package = await self._get(release.package_url, MAX_BYTES)
         except _TooLarge:
             return "too_large"
-        except (TimeoutError, httpx.HTTPError, _Refused) as e:
+        except (TimeoutError, httpx.HTTPError, httpx.InvalidURL, _Refused) as e:
             logger.warning("plugin: descarga fallida (%s)", describe_error(e))
             return "download_failed"
         expected = expected_sha256(sums, name)
