@@ -94,14 +94,21 @@ def _url_seen(args, monkeypatch, tmp_path, *, env=None, config=None, gw_url=None
     return _SEEN[0]
 
 
+# 127.0.0.2 solo se puede enlazar en Linux (macOS necesita un alias) y ::1 necesita IPv6.
+linux_only = pytest.mark.skipif(sys.platform != "linux", reason="127.0.0.2/::1 enlazables solo en Linux")
+
+
 # Solo se sigue a una IP literal que esta máquina puede enlazar: la CLI manda X-Admin-Token por HTTP.
 @pytest.mark.parametrize("host, expected", [
-    ("127.0.0.2", "http://127.0.0.2:8004"),  # enlazable en Linux: es de esta máquina
-    ("::1", "http://[::1]:8004"),
+    pytest.param("127.0.0.2", "http://127.0.0.2:8004", marks=linux_only),  # es de esta máquina
+    pytest.param("::1", "http://[::1]:8004", marks=linux_only),
     ("192.0.2.1", "http://127.0.0.1:8004"),  # TEST-NET: no es de esta máquina
     ("198.51.100.7", "http://127.0.0.1:8004"),
     ("fe80::1", "http://127.0.0.1:8004"),  # sin %zona el bind falla
-    ("fe80::1%lo", "http://127.0.0.1:8004"),
+    ("fe80::1%lo", "http://127.0.0.1:8004"),  # con %zona no se usa, aunque la interfaz exista
+    ("224.0.0.1", "http://127.0.0.1:8004"),  # multicast y broadcast se enlazan, pero no son el gateway
+    ("255.255.255.255", "http://127.0.0.1:8004"),
+    ("ff02::1", "http://127.0.0.1:8004"),
     ("gw.local", "http://127.0.0.1:8004"),  # un nombre puede resolver a otra máquina
     ("localhost", "http://127.0.0.1:8004"),
     ("0.0.0.0", "http://127.0.0.1:8004"),
@@ -113,6 +120,7 @@ def test_default_url_follows_gateway_host(host, expected, monkeypatch, tmp_path)
     assert _url_seen([], monkeypatch, tmp_path, env=host) == expected
 
 
+@linux_only
 def test_default_url_reads_gateway_host_from_config_env(monkeypatch, tmp_path):
     assert _url_seen([], monkeypatch, tmp_path, config="GATEWAY_HOST=127.0.0.2\n") == "http://127.0.0.2:8004"
     assert _url_seen([], monkeypatch, tmp_path) == "http://127.0.0.2:8004"
