@@ -59,10 +59,15 @@ def _check_db(path: Path | None, url: str) -> Check:
     if path is None:
         return _c("info", "base de datos", f"{url.split(':', 1)[0]}: no es un fichero SQLite.")
     if not path.is_file():
+        from fogar_gateway.access import in_docker
+
+        # En Docker no hay `fogar-gw init`: la imagen crea la BD con `serve --create-db`.
+        create = ("la imagen la crea al arrancar con `serve --create-db`: revisa el volumen de datos"
+                  if in_docker() else "créala con `fogar-gw init`")
         return _c(
             "fail", "base de datos",
-            f"No existe {path}: el gateway no arrancará. Si es una instalación nueva, créala "
-            "con `fogar-gw init`; si ya tenías una, copia aquí su gateway.db.",
+            f"No existe {path}: el gateway no arrancará. Si es una instalación nueva, {create}; "
+            "si ya tenías una, copia aquí su gateway.db.",
         )
     try:
         con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)

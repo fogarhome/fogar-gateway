@@ -29,6 +29,64 @@ def test_matches_text_level():
     assert not logs.matches(TEXT.format("INFO"), "WARNING", None)
 
 
+def test_matches_uvicorn_prefix_level():
+    assert not logs.matches('INFO:     127.0.0.1:5 - "GET / HTTP/1.1" 200', "WARNING", None)
+    assert logs.matches("WARNING:  Invalid HTTP request received.", "WARNING", None)
+    assert logs.matches("ERROR:    Exception in ASGI application", "WARNING", None)
+    assert logs._level_of("INFO:fogar") is None  # sin el espacio no es el prefijo de uvicorn
+
+
+def _filter(lines, level=None, session=None):
+    return [x.rstrip("\n") for x in logs.filter_lines([f"{x}\n" for x in lines], level, session)]
+
+
+TB = ["Traceback (most recent call last):", '  File "x.py", line 1, in f', "    1 / 0",
+      "ZeroDivisionError: division by zero"]
+
+
+def test_error_header_keeps_its_whole_traceback():
+    lines = [TEXT.format("ERROR"), *TB]
+    assert _filter(lines, "ERROR") == lines
+    # tracebacks encadenados: la línea en blanco y los dos mensajes también
+    chained = [TEXT.format("ERROR"), *TB, "", "During handling of the above exception, another "
+               "exception occurred:", "", *TB[:3], "my.mod.Error"]
+    assert _filter(chained, "ERROR") == chained
+
+
+def test_info_header_drops_its_traceback_with_level_error():
+    assert _filter([TEXT.format("INFO"), *TB, TEXT.format("ERROR")], "ERROR") == [TEXT.format("ERROR")]
+
+
+CHAINED = [*TB, "", "During handling of the above exception, another exception occurred:", "", *TB]
+
+
+def test_chained_traceback_follows_its_header_as_a_whole():
+    # la línea en blanco tras `ZeroDivisionError: …` no corta el bloque
+    assert _filter([TEXT.format("INFO"), *CHAINED, TEXT.format("ERROR")], "ERROR") == [TEXT.format("ERROR")]
+    other = "2026-11-03 10:00:00,123 | fogar_gateway.core | INFO | otra sid-2"
+    lines = [TEXT.format("ERROR"), *CHAINED]
+    assert _filter([*lines, other], None, "sid-1") == lines
+
+
+def test_lines_without_level_outside_a_traceback_are_judged_alone():
+    """Lo que Python imprime fuera de logging no hereda el INFO anterior."""
+    for odd in ("Fatal Python error: Segmentation fault", "Exception ignored in: <x>",
+                "x.py:3: UserWarning: ojo", "un print"):
+        assert _filter([TEXT.format("INFO"), odd], "ERROR") == [odd]
+    # y su bloque (`Current thread ...:` + frames con sangría) sigue a esa línea, no al INFO
+    fatal = ["Fatal Python error: Aborted", "  File \"x.py\", line 1 in f"]
+    assert _filter([TEXT.format("INFO"), *fatal], "ERROR") == fatal
+    # una línea `Nombre: mensaje` suelta (sin traceback abierto) tampoco hereda
+    assert _filter([TEXT.format("INFO"), "ValueError: suelto"], "ERROR") == ["ValueError: suelto"]
+
+
+def test_lines_before_the_first_level_line_use_matches_with_session():
+    lines = ["arranque sin id", "arranque con sid-1", TEXT.format("INFO")]
+    assert _filter(lines, None, "sid-1") == ["arranque con sid-1", TEXT.format("INFO")]
+    assert _filter(["  File \"x.py\"", "otra"], None, "sid-9") == []
+    assert _filter(lines, "ERROR") == lines[:2]  # sin nivel y sin sesión: pasan
+
+
 def test_matches_session_json_field():
     assert logs.matches(_json("INFO", session_id="s1"), None, "s1")
     assert logs.matches(_json("INFO", client_id="s1"), None, "s1")
@@ -92,6 +150,34 @@ def test_filters_use_popen_and_filter_lines(env, monkeypatch, capsys):
     assert r.exit_code == 0, r.output
     assert seen[0][:7] == ["journalctl", "--user", "-u", "fogar-gateway.service", "-o", "cat", "-n"]
     assert "ERROR" in r.output and "INFO" not in r.output
+
+
+TRACEBACK = ["Traceback (most recent call last):", '  File "x.py", line 1, in f', "ValueError: roto"]
+
+
+def _run_filtered(monkeypatch, lines, *args):
+    import subprocess
+
+    monkeypatch.setattr(subprocess, "Popen", lambda a, **kw: SimpleNamespace(
+        stdout=io.StringIO("\n".join(lines) + "\n"), terminate=lambda: None, wait=lambda: 0))
+    r = CliRunner().invoke(cli, ["logs", *args])
+    assert r.exit_code == 0, r.output
+    return r.output.splitlines()
+
+
+def test_traceback_follows_the_level_of_its_header(env, monkeypatch):
+    lines = [TRACEBACK[0] + " antes", TEXT.format("INFO"), *TRACEBACK,
+             TEXT.format("ERROR"), *TRACEBACK, "INFO:     fin"]
+    out = _run_filtered(monkeypatch, lines, "--level", "error")
+    # sin nivel previo pasa; el traceback del INFO se va y el del ERROR se queda
+    assert out == [lines[0], lines[5], *TRACEBACK]
+
+
+def test_traceback_follows_the_session_of_its_header(env, monkeypatch):
+    lines = [TEXT.format("ERROR"), *TRACEBACK, TEXT.format("ERROR").replace("sid-1", "sid-2"),
+             *TRACEBACK]
+    out = _run_filtered(monkeypatch, lines, "--session", "sid-1")
+    assert out == [lines[0], *TRACEBACK]
 
 
 def test_ctrl_c_terminates_popen_quietly(env, monkeypatch):

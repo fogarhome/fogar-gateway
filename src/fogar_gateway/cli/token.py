@@ -30,7 +30,10 @@ def token(ctx: click.Context) -> None:
                            f"fichero o en un log. Está en {where}.", 1)
     settings, _ = cfg._load_or_fail(out)
     if not settings.ADMIN_TOKEN:
-        raise api.ApiError(f"ADMIN_TOKEN está vacío: /admin y el dashboard no funcionan. "
-                           f"Defínelo en {paths.config_file()} o ejecuta `fogar-gw init`.", 1)
+        from fogar_gateway.access import in_docker
+
+        fix = ("Defínelo en el .env de docker-compose." if in_docker() else
+               f"Defínelo en {paths.config_file()} o ejecuta `fogar-gw init`.")
+        raise api.ApiError(f"ADMIN_TOKEN está vacío: /admin y el dashboard no funcionan. {fix}", 1)
     click.echo(settings.ADMIN_TOKEN)  # tal cual, sin estilo: se copia entero
     out.message(WARNING, MUTED)

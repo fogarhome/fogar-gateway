@@ -26,6 +26,13 @@ def test_missing_db_is_refused_and_nothing_is_created(home):
     assert not (home / "data" / "gateway.db").exists()
 
 
+def test_missing_db_in_docker_does_not_suggest_init(home, monkeypatch):
+    monkeypatch.setattr("fogar_gateway.access.in_docker", lambda *a: True)
+    with pytest.raises(database.DatabaseMissing, match="serve --create-db") as e:
+        database.run_migrations()
+    assert "fogar-gw init" not in str(e.value)
+
+
 def test_create_db_creates_and_migrates(home, monkeypatch):
     monkeypatch.setattr(database, "CREATE_DB", True)
     database.run_migrations()

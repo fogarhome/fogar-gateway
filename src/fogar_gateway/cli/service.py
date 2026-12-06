@@ -158,6 +158,16 @@ def port_free() -> bool:
         return s.connect_ex(("127.0.0.1", serve.PORT)) != 0
 
 
+def real_user() -> str:
+    """El usuario del uid real, como `id -un` en install.sh: $USER puede ser otro tras su/sudo."""
+    import pwd
+
+    try:
+        return pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:  # uid sin entrada en passwd (p. ej. un contenedor)
+        return os.environ.get("USER") or os.environ.get("LOGNAME") or ""
+
+
 def linger_enabled(user: str) -> bool:
     import subprocess
 
@@ -229,7 +239,7 @@ def install(ctx: click.Context, exe: Path | None) -> None:
     systemctl_or_fail("enable", "--now", UNIT_NAME)
     if active and state == "instalado":
         systemctl_or_fail("restart", UNIT_NAME)  # si no, seguiría corriendo el ejecutable viejo
-    user = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
+    user = real_user()
     if not linger_enabled(user):
         out.error(f"Aviso: sin linger el servicio se para al cerrar tu sesión. "
                   f"Ejecuta `loginctl enable-linger {user}`.")
