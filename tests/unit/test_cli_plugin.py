@@ -146,6 +146,17 @@ def test_update_an_explicit_version_reinstalls_even_if_up_to_date(use_api):
     assert ("POST", f"{PATH}/install", {"version": "0.3.0", "confirm": True}) in fake.calls
 
 
+def test_update_when_it_cannot_install_with_json_is_json(use_api):
+    import json
+
+    use_api(SequenceApi([{**OVERVIEW, "can_install": False, "reason": "remote_orchestrator"}]))
+    r = run("--json", "plugin", "update", "--yes")
+    assert r.exit_code == 1
+    body = json.loads(r.output)
+    assert body["can_install"] is False and body["reason"] == "remote_orchestrator"
+    assert body["manual"] == plugin_cli.manual_steps("0.3.0")
+
+
 def test_update_without_versions(use_api):
     use_api(SequenceApi([{**OVERVIEW, "latest": None, "available": []}]))
     r = run("plugin", "update", "--yes")

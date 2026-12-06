@@ -130,7 +130,11 @@ def update(ctx: click.Context, version: str | None, yes: bool) -> None:
         raise api.ApiError("No hay versiones publicadas a la vista (¿GitHub no responde?): "
                            "prueba `fogar-gw plugin check`.")
     if not body.get("can_install"):
-        _show_manual(out, body, version)
+        if out.as_json:
+            out.json({"can_install": False, "reason": body.get("reason"), "version": version,
+                      "manual": manual_steps(version)})
+        else:
+            _show_manual(out, body, version)
         raise click.exceptions.Exit(1)
     confirm(ctx, f"¿Instalar el plugin Fogar {version} (ahora {installed or 'no se sabe'})? "
                  "OpenClaw lo recarga y una herramienta en curso puede fallar una vez.")
