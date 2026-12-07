@@ -19,8 +19,9 @@ cuatro métodos que el plugin registra en OpenClaw (`PLUGIN_METHODS`):
 - `fogar.result` `{"callId", "ok", "result"?, "error"?, "code"?}`: la respuesta de una llamada.
 
 Sin plugin (OpenClaw contesta `INVALID_REQUEST` al `fogar.hello`) el estado es `missing`: se
-dice una vez y se reintenta cada `MISSING_RETRY_S` y tras cada reconexión. Si cae la conexión
-con OpenClaw, las llamadas en vuelo se cierran con `ToolCalls.fail_all` (una vez por caída) y
+dice una vez y se reintenta tras cada reconexión y con espera creciente: `MISSING_FIRST_RETRY_S`,
+el doble cada vez, hasta `MISSING_RETRY_S` (OpenClaw recién arrancado aún no lo ha cargado).
+Si cae la conexión con OpenClaw, las llamadas en vuelo se cierran con `ToolCalls.fail_all` (una vez por caída) y
 las esperas paran hasta `on_reconnected()` (o `RETRY_S` de respaldo). Una petición sin
 respuesta a tiempo con la conexión viva (`timed_out`) no es una caída: una espera se reabre
 en el acto y un `fogar.hello` queda en `error` hasta el reintento. `known()` guarda el último
@@ -55,6 +56,7 @@ POLL_WAIT_MS = 25000
 POLL_TIMEOUT_S = 30.0
 POLLS = 2
 REQUEST_TIMEOUT_S = 10.0
+MISSING_FIRST_RETRY_S = 5.0
 MISSING_RETRY_S = 300.0
 RETRY_S = 30.0  # sin conexión o con un hello fallido; la reconexión no espera a esto
 POLL_ERROR_BACKOFF_S = 1.0  # una espera rechazada por otra causa: se reintenta sin martillear
@@ -133,6 +135,7 @@ class PluginLink:
         self._known: dict[str, frozenset[str]] = {}
         self._unknown_tools: list[str] = []
         self._missing_logged = False
+        self._missing_tries = 0  # hellos seguidos sin plugin: la espera crece con ellos
         self._dropped = False  # `fail_all` ya se hizo por esta caída
         self._wake = asyncio.Event()
         self._catalog_dirty = False
@@ -226,7 +229,13 @@ class PluginLink:
                 await self._serve_polls()
                 if self._wake.is_set():
                     continue
-            await self._pause(MISSING_RETRY_S if self._status == MISSING else RETRY_S)
+            await self._pause(self._missing_delay() if self._status == MISSING else RETRY_S)
+
+    def _missing_delay(self) -> float:
+        """5 s, 10 s, 20 s… hasta `MISSING_RETRY_S`: si OpenClaw y el gateway arrancan a la vez,
+        el plugin se carga segundos después del primer hello."""
+        delay = MISSING_FIRST_RETRY_S * 2 ** min(max(self._missing_tries, 1) - 1, 6)
+        return min(delay, MISSING_RETRY_S)
 
     async def _pause(self, seconds: float) -> None:
         if self._wake.is_set():
@@ -265,6 +274,7 @@ class PluginLink:
         self._version, self._known = parsed
         self._dropped = False
         self._missing_logged = False
+        self._missing_tries = 0
         known_names = {n for names in self._known.values() for n in names}
         self._unknown_tools = [n for n in self._unknown_tools if n not in known_names]
         self._set_status(OK)
@@ -274,11 +284,13 @@ class PluginLink:
     def _went_missing(self) -> None:
         self._known = {}
         self._version = None
+        self._missing_tries += 1
         if not self._missing_logged:
             self._missing_logged = True
             logger.warning(
                 "tools: el plugin Fogar no está en OpenClaw; sin él el agente no ve las "
-                "herramientas de los aparatos (reintento cada %ds)", int(MISSING_RETRY_S),
+                "herramientas de los aparatos (reintento desde %ds hasta cada %ds)",
+                int(MISSING_FIRST_RETRY_S), int(MISSING_RETRY_S),
             )
         self._set_status(MISSING)
 
