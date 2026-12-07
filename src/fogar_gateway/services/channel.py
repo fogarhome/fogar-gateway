@@ -105,6 +105,8 @@ from uuid import uuid4
 
 from fogar_gateway.core.config import settings
 from fogar_gateway.services import orchestration
+from fogar_gateway.services.authz import ACTIONS
+from fogar_gateway.services.authz.declare import publishes
 from fogar_gateway.services.openclaw.chat_text import ChatTextTracker, extract_message_text
 from fogar_gateway.services.openclaw.dispatcher import push_route
 from fogar_gateway.services.openclaw.failures import classify_failure, fallback_reason
@@ -896,6 +898,16 @@ class ConversationChannel:
         for subscription in list(self._subscriptions):
             if subscription.active:
                 self._tell(subscription, message)
+
+    @publishes(ACTIONS["approvals.read"])
+    def publish_approval(self, payload: dict) -> None:
+        """Una aprobación pedida o cerrada (`services/approvals.py`), a cada sesión abierta en la
+        conversación (ya pasó la autorización de la conversación al suscribirse). No es de ningún
+        turno: sale por la cola de cada sesión, en orden."""
+        for subscription in list(self._subscriptions):
+            on_approval = getattr(subscription.subscriber, "on_approval", None)
+            if subscription.active and on_approval is not None:
+                self._call(subscription, "on_approval", partial(on_approval, payload))
 
     def _tell(self, subscription: _Subscription, message: ChannelMessage) -> None:
         on_message = getattr(subscription.subscriber, "on_message", None)
@@ -2029,6 +2041,15 @@ class ConversationChannel:
             self._handle(("fail", (self._lost_code, False), info.run_id))
 
     def _on_timeouts(self) -> None:
+        if self._hub.approval_waiting(self.session_key):
+            # Una aprobación pendiente (pieza 2 de la UI del chat): el agente espera a una persona,
+            # no está colgado. TURN_TIMEOUT_S vuelve a contar cuando se cierre.
+            now = time.monotonic()
+            active = self._active_run()
+            if active is not None:
+                active.progress_at = now
+            if self._push is not None:
+                self._push.progress_at = now
         left = self._push_budget_left()
         push = self._push
         if left is not None and left <= 0 and push is not None:
@@ -2650,6 +2671,9 @@ class ChannelHub:
         # 5.0 #412: who hears of a new channel (`EventHub.on_channel`, the devices with /events).
         # Synchronous, called before the channel is handed out: no turn can open before it.
         self.on_new_channel: Callable[[ConversationChannel], None] | None = None
+        # Pieza 2 de la UI del chat: hay una aprobación pendiente en esa conversación
+        # (`Approvals.waiting`); su turno no caduca mientras tanto.
+        self.approval_waiting: Callable[[str], bool] = lambda _session_key: False
         self._tasks: set[asyncio.Task] = set()
 
     def __len__(self) -> int:
