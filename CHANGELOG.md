@@ -1,5 +1,25 @@
 # Changelog
 
+## [5.6.0](https://github.com/fogarhome/fogar-gateway/compare/v5.5.0...v5.6.0) (2026-12-07)
+
+### Features
+
+* **web:** Ajustes en el panel, con la sección Orquestador y el plugin Fogar ([#513](https://github.com/fogarhome/fogar-gateway/issues/513)) ([bae5bab](https://github.com/fogarhome/fogar-gateway/commit/bae5babb75ff802001ae788454816ba6e900b416))
+
+## [5.5.0](https://github.com/fogarhome/fogar-gateway/compare/v5.4.3...v5.5.0) (2026-12-06)
+
+### Features
+
+* **plugin:** ver e instalar las versiones del plugin Fogar desde el gateway ([#509](https://github.com/fogarhome/fogar-gateway/issues/509)) ([8a8d3c9](https://github.com/fogarhome/fogar-gateway/commit/8a8d3c9b7274b637ed999f0807db943875ad40c2))
+
+## [5.4.3](https://github.com/fogarhome/fogar-gateway/compare/v5.4.2...v5.4.3) (2026-12-06)
+
+### Bug Fixes
+
+* **cli:** el broadcast escrito como ::ffff:255.255.255.255 tampoco es la URL local ([f74255f](https://github.com/fogarhome/fogar-gateway/commit/f74255f70d926c7b8c8b26141798513388c5427b))
+* **cli:** la URL local no sigue a multicast, broadcast ni a una IPv6 con zona ([74bd9f8](https://github.com/fogarhome/fogar-gateway/commit/74bd9f886d6862a446d79580960f9cc918e27702))
+* **cli:** retoques de la revisión de [#501](https://github.com/fogarhome/fogar-gateway/issues/501) (URL local y tests solo Linux) ([#508](https://github.com/fogarhome/fogar-gateway/issues/508)) ([c0c8d55](https://github.com/fogarhome/fogar-gateway/commit/c0c8d5595e404396277abcc4dff8b49e4b51ee98))
+
 ## [5.4.2](https://github.com/fogarhome/fogar-gateway/compare/v5.4.1...v5.4.2) (2026-12-06)
 
 ### Bug Fixes

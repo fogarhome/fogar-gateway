@@ -8,6 +8,7 @@ import FgEstado from '@/components/FgEstado.vue'
 import LienzoServicios from '@/components/LienzoServicios.vue'
 import { formatDateTime, formatDuration, formatModes, formatSeconds } from '@/lib/format'
 import { finding, headline, serviceTone } from '@/lib/health'
+import { newer } from '@/lib/plugin'
 import { pluginStatus } from '@/lib/tools'
 import { CLOSE_REASON, HANDSHAKE_REJECTED, label, PROVIDER, TURN_ERROR } from '@/lib/labels'
 import { toast } from '@/lib/toasts'
@@ -132,6 +133,11 @@ const puente = computed(() => {
 
 // El plugin Fogar (#480): un gateway anterior no manda el bloque y no se pinta nada.
 const plugin = computed(() => (live.state?.tools ? pluginStatus(live.state.tools) : null))
+// Una versión publicada más nueva que la instalada (5.5; el gateway no pregunta a GitHub por esto).
+const pluginNuevo = computed(() => {
+  const t = live.state?.tools
+  return t && newer(t.latest, t.version) ? t.latest : null
+})
 
 const conectados = computed(() =>
   (live.state?.sessions ?? []).map((row) => ({
@@ -181,6 +187,9 @@ const totales = computed(() => {
         <p class="fg-meta">{{ frescura }}</p>
         <p v-if="live.state" class="fg-meta" data-testid="puente-ha">Home Assistant: {{ puente }}</p>
         <p v-if="plugin" class="fg-meta" data-testid="plugin-fogar"><FgEstado :tono="plugin.tono" :texto="plugin.texto" /></p>
+        <p v-if="pluginNuevo" class="fg-meta" data-testid="plugin-nuevo">
+          Hay una versión nueva del plugin Fogar ({{ pluginNuevo }}). <RouterLink to="/ajustes/orquestador" class="enlace">Ver en Ajustes</RouterLink>
+        </p>
       </div>
       <FgBoton v-if="caidoOpenclaw" variante="principal" :ocupado="reconectando" @click="reconectar">Reconectar OpenClaw</FgBoton>
       <FgBoton :ocupado="comprobando" @click="comprobar">Comprobar servicios</FgBoton>
@@ -274,6 +283,11 @@ const totales = computed(() => {
 }
 .nota {
   max-width: 70ch;
+}
+.enlace {
+  color: var(--hueso);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .fila {
   display: flex;

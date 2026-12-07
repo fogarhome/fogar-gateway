@@ -1,0 +1,20 @@
+import type { Component } from 'vue'
+
+// Las secciones de Ajustes: una sección nueva es una entrada más. Cada una vive en /ajustes/<id>
+// (el router saca sus rutas de aquí) y, como todo Ajustes, es de quien cuida del hogar (`manage`).
+export interface SeccionAjustes {
+  id: string
+  titulo: string
+  /** Una línea: qué se ajusta ahí. */
+  resumen: string
+  vista: () => Promise<Component>
+}
+
+export const SECCIONES: SeccionAjustes[] = [
+  {
+    id: 'orquestador',
+    titulo: 'Orquestador',
+    resumen: 'La conexión con OpenClaw y el plugin Fogar: qué versión tienes y cómo actualizarla.',
+    vista: () => import('@/views/OrquestadorView.vue'),
+  },
+]

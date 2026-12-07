@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { SECCIONES } from './lib/ajustes'
 import { useSessionStore } from './stores/session'
 
 export const router = createRouter({
@@ -13,6 +14,8 @@ export const router = createRouter({
     { path: '/clientes/:id', name: 'cliente', component: () => import('./views/ClienteView.vue'), meta: { admin: true } },
     { path: '/personas', name: 'personas', component: () => import('./views/PersonasView.vue'), meta: { admin: true } },
     { path: '/dispositivos', name: 'dispositivos', component: () => import('./views/DispositivosView.vue') },
+    { path: '/ajustes', name: 'ajustes', component: () => import('./views/AjustesView.vue'), meta: { admin: true } },
+    ...SECCIONES.map((s) => ({ path: `/ajustes/${s.id}`, name: `ajustes-${s.id}`, component: s.vista, meta: { admin: true } })),
     {
       path: '/conectar',
       name: 'conectar',

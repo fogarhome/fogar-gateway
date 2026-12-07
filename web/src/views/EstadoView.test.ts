@@ -105,3 +105,32 @@ describe('EstadoView: plugin Fogar (#480)', () => {
     expect(await plugin()).toBeUndefined()
   })
 })
+
+describe('EstadoView: aviso de versión nueva del plugin (5.5)', () => {
+  const aviso = async (tools: Partial<ToolsState>) => {
+    const el = document.createElement('div')
+    const pinia = createPinia()
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: EstadoView }, { path: '/ajustes/orquestador', component: EstadoView }] })
+    await router.push('/')
+    createApp(EstadoView).use(pinia).use(router).mount(el)
+    useLiveStore().state = { ...base, tools: { status: 'ok', version: '0.2.0', families: {}, unknown_tools: [], devices: 0, ...tools } }
+    for (let i = 0; i < 5; i++) await nextTick()
+    return el.querySelector('[data-testid="plugin-nuevo"]')
+  }
+
+  it('aparece si latest es más nueva, con el enlace a Ajustes → Orquestador', async () => {
+    const p = await aviso({ latest: '0.10.0', version: '0.9.0' })
+    expect(p?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Hay una versión nueva del plugin Fogar (0.10.0). Ver en Ajustes')
+    expect(p?.querySelector('a')?.getAttribute('href')).toBe('/ajustes/orquestador')
+  })
+
+  it.each([
+    ['la misma', { latest: '0.2.0' }],
+    ['una más vieja', { latest: '0.1.9' }],
+    ['sin latest', { latest: null }],
+    ['sin versión instalada', { latest: '0.3.0', version: null, status: 'missing' as const }],
+    ['un gateway anterior', {}],
+  ])('no aparece con %s', async (_, tools) => {
+    expect(await aviso(tools)).toBeNull()
+  })
+})
