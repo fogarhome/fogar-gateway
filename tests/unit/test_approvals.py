@@ -334,6 +334,33 @@ async def test_backfill_reads_both_lists():
     assert len(approvals.pending_for("conv-1")) == 2
 
 
+async def test_backfill_closes_the_ones_openclaw_no_longer_has():
+    oc = OpenClaw(lists={"exec.approval.list": {"approvals": [fixture("exec_requested")]}})
+    approvals, channel, _ = make(oc)
+    await approvals.backfill()
+    assert len(approvals.pending_for("conv-1")) == 1
+    oc.lists = {"exec.approval.list": {"approvals": []}}  # se resolvió durante el corte
+    await approvals.backfill()
+    assert approvals.pending_for("conv-1") == [] and channel.sent[-1]["decision"] == "resolved"
+
+
+async def test_cancelled_answer_leaves_it_pending_and_answerable():
+    class Hangs(OpenClaw):
+        async def request(self, method, params, timeout=10.0):
+            await asyncio.Event().wait()
+            return {}
+
+    approvals, _, _ = make(Hangs())
+    approvals.on_event("exec.approval.requested", fixture("exec_requested"))
+    approval = approvals.pending_for("conv-1")[0]
+    task = asyncio.create_task(approvals.resolve(approval, "approve", "Sito"))
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert approvals.get(approval.id) is approval and not approval.answering
+
+
 async def test_backfill_without_openclaw_does_not_raise():
     approvals, _, _ = make(OpenClaw(fail=OrchestratorRequestError("orchestrator_unavailable")))
     await approvals.backfill()

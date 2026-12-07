@@ -244,7 +244,9 @@ class Approvals:
         self._finish(approval, decision, None)
 
     async def backfill(self) -> None:
-        """Las pendientes de antes de conectar (al arrancar y al reconectar)."""
+        """Las pendientes de antes de conectar (al arrancar y al reconectar). Con la lista de un
+        tipo en la mano, las de ese tipo que ya no están en OpenClaw se cierran (su `*.resolved`
+        se perdió en el corte)."""
         for kind, method in LIST_METHOD.items():
             try:
                 result = await self._request(method, {}, REQUEST_TIMEOUT_S)
@@ -252,7 +254,13 @@ class Approvals:
                 logger.info("approvals: %s no disponible (%s)", method, describe_error(e))
                 continue
             items = result.get("approvals") if isinstance(result, dict) else result
-            for item in items if isinstance(items, list) else []:
+            if not isinstance(items, list):
+                continue
+            live = {i.get("id") for i in items if isinstance(i, dict)}
+            for (k, source_id), approval in list(self._by_source.items()):
+                if k == kind and source_id not in live and not approval.answering:
+                    self._finish(approval, "resolved", None)
+            for item in items:
                 if isinstance(item, dict):
                     self._requested(kind, item)
 
@@ -285,6 +293,12 @@ class Approvals:
                 {"id": approval.source_id, "decision": _TO_OPENCLAW[answer]},
                 REQUEST_TIMEOUT_S,
             )
+        except asyncio.CancelledError:
+            # Sin saber si llegó: sigue pendiente (o se aplica lo que llegase mientras tanto).
+            approval.answering = False
+            if approval.deferred is not None:
+                self._finish(approval, approval.deferred, None)
+            raise
         except Exception as e:  # noqa: BLE001 — frontera con OpenClaw
             # Rechazada: solo se da por cerrada si OpenClaw ya no la tiene pendiente.
             gone = _rejected(e) and not await self._still_pending(approval)
