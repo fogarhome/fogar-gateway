@@ -24,7 +24,7 @@ defineProps<{
     <p class="cab fg-meta">
       <span class="quien">{{ quien }}</span><template v-if="push"> · sin que le preguntaras</template><template v-if="hora"> · <time>{{ hora }}</time></template>
     </p>
-    <MarkdownTexto v-if="!propio && texto" class="texto" :class="{ escribiendo }" :text="texto" />
+    <MarkdownTexto v-if="!propio && texto" class="texto" :class="{ escribiendo }" :text="texto" :tarjetas="!escribiendo" />
     <p v-else-if="texto || escribiendo" class="texto" :class="{ escribiendo }">{{ texto }}</p>
     <p v-else-if="!aviso" class="texto fg-tenue">(sin texto)</p>
     <p v-if="escribiendo && progreso" class="progreso fg-meta" aria-hidden="true">{{ progreso }}</p>
@@ -114,12 +114,12 @@ p.escribiendo::after,
 .markdown :deep(li + li) {
   margin-top: 4px;
 }
-.markdown :deep(a) {
+.markdown :deep(a:not(.tarjeta)) {
   text-decoration: underline;
   text-decoration-color: var(--hueso-tenue);
   text-underline-offset: 3px;
 }
-.markdown :deep(a:hover) {
+.markdown :deep(a:not(.tarjeta):hover) {
   text-decoration-color: var(--hueso);
 }
 .markdown :deep(.host) {
