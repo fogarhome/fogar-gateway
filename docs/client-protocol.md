@@ -1658,7 +1658,11 @@ Cada herramienta tiene un **nivel** (`read` < `operate` < `sensitive` < `manage`
 
 La tabla es una constante del gateway (`TOOL_FLOORS`). Una herramienta nueva se añade a ella con su nivel. Lo que sí decide un admin es **desactivar** una herramienta de un aparato (abajo, «Lo que decide un admin»).
 
-**El agente tiene un techo: `operate`.** El gateway decide cada llamada con `authorize` y un actor del canal `agent`: `read` y `operate` se sirven; `sensitive` y `manage` **no** (`not_allowed`, y la fila de auditoría con `agent_ceiling`), tampoco a un owner en su conversación privada, hasta que exista una confirmación humana fuera del modelo. Hoy eso deja fuera del agente las herramientas `sensitive`/`manage` de la tele. El actor es **quien habla**, no el aparato que da la herramienta: una conversación del hogar, una llamada sin turno abierto (una tarea programada) o de otro run que el del turno abierto es `unknown` (member); una privada con turno, su dueño con el rol **que tiene en ese momento**, y como mucho lo que permiten los scopes del aparato que originó el turno. Las reglas de visibilidad de abajo siguen aplicándose.
+**El agente tiene un techo: `operate`.** El gateway decide cada llamada con `authorize` y un actor del canal `agent`: `read` y `operate` se sirven; `manage` **nunca** (`not_allowed`, y la fila de auditoría con `agent_ceiling`), tampoco a un owner en su conversación privada.
+
+**`sensitive`, solo con aprobación humana (plugin Fogar ≥ 0.5.0).** The gateway sends `sensitive` tools to the plugin only if its `fogar.hello` lists `capabilities: ["sensitive_approval"]`. Before one runs, the plugin asks OpenClaw for a native approval (`severity: critical`, the tool's name and description, never its arguments), which reaches the chat as a high-risk approval (§20): an admin or owner with `home:admin` answers. Approving it grants **that one call** (its `toolCallId`, within 60 s, once): the gateway runs it **as whoever approved it** (audited with their name and `tools.call.sensitive`), with the conversation's audience. Approved in OpenClaw's Control UI instead, it runs as the machine (`system`, trace `openclaw-approval`): an OpenClaw operator is root for Fogar. A `sensitive` call with no approval behind it (an older plugin, a skipped hook) is refused with `not_approved`.
+
+The actor is **who is speaking**, not the device that provides the tool: in a household conversation, a call with no open turn (a scheduled task) or from a run other than the open turn's is `unknown` (member); in a private one with a turn, its owner with the role **they have right now**, and at most what the scopes of the device that started the turn allow. The visibility rules below still apply.
 
 **Se revalida en la llamada** que el aparato siga activo, no retirado y con `tools:provide` (no basta con que lo tuviera al declarar): si no, `not_allowed`.
 
@@ -1732,7 +1736,8 @@ El plugin devuelve al agente, como texto JSON, `{"ok": true, "result": …}` o `
 
 | `error` | Cuándo |
 |---|---|
-| `not_allowed` | Los permisos no lo dejan: conversación desconocida, herramienta `confirm` o desactivada por un admin, otro hogar, aparato personal de otra persona, herramienta `sensitive`/`manage` (techo `operate` del agente) o un aparato que ya no está activo o no tiene `tools:provide` |
+| `not_allowed` | Los permisos no lo dejan: conversación desconocida, herramienta `confirm` o desactivada por un admin, otro hogar, aparato personal de otra persona, herramienta `manage` (techo del agente), quien aprobó una `sensitive` sin el nivel para ello, o un aparato que ya no está activo o no tiene `tools:provide` |
+| `not_approved` | A `sensitive` tool with no approval in Fogar behind that very call |
 | `device_offline` | Ningún aparato conectado la ofrece (o no volvió en los 3 s de la gracia) |
 | `invalid_args` | Los argumentos no cumplen el `input_schema` (o no son un objeto, o pasan de 64 KiB) |
 | `device_busy` | El aparato ya tiene 8 llamadas en vuelo |
@@ -1806,7 +1811,7 @@ Needs `conversations:write`. Strict body: `{"decision": "approve" | "deny"}`. Th
 
 **Who may:** decided by the authorization layer (§0, "Who sees what") with the answerer:
 - `risk: "normal"` (only plugins with `info` or `warning`): level `operate`, the person in the conversation (in a household one, any household device).
-- `risk: "high"`: level `sensitive`, only an admin or owner with `home:admin`; clicking "Approve" is their confirmation. The machine (`ADMIN_TOKEN`) may too. In a member's private conversation nobody else sees it, so it is blocked: answer it from OpenClaw's Control UI or let it expire.
+- `risk: "high"`: level `sensitive`, only an admin or owner with `home:admin`; clicking "Approve" is their confirmation. When it guards a call to a `sensitive` tool of a Fogar device (§19), that call then runs as them, once. The machine (`ADMIN_TOKEN`) may too. In a member's private conversation nobody else sees it, so it is blocked: answer it from OpenClaw's Control UI or let it expire.
 
 Each applied answer is recorded in the audit log (`approvals.resolve` or `approvals.resolve.sensitive`, with its outcome). Neither the command nor the title go to the logs.
 

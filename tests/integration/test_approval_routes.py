@@ -43,6 +43,7 @@ def _conversation(db_engine, client, cid: str, device: str, owner: str | None) -
 def world(client, db_engine):
     sito, ana = _add_user(db_engine, "sito", "owner"), _add_user(db_engine, "ana")
     w = SimpleNamespace(
+        sito_id=sito,
         owner=_device(db_engine, "sito-mac", [*CHAT, "home:read", "home:admin"], sito),
         ana=_device(db_engine, "ana-phone", CHAT, ana),
         salon=_device(db_engine, "salon", CHAT, None),
@@ -221,6 +222,22 @@ def test_the_household_chat_does_not_get_someone_elses_approval(client, world):
         assert first["id"] == mine and first["conversation"] == "conv-casa"
     finally:
         ws.__exit__(None, None, None)
+
+
+def test_approving_a_fogar_tool_call_grants_it_to_the_person_who_approved(client, world):
+    payload = fixture("plugin_requested")
+    payload["id"] = "oc-tool"
+    payload["expiresAtMs"] = int(time.time() * 1000) + 120_000
+    payload["request"].update({
+        "sessionKey": world.household.session_key, "pluginId": "fogar", "toolName": "tv_type",
+        "toolCallId": "tc-9", "severity": "critical",
+    })
+    world.portal.call(world.approvals.on_event, "plugin.approval.requested", payload)
+    [approval] = world.approvals.pending_for(world.household.id)
+    assert _post(client, approval.id, world.ana).status_code == 403  # a member cannot
+    assert _post(client, approval.id, world.owner).status_code == 200
+    granted = world.approvals.take_grant(world.household.session_key, "tc-9")
+    assert granted is not None and granted.user_id == world.sito_id and granted.kind == "person"
 
 
 def test_list_pending_of_a_visible_conversation(client, world):

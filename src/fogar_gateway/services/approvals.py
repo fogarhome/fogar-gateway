@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 
+from fogar_gateway.services.authz import Actor
 from fogar_gateway.services.conversations import Conversation
 from fogar_gateway.services.openclaw.client import OrchestratorRequestError
 from fogar_gateway.services.openclaw.failures import ORCHESTRATOR_ERROR
@@ -64,6 +65,17 @@ MAX_PER_CONVERSATION = 8  # one conversation cannot use up the slots of the othe
 MAX_EXPIRY_S = 24 * 3600  # a later expiry is not OpenClaw's: dropped
 _RECENT = 256  # already-resolved ids remembered to answer 409 instead of 404
 REQUEST_TIMEOUT_S = 10.0
+
+# A sensitive tool of the Fogar plugin waits for a native plugin approval (`fogar-openclaw`
+# ≥ 0.5.0). Once approved, its call may run once, as whoever approved it, within `GRANT_TTL_MS`.
+# OpenClaw stamps `pluginId` from the plugin's signed identity, so it cannot be forged.
+FOGAR_PLUGIN_ID = "fogar"
+GRANT_TTL_MS = 60_000
+MAX_GRANTS = 64
+# Approved in OpenClaw's Control UI, not in Fogar: whoever has operator access to OpenClaw is root
+# for Fogar (Sito's decision, 2026-12-07), so it counts as the machine. Audited by its trace id.
+OPENCLAW_ACTOR = Actor("system", "owner", None, None, None, frozenset(), "http", "openclaw-approval")
+OPENCLAW_BY = "OpenClaw"  # user-facing: «Aprobado por OpenClaw»
 
 
 class _Index(Protocol):
@@ -100,6 +112,8 @@ class Approval:
     summary: str
     risk: Risk
     expires_at_ms: int
+    # The agent's tool call it guards (Fogar plugin approvals only): approving it grants that call.
+    tool_call_id: str | None = field(default=None, repr=False)
     answering: bool = False
     # What arrived while answering (expiry or an answer from OpenClaw): applied if the gateway's
     # answer does not reach OpenClaw.
@@ -162,9 +176,12 @@ def parse(kind: Kind, payload: dict) -> dict[str, Any] | None:
         summary = clean_display(_str(request.get("description")) or "", SUMMARY_MAX, one_line=False)
         severity = request.get("severity")
         risk = "normal" if isinstance(severity, str) and severity.lower() in _LOW_SEVERITY else "high"
+    tool_call_id = None
+    if kind == "plugin" and request.get("pluginId") == FOGAR_PLUGIN_ID:
+        tool_call_id = _str(request.get("toolCallId"))
     return {
         "source_id": source_id, "session_key": session_key.lower(), "title": title,
-        "summary": summary, "risk": risk, "expires_at_ms": expires,
+        "summary": summary, "risk": risk, "expires_at_ms": expires, "tool_call_id": tool_call_id,
     }
 
 
@@ -184,6 +201,8 @@ class Approvals:
         self._by_id: dict[str, Approval] = {}
         self._by_source: dict[tuple[Kind, str], Approval] = {}
         self._resolved: OrderedDict[str, Conversation] = OrderedDict()
+        # (session_key, tool_call_id) → (who approved, expiry in ms). One use each.
+        self._grants: OrderedDict[tuple[str, str], tuple[Actor, int]] = OrderedDict()
 
     # --- from OpenClaw ----------------------------------------------------------------------
 
@@ -222,6 +241,7 @@ class Approvals:
             id=uuid.uuid4().hex, kind=kind, source_id=fields["source_id"],
             conversation=conversation, title=fields["title"], summary=fields["summary"],
             risk=fields["risk"], expires_at_ms=fields["expires_at_ms"],
+            tool_call_id=fields["tool_call_id"],
         )
         approval._timer = asyncio.get_running_loop().call_later(delay_s, self._expire, approval)
         self._by_id[approval.id] = approval
@@ -241,7 +261,7 @@ class Approvals:
         if approval.answering:
             approval.deferred = decision  # if the gateway's answer fails, this one won
             return
-        self._finish(approval, decision, None)
+        self._finish(approval, decision, OPENCLAW_BY if decision == "approved" else None)
 
     async def backfill(self) -> None:
         """The ones pending from before connecting (on start and on reconnect). With a kind's
@@ -276,14 +296,26 @@ class Approvals:
     def pending_for(self, conversation_id: str) -> list[Approval]:
         return [a for a in self._by_id.values() if a.conversation.id == conversation_id]
 
+    def take_grant(self, session_key: str | None, tool_call_id: str | None) -> Actor | None:
+        """Who approved that tool call, once: the grant is consumed. None if there is none or it
+        expired (`GRANT_TTL_MS`)."""
+        if session_key is None or tool_call_id is None:
+            return None
+        found = self._grants.pop((session_key.lower(), tool_call_id), None)
+        if found is None or found[1] < self._now_ms():
+            return None
+        return found[0]
+
     def waiting(self, session_key: str) -> bool:
         """Whether that conversation has a pending one: its turn does not expire
         (`ChannelHub.approval_waiting`)."""
         return any(a.conversation.session_key == session_key for a in self._by_id.values())
 
-    async def resolve(self, approval: Approval, answer: Answer, by: str | None) -> str:
+    async def resolve(
+        self, approval: Approval, answer: Answer, by: str | None, actor: Actor | None = None,
+    ) -> str:
         """Answers in OpenClaw and closes the approval for everyone. The caller already checked
-        permissions. `ApprovalError`: `already_resolved` (another answer, OpenClaw or the expiry
+        permissions; `actor` (who answers) is who a Fogar tool call it guards will run as. `ApprovalError`: `already_resolved` (another answer, OpenClaw or the expiry
         won) or `orchestrator_unavailable` (could not answer: still pending)."""
         if approval.answering or self._by_id.get(approval.id) is not approval:
             raise ApprovalError("already_resolved")
@@ -298,19 +330,19 @@ class Approvals:
             # Unknown whether it arrived: still pending (or apply whatever arrived meanwhile).
             approval.answering = False
             if approval.deferred is not None:
-                self._finish(approval, approval.deferred, None)
+                self._finish(approval, approval.deferred, self._deferred_by(approval))
             raise
         except Exception as e:  # noqa: BLE001 — OpenClaw boundary
             # Rejected: only treated as closed if OpenClaw no longer has it pending.
             gone = _rejected(e) and not await self._still_pending(approval)
             approval.answering = False
             if approval.deferred is not None or gone:
-                self._finish(approval, approval.deferred or "resolved", None)
+                self._finish(approval, approval.deferred or "resolved", self._deferred_by(approval))
                 raise ApprovalError("already_resolved") from None
             logger.warning("approvals: could not answer id=%s (%s)", approval.id, describe_error(e))
             raise ApprovalError("orchestrator_unavailable") from None
         decision = "approved" if answer == "approve" else "denied"
-        self._finish(approval, decision, by)
+        self._finish(approval, decision, by, actor)
         return decision
 
     # --- internal ---------------------------------------------------------------------------
@@ -332,12 +364,32 @@ class Approvals:
             return True
         return any(isinstance(i, dict) and i.get("id") == approval.source_id for i in items)
 
-    def _finish(self, approval: Approval, decision: str, by: str | None) -> None:
+    @staticmethod
+    def _deferred_by(approval: Approval) -> str | None:
+        return OPENCLAW_BY if approval.deferred == "approved" else None
+
+    def _grant(self, approval: Approval, actor: Actor) -> None:
+        now = self._now_ms()
+        for key, (_, expires) in list(self._grants.items()):
+            if expires < now:
+                del self._grants[key]
+        key = (approval.conversation.session_key.lower(), approval.tool_call_id or "")
+        self._grants[key] = (actor, now + GRANT_TTL_MS)
+        while len(self._grants) > MAX_GRANTS:
+            self._grants.popitem(last=False)
+
+    def _finish(
+        self, approval: Approval, decision: str, by: str | None, actor: Actor | None = None,
+    ) -> None:
+        """Closes it for everyone. An approved Fogar tool call is granted to `actor` (who answered
+        in Fogar) or, approved in OpenClaw, to `OPENCLAW_ACTOR`."""
         if self._by_id.pop(approval.id, None) is None:
             return
         self._by_source.pop((approval.kind, approval.source_id), None)
         if approval._timer is not None:
             approval._timer.cancel()
+        if decision == "approved" and approval.tool_call_id is not None:
+            self._grant(approval, actor or OPENCLAW_ACTOR)
         self._resolved[approval.id] = approval.conversation
         while len(self._resolved) > _RECENT:
             self._resolved.popitem(last=False)

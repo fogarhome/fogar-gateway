@@ -7,6 +7,7 @@ import pytest
 
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
 from fogar_gateway.models.schemas import Client
+from fogar_gateway.services.authz import Actor
 from fogar_gateway.services.conversations import Conversation
 from fogar_gateway.services.stats import gateway_stats
 from fogar_gateway.services.tools import calls as calls_mod
@@ -77,6 +78,7 @@ class Env:
         self.turns: dict[str, SimpleNamespace] = {}  # sessionKey → turno abierto
         self.identity: tuple[str, frozenset[str]] | None = ("admin", frozenset({"home:admin"}))
         self.identity_reads: list[tuple] = []
+        self.grants: dict[tuple, Actor] = {}  # (sessionKey, toolCallId) → who approved
         monkeypatch.setattr(store, "record_call", lambda **kw: self.records.append(kw))
         monkeypatch.setattr(
             store, "profile_for", lambda cid, uid: self.profiles.get((cid, uid))
@@ -106,7 +108,8 @@ class Env:
             Conversation("mine", "phone", "main", MINE_SK, "panel", None, "home", "u1"),
         ])
         self.calls = ToolCalls(
-            self.catalog, self.hub, self.index, clock=clock, turn_of=self.turns.get
+            self.catalog, self.hub, self.index, clock=clock, turn_of=self.turns.get,
+            take_grant=lambda sk, tc: self.grants.pop((sk, tc), None),
         )
 
     def provide(self, c: Client, *tools: ToolSpec) -> FakeDevice:
@@ -127,7 +130,10 @@ class Env:
         )
 
 
-def call(tool: str = "tv_netflix", args: dict | None = None, sk: str | None = HOUSE_SK):
+def call(
+    tool: str = "tv_netflix", args: dict | None = None, sk: str | None = HOUSE_SK,
+    tool_call_id: str | None = "tc-1",
+):
     return PluginCall(
         call_id="plugin-1",
         tool=tool,
@@ -135,7 +141,12 @@ def call(tool: str = "tv_netflix", args: dict | None = None, sk: str | None = HO
         session_key=sk,
         agent_id="main",
         run_id="r1",
+        tool_call_id=tool_call_id,
     )
+
+
+ADMIN_APPROVER = Actor("person", "admin", "home", "u-admin", "admin-mac", frozenset({"home:admin"}), "http", "req-1")
+MEMBER_APPROVER = Actor("person", "member", "home", "u-m", "m-phone", frozenset(), "http", "req-2")
 
 
 async def until_published(dev: FakeDevice, n: int = 1) -> dict:
@@ -586,12 +597,71 @@ async def test_sensitive_and_manage_never_reach_the_device(monkeypatch, level, c
     if conv != "no-turn":
         env.turn(sk)
     res = await env.calls.handle(call(sk=sk))
-    assert res.to_plugin() == {"ok": False, "error": "not_allowed"}
+    # Without an approval behind it: `not_approved` for a sensitive one, `not_allowed` for manage.
+    error = "not_approved" if level == "sensitive" else "not_allowed"
+    assert res.to_plugin() == {"ok": False, "error": error}
     assert dev.published == []
     (_, decision, fields), = env.audits
     assert (decision.effect, decision.reason) == ("deny", "agent_ceiling")
     assert decision.action == f"tools.call.{level}"
-    assert fields["outcome"] == "not_allowed"
+    assert fields["outcome"] == error
+
+
+async def test_an_approved_sensitive_call_runs_once_as_the_approver_with_the_conversations_audience(
+    monkeypatch,
+):
+    env = Env(monkeypatch)
+    dev = env.provide(client(), spec(level="sensitive"))
+    env.grants[(HOUSE_SK, "tc-1")] = ADMIN_APPROVER
+    task = asyncio.create_task(env.calls.handle(call()))
+    ev = await until_published(dev)
+    assert ev["audience"] == {"kind": "household", "role": "member"}  # not the admin's
+    env.calls.resolve("tv1", ev["call_id"], {"ok": True})
+    assert (await task).ok
+    actor, decision, fields = env.audits[0]
+    assert actor is ADMIN_APPROVER
+    # A sensitive act is `confirm`; the approval was that confirmation (audited as such).
+    assert (decision.effect, decision.action) == ("confirm", "tools.call.sensitive")
+    assert fields["outcome"] == "ok"
+    # One use: the same call again (or a replay) has nothing behind it.
+    again = await env.calls.handle(call())
+    assert again.to_plugin() == {"ok": False, "error": "not_approved"}
+
+
+async def test_a_grant_for_another_tool_call_does_not_count(monkeypatch):
+    env = Env(monkeypatch)
+    dev = env.provide(client(), spec(level="sensitive"))
+    env.grants[(HOUSE_SK, "tc-other")] = ADMIN_APPROVER
+    env.grants[(MINE_SK, "tc-1")] = ADMIN_APPROVER
+    res = await env.calls.handle(call())
+    assert res.to_plugin() == {"ok": False, "error": "not_approved"}
+    assert dev.published == []
+
+
+async def test_an_approver_without_the_level_is_still_refused(monkeypatch):
+    env = Env(monkeypatch)
+    dev = env.provide(client(), spec(level="sensitive"))
+    env.grants[(HOUSE_SK, "tc-1")] = MEMBER_APPROVER
+    res = await env.calls.handle(call())
+    assert res.to_plugin() == {"ok": False, "error": "not_allowed"}
+    assert dev.published == []
+    assert env.audits[0][0] is MEMBER_APPROVER
+
+
+@pytest.mark.parametrize("level", ["read", "operate", "manage"])
+async def test_a_grant_is_only_taken_for_a_sensitive_tool(monkeypatch, level):
+    env = Env(monkeypatch)
+    dev = env.provide(client(), spec(level=level))
+    env.grants[(HOUSE_SK, "tc-1")] = ADMIN_APPROVER
+    task = asyncio.create_task(env.calls.handle(call()))
+    if level == "manage":
+        assert (await task).to_plugin() == {"ok": False, "error": "not_allowed"}
+    else:
+        ev = await until_published(dev)
+        env.calls.resolve("tv1", ev["call_id"], {"ok": True})
+        await task
+    assert (HOUSE_SK, "tc-1") in env.grants  # untouched
+    assert env.audits[0][0] is not ADMIN_APPROVER
 
 
 @pytest.mark.parametrize("level", ["read", "operate"])

@@ -56,6 +56,8 @@ DEVICE_ERROR = "device_error"
 DEVICE_BUSY = "device_busy"
 ORCHESTRATOR_DISCONNECTED = "orchestrator_disconnected"
 RESULT_TOO_LARGE = "result_too_large"
+# A `sensitive` call from the agent with no approval in Fogar behind it (old plugin, skipped hook).
+NOT_APPROVED = "not_approved"
 
 
 class _LiveDevice(Protocol):
@@ -89,6 +91,8 @@ class PluginCall:
     session_key: str | None
     agent_id: str | None
     run_id: str | None
+    # The agent's own tool call id (OpenClaw's): what a plugin approval guards.
+    tool_call_id: str | None = None
 
     # Lo que va a un log, al registro o a la auditoría: `tool` y `callId` vienen del plugin y
     # son texto libre; lo que no encaja en su forma se apunta como `?` (nunca el valor).
@@ -149,6 +153,7 @@ class ToolCalls:
         *,
         clock: Callable[[], float] = time.monotonic,
         turn_of: Callable[[str], _Turn | None] = lambda _: None,
+        take_grant: Callable[[str | None, str | None], Actor | None] = lambda _s, _t: None,
     ) -> None:
         self._catalog = catalog
         self._events = events_hub
@@ -156,6 +161,8 @@ class ToolCalls:
         self._clock = clock
         # El turno abierto de una conversación (su `ChannelTurn`); sin él, el actor es `unknown`.
         self._turn_of = turn_of
+        # Who approved a `sensitive` tool call (`Approvals.take_grant`, one use); None without one.
+        self._take_grant = take_grant
         self._pending: dict[str, _Pending] = {}
         self._in_flight: dict[str, int] = {}
         self._changed = asyncio.Event()
@@ -179,14 +186,30 @@ class ToolCalls:
             self._conversations.get(call.session_key) if call.session_key is not None else None
         )
         actor = await self._actor(call, conversation)
+        # A `sensitive` tool runs only as whoever approved that very call in Fogar (or in OpenClaw,
+        # as the machine); the device still gets the conversation's audience (Sito, 2026-12-07).
+        approver = None
+        found = self._catalog.provider_of(call.tool, self._clock())
+        if found is not None and found[1].level == "sensitive":
+            approver = self._take_grant(call.session_key, call.tool_call_id)
         try:
-            result, provider, decision = await self._run(call, conversation, actor)
+            result, provider, decision = await self._run(
+                call, conversation, approver or actor, audience_actor=actor,
+                approved=approver is not None,
+            )
         except asyncio.CancelledError:
             # Cancelada desde fuera: `_run` ya limpió; no se registra ni se traga.
             logger.debug("tools: llamada cancelada tool=%s", call.tool_label)
             raise
+        if (
+            not result.ok and result.error == NOT_ALLOWED
+            and decision.reason == "agent_ceiling" and decision.level == "sensitive"
+        ):
+            result = CallResult(False, error=NOT_APPROVED)
         ms = int((self._clock() - started) * 1000)
-        await self._record(call, conversation, provider, actor, decision, result.outcome, ms)
+        await self._record(
+            call, conversation, provider, approver or actor, decision, result.outcome, ms,
+        )
         return result
 
     async def _actor(self, call: PluginCall, conversation: Conversation | None) -> Actor:
@@ -241,8 +264,16 @@ class ToolCalls:
         return fresh if fresh.id == provider.id and TOOLS_PROVIDE in fresh.scopes else None
 
     async def _run(
-        self, call: PluginCall, conversation: Conversation | None, actor: Actor
+        self, call: PluginCall, conversation: Conversation | None, actor: Actor,
+        *, audience_actor: Actor | None = None, approved: bool = False,
     ) -> tuple[CallResult, Client | None, Decision]:
+        """`actor` decides; `audience_actor` (the turn's, by default `actor`) sets the audience.
+        `approved`: a person already approved this very call, which is the confirmation a
+        sensitive act asks for (`confirm` counts as allowed, as in `POST /approvals/{id}`)."""
+
+        def allowed(d: Decision) -> bool:
+            return d.effect == "allow" or (approved and d.effect == "confirm")
+
         generation = self._generation
         if conversation is None:
             return CallResult(False, error=NOT_ALLOWED), None, _UNRESOLVED
@@ -251,7 +282,7 @@ class ToolCalls:
             return CallResult(False, error=DEVICE_OFFLINE), None, _UNRESOLVED
         provider, tool, _ = found
         decision = decide(conversation, provider, tool, actor)
-        if decision.effect != "allow":
+        if not allowed(decision):
             return CallResult(False, error=NOT_ALLOWED), provider, decision
         if not validate_args(tool.input_schema, call.args):
             return CallResult(False, error=INVALID_ARGS), provider, decision
@@ -263,7 +294,7 @@ class ToolCalls:
         # que tomó la familia) puede traer otro catálogo.
         provider, tool, _ = found
         decision = decide(conversation, provider, tool, actor)
-        if decision.effect != "allow":
+        if not allowed(decision):
             return CallResult(False, error=NOT_ALLOWED), provider, decision
         if not validate_args(tool.input_schema, call.args):
             return CallResult(False, error=INVALID_ARGS), provider, decision
@@ -275,13 +306,13 @@ class ToolCalls:
             return CallResult(False, error=NOT_ALLOWED), provider, lost
         provider = fresh
         decision = decide(conversation, provider, tool, actor)
-        if decision.effect != "allow":
+        if not allowed(decision):
             return CallResult(False, error=NOT_ALLOWED), provider, decision
 
         profile = None
         if conversation.owner_user_id is not None:
             profile = await self._profile(provider.id, conversation.owner_user_id)
-        audience = audience_for(conversation, profile, audience_role(actor))
+        audience = audience_for(conversation, profile, audience_role(audience_actor or actor))
 
         device = self._events.device(provider.id)
         if device is None:
@@ -296,7 +327,7 @@ class ToolCalls:
         if now_found is None or now_found[0].id != provider.id:
             return CallResult(False, error=DEVICE_OFFLINE), provider, decision
         decision = decide(conversation, provider, now_found[1], actor)
-        if decision.effect != "allow":
+        if not allowed(decision):
             return CallResult(False, error=NOT_ALLOWED), provider, decision
         if self._in_flight.get(provider.id, 0) >= MAX_IN_FLIGHT:
             return CallResult(False, error=DEVICE_BUSY), provider, decision
