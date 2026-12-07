@@ -1,0 +1,29 @@
+{
+  "_": "Casos comunes de lib/linkPreview.ts (isGithubLink) y src/fogar_gateway/services/link_preview.py (parse_github): las dos formas tienen que coincidir. Los dos tests leen este fichero.",
+  "accept": [
+    "https://github.com/fogarhome/fogar-gateway/pull/516",
+    "https://github.com/Foo/Bar.js/issues/7",
+    "https://github.com/a/b/pull/3/files",
+    "https://github.com/a/b/pull/3/",
+    "https://github.com/a/b/issues/3#issuecomment-1",
+    "https://github.com/a/b/pull/3?w=1"
+  ],
+  "reject": [
+    "http://github.com/a/b/pull/1",
+    "https://www.github.com/a/b/pull/1",
+    "https://github.com.evil.example/a/b/pull/1",
+    "https://user@github.com/a/b/pull/1",
+    "https://github.com:443/a/b/pull/1",
+    "https://github.com/a/b/pull/0",
+    "https://github.com/a/b/pull/1234567890",
+    "https://github.com/a/b/commit/abc",
+    "https://github.com/a/b/pull/1/../../../x",
+    "https://github.com/a/../pull/1",
+    "https://github.com/a/./pull/1",
+    "https://github.com/-a/b/pull/1",
+    "https://github.com/a/b/pull/1 x",
+    "https://gіthub.com/a/b/pull/1",
+    "https://evil.example/?https://github.com/a/b/pull/1",
+    "https://github.com/fogarhome"
+  ]
+}

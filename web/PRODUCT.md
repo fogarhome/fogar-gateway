@@ -24,7 +24,7 @@ Es la cara de un asistente propio en casa: enseña el estado real del gateway, e
 - Solo enseña lo que el gateway expone hoy; nada se pinta si la API no lo da.
 - Credenciales en el navegador: solo el token de administrador; el chat entra con él en el WebSocket (`admin_token`, como el cliente «Panel web»), sin clave de cliente propia. CSP estricta, ningún recurso de fuera, nunca `v-html`; la clave de un cliente solo se ve al crearlo o rotarlo.
 - La web es un cliente de administrador: abre códigos de emparejamiento, nunca los teclea.
-- Mensajes del chat: estilo Transcripción (todo alineado a la izquierda; lo tuyo en un bloque de piedra, lo de Fogar sobre la noche; un push lleva la brasa junto a «Fogar»).
+- Mensajes del chat: estilo Transcripción (todo alineado a la izquierda; lo tuyo en un bloque de piedra y tal cual, lo de Fogar sobre la noche y en Markdown; un push lleva la brasa junto a «Fogar»). Las PR e issues públicas de GitHub salen como tarjeta con su estado (abierta, borrador, fusionada, cerrada) en texto y color.
 - Decisiones abiertas: entrar sin pegar el token (enlace con token o código de un solo uso), onboarding en la web (fuera de M17).
 
 ## Brand Commitments

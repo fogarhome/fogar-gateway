@@ -23,6 +23,7 @@ from fogar_gateway.api.ha_home_routes import router as ha_home_router
 from fogar_gateway.api.ha_routes import router as ha_router
 from fogar_gateway.api.health_routes import router as health_router
 from fogar_gateway.api.home_routes import router as home_router
+from fogar_gateway.api.link_routes import router as link_router
 from fogar_gateway.api.openai_routes import router as openai_router
 from fogar_gateway.api.pairing_routes import INSTANCE_ID
 from fogar_gateway.api.pairing_routes import admin_router as pairing_admin_router
@@ -62,6 +63,7 @@ from fogar_gateway.services.events import EventHub
 from fogar_gateway.services.gateway_identity import load_gateway_id
 from fogar_gateway.services.ha.home import HomeAssistantHome
 from fogar_gateway.services.ha_link import HomeAssistantLink
+from fogar_gateway.services.link_preview import LinkPreviews
 from fogar_gateway.services.mdns import (
     Listen,
     MdnsAnnouncer,
@@ -303,6 +305,7 @@ async def _lifespan_body(app: FastAPI):
     )
     app.state.pairing = PairingStore()  # códigos de emparejamiento, en memoria (#317)
     app.state.login_limiter = LoginLimiter()  # intentos de inicio de sesión, en memoria (M20)
+    app.state.link_previews = LinkPreviews()  # tarjetas de PR e issues de GitHub del chat
     # Anuncio mDNS para Home Assistant (#472): se registra en segundo plano y nunca para el
     # arranque; un fallo queda como aviso y en /system/state.
     app.state.mdns = _build_mdns(app.state.gateway_id)
@@ -442,6 +445,7 @@ app.include_router(tools_router)  # HTTP /tools/*, /home/tools/calls (#480)
 app.include_router(conversation_router)  # HTTP /conversations
 app.include_router(events_router)  # HTTP /events (5.0, SSE por aparato)
 app.include_router(dictation_router)  # WS /speech/dictation (5.0, dictado)
+app.include_router(link_router)  # HTTP /links/preview (tarjetas de enlaces del chat)
 app.include_router(pairing_public_router)  # HTTP /.well-known/fogar-gateway, /pair
 app.include_router(pairing_admin_router)  # HTTP /home/pairing
 # La web va la última: su GET /{path} recoge lo que no es de la API (rutas de Vue).
