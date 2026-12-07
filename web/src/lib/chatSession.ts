@@ -4,6 +4,7 @@ import type { ConversationLive } from '@/api/types'
 import { ChatLog, type ServerMessage } from './chat'
 import type { GatewayEvent, StreamState } from './events'
 import { turnErrorText } from './labels'
+import type { UiAnswer, UiSurface } from './ui'
 
 // Una conversación en vivo (5.0, docs/client-protocol.md §16): su estado al entrar
 // (`GET /conversations/{id}`, con `as_of`) y, desde ahí, lo que llega por el `/events` de la
@@ -23,6 +24,7 @@ export interface ChatDeps {
   postMessage: (id: string, text: string, interrupt: boolean) => Promise<{ message_id: string }>
   cancelTurn: (id: string, turnId?: string) => Promise<{ cancelled: boolean }>
   withdrawMessage: (id: string, messageId: string) => Promise<void>
+  postUiAction: (id: string, surfaceId: string, blockId: string, answer: UiAnswer) => Promise<{ message_id: string }>
 }
 
 export interface ChatSessionState {
@@ -36,6 +38,10 @@ export interface ChatSessionState {
   /** Sube con cada `resync`: hay que volver a leer lo dicho. */
   epoch: number
   log: ChatLog
+  /** Las superficies de UI vigentes (§20), la más antigua primero; una nueva con el mismo id la reemplaza en su sitio. */
+  surfaces: UiSurface[]
+  /** El bloque que se está contestando (`surfaceId/blockId`), hasta que el gateway responde. */
+  answering: string | null
 }
 
 /** Lo que el gateway quita a los extremos (str.strip(), más los surrogates sueltos, G-r4-1). */
@@ -45,6 +51,7 @@ export function cleanText(text: string): string {
 
 function errorText(e: unknown, what: string): string {
   if (e instanceof ApiError) {
+    if (e.status === 409) return 'Esa pregunta ya se contestó.'
     if (e.status === 403) return `No tienes permiso para ${what} aquí.`
     if (e.status === 404) return 'Esta conversación ya no existe.'
     if (e.status === 502) return `${turnErrorText(e.message)}.`
@@ -67,6 +74,8 @@ export function createChatSession(conversationId: string, deps: ChatDeps) {
     sending: false,
     epoch: 0,
     log: new ChatLog(conversationId),
+    surfaces: [] as UiSurface[],
+    answering: null as string | null,
     connection: computed<Connection>(() => {
       const stream = deps.streamState()
       if (stream === 'stopped') return 'stopped'
@@ -93,7 +102,17 @@ export function createChatSession(conversationId: string, deps: ChatDeps) {
       return
     }
     if (id != null && id <= asOf) return // ya venía en el estado al entrar
+    if (event.type === 'ui_surface') {
+      showSurface(event.surface as UiSurface)
+      return
+    }
     state.log.apply(event as ServerMessage)
+  }
+
+  function showSurface(surface: UiSurface): void {
+    const at = state.surfaces.findIndex((s) => s.surfaceId === surface.surfaceId)
+    if (at >= 0) state.surfaces.splice(at, 1, surface)
+    else state.surfaces.push(surface)
   }
 
   /** Lee el estado al entrar y aplica lo que llegó mientras tanto con id > `as_of`. */
@@ -105,6 +124,7 @@ export function createChatSession(conversationId: string, deps: ChatDeps) {
       if (disposed || mineLoad !== loads) return
       asOf = live.as_of
       state.log.clear()
+      state.surfaces = [...(live.surfaces ?? [])]
       for (const message of live.pending) state.log.apply(message as ServerMessage)
       if (live.turn) {
         state.log.apply({ ...live.turn, type: 'turn_start' } as ServerMessage)
@@ -161,6 +181,25 @@ export function createChatSession(conversationId: string, deps: ChatDeps) {
     async sendNow(): Promise<void> {
       const turnId = state.log.openTurnId
       if (turnId) await cancel(turnId)
+    },
+    /** Contesta un bloque (una vez): la respuesta llega al agente como mensaje tuyo y la superficie
+     * vuelve por /events ya contestada. Un 404 es una pregunta que ya no está vigente: se quita. */
+    async answer(surfaceId: string, blockId: string, answer: UiAnswer): Promise<void> {
+      if (state.answering || state.connection !== 'ready') return
+      state.answering = `${surfaceId}/${blockId}`
+      state.notice = null
+      try {
+        await deps.postUiAction(conversationId, surfaceId, blockId, answer)
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 404) {
+          state.surfaces = state.surfaces.filter((s) => s.surfaceId !== surfaceId)
+          state.notice = 'Esa pregunta ya no está vigente: si quieres, contesta escribiendo.'
+        } else {
+          state.notice = errorText(e, 'contestar')
+        }
+      } finally {
+        state.answering = null
+      }
     },
     async withdraw(messageId: string): Promise<void> {
       try {

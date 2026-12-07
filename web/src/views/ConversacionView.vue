@@ -1,7 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { cancelTurn, getConversationLive, getConversationMessages, postMessage, withdrawMessage } from '@/api/admin'
+import {
+  cancelTurn,
+  getConversationLive,
+  getConversationMessages,
+  postMessage,
+  postUiAction,
+  withdrawMessage,
+} from '@/api/admin'
 import { ApiError } from '@/api/http'
 import type { ConversationMessages } from '@/api/types'
 import FgBoton from '@/components/FgBoton.vue'
@@ -9,6 +16,7 @@ import FgEstado from '@/components/FgEstado.vue'
 import FgIcono from '@/components/FgIcono.vue'
 import MensajeConversacion from '@/components/MensajeConversacion.vue'
 import MensajeVivo from '@/components/MensajeVivo.vue'
+import SuperficieUi from '@/components/SuperficieUi.vue'
 import { progressText } from '@/lib/chat'
 import { createChatSession, type ChatSession } from '@/lib/chatSession'
 import { conversationTitle, historyAuthor } from '@/lib/conversations'
@@ -75,6 +83,7 @@ function abrirChat(): void {
     postMessage,
     cancelTurn,
     withdrawMessage,
+    postUiAction,
   })
   chat.value.start()
 }
@@ -137,7 +146,12 @@ const progresoVivo = computed(() => {
   const p = vivos.value.filter((x) => x.state === 'streaming' && x.progress).at(-1)?.progress
   return p ? progressText(p) : ''
 })
-const vacia = computed(() => historia.value && !pasados.value.length && !vivos.value.length)
+// Lo que Fogar ha pintado en el chat (§20): las vigentes, debajo de lo dicho, la más antigua primero.
+// shortcut: sin hora no se intercalan con los mensajes; si hace falta, el gateway tendría que fecharlas.
+const superficies = computed(() => chat.value?.state.surfaces ?? [])
+const vacia = computed(
+  () => historia.value && !pasados.value.length && !vivos.value.length && !superficies.value.length,
+)
 
 // Estado del chat en una línea, y lo que se puede hacer.
 const estado = computed(() => chat.value?.state ?? null)
@@ -182,7 +196,10 @@ watch(texto, () =>
 
 // Si estás al final, lo nuevo se queda a la vista; si subiste a leer, no te mueve.
 // Como mucho un desplazamiento por fotograma, aunque lleguen muchos tokens.
-const firma = computed(() => `${pasados.value.length}:${vivos.value.length}:${vivos.value.at(-1)?.text.length ?? 0}`)
+const firma = computed(
+  () =>
+    `${pasados.value.length}:${vivos.value.length}:${vivos.value.at(-1)?.text.length ?? 0}:${superficies.value.length}`,
+)
 let alFinal = true
 let fotograma = 0
 const alDesplazar = () => (alFinal = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 160)
@@ -234,6 +251,14 @@ watch(firma, () => {
           @ahora="chat?.sendNow()"
         />
       </div>
+      <article v-for="s in superficies" :key="s.surfaceId" class="superficie" aria-label="De Fogar">
+        <p class="fg-meta quien">Fogar</p>
+        <SuperficieUi
+          :surface="s"
+          :disabled="!puedeEscribir || !!estado?.answering"
+          @answer="(blockId, a) => chat?.answer(s.surfaceId, blockId, a)"
+        />
+      </article>
     </section>
 
     <div v-if="estado" class="pie">
@@ -302,6 +327,17 @@ watch(firma, () => {
 }
 .hilo {
   flex: 1 0 auto;
+}
+.superficie {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 72ch;
+}
+.quien {
+  margin: 0;
+  color: var(--hueso-suave);
+  font-weight: 550;
 }
 .anteriores,
 .fallo {
