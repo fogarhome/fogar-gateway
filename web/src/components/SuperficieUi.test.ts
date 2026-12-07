@@ -104,6 +104,8 @@ describe('SuperficieUi: contestar', () => {
   it('desactivada (sin conexión u otra respuesta en marcha): no emite', () => {
     const el = mount(surf([OPTS]), { disabled: true })
     expect(el.querySelector('fieldset')!.disabled).toBe(true)
+    buttons(el)[0]!.click()
+    expect(el.answers).toEqual([])
   })
 })
 

@@ -51,7 +51,6 @@ export function cleanText(text: string): string {
 
 function errorText(e: unknown, what: string): string {
   if (e instanceof ApiError) {
-    if (e.status === 409) return 'Esa pregunta ya se contestó.'
     if (e.status === 403) return `No tienes permiso para ${what} aquí.`
     if (e.status === 404) return 'Esta conversación ya no existe.'
     if (e.status === 502) return `${turnErrorText(e.message)}.`
@@ -188,12 +187,22 @@ export function createChatSession(conversationId: string, deps: ChatDeps) {
       if (state.answering || state.connection !== 'ready') return
       state.answering = `${surfaceId}/${blockId}`
       state.notice = null
+      // La que se contesta: si el agente la reemplaza mientras tanto, la nueva no se toca.
+      const original = state.surfaces.find((s) => s.surfaceId === surfaceId)
       try {
         await deps.postUiAction(conversationId, surfaceId, blockId, answer)
+        // Contestada ya, sin esperar a que vuelva por /events (sus botones no se reactivan entre medias).
+        const now = state.surfaces.indexOf(original!)
+        if (now >= 0) {
+          const chosen = 'values' in answer ? answer.values : [answer.decision]
+          state.surfaces.splice(now, 1, { ...original!, answers: { ...original!.answers, [blockId]: chosen } })
+        }
       } catch (e) {
         if (e instanceof ApiError && e.status === 404) {
-          state.surfaces = state.surfaces.filter((s) => s.surfaceId !== surfaceId)
+          state.surfaces = state.surfaces.filter((s) => s !== original)
           state.notice = 'Esa pregunta ya no está vigente: si quieres, contesta escribiendo.'
+        } else if (e instanceof ApiError && e.status === 409) {
+          state.notice = 'Esa pregunta ya se contestó.'
         } else {
           state.notice = errorText(e, 'contestar')
         }

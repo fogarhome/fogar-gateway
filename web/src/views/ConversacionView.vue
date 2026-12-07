@@ -253,6 +253,8 @@ watch(firma, () => {
       </div>
       <article v-for="s in superficies" :key="s.surfaceId" class="superficie" aria-label="De Fogar">
         <p class="fg-meta quien">Fogar</p>
+        <!-- shortcut: al contestar, el foco cae al body (los botones se desactivan y desaparecen); si molesta
+             con teclado, llevarlo al resumen «Contestado». -->
         <SuperficieUi
           :surface="s"
           :disabled="!puedeEscribir || !!estado?.answering"
@@ -280,7 +282,8 @@ watch(firma, () => {
         <!-- mousedown.prevent: el botón no se lleva el foco, así la caja lo conserva y el teclado del móvil no se cierra -->
         <FgBoton type="submit" variante="principal" icono="enviar" :disabled="!puedeEscribir || !texto.trim()" @mousedown.prevent>Enviar</FgBoton>
       </form>
-      <FgEstado v-if="lineaEstado" class="linea fg-meta" :tono="lineaEstado.tono" :texto="lineaEstado.texto" :tam="12" />
+      <!-- role=status: los avisos (una respuesta que no salió, una pregunta que ya no está) se anuncian. -->
+      <FgEstado v-if="lineaEstado" class="linea fg-meta" role="status" :tono="lineaEstado.tono" :texto="lineaEstado.texto" :tam="12" />
     </div>
   </div>
 </template>

@@ -198,6 +198,21 @@ describe('createChatSession: superficies', () => {
     expect(h.deps.postUiAction).toHaveBeenCalledTimes(1)
     expect(h.deps.postUiAction).toHaveBeenCalledWith('c1', 's1', 'b1', { decision: 'approve' })
     expect(h.chat.state.answering).toBeNull()
+    expect(h.chat.state.surfaces[0]!.answers).toEqual({ b1: ['approve'] }) // sin esperar a /events
+  })
+
+  it('un 404 no borra la superficie nueva que llegó mientras tanto', async () => {
+    const h = harness(LIVE({ surfaces: [SURFACE('s1')] } as Partial<ConversationLive>))
+    h.chat.start()
+    await flush()
+    let fail: (e: unknown) => void = () => {}
+    vi.mocked(h.deps.postUiAction).mockReturnValueOnce(new Promise((_, rej) => (fail = rej)))
+    const a = h.chat.answer('s1', 'b1', { decision: 'approve' })
+    const newer = SURFACE('s1', { blocks: [{ type: 'approval', id: 'b2', title: '¿Y esto?' }] })
+    h.emit({ type: 'ui_surface', conversation: 'c1', surface: newer }, 11)
+    fail(new ApiError('not-found', 404, 'block_not_found'))
+    await a
+    expect(h.chat.state.surfaces.map((s) => s.blocks[0]!.id)).toEqual(['b2'])
   })
 
   it('un 404 quita la superficie y un 409 lo dice', async () => {
