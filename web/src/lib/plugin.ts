@@ -63,7 +63,7 @@ const ERROR: Record<string, string> = {
   confirmation_required: 'Falta confirmar la instalación. Vuelve a pulsar «Instalar».',
   install_in_progress: 'Ya hay una instalación en marcha. Espera a que acabe.',
   unknown_version: 'Esa versión ya no está entre las publicadas. Pulsa «Comprobar ahora» y elige otra.',
-  cannot_install: 'Desde aquí no se puede instalar: el gateway no encuentra OpenClaw en esta máquina.',
+  cannot_install: 'Desde aquí no se puede instalar. Pulsa «Comprobar ahora» para ver por qué y qué hacer.',
   audit_unavailable: 'No se pudo apuntar en el registro, así que no se ha instalado nada. Prueba otra vez en unos segundos.',
   missing_scope: 'Este aparato no tiene permiso para gestionar el plugin.',
   unauthorized: 'Tu sesión ya no vale. Vuelve a entrar.',

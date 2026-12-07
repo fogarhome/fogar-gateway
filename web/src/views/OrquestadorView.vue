@@ -104,14 +104,19 @@ function preguntar(version: string): void {
   // El foco entra en «Cancelar»: un Intro de más no instala nada.
   void nextTick(() => botonCancelar.value?.focus())
 }
-function cerrarDialogo(): void {
+const progreso = useTemplateRef<HTMLElement>('progreso')
+function cerrarHacia(destino: HTMLElement | null): void {
   pendiente.value = null
-  antesDelDialogo?.focus()
+  destino?.focus()
   antesDelDialogo = null
+}
+function cerrarDialogo(): void {
+  cerrarHacia(antesDelDialogo)
 }
 async function aceptar(): Promise<void> {
   const version = pendiente.value
-  cerrarDialogo()
+  // El botón «Instalar X» se desactiva y, al acabar, desaparece: el foco va al progreso.
+  cerrarHacia(progreso.value)
   if (!version || instalando.value) return
   instalando.value = true
   error.value = null
@@ -193,7 +198,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', alTeclear))
       </template>
 
       <!-- Siempre en la página: así el lector de pantalla anuncia cada cambio de la instalación. -->
-      <p class="progreso" role="status" aria-live="polite" data-testid="progreso">
+      <p ref="progreso" class="progreso" role="status" tabindex="-1" data-testid="progreso">
         <template v-if="job">
           <span v-if="enCurso" class="giro" aria-hidden="true" />
           <FgEstado v-else :tono="tonoJob" />

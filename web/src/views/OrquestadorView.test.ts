@@ -106,6 +106,27 @@ describe('OrquestadorView: instalar', () => {
     expect(installPlugin).toHaveBeenCalledWith('0.3.0')
     expect(el.querySelector('[role="alertdialog"]')).toBeNull()
     expect(texto(el, 'progreso')).toContain('Instalando el plugin 0.3.0')
+    // El botón de origen se desactiva y luego desaparece: el foco no se pierde en <body>.
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('progreso')
+  })
+
+  it('justo tras el 202 gana la instalación nueva aunque el stream aún traiga la anterior', async () => {
+    const nueva: PluginJob = { version: '0.3.0', status: 'installing', started_at: '2026-12-07T09:01:00+00:00' }
+    installPlugin.mockResolvedValue(nueva)
+    const { el, live } = await mount()
+    live.state = estado({ version: '0.2.0', status: 'failed', reason: 'not_applied', started_at: '2026-12-07T09:00:00+00:00' })
+    await tick()
+    click(el.querySelector('[data-testid="instalar"]'))
+    await tick()
+    click(el.querySelector('[data-testid="aceptar"]'))
+    await tick()
+    expect(texto(el, 'progreso')).toContain('Instalando el plugin 0.3.0')
+
+    getPlugin.mockResolvedValue(vista({ installed: '0.3.0' }))
+    live.state = estado({ ...nueva, status: 'done' })
+    await tick()
+    expect(texto(el, 'progreso')).toBe('Plugin 0.3.0 instalado.')
+    expect(texto(el, 'instalada')).toBe('0.3.0')
   })
 
   it('Cancelar (o Escape) no instala nada', async () => {
@@ -121,7 +142,7 @@ describe('OrquestadorView: instalar', () => {
   it('el progreso sigue al stream hasta done y entonces relee la instalada', async () => {
     const { el, live } = await mount()
     const progreso = el.querySelector('[data-testid="progreso"]')!
-    expect(progreso.getAttribute('aria-live')).toBe('polite')
+    expect(progreso.getAttribute('role')).toBe('status') // implica aria-live=polite
     const job: PluginJob = { version: '0.3.0', status: 'installing', started_at: '2026-12-07T09:01:00+00:00' }
     live.state = estado(job)
     await tick()
