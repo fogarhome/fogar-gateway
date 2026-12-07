@@ -27,6 +27,7 @@ function harness(live: ConversationLive = LIVE()) {
     postMessage: vi.fn(async () => ({ message_id: 'run-1' })),
     cancelTurn: vi.fn(async () => ({ cancelled: true })),
     withdrawMessage: vi.fn(async () => undefined),
+    postUiAction: vi.fn(async () => ({ message_id: 'run-ui' })),
   }
   const chat = createChatSession('c1', deps)
   const emit = (event: object, id: number | null = null) => listener?.(event as GatewayEvent, id)
@@ -160,5 +161,70 @@ describe('createChatSession', () => {
     h.chat.start()
     await flush()
     expect(h.chat.state.connection).toBe('stopped')
+  })
+})
+
+// Superficies de UI (fogar.ui, §20): las vigentes al entrar, `ui_surface` por /events y las respuestas.
+const SURFACE = (surfaceId: string, extra: object = {}) => ({
+  v: 1,
+  surfaceId,
+  text: 't',
+  answers: {},
+  blocks: [{ type: 'approval', id: 'b1', title: '¿Sí?' }],
+  ...extra,
+})
+
+describe('createChatSession: superficies', () => {
+  it('entra con las vigentes y una nueva con el mismo id reemplaza en su sitio', async () => {
+    const h = harness(LIVE({ surfaces: [SURFACE('s1'), SURFACE('s2')] } as Partial<ConversationLive>))
+    h.chat.start()
+    await flush()
+    h.emit({ type: 'ui_surface', conversation: 'c1', surface: SURFACE('s1', { answers: { b1: ['approve'] } }) }, 11)
+    h.emit({ type: 'ui_surface', conversation: 'c1', surface: SURFACE('s3') }, 12)
+    h.emit({ type: 'ui_surface', conversation: 'otra', surface: SURFACE('x') }, 13)
+    h.emit({ type: 'ui_surface', conversation: 'c1', surface: SURFACE('s9') }, 10) // ya venía (≤ as_of)
+    expect(h.chat.state.surfaces.map((s) => s.surfaceId)).toEqual(['s1', 's2', 's3'])
+    expect(h.chat.state.surfaces[0]!.answers).toEqual({ b1: ['approve'] })
+  })
+
+  it('contesta con un POST, de uno en uno', async () => {
+    const h = harness(LIVE({ surfaces: [SURFACE('s1')] } as Partial<ConversationLive>))
+    h.chat.start()
+    await flush()
+    const a = h.chat.answer('s1', 'b1', { decision: 'approve' })
+    expect(h.chat.state.answering).toBe('s1/b1')
+    await h.chat.answer('s1', 'b1', { decision: 'reject' }) // otra en marcha: no sale
+    await a
+    expect(h.deps.postUiAction).toHaveBeenCalledTimes(1)
+    expect(h.deps.postUiAction).toHaveBeenCalledWith('c1', 's1', 'b1', { decision: 'approve' })
+    expect(h.chat.state.answering).toBeNull()
+    expect(h.chat.state.surfaces[0]!.answers).toEqual({ b1: ['approve'] }) // sin esperar a /events
+  })
+
+  it('un 404 no borra la superficie nueva que llegó mientras tanto', async () => {
+    const h = harness(LIVE({ surfaces: [SURFACE('s1')] } as Partial<ConversationLive>))
+    h.chat.start()
+    await flush()
+    let fail: (e: unknown) => void = () => {}
+    vi.mocked(h.deps.postUiAction).mockReturnValueOnce(new Promise((_, rej) => (fail = rej)))
+    const a = h.chat.answer('s1', 'b1', { decision: 'approve' })
+    const newer = SURFACE('s1', { blocks: [{ type: 'approval', id: 'b2', title: '¿Y esto?' }] })
+    h.emit({ type: 'ui_surface', conversation: 'c1', surface: newer }, 11)
+    fail(new ApiError('not-found', 404, 'block_not_found'))
+    await a
+    expect(h.chat.state.surfaces.map((s) => s.blocks[0]!.id)).toEqual(['b2'])
+  })
+
+  it('un 404 quita la superficie y un 409 lo dice', async () => {
+    const h = harness(LIVE({ surfaces: [SURFACE('s1'), SURFACE('s2')] } as Partial<ConversationLive>))
+    h.chat.start()
+    await flush()
+    vi.mocked(h.deps.postUiAction).mockRejectedValueOnce(new ApiError('not-found', 404, 'surface_not_found'))
+    await h.chat.answer('s1', 'b1', { decision: 'approve' })
+    expect(h.chat.state.surfaces.map((s) => s.surfaceId)).toEqual(['s2'])
+    expect(h.chat.state.notice).toMatch(/ya no está vigente/)
+    vi.mocked(h.deps.postUiAction).mockRejectedValueOnce(new ApiError('server', 409, 'already_answered'))
+    await h.chat.answer('s2', 'b1', { decision: 'approve' })
+    expect(h.chat.state.notice).toBe('Esa pregunta ya se contestó.')
   })
 })

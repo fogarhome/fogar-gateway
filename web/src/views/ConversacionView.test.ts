@@ -13,6 +13,7 @@ vi.mock('@/api/admin', () => ({
   postMessage: vi.fn(),
   cancelTurn: vi.fn(),
   withdrawMessage: vi.fn(),
+  postUiAction: vi.fn(),
 }))
 // Sin /events real: el test reparte los eventos a mano.
 let emit: (event: GatewayEvent) => void = () => {}
@@ -79,5 +80,34 @@ describe('ConversacionView: regiones vivas (C7)', () => {
     expect(vivos.getAttribute('aria-live')).toBe('polite')
     expect(vivos.getAttribute('aria-relevant')).toContain('text')
     expect(vivos.textContent).toContain('Hola')
+  })
+})
+
+describe('ConversacionView: superficies (fogar.ui, C2)', () => {
+  const SURFACE = {
+    v: 1,
+    surfaceId: 's1',
+    text: '¿Pago?',
+    answers: {},
+    blocks: [{ type: 'approval', id: 'b1', title: '¿Pago la señal?' }],
+  }
+
+  it('pinta las vigentes y un botón contesta por el gateway', async () => {
+    admin.getConversationLive.mockResolvedValue({ as_of: 0, pending: [], turn: null, surfaces: [SURFACE] } as never)
+    admin.postUiAction.mockResolvedValue({ message_id: 'm1' })
+    const el = await mount()
+    expect(el.textContent).toContain('¿Pago la señal?')
+    ;[...el.querySelectorAll('button')].find((b) => b.textContent === 'Aprobar')!.click()
+    await flush()
+    expect(admin.postUiAction).toHaveBeenCalledWith('conv1', 's1', 'b1', { decision: 'approve' })
+  })
+
+  it('la que llega por /events ya contestada sale marcada', async () => {
+    admin.getConversationLive.mockResolvedValue({ as_of: 0, pending: [], turn: null } as never)
+    const el = await mount()
+    emit({ type: 'ui_surface', conversation: 'conv1', surface: { ...SURFACE, answers: { b1: ['reject'] } } })
+    await flush()
+    expect(el.textContent).toContain('Rechazado')
+    expect([...el.querySelectorAll('button')].some((b) => b.textContent === 'Aprobar')).toBe(false)
   })
 })

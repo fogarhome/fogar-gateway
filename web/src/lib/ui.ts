@@ -24,8 +24,13 @@ export interface UiSurface {
   surfaceId: string
   /** Respaldo en texto plano: se enseña cuando `blocks` viene vacío. Nunca como markdown. */
   text: string
+  /** Lo escribe el gateway: `blockId` → lo elegido (`value`s, o `approve`/`reject`). Contestado = desactivado. */
+  answers?: Record<string, string[]>
   blocks: UiBlock[]
 }
+
+/** La respuesta a un bloque: `values` para un `options`, `decision` para un `approval`. */
+export type UiAnswer = { values: string[] } | { decision: 'approve' | 'reject' }
 
 /** Lo que el panel anuncia en `capabilities`: pinta los cinco bloques. */
 export const UI_CAPABILITIES = ['ui1-markdown', 'ui1-options', 'ui1-approval', 'ui1-steps', 'ui1-card']

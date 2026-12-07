@@ -1,3 +1,4 @@
+import type { UiAnswer } from '@/lib/ui'
 import { api } from './http'
 import type {
   AccessInfo,
@@ -79,6 +80,13 @@ export const cancelTurn = (id: string, turnId?: string) =>
   })
 export const withdrawMessage = (id: string, messageId: string) =>
   api<void>(`/conversations/${enc(id)}/messages/${enc(messageId)}`, { method: 'DELETE' })
+/** Contesta un bloque de una superficie (§20): le llega al agente como mensaje tuyo. Como `postMessage`, puede tardar. */
+export const postUiAction = (id: string, surfaceId: string, blockId: string, answer: UiAnswer) =>
+  api<{ message_id: string }>(`/conversations/${enc(id)}/ui-actions`, {
+    method: 'POST',
+    body: json({ surfaceId, blockId, ...answer }),
+    timeoutMs: 130_000,
+  })
 /** Conversación nueva del panel web; sin agente, el que toque por defecto. */
 export const createConversation = (agent: string | null) =>
   api<Conversation>('/conversations', { method: 'POST', body: json(agent ? { agent } : {}) })

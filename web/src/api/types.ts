@@ -1,6 +1,8 @@
 // Espejo de lo que devuelve el gateway. Fuente: src/api/admin_routes.py (_build_state),
 // src/services/stats.py y src/services/bridge.py (snapshot). Si el gateway cambia, cambia aquí.
 
+import type { UiSurface } from '@/lib/ui'
+
 /** Estado interno de un servicio (src/services/reconnection.py, ConnectionState). */
 export type ServiceState = 'CONNECTED' | 'RECONNECTING' | 'DEGRADED'
 
@@ -304,6 +306,8 @@ export interface ConversationLive extends Conversation {
   turn: ({ turn_id: string; origin?: 'user' | 'push'; text: string; [key: string]: unknown }) | null
   /** Sus mensajes pendientes, como los `message` de /events. */
   pending: Array<Record<string, unknown>>
+  /** Sus superficies de UI vigentes (§20), adaptadas a este aparato; la más antigua primero. */
+  surfaces?: UiSurface[]
   /** El último id de /events que incluye: lo que llegue con id ≤ as_of ya está aquí. */
   as_of: number
 }
