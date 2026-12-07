@@ -13,6 +13,8 @@ vi.mock('@/api/admin', () => ({
   postMessage: vi.fn(),
   cancelTurn: vi.fn(),
   withdrawMessage: vi.fn(),
+  getApprovals: vi.fn(),
+  answerApproval: vi.fn(),
 }))
 // Sin /events real: el test reparte los eventos a mano.
 let emit: (event: GatewayEvent) => void = () => {}
@@ -47,6 +49,42 @@ beforeEach(() => {
   vi.clearAllMocks()
   admin.getConversationMessages.mockResolvedValue({ conversation_id: 'conv1', messages: [], has_more: false })
   admin.getConversationLive.mockResolvedValue({ as_of: 0, pending: [], turn: { turn_id: 't1', text: '' } } as never)
+  admin.getApprovals.mockResolvedValue([])
+})
+
+describe('ConversacionView: approvals (§20)', () => {
+  const requested = {
+    type: 'approval_requested', conversation: 'conv1', id: 'a1', kind: 'exec', title: 'Ejecutar un comando',
+    summary: 'ls', risk: 'high', expires_at: new Date(Date.now() + 60_000).toISOString(),
+  }
+
+  it('a request becomes a card outside the streaming region, announced once; answering goes through the API', async () => {
+    admin.answerApproval.mockResolvedValue({ id: 'a1', decision: 'approved' })
+    const el = await mount()
+    emit(requested)
+    await flush()
+
+    const card = el.querySelector('.aprobaciones section')!
+    expect(card.closest('[aria-live]')).toBeNull()
+    const anuncios = [...el.querySelectorAll('[aria-live]')].filter((r) => r.textContent?.includes('Fogar pide permiso'))
+    expect(anuncios.map((r) => r.textContent)).toEqual(['Fogar pide permiso: Ejecutar un comando.'])
+
+    ;[...card.querySelectorAll('button')].find((b) => b.textContent?.includes('Aprobar'))!.click()
+    await flush()
+    expect(admin.answerApproval).toHaveBeenCalledWith('a1', 'approve')
+
+    emit({ type: 'approval_resolved', conversation: 'conv1', id: 'a1', decision: 'approved', by: 'Ana' })
+    await flush()
+    expect(card.querySelectorAll('button')).toHaveLength(0)
+    expect(card.textContent).toContain('Aprobado por Ana.')
+  })
+
+  it('the pending ones are read on entering', async () => {
+    admin.getApprovals.mockResolvedValue([requested])
+    const el = await mount()
+    expect(admin.getApprovals).toHaveBeenCalledWith('conv1')
+    expect(el.querySelector('.aprobaciones')?.textContent).toContain('Ejecutar un comando')
+  })
 })
 
 describe('ConversacionView: regiones vivas (C7)', () => {

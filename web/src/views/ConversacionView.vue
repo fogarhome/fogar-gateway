@@ -1,9 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { cancelTurn, getConversationLive, getConversationMessages, postMessage, withdrawMessage } from '@/api/admin'
+import {
+  answerApproval,
+  cancelTurn,
+  getApprovals,
+  getConversationLive,
+  getConversationMessages,
+  postMessage,
+  withdrawMessage,
+} from '@/api/admin'
 import { ApiError } from '@/api/http'
 import type { ConversationMessages } from '@/api/types'
+import ApprovalCard from '@/components/ApprovalCard.vue'
 import FgBoton from '@/components/FgBoton.vue'
 import FgEstado from '@/components/FgEstado.vue'
 import FgIcono from '@/components/FgIcono.vue'
@@ -75,6 +84,8 @@ function abrirChat(): void {
     postMessage,
     cancelTurn,
     withdrawMessage,
+    getApprovals,
+    answerApproval,
   })
   chat.value.start()
 }
@@ -138,6 +149,27 @@ const progresoVivo = computed(() => {
   return p ? progressText(p) : ''
 })
 const vacia = computed(() => historia.value && !pasados.value.length && !vivos.value.length)
+
+// Approvals (§20): their cards, one live region for what changes, and a one-second clock only while
+// one is pending (for the countdown).
+const aprobaciones = computed(() => chat.value?.state.approvals.items ?? [])
+const avisoAprobacion = computed(() => chat.value?.state.approvals.announcement ?? '')
+const hayPendientes = computed(() => (chat.value?.state.approvals.pending.length ?? 0) > 0)
+const segundo = ref(Date.now())
+let tic: ReturnType<typeof setInterval> | undefined
+watch(
+  hayPendientes,
+  (si) => {
+    clearInterval(tic)
+    tic = undefined
+    if (si) {
+      segundo.value = Date.now()
+      tic = setInterval(() => (segundo.value = Date.now()), 1000)
+    }
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => clearInterval(tic))
 
 // Estado del chat en una línea, y lo que se puede hacer.
 const estado = computed(() => chat.value?.state ?? null)
@@ -223,6 +255,7 @@ watch(firma, () => {
       <p v-else-if="vacia" class="fg-meta">Todavía no habéis hablado. Escribe abajo para empezar.</p>
       <!-- Siempre en el DOM y solo cambia su texto: una región creada con su texto ya puesto no se anuncia. -->
       <span class="fg-solo-lector" aria-live="polite">{{ progresoVivo }}</span>
+      <span class="fg-solo-lector" aria-live="assertive">{{ avisoAprobacion }}</span>
       <div v-if="vivos.length" class="vivos" aria-live="polite" aria-relevant="additions text">
         <MensajeVivo
           v-for="l in vivos"
@@ -232,6 +265,15 @@ watch(firma, () => {
           :primero-en-cola="l.key === primeroEnCola && turnoAbierto"
           @quitar="(m) => chat?.withdraw(m)"
           @ahora="chat?.sendNow()"
+        />
+      </div>
+      <div v-if="aprobaciones.length" class="aprobaciones">
+        <ApprovalCard
+          v-for="a in aprobaciones"
+          :key="a.id"
+          :approval="a"
+          :now="segundo"
+          @answer="(d) => chat?.answer(a.id, d)"
         />
       </div>
     </section>
@@ -295,7 +337,8 @@ watch(firma, () => {
   text-underline-offset: 3px;
 }
 .hilo,
-.vivos {
+.vivos,
+.aprobaciones {
   display: flex;
   flex-direction: column;
   gap: 22px;

@@ -1,6 +1,7 @@
 import { computed, reactive } from 'vue'
 import { ApiError } from '@/api/http'
 import type { ConversationLive } from '@/api/types'
+import { answerErrorText, ApprovalBoard, type ApprovalDecision } from './approvals'
 import { ChatLog, type ServerMessage } from './chat'
 import type { GatewayEvent, StreamState } from './events'
 import { turnErrorText } from './labels'
@@ -23,6 +24,9 @@ export interface ChatDeps {
   postMessage: (id: string, text: string, interrupt: boolean) => Promise<{ message_id: string }>
   cancelTurn: (id: string, turnId?: string) => Promise<{ cancelled: boolean }>
   withdrawMessage: (id: string, messageId: string) => Promise<void>
+  /** Approvals (docs/client-protocol.md §20): the pending ones on entering, and answering one. */
+  getApprovals: (id: string) => Promise<unknown[]>
+  answerApproval: (approvalId: string, decision: ApprovalDecision) => Promise<unknown>
 }
 
 export interface ChatSessionState {
@@ -36,6 +40,7 @@ export interface ChatSessionState {
   /** Sube con cada `resync`: hay que volver a leer lo dicho. */
   epoch: number
   log: ChatLog
+  approvals: ApprovalBoard
 }
 
 /** Lo que el gateway quita a los extremos (str.strip(), más los surrogates sueltos, G-r4-1). */
@@ -67,6 +72,7 @@ export function createChatSession(conversationId: string, deps: ChatDeps) {
     sending: false,
     epoch: 0,
     log: new ChatLog(conversationId),
+    approvals: new ApprovalBoard(),
     connection: computed<Connection>(() => {
       const stream = deps.streamState()
       if (stream === 'stopped') return 'stopped'
@@ -88,6 +94,11 @@ export function createChatSession(conversationId: string, deps: ChatDeps) {
       return
     }
     if (!mine(event)) return
+    // Approvals are idempotent and do not depend on `as_of`: applied straight away, never held.
+    if (event.type.startsWith('approval_')) {
+      state.approvals.apply(event)
+      return
+    }
     if (!state.loaded) {
       held.push([event, id])
       return
@@ -101,8 +112,14 @@ export function createChatSession(conversationId: string, deps: ChatDeps) {
     const mineLoad = ++loads
     state.loaded = false
     try {
-      const live = await deps.getLive(conversationId)
+      // Without the approvals list the chat still works: new ones keep arriving through /events.
+      const knownBefore = state.approvals.pending.map((a) => a.id)
+      const [live, approvals] = await Promise.all([
+        deps.getLive(conversationId),
+        deps.getApprovals(conversationId).catch(() => null),
+      ])
       if (disposed || mineLoad !== loads) return
+      if (approvals) state.approvals.load(approvals, knownBefore)
       asOf = live.as_of
       state.log.clear()
       for (const message of live.pending) state.log.apply(message as ServerMessage)
@@ -168,6 +185,20 @@ export function createChatSession(conversationId: string, deps: ChatDeps) {
       } catch (e) {
         if (e instanceof ApiError && e.status === 404) return // ya no estaba pendiente
         state.notice = errorText(e, 'quitar el mensaje')
+      }
+    },
+    /** Answers an approval; its result arrives for everyone as `approval_resolved`. */
+    async answer(approvalId: string, decision: ApprovalDecision): Promise<void> {
+      const item = state.approvals.items.find((a) => a.id === approvalId)
+      if (!item || item.outcome || item.answering) return
+      item.answering = decision
+      item.error = null
+      try {
+        await deps.answerApproval(approvalId, decision)
+      } catch (e) {
+        item.error = answerErrorText(e)
+      } finally {
+        item.answering = null
       }
     },
     /** Lo dicho se ha vuelto a leer: fuera lo terminado antes de pedirlo (`keys`). */
