@@ -154,6 +154,7 @@ Las personas se gestionan desde la web (Personas) o con `fogar-gw users`. **Si e
 | `/conversations/{id}/messages/{message_id}` | DELETE | Quita un mensaje pendiente (`204`; `404 not_pending`) |
 | `/conversations/{id}/cancel` | POST | Para el turno en curso para todos (`{"cancelled": bool}`) |
 | `/events` | GET | SSE del aparato (`conversations:read`): `ready`, luego todo lo de sus conversaciones visibles y sus avisos, con `id` y reanudación por `Last-Event-ID` (o `resync`). Ver [`docs/client-protocol.md` §16](docs/client-protocol.md#16-chat-por-http-events-y-mensajes-50) |
+| `/links/preview?url=` | GET | Con `conversations:read`: la tarjeta de un enlace del chat. Hoy solo PR e issues de repos **públicos** de GitHub (`https://github.com/<owner>/<repo>/(pull\|issues)/<n>`), sin token y en caché 5 min: `200 {kind: "pr"\|"issue", repo, number, title, state: "open"\|"draft"\|"merged"\|"closed"}`. `204` = sin tarjeta (otro dominio o forma, sin salir a la red; repo privado, límite de GitHub o error); el cliente pinta el enlace normal |
 | `/conversations/{id}/messages/{message_id}/speech` | POST | Voz de una respuesta ya terminada (`conversations:write`): PCM16 24 kHz en streaming; `503 tts_unavailable` sin TTS (5.0) |
 | `/speech/dictation` | WS | Dictado (`conversations:write`): `{"protocol": 5, "token"}`, audio PCM float32 16 kHz y `{"type":"end"}` → `transcription_partial`/`transcription`; no inicia turnos. Con `speak: true` en un mensaje, la voz de su respuesta llega por `/events` (y la de los avisos con `/events?audio=1`). Ver [`docs/client-protocol.md` §16](docs/client-protocol.md#voz-sin-el-websocket-de-conversación-50) |
 | `/home/users` | GET | Personas del hogar: `id`, `username`, `display_name`, `role`, `agent` (el suyo; `null`, el de lo común), `is_active`, `created_at`, `effective_agent` y `agent_shared` |
@@ -676,6 +677,7 @@ src/fogar_gateway/
 │   ├── home_routes.py       /home — el hogar, sus personas y sus aparatos
 │   ├── system_routes.py     /system — sesiones, servicios, voz, vías de acceso y estado en vivo (SSE)
 │   ├── conversation_routes.py /conversations — lista, mensajes (chat.history) y alta del panel
+│   ├── link_routes.py       /links/preview — tarjeta de PR e issues públicas de GitHub para el chat
 │   ├── openai_routes.py     /v1/models, /v1/chat/completions
 │   ├── web_routes.py        el panel en / (caché, CSP y vuelta a index.html)
 │   ├── health_routes.py     /healthz, /ready
