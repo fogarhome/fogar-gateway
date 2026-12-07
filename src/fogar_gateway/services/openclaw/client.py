@@ -67,7 +67,12 @@ READ_METHODS = frozenset({"sessions.list", "chat.history"})
 # Los métodos del plugin «Fogar» de OpenClaw (#480): el enlace de las herramientas de los
 # aparatos (`services/tools/plugin_link.py`). Los registra el plugin, no OpenClaw.
 PLUGIN_METHODS = frozenset({"fogar.hello", "fogar.catalog", "fogar.nextCall", "fogar.result"})
-_REQUEST_METHODS = READ_METHODS | PLUGIN_METHODS
+# Las aprobaciones de comandos y plugins (pieza 2 de la UI del chat, `services/approvals.py`):
+# recuperar las pendientes y contestar una ya autorizada por `authorize` en el gateway.
+APPROVAL_METHODS = frozenset({
+    "exec.approval.list", "plugin.approval.list", "exec.approval.resolve", "plugin.approval.resolve",
+})
+_REQUEST_METHODS = READ_METHODS | PLUGIN_METHODS | APPROVAL_METHODS
 
 
 class OrchestratorRequestError(RuntimeError):
@@ -768,7 +773,7 @@ class OpenClawClient:
             self._health_futures.pop(req_id, None)  # también si cancelan el ping
 
     async def request(self, method: str, params: dict, timeout: float = 10.0) -> dict:
-        """Una petición de lectura (READ_METHODS) o del plugin Fogar (PLUGIN_METHODS) y su
+        """Una petición de lectura (READ_METHODS), del plugin Fogar (PLUGIN_METHODS) o de aprobaciones (APPROVAL_METHODS) y su
         `payload`. Su respuesta se recoge por id, como la de ping(), sin pasar por el dispatcher.
 
         Raises:

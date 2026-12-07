@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Protocol
 
 from fogar_gateway.services.openclaw.registry import TurnRegistry
@@ -17,6 +18,11 @@ IGNORED_EVENTS = frozenset({
     "voicewake.changed", "chat.metadata.changed", "sessions.changed",
     "session.operation", "session.observer", "session.narration", "session.approval",
     "socket.drain",
+})
+# Las aprobaciones de comandos y plugins: van a `services/approvals.py` (`on_approval`).
+APPROVAL_EVENTS = frozenset({
+    "exec.approval.requested", "exec.approval.resolved",
+    "plugin.approval.requested", "plugin.approval.resolved",
 })
 
 
@@ -113,6 +119,8 @@ class FrameDispatcher:
         # Frame/event kinds already reported as unhandled — each is logged at INFO
         # once (issue #136), so protocol drift is visible without a per-frame flood.
         self._unknown_seen: set[str] = set()
+        # Las aprobaciones (pieza 2 de la UI del chat): síncrono, no espera nada (como el resto).
+        self.on_approval: Callable[[str, dict], None] | None = None
 
     async def dispatch(self, frame: dict) -> None:
         ftype = frame.get("type")
@@ -173,6 +181,8 @@ class FrameDispatcher:
             await self._handle_session_tool(payload)
         elif event == "session.message":
             self._handle_session_message(payload)
+        elif event in APPROVAL_EVENTS and self.on_approval is not None:
+            self.on_approval(event, payload)
         elif event in IGNORED_EVENTS:
             logger.debug("OpenClaw event %r ignored", event)
         else:
