@@ -64,7 +64,7 @@ Reglas para que el protocolo crezca sin romper a nadie:
 17. [Puente de Home Assistant (`/ws/ha`)](#17-puente-de-home-assistant-wsha)
 18. [Aparatos: quién está conectado y hablar por ellos](#18-aparatos-quién-está-conectado-y-hablar-por-ellos-471-473)
 19. [Herramientas para el agente](#19-herramientas-para-el-agente-480)
-20. [Aprobaciones en el chat](#20-aprobaciones-en-el-chat)
+20. [Approvals in the chat](#20-approvals-in-the-chat)
 
 ---
 
@@ -1017,8 +1017,8 @@ El cliente escribe; el gateway sintetiza audio con el texto de la respuesta.
 | `status` | `{"type":"status","service":"...","state":"..."}` | Cambio de estado de un microservicio |
 | `error` | `{"type":"error","code":"...","message":"...","fatal":bool,"turn_id":"..."}` | Error (turno o sesión) |
 | `pipeline_event` | `{"type":"pipeline_event","stage":"...","elapsed_ms":N,"turn":N}` | Solo con `"status"` en `output_mode`: cada etapa del pipeline con los ms desde la etapa anterior (§15). Diagnóstico; no lleva texto |
-| `approval_requested` | `{"type":"approval_requested","id":"...","conversation":"...","kind":"exec"\|"plugin","title":"...","summary":"...","risk":"normal"\|"high","expires_at":"ISO 8601"}` | OpenClaw pide permiso para un comando o un plugin en una conversación abierta (§20). También por `/events` |
-| `approval_resolved` | `{"type":"approval_resolved","id":"...","conversation":"...","decision":"approved"\|"denied"\|"expired"\|"resolved","by":"..."\|null}` | Esa aprobación se cerró (§20). También por `/events` |
+| `approval_requested` | `{"type":"approval_requested","id":"...","conversation":"...","kind":"exec"\|"plugin","title":"...","summary":"...","risk":"normal"\|"high","expires_at":"ISO 8601"}` | OpenClaw asks permission for a command or a plugin in an open conversation (§20). Also via `/events` |
+| `approval_resolved` | `{"type":"approval_resolved","id":"...","conversation":"...","decision":"approved"\|"denied"\|"expired"\|"resolved","by":"..."\|null}` | That approval was closed (§20). Also via `/events` |
 
 #### Frames binarios de audio
 
@@ -1776,38 +1776,38 @@ El gateway compara la versión del plugin instalada (la que contesta `fogar.hell
 
 ---
 
-## 20. Aprobaciones en el chat
+## 20. Approvals in the chat
 
-Cuando OpenClaw necesita permiso para ejecutar un comando (`exec`) o para una acción de un plugin (`plugin`) en una conversación de Fogar, el gateway lo pasa al chat y deja contestar desde cualquier aparato que vea esa conversación. **Una aprobación solo la crea código** (OpenClaw), nunca el agente: el agente no tiene ninguna herramienta ni método para crearlas ni contestarlas.
+When OpenClaw needs permission to run a command (`exec`) or for a plugin action (`plugin`) in a Fogar conversation, the gateway passes it to the chat and lets any device that sees that conversation answer. **An approval is only ever created by code** (OpenClaw), never by the agent: the agent has no tool or method to create or answer them.
 
-### Recibirlas
+### Receiving them
 
-- **En vivo:** `approval_requested` y `approval_resolved` (§12) llegan a cada sesión de `/ws/stream` y a cada `/events` que tenga abierta esa conversación, en orden con el resto de mensajes. No son de ningún turno: no llevan `turn_id`.
-- **Al abrir una conversación:** `GET /conversations/{id}/approvals` (`conversations:read`) devuelve las pendientes, con la misma forma que `approval_requested`. `404` si quien llama no ve esa conversación.
-- El `id` es del gateway; el de OpenClaw nunca sale. `title` y `summary` (el comando, en un `exec`) vienen de OpenClaw ya limpios de caracteres de control, bidi e invisibles, y cortados (120 y 500 caracteres). Píntalos como texto, nunca como Markdown ni HTML.
-- `risk: "high"`: **todo `exec`** (un comando en la máquina de OpenClaw) y todo plugin cuya severidad no sea `info` ni `warning` (la de por defecto en OpenClaw): `critical`, un valor desconocido o ninguno. Solo lo puede aprobar un admin u owner (ver abajo).
-- Caducan cuando dice OpenClaw (`expires_at`); el gateway no pone un plazo propio. Mientras haya una pendiente en la conversación, su turno no caduca por `TURN_TIMEOUT_S`.
-- Viven en memoria: al reconectar con OpenClaw se recuperan las pendientes que falten; tras reiniciar el gateway vuelven todas, con un `id` nuevo.
-- El comando se enseña en una línea, sin blancos repetidos, para que no se pueda esconder nada tras saltos o espacios.
+- **Live:** `approval_requested` and `approval_resolved` (§12) reach every `/ws/stream` session and every `/events` stream that has that conversation open, in order with the rest of the messages. They belong to no turn: they carry no `turn_id`.
+- **On opening a conversation:** `GET /conversations/{id}/approvals` (`conversations:read`) returns the pending ones, shaped like `approval_requested`. `404` if the caller cannot see that conversation.
+- The `id` is the gateway's; OpenClaw's never leaves. `title` and `summary` (the command, for an `exec`) come from OpenClaw already stripped of control, bidi and invisible characters, and truncated (120 and 500 characters). Render them as text, never as Markdown or HTML.
+- `risk: "high"`: **every `exec`** (a command on OpenClaw's machine) and every plugin whose severity is not `info` or `warning` (OpenClaw's default): `critical`, an unknown value or none. Only an admin or owner can approve it (see below).
+- They expire when OpenClaw says so (`expires_at`); the gateway sets no deadline of its own. While the conversation has a pending one, its turn does not expire by `TURN_TIMEOUT_S`.
+- They live in memory: on reconnecting to OpenClaw the missing pending ones are recovered; after a gateway restart all come back, with a new `id`.
+- The command is shown on one line, with no repeated blanks, so nothing can be hidden behind line breaks or spaces.
 
-### Contestar: `POST /approvals/{id}`
+### Answering: `POST /approvals/{id}`
 
-Con `conversations:write`. Cuerpo, estricto: `{"decision": "approve" | "deny"}`. La primera respuesta gana, venga de un aparato o de la Control UI de OpenClaw; después todos reciben `approval_resolved`.
+Needs `conversations:write`. Strict body: `{"decision": "approve" | "deny"}`. The first answer wins, whether from a device or from OpenClaw's Control UI; afterwards everyone receives `approval_resolved`.
 
-| Respuesta | Cuándo |
+| Response | When |
 |---|---|
-| `200 {"id", "decision": "approved" \| "denied"}` | Contestada en OpenClaw |
-| `422 invalid_params` (`field`, `error`) | Cuerpo mal formado, `decision` falta o no vale, campos de más |
-| `404 approval_not_found` | No existe, o es de una conversación que quien contesta no ve |
-| `409 already_resolved` | Otra respuesta, OpenClaw o la caducidad ganaron |
-| `403 missing_scope` | Quien contesta no puede: ver abajo |
-| `503 audit_unavailable` | Una de riesgo alto que no se pudo apuntar antes en la auditoría: no se contesta |
-| `503 orchestrator_unavailable` | No se pudo contestar en OpenClaw; sigue pendiente y se puede reintentar |
+| `200 {"id", "decision": "approved" \| "denied"}` | Answered in OpenClaw |
+| `422 invalid_params` (`field`, `error`) | Malformed body, `decision` missing or invalid, extra fields |
+| `404 approval_not_found` | It does not exist, or belongs to a conversation the answerer cannot see |
+| `409 already_resolved` | Another answer, OpenClaw or the expiry won |
+| `403 missing_scope` | The answerer may not: see below |
+| `503 audit_unavailable` | A high-risk one that could not be recorded in the audit log first: it is not answered |
+| `503 orchestrator_unavailable` | Could not answer in OpenClaw; it stays pending and can be retried |
 
-**Quién puede:** lo decide la capa de autorización (§0, «Quién ve qué») con quien contesta:
-- `risk: "normal"` (solo plugins con `info` o `warning`): nivel `operate`, la persona de la conversación (en una del hogar, cualquier aparato del hogar).
-- `risk: "high"`: nivel `sensitive`, solo admin u owner con `home:admin`; pulsar «Aprobar» es su confirmación. La máquina (`ADMIN_TOKEN`) también puede. En la conversación privada de un miembro nadie más la ve, así que queda bloqueada: se contesta desde la Control UI de OpenClaw o caduca.
+**Who may:** decided by the authorization layer (§0, "Who sees what") with the answerer:
+- `risk: "normal"` (only plugins with `info` or `warning`): level `operate`, the person in the conversation (in a household one, any household device).
+- `risk: "high"`: level `sensitive`, only an admin or owner with `home:admin`; clicking "Approve" is their confirmation. The machine (`ADMIN_TOKEN`) may too. In a member's private conversation nobody else sees it, so it is blocked: answer it from OpenClaw's Control UI or let it expire.
 
-Cada respuesta aplicada queda en la auditoría (`approvals.resolve` o `approvals.resolve.sensitive`, con su resultado). Ni el comando ni el título van a los logs.
+Each applied answer is recorded in the audit log (`approvals.resolve` or `approvals.resolve.sensitive`, with its outcome). Neither the command nor the title go to the logs.
 
-**Límites:** como mucho 8 pendientes por conversación y 64 en el gateway (las demás solo se ven en OpenClaw). Sin push: una aprobación solo llega a un aparato con el chat o `/events` abierto.
+**Limits:** at most 8 pending per conversation and 64 in the gateway (the rest are only visible in OpenClaw). No push: an approval only reaches a device that has the chat or `/events` open.

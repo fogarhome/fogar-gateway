@@ -1,5 +1,5 @@
 {
-  "_": "Forma de los eventos de aprobación de OpenClaw 2026.12.1, sacada de su build (dist/control-ui, lo que la Control UI lee y contesta). Ver la nota «JGW Tarea 2026-12-07 - Aprobaciones deterministas en el chat», Progreso P1.",
+  "_": "Shape of OpenClaw 2026.12.1 approval events, taken from its build (dist/control-ui, what the Control UI reads and answers). See the note \"JGW Tarea 2026-12-07 - Aprobaciones deterministas en el chat\", Progreso P1.",
   "exec_requested": {
     "id": "oc-exec-1",
     "createdAtMs": 1796650000000,

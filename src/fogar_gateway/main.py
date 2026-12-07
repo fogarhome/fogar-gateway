@@ -188,8 +188,8 @@ async def _lifespan_body(app: FastAPI):
         max_backoff=settings.ORCHESTRATOR_RECONNECT_MAX_BACKOFF,
     )
     channel_hub.orchestrator = openclaw
-    # Aprobaciones de comandos y plugins de OpenClaw en el chat (pieza 2 de la UI del chat):
-    # antes de conectar, para no perder ninguna; las de antes se recuperan con `backfill`.
+    # OpenClaw command and plugin approvals in the chat (chat UI piece 2): wired before connecting
+    # so none is missed; the ones from before are recovered with `backfill`.
     approvals = Approvals(conversations.index, channel_hub, openclaw.request)
     dispatcher.on_approval = approvals.on_event
     channel_hub.approval_waiting = approvals.waiting
@@ -456,7 +456,7 @@ app.include_router(conversation_router)  # HTTP /conversations
 app.include_router(events_router)  # HTTP /events (5.0, SSE por aparato)
 app.include_router(dictation_router)  # WS /speech/dictation (5.0, dictado)
 app.include_router(link_router)  # HTTP /links/preview (tarjetas de enlaces del chat)
-app.include_router(approval_router)  # HTTP /approvals, /conversations/{id}/approvals (pieza 2)
+app.include_router(approval_router)  # HTTP /approvals, /conversations/{id}/approvals (piece 2)
 app.include_router(pairing_public_router)  # HTTP /.well-known/fogar-gateway, /pair
 app.include_router(pairing_admin_router)  # HTTP /home/pairing
 # La web va la última: su GET /{path} recoge lo que no es de la API (rutas de Vue).

@@ -901,9 +901,9 @@ class ConversationChannel:
 
     @publishes(ACTIONS["approvals.read"])
     def publish_approval(self, payload: dict) -> None:
-        """Una aprobación pedida o cerrada (`services/approvals.py`), a cada sesión abierta en la
-        conversación (ya pasó la autorización de la conversación al suscribirse). No es de ningún
-        turno: sale por la cola de cada sesión, en orden."""
+        """An approval requested or closed (`services/approvals.py`), to every session open on the
+        conversation (the conversation authorization already passed when subscribing). It belongs
+        to no turn: it goes out through each session's queue, in order."""
         for subscription in list(self._subscriptions):
             on_approval = getattr(subscription.subscriber, "on_approval", None)
             if subscription.active and on_approval is not None:
@@ -2042,8 +2042,8 @@ class ConversationChannel:
 
     def _on_timeouts(self) -> None:
         if self._hub.approval_waiting(self.session_key):
-            # Una aprobación pendiente (pieza 2 de la UI del chat): el agente espera a una persona,
-            # no está colgado. TURN_TIMEOUT_S vuelve a contar cuando se cierre.
+            # A pending approval (chat UI piece 2): the agent is waiting for a person, not hung.
+            # TURN_TIMEOUT_S counts again once it closes.
             now = time.monotonic()
             active = self._active_run()
             if active is not None:
@@ -2671,8 +2671,8 @@ class ChannelHub:
         # 5.0 #412: who hears of a new channel (`EventHub.on_channel`, the devices with /events).
         # Synchronous, called before the channel is handed out: no turn can open before it.
         self.on_new_channel: Callable[[ConversationChannel], None] | None = None
-        # Pieza 2 de la UI del chat: hay una aprobación pendiente en esa conversación
-        # (`Approvals.waiting`); su turno no caduca mientras tanto.
+        # Chat UI piece 2: whether that conversation has a pending approval (`Approvals.waiting`);
+        # its turn does not expire meanwhile.
         self.approval_waiting: Callable[[str], bool] = lambda _session_key: False
         self._tasks: set[asyncio.Task] = set()
 

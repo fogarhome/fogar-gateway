@@ -619,8 +619,8 @@ class TurnController:
         self._put(("message", message))
 
     def on_approval(self, payload: dict) -> None:
-        """Una aprobación pedida o cerrada (`approval_requested`/`approval_resolved`), por la cola
-        ordenada de la sesión. El canal ya la limita a quien tiene abierta la conversación."""
+        """An approval requested or closed (`approval_requested`/`approval_resolved`), through the
+        session's ordered queue. The channel already limits it to whoever has the conversation open."""
         if self._closing:
             return
         self._put(("approval", payload))

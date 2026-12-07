@@ -1,5 +1,5 @@
-"""`POST /approvals/{id}` y `GET /conversations/{id}/approvals`: quién contesta lo decide `authorize`
-con el actor que contesta (pieza 2 de la UI del chat), con un OpenClaw falso."""
+"""`POST /approvals/{id}` and `GET /conversations/{id}/approvals`: who may answer is decided by
+`authorize` with the answering actor (chat UI piece 2), with a fake OpenClaw."""
 
 import json
 import time
@@ -53,13 +53,13 @@ def world(client, db_engine):
     w.household = _conversation(db_engine, client, "conv-casa", "salon", None)
     w.approvals = Approvals(client.app.state.conversations.index, client.app.state.channel_hub, w.oc.request)
     client.app.state.approvals = w.approvals
-    w.portal = client.portal  # on_event corre en el loop de la app, como con el dispatcher
+    w.portal = client.portal  # on_event runs in the app's loop, as with the dispatcher
     return w
 
 
 def _ask(world, conv: Conversation, *, high: bool = False, source: str = "oc-1") -> str:
-    """Una de riesgo normal (un plugin con `warning`, la severidad por defecto de OpenClaw) o alto
-    (un comando: siempre lo es)."""
+    """One of normal risk (a plugin with `warning`, OpenClaw's default severity) or high risk
+    (a command: always is)."""
     kind = "exec" if high else "plugin"
     payload = fixture(f"{kind}_requested")
     if not high:
@@ -119,7 +119,7 @@ def test_the_person_of_the_conversation_approves(client, world, db_engine):
 
 def test_someone_who_does_not_see_the_conversation_gets_404(client, world):
     approval = _ask(world, world.private_ana)
-    assert _post(client, approval, world.owner).status_code == 404  # ni siendo owner: es privada
+    assert _post(client, approval, world.owner).status_code == 404  # not even as owner: it is private
     assert _post(client, approval, world.salon).status_code == 404
     assert world.oc.calls == [] and world.approvals.get(approval) is not None
 
@@ -128,14 +128,14 @@ def test_high_risk_in_a_members_private_conversation_is_blocked(client, world, d
     approval = _ask(world, world.private_ana, high=True)
     r = _post(client, approval, world.ana)
     assert r.status_code == 403 and world.oc.calls == []
-    assert world.approvals.get(approval) is not None  # sigue pendiente (C3)
+    assert world.approvals.get(approval) is not None  # still pending (C3)
     assert any(row.action == "approvals.resolve.sensitive" and row.effect == "deny" for row in _rows(db_engine))
 
 
 def test_high_risk_in_the_household_goes_to_an_admin(client, world):
     approval = _ask(world, world.household, high=True)
-    assert _post(client, approval, world.salon).status_code == 403  # un aparato del hogar, no
-    assert _post(client, approval, world.ana).status_code == 403  # un miembro, tampoco
+    assert _post(client, approval, world.salon).status_code == 403  # a household device cannot
+    assert _post(client, approval, world.ana).status_code == 403  # nor can a member
     r = _post(client, approval, world.owner, "deny")
     assert r.status_code == 200 and r.json()["decision"] == "denied"
     assert world.oc.calls == [("exec.approval.resolve", {"id": "oc-1", "decision": "deny"})]
@@ -165,7 +165,7 @@ def test_closed_one_is_409_only_for_who_sees_the_conversation(client, world):
     approval = _ask(world, world.private_ana)
     assert _post(client, approval, world.ana).status_code == 200
     assert _post(client, approval, world.ana).status_code == 409
-    assert _post(client, approval, world.salon).status_code == 404  # no revela que existió
+    assert _post(client, approval, world.salon).status_code == 404  # does not reveal it existed
 
 
 def test_normal_household_approval_any_device_of_the_home(client, world):
@@ -215,7 +215,7 @@ def test_requested_and_resolved_reach_the_open_chat(client, world):
 def test_the_household_chat_does_not_get_someone_elses_approval(client, world):
     ws = _open(client, "key-salon", "conv-casa")
     try:
-        _ask(world, world.private_ana)  # privada de Ana: el salón no la ve
+        _ask(world, world.private_ana)  # Ana's private one: the living-room device cannot see it
         mine = _ask(world, world.household, source="oc-2")
         first = next(m for m in iter(ws.receive_json, None) if m["type"].startswith("approval"))
         assert first["id"] == mine and first["conversation"] == "conv-casa"

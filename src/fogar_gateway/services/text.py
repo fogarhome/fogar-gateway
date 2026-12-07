@@ -1,12 +1,12 @@
-"""Texto que no se puede codificar en UTF-8 (G-r3-1) y texto de fuera que se enseña tal cual."""
+"""Text that cannot be encoded as UTF-8 (G-r3-1) and outside text that is shown as is."""
 
 import json
 import re
 from typing import Any
 
-# Controles C0 (salvo \t y \n) y C1, marcas y overrides bidi, separadores U+2028/9, invisibles y
-# rellenos, tags y selectores de variante suplementarios (de `services/ui.py` de `feature/chat-ui`).
-# ZWJ/ZWNJ y U+FE00-FE0F se quedan: emojis y persa.
+# C0 controls (except \t and \n) and C1, bidi marks and overrides, U+2028/9 separators, invisible
+# and filler characters, tags and supplementary variation selectors (from `services/ui.py` in
+# `feature/chat-ui`). ZWJ/ZWNJ and U+FE00-FE0F stay: emoji and Persian.
 _HIDDEN = re.compile(
     r"[\x00-\x08\x0b-\x1f\x7f-\x9f\xad\U0000034f\U0000061c\U0000115f\U00001160\U0000180b-\U0000180f"
     r"\U0000200b\U0000200e\U0000200f\U00002028-\U0000202e\U00002060-\U0000206f\U00002800\U00003164"
@@ -16,9 +16,8 @@ _HIDDEN = re.compile(
 
 
 def clean_display(value: str, limit: int, *, one_line: bool = True) -> str:
-    """Texto de un tercero (un título de GitHub, un comando de OpenClaw) listo para enseñarlo: sin
-    surrogates sueltos, controles, bidi ni invisibles, en una línea si `one_line` y cortado a
-    `limit` caracteres (con `…`)."""
+    """Third-party text (a GitHub title, an OpenClaw command) ready to show: no lone surrogates,
+    controls, bidi or invisibles, on one line if `one_line`, cut to `limit` characters (with `…`)."""
     text = _HIDDEN.sub("", without_lone_surrogates(value))
     if one_line:
         text = text.replace("\n", " ").replace("\t", " ")

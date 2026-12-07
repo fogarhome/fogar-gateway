@@ -1,4 +1,4 @@
-"""Puente de aprobaciones de OpenClaw (`services/approvals.py`), con un OpenClaw y un canal falsos."""
+"""OpenClaw approvals bridge (`services/approvals.py`), with a fake OpenClaw and a fake channel."""
 
 import asyncio
 import copy
@@ -27,7 +27,7 @@ from fogar_gateway.services.openclaw.registry import TurnRegistry
 
 FIX = json.loads((Path(__file__).parents[1] / "fixtures/openclaw_approvals.json").read_text("utf-8"))
 CONV = Conversation("conv-1", "dev-1", "main", "agent:main:fogar:conv-1", "created", owner_user_id="u1")
-EXPIRES = 1796650120000  # el `expiresAtMs` del fixture
+EXPIRES = 1796650120000  # the fixture's `expiresAtMs`
 
 
 def fixture(name: str) -> dict:
@@ -66,7 +66,7 @@ class OpenClaw:
         self.calls: list[tuple[str, dict]] = []
         self.fail = fail
         self.lists = lists or {}
-        self.only_resolve = only_resolve  # `fail` solo al contestar; las listas responden
+        self.only_resolve = only_resolve  # `fail` only when answering; the lists respond
 
     async def request(self, method: str, params: dict, timeout: float = 10.0) -> dict:
         self.calls.append((method, params))
@@ -85,9 +85,9 @@ async def test_exec_request_reaches_the_conversation_with_our_id():
     approvals.on_event("exec.approval.requested", fixture("exec_requested"))
     [sent] = channel.sent
     assert sent["type"] == "approval_requested" and sent["conversation"] == "conv-1"
-    assert sent["kind"] == "exec" and sent["risk"] == "high"  # un comando, siempre
+    assert sent["kind"] == "exec" and sent["risk"] == "high"  # a command, always
     assert sent["summary"] == "gh pr merge 517 --squash"
-    assert sent["id"] != "oc-exec-1" and "oc-exec-1" not in json.dumps(sent)  # el id de OpenClaw no sale
+    assert sent["id"] != "oc-exec-1" and "oc-exec-1" not in json.dumps(sent)  # OpenClaw's id never leaves
     assert approvals.pending_for("conv-1")[0].level == "sensitive"
     assert approvals.waiting(CONV.session_key)
 
@@ -132,9 +132,9 @@ async def test_plugin_severity_fails_closed(severity, risk):
     [
         lambda p: p.pop("id"),
         lambda p: p.pop("request"),
-        lambda p: p.__setitem__("expiresAtMs", "mañana"),
+        lambda p: p.__setitem__("expiresAtMs", "tomorrow"),
         lambda p: p.__setitem__("expiresAtMs", True),
-        lambda p: p.__setitem__("expiresAtMs", 10**17),  # más de un día: no es de OpenClaw
+        lambda p: p.__setitem__("expiresAtMs", 10**17),  # more than a day: not OpenClaw's
         lambda p: p["request"].pop("sessionKey"),
         lambda p: p["request"].pop("command"),
     ],
@@ -242,7 +242,7 @@ async def test_answer_reaching_openclaw_wins_over_expiry_meanwhile():
     approvals, channel, _ = make(Slow(), now_ms=EXPIRES - 20)
     approvals.on_event("exec.approval.requested", fixture("exec_requested"))
     answer = asyncio.create_task(approvals.resolve(approvals.pending_for("conv-1")[0], "approve", "Sito"))
-    await asyncio.sleep(0.05)  # caduca mientras se contesta
+    await asyncio.sleep(0.05)  # expires while being answered
     gate.set()
     assert await answer == "approved"
     assert [m["decision"] for m in channel.sent[1:]] == ["approved"]
@@ -271,7 +271,7 @@ async def test_openclaw_rejecting_means_it_was_already_gone():
     approvals, channel, _ = make(
         OpenClaw(
             fail=OrchestratorRequestError(ORCHESTRATOR_ERROR, "NOT_FOUND"), only_resolve=True,
-            lists={"exec.approval.list": {"approvals": []}},  # OpenClaw ya no la tiene
+            lists={"exec.approval.list": {"approvals": []}},  # OpenClaw no longer has it
         )
     )
     approvals.on_event("exec.approval.requested", fixture("exec_requested"))
@@ -293,7 +293,7 @@ async def test_resolved_from_openclaw_disappears(decision, shown):
 
 
 async def test_expires_when_openclaw_says():
-    approvals, channel, _ = make(now_ms=EXPIRES - 20)  # le quedan 20 ms
+    approvals, channel, _ = make(now_ms=EXPIRES - 20)  # 20 ms left
     approvals.on_event("exec.approval.requested", fixture("exec_requested"))
     await asyncio.sleep(0.05)
     assert channel.sent[-1]["decision"] == "expired" and approvals.pending_for("conv-1") == []
@@ -339,7 +339,7 @@ async def test_backfill_closes_the_ones_openclaw_no_longer_has():
     approvals, channel, _ = make(oc)
     await approvals.backfill()
     assert len(approvals.pending_for("conv-1")) == 1
-    oc.lists = {"exec.approval.list": {"approvals": []}}  # se resolvió durante el corte
+    oc.lists = {"exec.approval.list": {"approvals": []}}  # resolved during the outage
     await approvals.backfill()
     assert approvals.pending_for("conv-1") == [] and channel.sent[-1]["decision"] == "resolved"
 
@@ -376,7 +376,7 @@ async def test_dispatcher_routes_the_four_events():
 
 
 def test_the_agent_cannot_create_or_answer_approvals():
-    """C5: el agente llega al gateway solo por el plugin Fogar (`PLUGIN_METHODS`); ninguno de sus
-    métodos toca aprobaciones, y las que contesta el gateway son las de `APPROVAL_METHODS`."""
+    """C5: the agent reaches the gateway only through the Fogar plugin (`PLUGIN_METHODS`); none of
+    its methods touches approvals, and the ones the gateway answers are the `APPROVAL_METHODS`."""
     assert not PLUGIN_METHODS & APPROVAL_METHODS
     assert not any("approv" in m for m in PLUGIN_METHODS)

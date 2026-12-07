@@ -1,22 +1,23 @@
 """
 approval_routes.py
 ~~~~~~~~~~~~~~~~~~
-Aprobaciones en el chat (pieza 2 de la UI del chat, `services/approvals.py`).
+Approvals in the chat (chat UI piece 2, `services/approvals.py`).
 
-- `GET /conversations/{id}/approvals` (`conversations:read`): las pendientes de una conversación
-  que quien llama puede ver (404 si no), con la forma de `approval_requested`. Para pintarlas al
-  abrir la conversación; las nuevas llegan por `/ws/stream` y `/events`.
-- `POST /approvals/{id}` (`conversations:write`), cuerpo `{"decision": "approve" | "deny"}`. En
-  este orden: 422 `invalid_params` (`field`, `error`), 404 `approval_not_found` (no existe o es de
-  una conversación que quien contesta no ve), 409 `already_resolved` (otra respuesta, OpenClaw o la
-  caducidad ganó), 403 `missing_scope` (`authorize` con el `Actor` de quien contesta: `operate`
-  para la persona de la conversación; `sensitive`, admin u owner con `home:admin`, si es de riesgo
-  alto: todo comando y los plugins `critical` o sin severidad conocida; pulsar «Aprobar» es su confirmación), 503 `audit_unavailable` (una de riesgo
-  alto sin poder apuntarla antes: no se contesta), 503 `orchestrator_unavailable` (no
-  se pudo contestar en OpenClaw: sigue pendiente) o 200 `{"id", "decision"}`. Cada respuesta
-  aplicada queda en la auditoría (`approvals.resolve*`, con su resultado).
+- `GET /conversations/{id}/approvals` (`conversations:read`): the pending ones of a conversation
+  the caller can see (404 if not), shaped like `approval_requested`. To render them when opening
+  the conversation; new ones arrive via `/ws/stream` and `/events`.
+- `POST /approvals/{id}` (`conversations:write`), body `{"decision": "approve" | "deny"}`. In
+  this order: 422 `invalid_params` (`field`, `error`), 404 `approval_not_found` (it does not
+  exist or belongs to a conversation the caller cannot see), 409 `already_resolved` (another
+  answer, OpenClaw or the expiry won), 403 `missing_scope` (`authorize` with the answering
+  `Actor`: `operate` for the person in the conversation; `sensitive`, admin or owner with
+  `home:admin`, if high risk: every command and plugins that are `critical` or of unknown
+  severity; clicking "Approve" is their confirmation), 503 `audit_unavailable` (a high-risk one
+  that cannot be recorded first: it is not answered), 503 `orchestrator_unavailable` (could not
+  answer in OpenClaw: still pending) or 200 `{"id", "decision"}`. Each applied answer is recorded
+  in the audit log (`approvals.resolve*`, with its outcome).
 
-Ni el comando ni el título van a los logs.
+Neither the command nor the title go to the logs.
 """
 
 import json
@@ -53,7 +54,7 @@ def _error(status: int, code: str, **extra: str) -> HTTPException:
 
 
 def _answer(raw: bytes) -> Answer:
-    """`{"decision": "approve" | "deny"}`, estricto. Nunca devuelve el valor recibido."""
+    """`{"decision": "approve" | "deny"}`, strict. Never returns the received value."""
     try:
         body = json.loads(raw)
     except (ValueError, RecursionError):
@@ -72,12 +73,12 @@ def _answer(raw: bytes) -> Answer:
 
 def _sees(principal: Principal, conversation: Conversation) -> bool:
     if not isinstance(principal, Caller):
-        return True  # la máquina
+        return True  # the machine
     return conversation.visible_to(principal.device.home_id, principal.device.user_id)
 
 
 def _by(principal: Principal) -> str | None:
-    """Quién contestó, tal como lo ven los demás: la persona, o el aparato del hogar."""
+    """Who answered, as the others see it: the person, or the household device."""
     if isinstance(principal, PersonalCaller):
         return principal.user.display_name
     if isinstance(principal, Caller):
@@ -111,7 +112,7 @@ async def resolve_approval(
     approvals = request.app.state.approvals
     approval = approvals.get(approval_id) if len(approval_id) <= _ID_MAX else None
     if approval is None or not _sees(principal, approval.conversation):
-        # Una ya cerrada de una conversación que quien llama no ve también es 404.
+        # One already closed from a conversation the caller cannot see is also a 404.
         recent = approvals.recently_resolved(approval_id) if approval is None else None
         if recent is not None and _sees(principal, recent):
             raise _error(409, "already_resolved")
@@ -123,7 +124,7 @@ async def resolve_approval(
         home_id=conversation.home_id, owner_user_id=conversation.owner_user_id,
     ), not_found="approval_not_found")
     if approval.level == "sensitive":
-        # Un acto sensible no se hace sin rastro: la fila va antes de contestar a OpenClaw.
+        # A sensitive act is never done without a trace: the row goes in before answering OpenClaw.
         try:
             await audit_required(
                 actor, decision, resource_type="approval", resource_id=approval.id,

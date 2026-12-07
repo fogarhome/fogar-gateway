@@ -19,7 +19,7 @@ IGNORED_EVENTS = frozenset({
     "session.operation", "session.observer", "session.narration", "session.approval",
     "socket.drain",
 })
-# Las aprobaciones de comandos y plugins: van a `services/approvals.py` (`on_approval`).
+# Command and plugin approvals: they go to `services/approvals.py` (`on_approval`).
 APPROVAL_EVENTS = frozenset({
     "exec.approval.requested", "exec.approval.resolved",
     "plugin.approval.requested", "plugin.approval.resolved",
@@ -119,7 +119,7 @@ class FrameDispatcher:
         # Frame/event kinds already reported as unhandled — each is logged at INFO
         # once (issue #136), so protocol drift is visible without a per-frame flood.
         self._unknown_seen: set[str] = set()
-        # Las aprobaciones (pieza 2 de la UI del chat): síncrono, no espera nada (como el resto).
+        # Approvals (chat UI piece 2): synchronous, awaits nothing (like the rest).
         self.on_approval: Callable[[str, dict], None] | None = None
 
     async def dispatch(self, frame: dict) -> None:

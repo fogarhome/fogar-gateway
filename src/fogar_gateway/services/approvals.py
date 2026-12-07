@@ -1,23 +1,23 @@
-"""Aprobaciones en el chat (pieza 2 de la UI del chat, 2026-12-07): puente de las de OpenClaw.
+"""Approvals in the chat (chat UI piece 2, 2026-12-07): bridge to OpenClaw's own.
 
-Una aprobación **solo la crea código**, nunca el agente: aquí, OpenClaw cuando un comando
-(`exec.approval.requested`) o un plugin (`plugin.approval.requested`) la pide. El gateway:
+An approval is **only ever created by code**, never by the agent: here, by OpenClaw when a command
+(`exec.approval.requested`) or a plugin (`plugin.approval.requested`) asks for one. The gateway:
 
-- se queda solo con las de sesiones que son conversaciones de Fogar (`ConversationIndex`); el
-  resto no existe para los aparatos;
-- les pone **su** id (el de OpenClaw nunca sale) y las reparte por el canal de la conversación
-  (`approval_requested`: llega por `/ws/stream` y por `/events` a quien la tiene abierta) o se
-  recogen al abrirla (`pending_for`);
-- al contestar (`resolve`, desde `POST /approvals/{id}`, que ya decidió con `authorize` si quien
-  contesta puede) llama a `exec.approval.resolve` / `plugin.approval.resolve` (`allow-once` o
-  `deny`); la primera respuesta gana, también si se contesta desde OpenClaw
-  (`*.approval.resolved`): en los dos casos sale `approval_resolved` y desaparece;
-- caduca cuando dice OpenClaw (`expiresAtMs`), sin plazo propio.
+- keeps only those from sessions that are Fogar conversations (`ConversationIndex`); the rest do
+  not exist for the devices;
+- gives them **its own** id (OpenClaw's never leaves) and delivers them through the conversation
+  channel (`approval_requested`: reaches whoever has it open via `/ws/stream` and `/events`) or
+  they are picked up when opening it (`pending_for`);
+- on answering (`resolve`, from `POST /approvals/{id}`, which already decided with `authorize`
+  whether the caller may) calls `exec.approval.resolve` / `plugin.approval.resolve`
+  (`allow-once` or `deny`); the first answer wins, also if answered from OpenClaw
+  (`*.approval.resolved`): either way `approval_resolved` goes out and it disappears;
+- expires when OpenClaw says so (`expiresAtMs`), with no deadline of its own.
 
-Lo que se enseña (comando, título, descripción) es de OpenClaw y se limpia (`clean_display`) y
-se corta. Vive en memoria: tras reiniciar o reconectar, `backfill` vuelve a pedir las pendientes
-(`exec.approval.list`, `plugin.approval.list`), como recomienda OpenClaw. Ni comandos ni títulos van
-a los logs: ids, tipo y resultado.
+What is shown (command, title, description) comes from OpenClaw and is cleaned (`clean_display`)
+and truncated. It lives in memory: after a restart or reconnect, `backfill` asks again for the
+pending ones (`exec.approval.list`, `plugin.approval.list`), as OpenClaw recommends. Neither
+commands nor titles go to the logs: ids, kind and outcome.
 """
 
 import asyncio
@@ -51,18 +51,18 @@ RESOLVE_METHOD: dict[Kind, str] = {"exec": "exec.approval.resolve", "plugin": "p
 LIST_METHOD: dict[Kind, str] = {"exec": "exec.approval.list", "plugin": "plugin.approval.list"}
 _TO_OPENCLAW: dict[Answer, str] = {"approve": "allow-once", "deny": "deny"}
 _FROM_OPENCLAW = {"allow-once": "approved", "allow-always": "approved", "deny": "denied"}
-# Las severidades de un plugin en OpenClaw: `info`, `warning` (la de por defecto) y `critical`. Falla
-# cerrado: solo `info` y `warning` dejan la aprobación en `operate`; cualquier otra (o ninguna) es de
-# riesgo alto (Sito, 2026-12-07).
+# A plugin's severities in OpenClaw: `info`, `warning` (the default) and `critical`. Fails closed:
+# only `info` and `warning` leave the approval at `operate`; any other (or none) is high risk
+# (Sito's decision, 2026-12-07).
 _LOW_SEVERITY = frozenset({"info", "warning"})
 _BLANKS = re.compile(r"\s+")
 
 TITLE_MAX = 120
 SUMMARY_MAX = 500
-MAX_PENDING = 64  # por gateway: lo que pase de aquí se queda en OpenClaw (su Control UI)
-MAX_PER_CONVERSATION = 8  # una conversación no agota los huecos de las demás
-MAX_EXPIRY_S = 24 * 3600  # una caducidad más lejana no es de OpenClaw: se descarta
-_RECENT = 256  # ids ya resueltos que se recuerdan para contestar 409 y no 404
+MAX_PENDING = 64  # per gateway: anything beyond stays in OpenClaw (its Control UI)
+MAX_PER_CONVERSATION = 8  # one conversation cannot use up the slots of the others
+MAX_EXPIRY_S = 24 * 3600  # a later expiry is not OpenClaw's: dropped
+_RECENT = 256  # already-resolved ids remembered to answer 409 instead of 404
 REQUEST_TIMEOUT_S = 10.0
 
 
@@ -82,7 +82,7 @@ Request = Callable[[str, dict, float], Awaitable[dict]]
 
 
 class ApprovalError(Exception):
-    """Una respuesta que no se aplica: `code` va a la API tal cual (`already_resolved`,
+    """An answer that is not applied: `code` goes to the API as is (`already_resolved`,
     `orchestrator_unavailable`)."""
 
     def __init__(self, code: str) -> None:
@@ -92,24 +92,24 @@ class ApprovalError(Exception):
 
 @dataclass(eq=False)
 class Approval:
-    id: str  # el del gateway: lo único que ven los aparatos
+    id: str  # the gateway's: the only one devices see
     kind: Kind
-    source_id: str = field(repr=False)  # el de OpenClaw
+    source_id: str = field(repr=False)  # OpenClaw's
     conversation: Conversation
     title: str
     summary: str
     risk: Risk
     expires_at_ms: int
     answering: bool = False
-    # Lo que llegó mientras se contestaba (caducidad o respuesta desde OpenClaw): se aplica si la
-    # respuesta del gateway no llega a OpenClaw.
+    # What arrived while answering (expiry or an answer from OpenClaw): applied if the gateway's
+    # answer does not reach OpenClaw.
     deferred: str | None = None
     _timer: asyncio.TimerHandle | None = field(default=None, repr=False)
 
     @property
     def level(self) -> str:
-        """El nivel de `authorize` de quien contesta: `sensitive` (admin u owner) si es de riesgo
-        alto (`parse`), si no `operate` (la persona de la conversación)."""
+        """The `authorize` level of whoever answers: `sensitive` (admin or owner) if high risk
+        (`parse`), otherwise `operate` (the person in the conversation)."""
         return "sensitive" if self.risk == "high" else "operate"
 
     def requested(self) -> dict[str, Any]:
@@ -130,8 +130,8 @@ def _str(value: object) -> str | None:
 
 
 def parse(kind: Kind, payload: dict) -> dict[str, Any] | None:
-    """Lo que el gateway usa de un `*.approval.requested` (forma de OpenClaw 2026.12.1), ya
-    limpio; None si no tiene la forma esperada."""
+    """What the gateway uses from a `*.approval.requested` (OpenClaw 2026.12.1 shape), already
+    cleaned; None if it does not have the expected shape."""
     source_id = _str(payload.get("id"))
     request = payload.get("request")
     expires = payload.get("expiresAtMs")
@@ -147,12 +147,12 @@ def parse(kind: Kind, payload: dict) -> dict[str, Any] | None:
         command = _str(request.get("command"))
         if command is None:
             return None
-        title = "Ejecutar un comando"
-        # En una línea y sin blancos repetidos: que saltos o espacios no escondan el resto.
+        title = "Ejecutar un comando"  # user-facing (es)
+        # On one line, no repeated blanks: so line breaks or spaces cannot hide the rest.
         full = _BLANKS.sub(" ", clean_display(command, len(command) + 1))
         summary = clean_display(full, SUMMARY_MAX)
-        # Un comando en la máquina de OpenClaw siempre es de riesgo alto: lo aprueba un admin u owner
-        # (Sito, 2026-12-07). `warningText` no sirve de señal: son avisos de la ejecución.
+        # A command on OpenClaw's machine is always high risk: an admin or owner approves it
+        # (Sito's decision, 2026-12-07). `warningText` is no signal: it holds execution warnings.
         risk: Risk = "high"
     else:
         plugin_title = _str(request.get("title"))
@@ -185,29 +185,29 @@ class Approvals:
         self._by_source: dict[tuple[Kind, str], Approval] = {}
         self._resolved: OrderedDict[str, Conversation] = OrderedDict()
 
-    # --- de OpenClaw ------------------------------------------------------------------------
+    # --- from OpenClaw ----------------------------------------------------------------------
 
     def on_event(self, event: str, payload: dict) -> None:
-        """Del dispatcher (síncrono: no espera nada). Nunca lanza."""
+        """From the dispatcher (synchronous: awaits nothing). Never raises."""
         try:
             kind = KINDS.get(event)
             if kind is not None:
                 self._requested(kind, payload)
             elif event in RESOLVED_EVENTS:
                 self._remote_resolved("exec" if event.startswith("exec.") else "plugin", payload)
-        except Exception as e:  # noqa: BLE001 — frontera con OpenClaw: un evento raro no rompe nada
-            logger.warning("approvals: evento %s descartado (%s)", event, describe_error(e))
+        except Exception as e:  # noqa: BLE001 — OpenClaw boundary: an odd event breaks nothing
+            logger.warning("approvals: event %s dropped (%s)", event, describe_error(e))
 
     def _requested(self, kind: Kind, payload: dict) -> None:
         fields = parse(kind, payload)
         if fields is None:
-            logger.info("approvals: %s.approval.requested con forma inesperada: descartada", kind)
+            logger.info("approvals: %s.approval.requested has an unexpected shape: dropped", kind)
             return
         if (kind, fields["source_id"]) in self._by_source:
-            return  # repetida (la recuperación y el evento en vivo se cruzan)
+            return  # duplicate (the backfill and the live event cross)
         conversation = self._index.get(fields["session_key"])
         if conversation is None:
-            logger.debug("approvals: %s de una sesión que no es de Fogar: ignorada", kind)
+            logger.debug("approvals: %s from a session that is not Fogar's: ignored", kind)
             return
         delay_s = (fields["expires_at_ms"] - self._now_ms()) / 1000
         if delay_s <= 0 or delay_s > MAX_EXPIRY_S:
@@ -216,7 +216,7 @@ class Approvals:
             len(self._by_id) >= MAX_PENDING
             or len(self.pending_for(conversation.id)) >= MAX_PER_CONVERSATION
         ):
-            logger.warning("approvals: demasiadas pendientes: la nueva solo se ve en OpenClaw")
+            logger.warning("approvals: too many pending: the new one is only visible in OpenClaw")
             return
         approval = Approval(
             id=uuid.uuid4().hex, kind=kind, source_id=fields["source_id"],
@@ -227,7 +227,7 @@ class Approvals:
         self._by_id[approval.id] = approval
         self._by_source[(kind, approval.source_id)] = approval
         logger.info(
-            "approvals: pedida id=%s kind=%s conversation=%s risk=%s",
+            "approvals: requested id=%s kind=%s conversation=%s risk=%s",
             approval.id, kind, conversation.id, approval.risk,
         )
         self._publish(approval, approval.requested())
@@ -236,22 +236,22 @@ class Approvals:
         source_id = _str(payload.get("id"))
         approval = self._by_source.get((kind, source_id)) if source_id is not None else None
         if approval is None:
-            return  # no es nuestra
+            return  # not ours
         decision = _FROM_OPENCLAW.get(payload.get("decision"), "resolved")  # type: ignore[arg-type]
         if approval.answering:
-            approval.deferred = decision  # si la respuesta del gateway falla, ganó esta
+            approval.deferred = decision  # if the gateway's answer fails, this one won
             return
         self._finish(approval, decision, None)
 
     async def backfill(self) -> None:
-        """Las pendientes de antes de conectar (al arrancar y al reconectar). Con la lista de un
-        tipo en la mano, las de ese tipo que ya no están en OpenClaw se cierran (su `*.resolved`
-        se perdió en el corte)."""
+        """The ones pending from before connecting (on start and on reconnect). With a kind's
+        list in hand, those of that kind no longer in OpenClaw are closed (their `*.resolved`
+        was lost in the cut)."""
         for kind, method in LIST_METHOD.items():
             try:
                 result = await self._request(method, {}, REQUEST_TIMEOUT_S)
-            except Exception as e:  # noqa: BLE001 — frontera: sin lista, las que lleguen en vivo
-                logger.info("approvals: %s no disponible (%s)", method, describe_error(e))
+            except Exception as e:  # noqa: BLE001 — boundary: no list, only the live ones
+                logger.info("approvals: %s unavailable (%s)", method, describe_error(e))
                 continue
             items = result.get("approvals") if isinstance(result, dict) else result
             if not isinstance(items, list):
@@ -264,26 +264,27 @@ class Approvals:
                 if isinstance(item, dict):
                     self._requested(kind, item)
 
-    # --- de los aparatos ------------------------------------------------------------------
+    # --- from the devices -----------------------------------------------------------------
 
     def get(self, approval_id: str) -> Approval | None:
         return self._by_id.get(approval_id)
 
     def recently_resolved(self, approval_id: str) -> Conversation | None:
-        """La conversación de una ya cerrada hace poco (para un 409 en vez de un 404)."""
+        """The conversation of one closed a short while ago (for a 409 instead of a 404)."""
         return self._resolved.get(approval_id)
 
     def pending_for(self, conversation_id: str) -> list[Approval]:
         return [a for a in self._by_id.values() if a.conversation.id == conversation_id]
 
     def waiting(self, session_key: str) -> bool:
-        """Hay una pendiente en esa conversación: su turno no caduca (`ChannelHub.approval_waiting`)."""
+        """Whether that conversation has a pending one: its turn does not expire
+        (`ChannelHub.approval_waiting`)."""
         return any(a.conversation.session_key == session_key for a in self._by_id.values())
 
     async def resolve(self, approval: Approval, answer: Answer, by: str | None) -> str:
-        """Contesta en OpenClaw y cierra la aprobación para todos. Quien llama ya comprobó los
-        permisos. `ApprovalError`: `already_resolved` (otra respuesta, OpenClaw o la caducidad ganó)
-        u `orchestrator_unavailable` (no se pudo contestar: sigue pendiente)."""
+        """Answers in OpenClaw and closes the approval for everyone. The caller already checked
+        permissions. `ApprovalError`: `already_resolved` (another answer, OpenClaw or the expiry
+        won) or `orchestrator_unavailable` (could not answer: still pending)."""
         if approval.answering or self._by_id.get(approval.id) is not approval:
             raise ApprovalError("already_resolved")
         approval.answering = True
@@ -294,37 +295,37 @@ class Approvals:
                 REQUEST_TIMEOUT_S,
             )
         except asyncio.CancelledError:
-            # Sin saber si llegó: sigue pendiente (o se aplica lo que llegase mientras tanto).
+            # Unknown whether it arrived: still pending (or apply whatever arrived meanwhile).
             approval.answering = False
             if approval.deferred is not None:
                 self._finish(approval, approval.deferred, None)
             raise
-        except Exception as e:  # noqa: BLE001 — frontera con OpenClaw
-            # Rechazada: solo se da por cerrada si OpenClaw ya no la tiene pendiente.
+        except Exception as e:  # noqa: BLE001 — OpenClaw boundary
+            # Rejected: only treated as closed if OpenClaw no longer has it pending.
             gone = _rejected(e) and not await self._still_pending(approval)
             approval.answering = False
             if approval.deferred is not None or gone:
                 self._finish(approval, approval.deferred or "resolved", None)
                 raise ApprovalError("already_resolved") from None
-            logger.warning("approvals: no se pudo contestar id=%s (%s)", approval.id, describe_error(e))
+            logger.warning("approvals: could not answer id=%s (%s)", approval.id, describe_error(e))
             raise ApprovalError("orchestrator_unavailable") from None
         decision = "approved" if answer == "approve" else "denied"
         self._finish(approval, decision, by)
         return decision
 
-    # --- interno ----------------------------------------------------------------------------
+    # --- internal ---------------------------------------------------------------------------
 
     def _expire(self, approval: Approval) -> None:
         if approval.answering:
-            approval.deferred = "expired"  # si la respuesta llega a OpenClaw, gana ella
+            approval.deferred = "expired"  # if the answer reaches OpenClaw, it wins
             return
         self._finish(approval, "expired", None)
 
     async def _still_pending(self, approval: Approval) -> bool:
-        """Si OpenClaw la sigue teniendo pendiente (ante la duda, sí: no se cierra a ciegas)."""
+        """Whether OpenClaw still has it pending (when in doubt, yes: never close blindly)."""
         try:
             result = await self._request(LIST_METHOD[approval.kind], {}, REQUEST_TIMEOUT_S)
-        except Exception:  # noqa: BLE001 — frontera con OpenClaw
+        except Exception:  # noqa: BLE001 — OpenClaw boundary
             return True
         items = result.get("approvals") if isinstance(result, dict) else result
         if not isinstance(items, list):
@@ -340,7 +341,7 @@ class Approvals:
         self._resolved[approval.id] = approval.conversation
         while len(self._resolved) > _RECENT:
             self._resolved.popitem(last=False)
-        logger.info("approvals: cerrada id=%s decision=%s", approval.id, decision)
+        logger.info("approvals: closed id=%s decision=%s", approval.id, decision)
         self._publish(approval, {
             "type": "approval_resolved",
             "id": approval.id,
@@ -356,6 +357,6 @@ class Approvals:
 
 
 def _rejected(error: Exception) -> bool:
-    """OpenClaw rechazó la respuesta (`orchestrator_error`, no una caída): puede que ya no esté
-    pendiente («unknown or expired approval id») o que no acepte la decisión."""
+    """OpenClaw rejected the answer (`orchestrator_error`, not an outage): it may no longer be
+    pending ("unknown or expired approval id") or may not accept the decision."""
     return isinstance(error, OrchestratorRequestError) and str(error) == ORCHESTRATOR_ERROR
