@@ -36,6 +36,7 @@ _ALL: Final = (
     Action("events.read", "read"),
     Action("ha.home.read", "read"),
     Action("openai.models.read", "read"),
+    Action("links.preview", "read"),  # la tarjeta de un enlace del chat (`/links/preview`)
     Action("conversations.write", "operate"),
     Action("conversations.stream", "operate"),
     Action("speech.dictation", "operate"),
