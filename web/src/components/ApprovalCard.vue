@@ -10,41 +10,44 @@ import FgBoton from './FgBoton.vue'
 const props = defineProps<{ approval: Approval; now: number }>()
 const emit = defineEmits<{ answer: [decision: ApprovalDecision] }>()
 
-const a = computed(() => props.approval)
-const left = computed(() => (a.value.outcome ? null : timeLeft(a.value.expiresAt, props.now)))
+// How long after its time a card waits for OpenClaw's `approval_resolved` before saying it expired.
+const GRACE_MS = 10_000
+
+const left = computed(() => (props.approval.outcome ? null : timeLeft(props.approval.expiresAt, props.now)))
 // Past its time but OpenClaw has not closed it yet: no buttons, its `approval_resolved` is on its way.
-const open = computed(() => !a.value.outcome && left.value !== null)
-const titleId = computed(() => `aprobacion-${a.value.id}`)
+const open = computed(() => !props.approval.outcome && left.value !== null)
+const lapsed = computed(() => !props.approval.outcome && props.now > props.approval.expiresAt + GRACE_MS)
+const titleId = computed(() => `aprobacion-${props.approval.id}`)
 </script>
 
 <template>
-  <section class="aprobacion" :class="{ alto: a.risk === 'high', cerrada: !open }" :aria-labelledby="titleId">
+  <section class="aprobacion" :class="{ alto: approval.risk === 'high', cerrada: !open }" :aria-labelledby="titleId">
     <header class="cabecera">
       <span class="quien fg-meta">Fogar pide permiso</span>
-      <span v-if="a.risk === 'high'" class="riesgo">Riesgo alto · la aprueba un administrador</span>
+      <span v-if="approval.risk === 'high'" class="riesgo">Riesgo alto · la aprueba un administrador</span>
     </header>
-    <h3 :id="titleId" class="titulo">{{ a.title }}</h3>
-    <p v-if="a.summary" class="resumen" :class="{ comando: a.kind === 'exec' }">{{ a.summary }}</p>
+    <h2 :id="titleId" class="titulo">{{ approval.title }}</h2>
+    <p v-if="approval.summary" class="resumen" :class="{ comando: approval.kind === 'exec' }">{{ approval.summary }}</p>
 
-    <p v-if="a.outcome" class="resultado" :class="a.outcome">{{ outcomeText(a) }}</p>
+    <p v-if="approval.outcome" class="resultado" :class="approval.outcome">{{ outcomeText(approval) }}</p>
     <template v-else-if="open">
       <div class="acciones">
         <FgBoton
           variante="principal"
           tam="sm"
-          :ocupado="a.answering === 'approve'"
-          :disabled="!!a.answering"
+          :ocupado="approval.answering === 'approve'"
+          :disabled="!!approval.answering"
           @click="emit('answer', 'approve')"
           >Aprobar</FgBoton
         >
-        <FgBoton tam="sm" :ocupado="a.answering === 'deny'" :disabled="!!a.answering" @click="emit('answer', 'deny')"
+        <FgBoton tam="sm" :ocupado="approval.answering === 'deny'" :disabled="!!approval.answering" @click="emit('answer', 'deny')"
           >Rechazar</FgBoton
         >
         <span class="tiempo fg-meta">Caduca en {{ left }}</span>
       </div>
-      <p v-if="a.error" class="error" role="alert">{{ a.error }}</p>
+      <p v-if="approval.error" class="error" role="alert">{{ approval.error }}</p>
     </template>
-    <p v-else class="resultado fg-meta">Caducando…</p>
+    <p v-else class="resultado fg-meta">{{ lapsed ? 'Caducó sin respuesta.' : 'Caducando…' }}</p>
   </section>
 </template>
 

@@ -154,8 +154,12 @@ const vacia = computed(() => historia.value && !pasados.value.length && !vivos.v
 // one is pending (for the countdown).
 const aprobaciones = computed(() => chat.value?.state.approvals.items ?? [])
 const avisoAprobacion = computed(() => chat.value?.state.approvals.announcement ?? '')
-const hayPendientes = computed(() => (chat.value?.state.approvals.pending.length ?? 0) > 0)
+const avisoN = computed(() => chat.value?.state.approvals.announced ?? 0)
 const segundo = ref(Date.now())
+// Only those still in time (plus the card's grace): a lost `approval_resolved` does not keep the clock alive.
+const hayPendientes = computed(() =>
+  (chat.value?.state.approvals.pending ?? []).some((a) => a.expiresAt + 10_000 >= segundo.value),
+)
 let tic: ReturnType<typeof setInterval> | undefined
 watch(
   hayPendientes,
@@ -255,7 +259,8 @@ watch(firma, () => {
       <p v-else-if="vacia" class="fg-meta">Todavía no habéis hablado. Escribe abajo para empezar.</p>
       <!-- Siempre en el DOM y solo cambia su texto: una región creada con su texto ya puesto no se anuncia. -->
       <span class="fg-solo-lector" aria-live="polite">{{ progresoVivo }}</span>
-      <span class="fg-solo-lector" aria-live="assertive">{{ avisoAprobacion }}</span>
+      <!-- The inner span is re-created on each announcement, so the same sentence twice is read twice. -->
+      <span class="fg-solo-lector" aria-live="assertive"><span :key="avisoN">{{ avisoAprobacion }}</span></span>
       <div v-if="vivos.length" class="vivos" aria-live="polite" aria-relevant="additions text">
         <MensajeVivo
           v-for="l in vivos"

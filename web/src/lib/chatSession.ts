@@ -194,11 +194,16 @@ export function createChatSession(conversationId: string, deps: ChatDeps) {
       item.answering = decision
       item.error = null
       try {
+        // On success `answering` stays until `approval_resolved` closes the card: no second click.
         await deps.answerApproval(approvalId, decision)
       } catch (e) {
-        item.error = answerErrorText(e)
-      } finally {
         item.answering = null
+        if (e instanceof ApiError && (e.status === 404 || e.status === 409)) {
+          // The gateway says it is no longer pending: close it here too.
+          state.approvals.apply({ type: 'approval_resolved', id: approvalId, decision: 'resolved', by: null })
+          return
+        }
+        item.error = answerErrorText(e)
       }
     },
     /** Lo dicho se ha vuelto a leer: fuera lo terminado antes de pedirlo (`keys`). */

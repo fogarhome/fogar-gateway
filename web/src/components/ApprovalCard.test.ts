@@ -11,7 +11,7 @@ function approval(extra: Partial<Approval> = {}): Approval {
   return reactive({
     id: 'a1',
     kind: 'exec',
-    title: 'Ejecutar un comando',
+    title: 'Ejecutar <img src=x onerror=alert(1)> **ya**',
     summary: '<b>rm</b> -rf ~',
     risk: 'high',
     expiresAt: NOW + 90_000,
@@ -38,9 +38,9 @@ describe('ApprovalCard', () => {
     const { el } = await mount(approval())
     const section = el.querySelector('section')!
     expect(section.getAttribute('aria-labelledby')).toBe('aprobacion-a1')
-    expect(el.querySelector('#aprobacion-a1')?.textContent).toBe('Ejecutar un comando')
-    expect(el.querySelector('.resumen')?.textContent).toBe('<b>rm</b> -rf ~') // never HTML
-    expect(el.querySelector('b')).toBeNull()
+    expect(el.querySelector('h2#aprobacion-a1')?.textContent).toBe('Ejecutar <img src=x onerror=alert(1)> **ya**')
+    expect(el.querySelector('.resumen')?.textContent).toBe('<b>rm</b> -rf ~') // never HTML nor Markdown
+    expect(el.querySelector('b, img, strong')).toBeNull()
     expect(el.textContent).toContain('Riesgo alto · la aprueba un administrador')
     expect(el.textContent).toContain('Caduca en 1:30')
   })
@@ -71,9 +71,11 @@ describe('ApprovalCard', () => {
     expect(el.querySelector('.resultado')?.textContent).toBe('Aprobado por Ana.')
   })
 
-  it('past its time but not closed yet: no buttons', async () => {
-    const { el } = await mount(approval(), NOW + 120_000)
+  it('past its time but not closed yet: no buttons; once the grace is over, it says it expired', async () => {
+    const { el } = await mount(approval(), NOW + 95_000)
     expect(buttons(el)).toHaveLength(0)
     expect(el.textContent).toContain('Caducando…')
+    const late = await mount(approval(), NOW + 120_000)
+    expect(late.el.textContent).toContain('Caducó sin respuesta.')
   })
 })

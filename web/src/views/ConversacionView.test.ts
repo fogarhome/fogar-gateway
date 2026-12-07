@@ -79,6 +79,22 @@ describe('ConversacionView: approvals (§20)', () => {
     expect(card.textContent).toContain('Aprobado por Ana.')
   })
 
+  it('the one-second clock runs only while something is pending', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      await mount()
+      expect(vi.getTimerCount()).toBe(1) // only the view's 30 s clock
+      emit(requested)
+      await flush()
+      expect(vi.getTimerCount()).toBe(2)
+      emit({ type: 'approval_resolved', conversation: 'conv1', id: 'a1', decision: 'denied', by: null })
+      await flush()
+      expect(vi.getTimerCount()).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('the pending ones are read on entering', async () => {
     admin.getApprovals.mockResolvedValue([requested])
     const el = await mount()

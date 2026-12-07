@@ -72,6 +72,18 @@ describe('ApprovalBoard', () => {
     expect(b.items).toEqual([])
   })
 
+  it('the same sentence twice is announced twice; a list with several announces them once', () => {
+    const b = new ApprovalBoard()
+    b.apply(requested('a'))
+    const first = b.announced
+    b.apply(requested('b'))
+    expect(b.announcement).toBe('Fogar pide permiso: Ejecutar un comando.')
+    expect(b.announced).toBe(first + 1)
+    b.load([requested('c'), requested('d')], ['a', 'b'])
+    expect(b.announcement).toBe('Fogar pide permiso para 2 cosas.')
+    expect(b.announced).toBe(first + 2)
+  })
+
   it('an unknown decision is ignored', () => {
     const b = new ApprovalBoard()
     b.apply(requested('a'))
@@ -85,7 +97,7 @@ describe('texts', () => {
     ['approved', 'Ana', 'Aprobado por Ana.'],
     ['denied', null, 'Rechazado.'],
     ['expired', null, 'Caducó sin respuesta.'],
-    ['resolved', null, 'Se contestó en otro sitio.'],
+    ['resolved', null, 'Ya no está pendiente.'],
   ] as const)('%s', (outcome, by, text) => expect(outcomeText({ outcome, by })).toBe(text))
 
   it('time left as m:ss, null once past', () => {

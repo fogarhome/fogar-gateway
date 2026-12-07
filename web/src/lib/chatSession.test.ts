@@ -89,6 +89,45 @@ describe('createChatSession: approvals', () => {
     expect(card.outcome).toBeNull()
     expect(card.answering).toBeNull()
   })
+
+  it('after a 200 the card stays busy until its approval_resolved: no second answer', async () => {
+    const h = harness()
+    h.chat.start()
+    await flush()
+    h.emit(approvalRequested('a'), 11)
+    await h.chat.answer('a', 'approve')
+    await h.chat.answer('a', 'deny')
+    expect(h.deps.answerApproval).toHaveBeenCalledTimes(1)
+    expect(h.chat.state.approvals.items[0]!.answering).toBe('approve')
+    h.emit({ type: 'approval_resolved', id: 'a', conversation: 'c1', decision: 'approved', by: 'Ana' }, 12)
+    expect(h.chat.state.approvals.items[0]).toMatchObject({ outcome: 'approved', answering: null })
+  })
+
+  it.each([404, 409])('a %s on answering closes the card instead of leaving it answerable', async (status) => {
+    const h = harness()
+    h.chat.start()
+    await flush()
+    h.emit(approvalRequested('a'), 11)
+    h.deps.answerApproval = vi.fn(async () => {
+      throw new ApiError(status === 404 ? 'not-found' : 'conflict', status, 'x')
+    })
+    await h.chat.answer('a', 'approve')
+    expect(h.chat.state.approvals.items[0]).toMatchObject({ outcome: 'resolved', error: null })
+  })
+
+  it('a resync reads the list again and closes the pending ones missing from it', async () => {
+    const h = harness()
+    h.deps.getApprovals = vi.fn(async () => [approvalRequested('a')])
+    h.chat.start()
+    await flush()
+    h.deps.getApprovals = vi.fn(async () => [approvalRequested('b')])
+    h.emit({ type: 'resync' })
+    await flush()
+    expect(h.chat.state.approvals.items.map((x) => [x.id, x.outcome])).toEqual([
+      ['a', 'resolved'],
+      ['b', null],
+    ])
+  })
 })
 
 describe('createChatSession', () => {

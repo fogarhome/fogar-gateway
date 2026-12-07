@@ -68,13 +68,20 @@ export class ApprovalBoard {
   items: Approval[] = []
   /** One sentence for the screen reader on each new request or result (user-facing). */
   announcement = ''
-  private closed = new Map<string, ApprovalOutcome>()
+  /** Bumped on every announcement, so the same sentence twice is still read (the view keys on it). */
+  announced = 0
+  private closed = new Set<string>()
+
+  private announce(text: string): void {
+    this.announcement = text
+    this.announced += 1
+  }
 
   private find(id: string): Approval | undefined {
     return this.items.find((a) => a.id === id)
   }
 
-  private add(r: ApprovalRequested): boolean {
+  private add(r: ApprovalRequested, announce = true): boolean {
     if (this.find(r.id) || this.closed.has(r.id)) return false
     this.items.push({
       id: r.id,
@@ -88,7 +95,7 @@ export class ApprovalBoard {
       answering: null,
       error: null,
     })
-    this.announcement = `Fogar pide permiso: ${r.title}.`
+    if (announce) this.announce(`Fogar pide permiso: ${r.title}.`)
     return true
   }
 
@@ -98,14 +105,14 @@ export class ApprovalBoard {
     if (event.type !== 'approval_resolved') return false
     const r = event as unknown as ApprovalResolved
     if (typeof r.id !== 'string' || !OUTCOMES.has(r.decision)) return false
-    this.closed.set(r.id, r.decision)
+    this.closed.add(r.id)
     const item = this.find(r.id)
     if (!item || item.outcome) return false
     item.outcome = r.decision
     item.by = typeof r.by === 'string' ? r.by : null
     item.answering = null
     item.error = null
-    this.announcement = outcomeText(item)
+    this.announce(outcomeText(item))
     return true
   }
 
@@ -117,18 +124,22 @@ export class ApprovalBoard {
   load(list: unknown[], knownBefore: Iterable<string> = []): void {
     const stale = new Set(knownBefore)
     const pending = new Set<string>()
+    const added: string[] = []
     for (const item of list) {
       if (isRequested(item)) {
         pending.add(item.id)
-        this.add(item)
+        if (this.add(item, false)) added.push(item.title)
       }
     }
     for (const item of this.items) {
       if (!item.outcome && stale.has(item.id) && !pending.has(item.id)) {
         item.outcome = 'resolved'
-        this.closed.set(item.id, 'resolved')
+        item.answering = null
+        this.closed.add(item.id)
       }
     }
+    if (added.length === 1) this.announce(`Fogar pide permiso: ${added[0]}.`)
+    else if (added.length > 1) this.announce(`Fogar pide permiso para ${added.length} cosas.`)
   }
 
   get pending(): Approval[] {
@@ -147,7 +158,8 @@ export function outcomeText(a: Pick<Approval, 'outcome' | 'by'>): string {
     case 'expired':
       return 'Caducó sin respuesta.'
     case 'resolved':
-      return 'Se contestó en otro sitio.'
+      // Closed in OpenClaw's Control UI, or gone after a gateway restart (it comes back with a new id).
+      return 'Ya no está pendiente.'
     default:
       return ''
   }
