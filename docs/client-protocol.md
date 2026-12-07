@@ -64,6 +64,7 @@ Reglas para que el protocolo crezca sin romper a nadie:
 17. [Puente de Home Assistant (`/ws/ha`)](#17-puente-de-home-assistant-wsha)
 18. [Aparatos: quién está conectado y hablar por ellos](#18-aparatos-quién-está-conectado-y-hablar-por-ellos-471-473)
 19. [Herramientas para el agente](#19-herramientas-para-el-agente-480)
+20. [Aprobaciones en el chat](#20-aprobaciones-en-el-chat)
 
 ---
 
@@ -1016,6 +1017,8 @@ El cliente escribe; el gateway sintetiza audio con el texto de la respuesta.
 | `status` | `{"type":"status","service":"...","state":"..."}` | Cambio de estado de un microservicio |
 | `error` | `{"type":"error","code":"...","message":"...","fatal":bool,"turn_id":"..."}` | Error (turno o sesión) |
 | `pipeline_event` | `{"type":"pipeline_event","stage":"...","elapsed_ms":N,"turn":N}` | Solo con `"status"` en `output_mode`: cada etapa del pipeline con los ms desde la etapa anterior (§15). Diagnóstico; no lleva texto |
+| `approval_requested` | `{"type":"approval_requested","id":"...","conversation":"...","kind":"exec"\|"plugin","title":"...","summary":"...","risk":"normal"\|"high","expires_at":"ISO 8601"}` | OpenClaw pide permiso para un comando o un plugin en una conversación abierta (§20). También por `/events` |
+| `approval_resolved` | `{"type":"approval_resolved","id":"...","conversation":"...","decision":"approved"\|"denied"\|"expired"\|"resolved","by":"..."\|null}` | Esa aprobación se cerró (§20). También por `/events` |
 
 #### Frames binarios de audio
 
@@ -1770,3 +1773,39 @@ El gateway compara la versión del plugin instalada (la que contesta `fogar.hell
 | `POST /system/orchestrator/plugin/install` `{"version": "X.Y.Z", "confirm": true}` | `202 {"job": {"version", "status": "installing", "started_at"}}`. Sin `confirm: true` → `409 {"detail": {"code": "confirmation_required"}}`. OpenClaw no está aquí → `503 cannot_install`. Ya hay una en curso → `409 install_in_progress`. Una versión que no está en `available` (también una URL o una ruta: no se descarga nada) → `422 unknown_version`; un campo de más o `confirm` que no sea booleano → `422` de validación. La fila de auditoría se escribe **antes** de empezar: si no se puede, `503 audit_unavailable` y no se instala nada |
 
 **El trabajo** (uno cada vez, en memoria: no sobrevive a un reinicio del gateway) descarga el paquete y `SHA256SUMS` (≤ 5 MB, solo de `github.com` y `*.githubusercontent.com`, también al redirigir), comprueba el sha256, ejecuta `openclaw plugins install npm-pack:<tgz> --force` en esta máquina (sin shell, 5 min de plazo; de su salida solo se guarda el código) y vuelve a hacer `fogar.hello` (que reenvía el catálogo) cada 6 s durante unos 90 s, porque OpenClaw tarda hasta ~60 s en recargar el plugin. `job`: `{"version", "status", "reason"?, "started_at", "finished_at"?}`; `status` pasa de `installing` a `done` (el plugin contesta la versión pedida) o `failed` con `reason`: `download_failed`, `too_large`, `checksum_mismatch` (no se instala nada), `install_failed` (OpenClaw salió con error, también si la versión no es compatible), `install_timeout`, `not_applied` (OpenClaw la guardó pero el plugin sigue en otra versión: se aplica al reiniciar OpenClaw) o `internal_error`. Se ve en esta ruta y en `/system/state` (`tools.job`), con su stream. `SHA256SUMS` garantiza la integridad de la descarga, no su autenticidad (viene de la misma release): quien pueda publicar releases en `fogarhome/fogar-openclaw` controla lo que se instala.
+
+---
+
+## 20. Aprobaciones en el chat
+
+Cuando OpenClaw necesita permiso para ejecutar un comando (`exec`) o para una acción de un plugin (`plugin`) en una conversación de Fogar, el gateway lo pasa al chat y deja contestar desde cualquier aparato que vea esa conversación. **Una aprobación solo la crea código** (OpenClaw), nunca el agente: el agente no tiene ninguna herramienta ni método para crearlas ni contestarlas.
+
+### Recibirlas
+
+- **En vivo:** `approval_requested` y `approval_resolved` (§12) llegan a cada sesión de `/ws/stream` y a cada `/events` que tenga abierta esa conversación, en orden con el resto de mensajes. No son de ningún turno: no llevan `turn_id`.
+- **Al abrir una conversación:** `GET /conversations/{id}/approvals` (`conversations:read`) devuelve las pendientes, con la misma forma que `approval_requested`. `404` si quien llama no ve esa conversación.
+- El `id` es del gateway; el de OpenClaw nunca sale. `title` y `summary` (el comando, en un `exec`) vienen de OpenClaw ya limpios de caracteres de control, bidi e invisibles, y cortados (120 y 500 caracteres). Píntalos como texto, nunca como Markdown ni HTML.
+- `risk: "high"`: OpenClaw lo marcó como peligroso (un `exec` con aviso, o un plugin con severidad `high`/`critical`). Solo lo puede aprobar un admin u owner (ver abajo).
+- Caducan cuando dice OpenClaw (`expires_at`); el gateway no pone un plazo propio. Mientras haya una pendiente en la conversación, su turno no caduca por `TURN_TIMEOUT_S`.
+- Viven en memoria: tras reiniciar el gateway o reconectar con OpenClaw, se recuperan las pendientes de OpenClaw (con un `id` nuevo).
+
+### Contestar: `POST /approvals/{id}`
+
+Con `conversations:write`. Cuerpo, estricto: `{"decision": "approve" | "deny"}`. La primera respuesta gana, venga de un aparato o de la Control UI de OpenClaw; después todos reciben `approval_resolved`.
+
+| Respuesta | Cuándo |
+|---|---|
+| `200 {"id", "decision": "approved" \| "denied"}` | Contestada en OpenClaw |
+| `422 invalid_params` (`field`, `error`) | Cuerpo mal formado, `decision` falta o no vale, campos de más |
+| `404 approval_not_found` | No existe, o es de una conversación que quien contesta no ve |
+| `409 already_resolved` | Otra respuesta, OpenClaw o la caducidad ganaron |
+| `403 missing_scope` | Quien contesta no puede: ver abajo |
+| `503 orchestrator_unavailable` | No se pudo contestar en OpenClaw; sigue pendiente y se puede reintentar |
+
+**Quién puede:** lo decide la capa de autorización (§0, «Quién ve qué») con quien contesta:
+- `risk: "normal"`: nivel `operate`, la persona de la conversación (en una del hogar, cualquier aparato del hogar).
+- `risk: "high"`: nivel `sensitive`, solo admin u owner con `home:admin`; pulsar «Aprobar» es su confirmación. La máquina (`ADMIN_TOKEN`) también puede. En la conversación privada de un miembro nadie más la ve, así que queda bloqueada: se contesta desde la Control UI de OpenClaw o caduca.
+
+Cada respuesta aplicada queda en la auditoría (`approvals.resolve` o `approvals.resolve.sensitive`, con su resultado). Ni el comando ni el título van a los logs.
+
+**Límites:** como mucho 64 pendientes a la vez en el gateway (las demás solo se ven en OpenClaw). Sin push: una aprobación solo llega a un aparato con el chat o `/events` abierto.
