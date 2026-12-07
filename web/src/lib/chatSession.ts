@@ -96,7 +96,10 @@ export function createChatSession(conversationId: string, deps: ChatDeps) {
     if (!mine(event)) return
     // Approvals are idempotent and do not depend on `as_of`: applied straight away, never held.
     if (event.type.startsWith('approval_')) {
-      state.approvals.apply(event)
+      // Once closed it hangs from the turn that asked for it (or the last line when it arrived).
+      const turn = state.log.openTurnId
+      const anchor = turn ? `t-${turn}` : (state.log.lines.at(-1)?.key ?? null)
+      state.approvals.apply(event, anchor)
       return
     }
     if (!state.loaded) {

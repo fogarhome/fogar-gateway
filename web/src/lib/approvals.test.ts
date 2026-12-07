@@ -33,7 +33,7 @@ describe('ApprovalBoard', () => {
     expect(b.apply(resolved('a'))).toBe(true)
     expect(b.pending).toEqual([])
     expect(b.items[0]).toMatchObject({ outcome: 'approved', by: 'Ana' })
-    expect(b.announcement).toBe('Aprobado por Ana.')
+    expect(b.announcement).toBe('Fogar pide permiso: Ejecutar un comando.') // results: the chat reads their line
   })
 
   it('a closed one never comes back from a stale list or a late event', () => {

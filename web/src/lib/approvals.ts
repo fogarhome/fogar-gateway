@@ -42,6 +42,11 @@ export interface Approval {
   answering: ApprovalDecision | null
   /** Why this browser's answer did not apply, in one sentence (user-facing). */
   error: string | null
+  /**
+   * The chat line it hangs from once closed (the turn that asked for it, or the last line when it
+   * arrived); `null` if it was already pending on entering.
+   */
+  anchor: string | null
 }
 
 function isRequested(value: unknown): value is ApprovalRequested {
@@ -66,7 +71,10 @@ const OUTCOMES = new Set<ApprovalOutcome>(['approved', 'denied', 'expired', 'res
  */
 export class ApprovalBoard {
   items: Approval[] = []
-  /** One sentence for the screen reader on each new request or result (user-facing). */
+  /**
+   * One sentence for the screen reader on each new request (user-facing). Results are not announced
+   * here: their line appears in the chat's polite live region, which reads it once.
+   */
   announcement = ''
   /** Bumped on every announcement, so the same sentence twice is still read (the view keys on it). */
   announced = 0
@@ -81,7 +89,7 @@ export class ApprovalBoard {
     return this.items.find((a) => a.id === id)
   }
 
-  private add(r: ApprovalRequested, announce = true): boolean {
+  private add(r: ApprovalRequested, announce = true, anchor: string | null = null): boolean {
     if (this.find(r.id) || this.closed.has(r.id)) return false
     this.items.push({
       id: r.id,
@@ -94,14 +102,15 @@ export class ApprovalBoard {
       by: null,
       answering: null,
       error: null,
+      anchor,
     })
     if (announce) this.announce(`Fogar pide permiso: ${r.title}.`)
     return true
   }
 
-  /** Applies an `approval_*` event. Returns `true` if something changed. */
-  apply(event: { type: string; [key: string]: unknown }): boolean {
-    if (event.type === 'approval_requested') return isRequested(event) && this.add(event)
+  /** Applies an `approval_*` event (`anchor`: see `Approval.anchor`). Returns `true` if something changed. */
+  apply(event: { type: string; [key: string]: unknown }, anchor: string | null = null): boolean {
+    if (event.type === 'approval_requested') return isRequested(event) && this.add(event, true, anchor)
     if (event.type !== 'approval_resolved') return false
     const r = event as unknown as ApprovalResolved
     if (typeof r.id !== 'string' || !OUTCOMES.has(r.decision)) return false
@@ -112,7 +121,6 @@ export class ApprovalBoard {
     item.by = typeof r.by === 'string' ? r.by : null
     item.answering = null
     item.error = null
-    this.announce(outcomeText(item))
     return true
   }
 
@@ -145,6 +153,14 @@ export class ApprovalBoard {
   get pending(): Approval[] {
     return this.items.filter((a) => !a.outcome)
   }
+}
+
+/** How long after its time a card waits for OpenClaw's `approval_resolved` before it counts as expired. */
+export const GRACE_MS = 10_000
+
+/** Still waiting for an answer at `now` (closed, or past its time plus the grace, is not). */
+export function isOpen(a: Pick<Approval, 'outcome' | 'expiresAt'>, now: number): boolean {
+  return !a.outcome && a.expiresAt + GRACE_MS >= now
 }
 
 /** How one ended, in one sentence (user-facing, Spanish). */

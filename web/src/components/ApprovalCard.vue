@@ -4,14 +4,11 @@
 // OpenClaw is shown as text, never as Markdown or HTML. Announcements go through the view's single live
 // region, not here, so each change is read once.
 import { computed } from 'vue'
-import { outcomeText, timeLeft, type Approval, type ApprovalDecision } from '@/lib/approvals'
+import { GRACE_MS, outcomeText, timeLeft, type Approval, type ApprovalDecision } from '@/lib/approvals'
 import FgBoton from './FgBoton.vue'
 
 const props = defineProps<{ approval: Approval; now: number }>()
 const emit = defineEmits<{ answer: [decision: ApprovalDecision] }>()
-
-// How long after its time a card waits for OpenClaw's `approval_resolved` before saying it expired.
-const GRACE_MS = 10_000
 
 const left = computed(() => (props.approval.outcome ? null : timeLeft(props.approval.expiresAt, props.now)))
 // Past its time but OpenClaw has not closed it yet: no buttons, its `approval_resolved` is on its way.

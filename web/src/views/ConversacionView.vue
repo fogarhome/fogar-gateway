@@ -13,11 +13,13 @@ import {
 import { ApiError } from '@/api/http'
 import type { ConversationMessages } from '@/api/types'
 import ApprovalCard from '@/components/ApprovalCard.vue'
+import ApprovalReceipt from '@/components/ApprovalReceipt.vue'
 import FgBoton from '@/components/FgBoton.vue'
 import FgEstado from '@/components/FgEstado.vue'
 import FgIcono from '@/components/FgIcono.vue'
 import MensajeConversacion from '@/components/MensajeConversacion.vue'
 import MensajeVivo from '@/components/MensajeVivo.vue'
+import { isOpen, type Approval } from '@/lib/approvals'
 import { progressText } from '@/lib/chat'
 import { createChatSession, type ChatSession } from '@/lib/chatSession'
 import { conversationTitle, historyAuthor } from '@/lib/conversations'
@@ -156,10 +158,27 @@ const aprobaciones = computed(() => chat.value?.state.approvals.items ?? [])
 const avisoAprobacion = computed(() => chat.value?.state.approvals.announcement ?? '')
 const avisoN = computed(() => chat.value?.state.approvals.announced ?? 0)
 const segundo = ref(Date.now())
-// Only those still in time (plus the card's grace): a lost `approval_resolved` does not keep the clock alive.
-const hayPendientes = computed(() =>
-  (chat.value?.state.approvals.pending ?? []).some((a) => a.expiresAt + 10_000 >= segundo.value),
+// Waiting for an answer: docked above the message box, the one that expires first on top.
+const enEspera = computed(() =>
+  aprobaciones.value.filter((a) => isOpen(a, segundo.value)).sort((x, y) => x.expiresAt - y.expiresAt),
 )
+// Only those still in time: a lost `approval_resolved` does not keep the clock alive.
+const hayPendientes = computed(() => enEspera.value.length > 0)
+const verTodas = ref(false)
+watch(hayPendientes, (si) => !si && (verTodas.value = false))
+const enDock = computed(() => (verTodas.value ? enEspera.value : enEspera.value.slice(0, 1)))
+// Answered (or lapsed): one line in the history, under the line it hangs from.
+const recibos = computed(() => {
+  const porLinea = new Map<string, Approval[]>()
+  const sueltos: Approval[] = []
+  const claves = new Set(vivos.value.map((l) => l.key))
+  for (const a of aprobaciones.value) {
+    if (isOpen(a, segundo.value)) continue
+    if (a.anchor && claves.has(a.anchor)) porLinea.set(a.anchor, [...(porLinea.get(a.anchor) ?? []), a])
+    else sueltos.push(a) // pending on entering, or its line was folded into what was said
+  }
+  return { porLinea, sueltos }
+})
 let tic: ReturnType<typeof setInterval> | undefined
 watch(
   hayPendientes,
@@ -261,29 +280,35 @@ watch(firma, () => {
       <span class="fg-solo-lector" aria-live="polite">{{ progresoVivo }}</span>
       <!-- The inner span is re-created on each announcement, so the same sentence twice is read twice. -->
       <span class="fg-solo-lector" aria-live="assertive"><span :key="avisoN">{{ avisoAprobacion }}</span></span>
-      <div v-if="vivos.length" class="vivos" aria-live="polite" aria-relevant="additions text">
-        <MensajeVivo
-          v-for="l in vivos"
-          :key="l.key"
-          :linea="l"
-          :ahora="ahora"
-          :primero-en-cola="l.key === primeroEnCola && turnoAbierto"
-          @quitar="(m) => chat?.withdraw(m)"
-          @ahora="chat?.sendNow()"
-        />
+      <!-- Results are read here, once, when their line appears (the urgent region only announces requests). -->
+      <div v-if="vivos.length || recibos.sueltos.length" class="vivos" aria-live="polite" aria-relevant="additions text">
+        <ApprovalReceipt v-for="a in recibos.sueltos" :key="a.id" :approval="a" />
+        <template v-for="l in vivos" :key="l.key">
+          <MensajeVivo
+            :linea="l"
+            :ahora="ahora"
+            :primero-en-cola="l.key === primeroEnCola && turnoAbierto"
+            @quitar="(m) => chat?.withdraw(m)"
+            @ahora="chat?.sendNow()"
+          />
+          <ApprovalReceipt v-for="a in recibos.porLinea.get(l.key) ?? []" :key="a.id" :approval="a" />
+        </template>
       </div>
-      <div v-if="aprobaciones.length" class="aprobaciones">
+    </section>
+
+    <div v-if="estado" class="pie">
+      <section v-if="enEspera.length" class="aprobaciones" aria-label="Fogar pide permiso">
         <ApprovalCard
-          v-for="a in aprobaciones"
+          v-for="a in enDock"
           :key="a.id"
           :approval="a"
           :now="segundo"
           @answer="(d) => chat?.answer(a.id, d)"
         />
-      </div>
-    </section>
-
-    <div v-if="estado" class="pie">
+        <FgBoton v-if="enEspera.length > 1" tam="sm" :aria-expanded="verTodas" @click="verTodas = !verTodas">
+          {{ verTodas ? 'Ver solo la primera' : `y ${enEspera.length - 1} más` }}
+        </FgBoton>
+      </section>
       <section v-if="estado.connection === 'stopped'" class="banner" role="alert">
         <FgEstado tono="bad" :texto="estado.notice ?? 'El chat se ha parado.'" />
         <FgBoton @click="reintentar">Reintentar</FgBoton>
@@ -341,9 +366,19 @@ watch(firma, () => {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
-.hilo,
-.vivos,
 .aprobaciones {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  max-height: 55vh;
+  overflow-y: auto;
+}
+.aprobaciones > :deep(section) {
+  align-self: stretch;
+}
+.hilo,
+.vivos {
   display: flex;
   flex-direction: column;
   gap: 22px;

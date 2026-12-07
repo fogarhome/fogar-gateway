@@ -58,13 +58,14 @@ describe('ConversacionView: approvals (§20)', () => {
     summary: 'ls', risk: 'high', expires_at: new Date(Date.now() + 60_000).toISOString(),
   }
 
-  it('a request becomes a card outside the streaming region, announced once; answering goes through the API', async () => {
+  it('a pending one docks above the message box, announced once; once answered it is one line under its turn', async () => {
     admin.answerApproval.mockResolvedValue({ id: 'a1', decision: 'approved' })
     const el = await mount()
     emit(requested)
     await flush()
 
-    const card = el.querySelector('.aprobaciones section')!
+    const card = el.querySelector('.pie .aprobaciones section')!
+    expect(card.compareDocumentPosition(el.querySelector('form.redactar')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(card.closest('[aria-live]')).toBeNull()
     const anuncios = [...el.querySelectorAll('[aria-live]')].filter((r) => r.textContent?.includes('Fogar pide permiso'))
     expect(anuncios.map((r) => r.textContent)).toEqual(['Fogar pide permiso: Ejecutar un comando.'])
@@ -75,8 +76,27 @@ describe('ConversacionView: approvals (§20)', () => {
 
     emit({ type: 'approval_resolved', conversation: 'conv1', id: 'a1', decision: 'approved', by: 'Ana' })
     await flush()
-    expect(card.querySelectorAll('button')).toHaveLength(0)
-    expect(card.textContent).toContain('Aprobado por Ana.')
+    expect(el.querySelector('.pie .aprobaciones')).toBeNull()
+    const recibo = el.querySelector('.vivos .recibo')!
+    expect(recibo.textContent).toContain('Ejecutar un comando')
+    expect(recibo.textContent).toContain('Aprobado por Ana.')
+    // Right under the turn that was open when it was asked for.
+    expect(recibo.previousElementSibling?.textContent ?? '').not.toContain('Aprobado')
+  })
+
+  it('several pending ones stack: the one that expires first, and «y N más» unfolds the rest', async () => {
+    const el = await mount()
+    const later = new Date(Date.now() + 120_000).toISOString()
+    emit({ ...requested, id: 'a2', title: 'Segunda', expires_at: later })
+    emit(requested)
+    await flush()
+    const dock = el.querySelector('.pie .aprobaciones')!
+    expect([...dock.querySelectorAll('h2')].map((h) => h.textContent)).toEqual(['Ejecutar un comando'])
+    const more = [...dock.querySelectorAll('button')].find((b) => b.textContent?.includes('y 1 más'))!
+    expect(more.getAttribute('aria-expanded')).toBe('false')
+    more.click()
+    await flush()
+    expect([...dock.querySelectorAll('h2')].map((h) => h.textContent)).toEqual(['Ejecutar un comando', 'Segunda'])
   })
 
   it('the one-second clock runs only while something is pending', async () => {
