@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.6.0](https://github.com/fogarhome/fogar-gateway/compare/v5.5.0...v5.6.0) (2026-12-07)
+
+### Features
+
+* **web:** Ajustes en el panel, con la sección Orquestador y el plugin Fogar ([#513](https://github.com/fogarhome/fogar-gateway/issues/513)) ([bae5bab](https://github.com/fogarhome/fogar-gateway/commit/bae5babb75ff802001ae788454816ba6e900b416))
+
 ## [5.5.0](https://github.com/fogarhome/fogar-gateway/compare/v5.4.3...v5.5.0) (2026-12-06)
 
 ### Features
