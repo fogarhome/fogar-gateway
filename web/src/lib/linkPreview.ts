@@ -13,9 +13,10 @@ export interface LinkPreview {
   state: LinkState
 }
 
-// La misma forma que acepta el gateway (`services/link_preview.py`): lo demás ni se pregunta.
+// La misma forma que acepta el gateway (`services/link_preview.py`): lo demás ni se pregunta. Los
+// casos de `githubLinks.json` los comprueban los dos lados.
 const GITHUB =
-  /^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}\/(?:pull|issues)\/[1-9][0-9]{0,8}(?:\/(?:files|commits|checks))?\/?(?:[?#]\S*)?$/
+  /^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.{1,2}\/)[A-Za-z0-9._-]{1,100}\/(?:pull|issues)\/[1-9][0-9]{0,8}(?:\/(?:files|commits|checks))?\/?(?:[?#]\S*)?$/
 
 export const isGithubLink = (href: string) => href.length <= 2048 && GITHUB.test(href)
 
@@ -45,7 +46,10 @@ export function linkPreview(href: string): Promise<LinkPreview | null> {
     if (cache.size >= MAX_CACHED) cache.clear()
     p = api<unknown>(`/links/preview?url=${encodeURIComponent(href)}`)
       .then((body) => (valid(body) ? body : null))
-      .catch(() => null)
+      .catch(() => {
+        cache.delete(href) // un corte o un 401: se vuelve a preguntar la próxima vez que se pinte
+        return null
+      })
     cache.set(href, p)
   }
   return p

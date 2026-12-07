@@ -67,6 +67,17 @@ describe('parseInline', () => {
     for (const l of links) expect(JSON.stringify(l.t === 'link' && l.c)).not.toContain('"link"')
   })
 
+  it('una URL como texto de un enlace es texto: el host que se enseña es el del destino', () => {
+    expect(parseInline('[https://evil.example/x](https://github.com/a/b/pull/1) y **[*https://e.example*](https://h.example)**')).toEqual([
+      { t: 'link', c: [{ t: 'text', v: 'https://evil.example/x' }], href: 'https://github.com/a/b/pull/1', host: 'github.com' },
+      { t: 'text', v: ' y ' },
+      {
+        t: 'strong',
+        c: [{ t: 'link', c: [{ t: 'em', c: [{ t: 'text', v: 'https://e.example' }] }], href: 'https://h.example', host: 'h.example' }],
+      },
+    ])
+  })
+
   it('_ dentro de una palabra y * con espacios no son cursiva', () => {
     expect(parseInline('mi_fichero_viejo.txt')).toEqual([{ t: 'text', v: 'mi_fichero_viejo.txt' }])
     expect(parseInline('2 * 3 * 4')).toEqual([{ t: 'text', v: '2 * 3 * 4' }])
@@ -79,7 +90,20 @@ describe('parseMarkdown', () => {
     expect(md.map((b) => b.t)).toEqual(['p', 'ul', 'ol', 'p'])
     expect(md[0]).toEqual({ t: 'p', c: [{ t: 'text', v: 'uno\ndos' }] })
     expect(md[1]).toEqual({ t: 'ul', items: [[{ t: 'text', v: 'a' }], [{ t: 'text', v: 'b' }]] })
-    expect(md[2]).toEqual({ t: 'ol', items: [[{ t: 'text', v: 'c' }], [{ t: 'text', v: 'd' }]] })
+    expect(md[2]).toEqual({ t: 'ol', start: 1, items: [[{ t: 'text', v: 'c' }], [{ t: 'text', v: 'd' }]] })
+  })
+
+  it('una lista numerada tras un bloque de código sigue con su número', () => {
+    const md = parseMarkdown('1. a\n```\nx\n```\n2. b')
+    expect(md.map((b) => b.t)).toEqual(['ol', 'code', 'ol'])
+    expect(md[2]).toMatchObject({ t: 'ol', start: 2 })
+  })
+
+  it('```python dentro de un bloque no lo cierra', () => {
+    expect(parseMarkdown('```\na\n```python\nb\n```\nfin')).toEqual([
+      { t: 'code', v: 'a\n```python\nb' },
+      { t: 'p', c: [{ t: 'text', v: 'fin' }] },
+    ])
   })
 
   it('títulos, separador, cita y código en bloque', () => {
@@ -110,6 +134,11 @@ describe('parseMarkdown', () => {
       [[{ t: 'text', v: '#2' }], []],
       [[{ t: 'text', v: '#3' }], [{ t: 'text', v: 'a' }]],
     ])
+  })
+
+  it('los enlaces de la primera celda también son enlaces', () => {
+    const [table] = parseMarkdown('| PR | x |\n|---|---|\n| https://h.example | y |')
+    expect(JSON.stringify(table)).toContain('"link"')
   })
 
   it('sin fila separadora (o con otro número de columnas) no hay tabla', () => {

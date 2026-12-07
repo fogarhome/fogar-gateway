@@ -35,8 +35,9 @@ function block(b: MdBlock, cards: boolean): VNode {
     case 'h':
       return h(`h${Math.min(b.level + 2, 6)}`, { class: 'titulo' }, ins(b.c))
     case 'ul':
+      return h('ul', b.items.map((it) => h('li', ins(it))))
     case 'ol':
-      return h(b.t, b.items.map((it) => h('li', ins(it))))
+      return h('ol', b.start === 1 ? {} : { start: b.start }, b.items.map((it) => h('li', ins(it))))
     case 'code':
       return h('pre', { tabindex: 0 }, h('code', b.v))
     case 'quote':

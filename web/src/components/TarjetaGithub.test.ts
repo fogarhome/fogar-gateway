@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick } from 'vue'
+import shared from '@/lib/githubLinks.json'
 import { clearLinkPreviews, isGithubLink, linkPreview } from '@/lib/linkPreview'
 import MensajeConversacion from './MensajeConversacion.vue'
 
@@ -74,18 +75,20 @@ describe('TarjetaGithub', () => {
 })
 
 describe('linkPreview', () => {
-  it('una sola consulta por URL', async () => {
+  it('una sola consulta por URL que contestó (también un 204)', async () => {
     const fetch = reply(204)
     await Promise.all([linkPreview(PR), linkPreview(PR)])
     await linkPreview(PR)
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 
-  it('reconoce la misma forma que el gateway', () => {
-    expect(isGithubLink(PR)).toBe(true)
-    expect(isGithubLink('https://github.com/a/b/issues/3#issuecomment-1')).toBe(true)
-    expect(isGithubLink('https://github.com/a/b/pull/0')).toBe(false)
-    expect(isGithubLink('https://github.com.evil.example/a/b/pull/1')).toBe(false)
-    expect(isGithubLink('http://github.com/a/b/pull/1')).toBe(false)
+  it('un fallo de red o un 401 no se recuerda: se vuelve a preguntar', async () => {
+    const fetch = reply(401, { detail: 'not_authenticated' })
+    expect(await linkPreview(PR)).toBeNull()
+    await linkPreview(PR)
+    expect(fetch).toHaveBeenCalledTimes(2)
   })
+
+  it.each(shared.accept)('acepta %s, como el gateway', (url) => expect(isGithubLink(url)).toBe(true))
+  it.each(shared.reject)('rechaza %s, como el gateway', (url) => expect(isGithubLink(url)).toBe(false))
 })

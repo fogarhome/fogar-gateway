@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -25,6 +26,22 @@ class FakeGitHub:
         return httpx.Response(self.status, content=content)
 
 
+# Los mismos casos que lee el panel (`web/src/lib/linkPreview.ts`): las dos formas tienen que coincidir.
+SHARED = json.loads(
+    (Path(__file__).resolve().parents[2] / "web/src/lib/githubLinks.json").read_text(encoding="utf-8")
+)
+
+
+@pytest.mark.parametrize("url", SHARED["accept"])
+def test_shared_cases_accept(url):
+    assert parse_github(url) is not None
+
+
+@pytest.mark.parametrize("url", SHARED["reject"])
+def test_shared_cases_reject(url):
+    assert parse_github(url) is None
+
+
 def previews(gh: FakeGitHub, clock=None) -> LinkPreviews:
     kw = {"clock": clock} if clock else {}
     return LinkPreviews(transport=httpx.MockTransport(gh.handler), **kw)
@@ -46,28 +63,8 @@ def test_parse_github_accepts(url, key):
     assert ref is not None and ref.key == key
 
 
-@pytest.mark.parametrize(
-    "url",
-    [
-        "http://github.com/a/b/pull/1",
-        "https://www.github.com/a/b/pull/1",
-        "https://github.com.evil.example/a/b/pull/1",
-        "https://user@github.com/a/b/pull/1",
-        "https://github.com:443/a/b/pull/1",
-        "https://github.com/a/b/pull/0",
-        "https://github.com/a/b/pull/1234567890",
-        "https://github.com/a/b/commit/abc",
-        "https://github.com/a/../pull/1",
-        "https://github.com/a/b/pull/1/../../../x",
-        "https://github.com/-a/b/pull/1",
-        "https://github.com/a/b/pull/1 x",
-        "https://gіthub.com/a/b/pull/1",  # noqa: RUF001 — i cirílica a propósito
-        "https://evil.example/?https://github.com/a/b/pull/1",
-        "https://github.com/a/b/pull/1" + "?" + "x" * 3000,
-    ],
-)
-def test_parse_github_rejects(url):
-    assert parse_github(url) is None
+def test_parse_github_rejects_too_long():
+    assert parse_github("https://github.com/a/b/pull/1?" + "x" * 3000) is None
 
 
 async def test_unsupported_url_never_touches_the_network():

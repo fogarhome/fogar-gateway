@@ -13,7 +13,8 @@ export type Inline =
 export type MdBlock =
   | { t: 'p'; c: Inline[] }
   | { t: 'h'; level: number; c: Inline[] }
-  | { t: 'ul' | 'ol'; items: Inline[][] }
+  | { t: 'ul'; items: Inline[][] }
+  | { t: 'ol'; items: Inline[][]; start: number }
   | { t: 'code'; v: string }
   | { t: 'quote'; c: MdBlock[] }
   | { t: 'table'; head: Inline[][]; rows: Inline[][][] }
@@ -44,8 +45,9 @@ function hostOf(href: string): string | null {
 }
 
 /** El texto de un renglón como nodos en línea: código, enlaces https (con `[texto](url)` o
- *  sueltos), negrita y cursiva. El texto de un enlace no admite `]`: nunca hay un enlace dentro de otro. */
-export function parseInline(text: string): Inline[] {
+ *  sueltos), negrita y cursiva. El texto de un enlace se lee con `links = false`: nunca hay un enlace
+ *  dentro de otro (uno de dentro podría llevar a otro sitio que el host que se enseña al lado). */
+export function parseInline(text: string, links = true): Inline[] {
   const out: Inline[] = []
   let last = 0
   const push = (v: string) => {
@@ -60,10 +62,11 @@ export function parseInline(text: string): Inline[] {
     push(text.slice(last, m.index))
     let end = m.index + whole.length
     if (code !== undefined) out.push({ t: 'code', v: code })
+    else if (!links && (label !== undefined || bare !== undefined)) push(whole)
     else if (label !== undefined && href !== undefined) {
       const host = hostOf(href)
       // Una URL que el navegador no entiende (`https://999.1.1.1`) se queda en texto.
-      if (host) out.push({ t: 'link', c: parseInline(label), href, host })
+      if (host) out.push({ t: 'link', c: parseInline(label, false), href, host })
       else push(whole)
     } else if (bare !== undefined) {
       const url = bare.replace(TRAILING_PUNCT, '')
@@ -71,8 +74,8 @@ export function parseInline(text: string): Inline[] {
       const host = hostOf(url)
       if (host) out.push({ t: 'link', c: [{ t: 'text', v: url }], href: url, host, bare: true })
       else push(url)
-    } else if (strong !== undefined) out.push({ t: 'strong', c: parseInline(strong) })
-    else if (em !== undefined) out.push({ t: 'em', c: parseInline(em) })
+    } else if (strong !== undefined) out.push({ t: 'strong', c: parseInline(strong, links) })
+    else if (em !== undefined) out.push({ t: 'em', c: parseInline(em, links) })
     last = end
   }
   push(text.slice(last))
@@ -80,7 +83,7 @@ export function parseInline(text: string): Inline[] {
 }
 
 const BULLET = /^\s{0,3}[-*+]\s+(.*)$/
-const NUMBER = /^\s{0,3}\d{1,9}[.)]\s+(.*)$/
+const NUMBER = /^\s{0,3}(\d{1,9})[.)]\s+(.*)$/
 const FENCE = /^\s{0,3}(`{3,}|~{3,})/
 const HEADING = /^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/
 const QUOTE = /^\s{0,3}>\s?(.*)$/
@@ -114,7 +117,9 @@ export function parseMarkdown(text: string, depth = 0): MdBlock[] {
       flush()
       const marker = fence[1]!
       const body: string[] = []
-      while (++i < lines.length && !lines[i]!.trimStart().startsWith(marker)) body.push(lines[i]!)
+      // Cierra una línea con solo el marcador (``` o más); ```python dentro del bloque es contenido.
+      const closes = (l: string) => l.trim().startsWith(marker) && /^[`~]+$/.test(l.trim())
+      while (++i < lines.length && !closes(lines[i]!)) body.push(lines[i]!)
       out.push({ t: 'code', v: body.join('\n') })
       continue
     }
@@ -154,22 +159,25 @@ export function parseMarkdown(text: string, depth = 0): MdBlock[] {
         for (i += 2; i < lines.length && lines[i]!.includes('|') && lines[i]!.trim() !== ''; i++) {
           const row = cells(lines[i]!).slice(0, head.length)
           while (row.length < head.length) row.push('')
-          rows.push(row.map(parseInline))
+          rows.push(row.map((c) => parseInline(c)))
         }
         i--
-        out.push({ t: 'table', head: head.map(parseInline), rows })
+        out.push({ t: 'table', head: head.map((c) => parseInline(c)), rows })
         continue
       }
     }
     const bullet = BULLET.exec(line)
-    const item = bullet ?? NUMBER.exec(line)
-    if (item) {
+    const number = bullet ? null : NUMBER.exec(line)
+    if (bullet || number) {
       flush()
-      const t = bullet ? 'ul' : 'ol'
       const prev = out[out.length - 1]
-      const it = parseInline(item[1] ?? '')
-      if (prev && prev.t === t) prev.items.push(it)
-      else out.push({ t, items: [it] })
+      const it = parseInline((bullet ? bullet[1] : number![2]) ?? '')
+      if (bullet) {
+        if (prev?.t === 'ul') prev.items.push(it)
+        else out.push({ t: 'ul', items: [it] })
+      } else if (prev?.t === 'ol') prev.items.push(it)
+      // Una lista que sigue tras un bloque de código conserva su número (`2.` después de `1.`).
+      else out.push({ t: 'ol', items: [it], start: Number(number![1]) })
       continue
     }
     para.push(line)
