@@ -286,7 +286,7 @@ async def _lifespan_body(app: FastAPI):
         # El turno abierto de la conversación: de quién es la llamada del agente (`Actor`).
         turn_of=lambda key: getattr(channel_hub.get(key), "current_turn", None),
         # A `sensitive` call runs only with an approval in Fogar behind it (one use).
-        take_grant=approvals.take_grant,
+        take_grant=approvals.wait_grant,
     )
     tool_link = PluginLink(openclaw, tool_calls, tool_catalog, conversations.index)
 

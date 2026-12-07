@@ -70,8 +70,12 @@ REQUEST_TIMEOUT_S = 10.0
 # ≥ 0.5.0). Once approved, its call may run once, as whoever approved it, within `GRANT_TTL_MS`.
 # OpenClaw stamps `pluginId` from the plugin's signed identity, so it cannot be forged.
 FOGAR_PLUGIN_ID = "fogar"
-GRANT_TTL_MS = 60_000
+GRANT_TTL_MS = 30_000
 MAX_GRANTS = 64
+# OpenClaw may resume the tool (and the plugin hand over the call) before the gateway hears the
+# approval was resolved: a call waits this long for a pending approval of its own to close.
+GRANT_WAIT_S = 3.0
+_GRANT_POLL_S = 0.05
 # Approved in OpenClaw's Control UI, not in Fogar: whoever has operator access to OpenClaw is root
 # for Fogar (Sito's decision, 2026-12-07), so it counts as the machine. Audited by its trace id.
 OPENCLAW_ACTOR = Actor("system", "owner", None, None, None, frozenset(), "http", "openclaw-approval")
@@ -112,9 +116,14 @@ class Approval:
     summary: str
     risk: Risk
     expires_at_ms: int
-    # The agent's tool call it guards (Fogar plugin approvals only): approving it grants that call.
+    # The agent's tool call it guards (Fogar plugin approvals only): approving it grants that call
+    # of that tool.
     tool_call_id: str | None = field(default=None, repr=False)
+    tool_name: str | None = field(default=None, repr=False)
     answering: bool = False
+    # The gateway's last answer that did not come back (timeout): if OpenClaw later reports that
+    # same decision, it was this person's, not OpenClaw's.
+    tried: tuple[str, str | None, Actor | None] | None = field(default=None, repr=False)
     # What arrived while answering (expiry or an answer from OpenClaw): applied if the gateway's
     # answer does not reach OpenClaw.
     deferred: str | None = None
@@ -176,12 +185,16 @@ def parse(kind: Kind, payload: dict) -> dict[str, Any] | None:
         summary = clean_display(_str(request.get("description")) or "", SUMMARY_MAX, one_line=False)
         severity = request.get("severity")
         risk = "normal" if isinstance(severity, str) and severity.lower() in _LOW_SEVERITY else "high"
-    tool_call_id = None
+    tool_call_id = tool_name = None
     if kind == "plugin" and request.get("pluginId") == FOGAR_PLUGIN_ID:
         tool_call_id = _str(request.get("toolCallId"))
+        tool_name = _str(request.get("toolName"))
+        if tool_call_id is None or tool_name is None:
+            tool_call_id = tool_name = None  # nothing to grant without both
     return {
         "source_id": source_id, "session_key": session_key.lower(), "title": title,
         "summary": summary, "risk": risk, "expires_at_ms": expires, "tool_call_id": tool_call_id,
+        "tool_name": tool_name,
     }
 
 
@@ -201,8 +214,8 @@ class Approvals:
         self._by_id: dict[str, Approval] = {}
         self._by_source: dict[tuple[Kind, str], Approval] = {}
         self._resolved: OrderedDict[str, Conversation] = OrderedDict()
-        # (session_key, tool_call_id) → (who approved, expiry in ms). One use each.
-        self._grants: OrderedDict[tuple[str, str], tuple[Actor, int]] = OrderedDict()
+        # (session_key, tool_call_id) → (who approved, tool name, expiry in ms). One use each.
+        self._grants: OrderedDict[tuple[str, str], tuple[Actor, str, int]] = OrderedDict()
 
     # --- from OpenClaw ----------------------------------------------------------------------
 
@@ -241,7 +254,7 @@ class Approvals:
             id=uuid.uuid4().hex, kind=kind, source_id=fields["source_id"],
             conversation=conversation, title=fields["title"], summary=fields["summary"],
             risk=fields["risk"], expires_at_ms=fields["expires_at_ms"],
-            tool_call_id=fields["tool_call_id"],
+            tool_call_id=fields["tool_call_id"], tool_name=fields["tool_name"],
         )
         approval._timer = asyncio.get_running_loop().call_later(delay_s, self._expire, approval)
         self._by_id[approval.id] = approval
@@ -260,6 +273,11 @@ class Approvals:
         decision = _FROM_OPENCLAW.get(payload.get("decision"), "resolved")  # type: ignore[arg-type]
         if approval.answering:
             approval.deferred = decision  # if the gateway's answer fails, this one won
+            return
+        tried = approval.tried
+        if tried is not None and tried[0] == decision:
+            # The gateway's answer that timed out did reach OpenClaw: it was that person's.
+            self._finish(approval, decision, tried[1], tried[2])
             return
         self._finish(approval, decision, OPENCLAW_BY if decision == "approved" else None)
 
@@ -296,15 +314,41 @@ class Approvals:
     def pending_for(self, conversation_id: str) -> list[Approval]:
         return [a for a in self._by_id.values() if a.conversation.id == conversation_id]
 
-    def take_grant(self, session_key: str | None, tool_call_id: str | None) -> Actor | None:
-        """Who approved that tool call, once: the grant is consumed. None if there is none or it
-        expired (`GRANT_TTL_MS`)."""
-        if session_key is None or tool_call_id is None:
+    def take_grant(
+        self, session_key: str | None, tool_call_id: str | None, tool: str | None,
+    ) -> Actor | None:
+        """Who approved that call of that tool, once: the grant is consumed. None if there is none,
+        it is for another tool or it expired (`GRANT_TTL_MS`)."""
+        if session_key is None or tool_call_id is None or tool is None:
             return None
         found = self._grants.pop((session_key.lower(), tool_call_id), None)
-        if found is None or found[1] < self._now_ms():
+        if found is None or found[1] != tool or found[2] < self._now_ms():
             return None
         return found[0]
+
+    async def wait_grant(
+        self, session_key: str | None, tool_call_id: str | None, tool: str | None,
+    ) -> Actor | None:
+        """`take_grant`, waiting up to `GRANT_WAIT_S` while an approval of that very call is
+        still open here (OpenClaw can hand over the call before the gateway hears it closed)."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + GRANT_WAIT_S
+        while True:
+            actor = self.take_grant(session_key, tool_call_id, tool)
+            if actor is not None or loop.time() >= deadline or not self._guarding(
+                session_key, tool_call_id
+            ):
+                return actor
+            await asyncio.sleep(_GRANT_POLL_S)
+
+    def _guarding(self, session_key: str | None, tool_call_id: str | None) -> bool:
+        if session_key is None or tool_call_id is None:
+            return False
+        key = session_key.lower()
+        return any(
+            a.tool_call_id == tool_call_id and a.conversation.session_key.lower() == key
+            for a in self._by_id.values()
+        )
 
     def waiting(self, session_key: str) -> bool:
         """Whether that conversation has a pending one: its turn does not expire
@@ -320,6 +364,7 @@ class Approvals:
         if approval.answering or self._by_id.get(approval.id) is not approval:
             raise ApprovalError("already_resolved")
         approval.answering = True
+        approval.tried = None
         try:
             await self._request(
                 RESOLVE_METHOD[approval.kind],
@@ -340,6 +385,7 @@ class Approvals:
                 self._finish(approval, approval.deferred or "resolved", self._deferred_by(approval))
                 raise ApprovalError("already_resolved") from None
             logger.warning("approvals: could not answer id=%s (%s)", approval.id, describe_error(e))
+            approval.tried = ("approved" if answer == "approve" else "denied", by, actor)
             raise ApprovalError("orchestrator_unavailable") from None
         decision = "approved" if answer == "approve" else "denied"
         self._finish(approval, decision, by, actor)
@@ -370,11 +416,11 @@ class Approvals:
 
     def _grant(self, approval: Approval, actor: Actor) -> None:
         now = self._now_ms()
-        for key, (_, expires) in list(self._grants.items()):
+        for key, (_, _tool, expires) in list(self._grants.items()):
             if expires < now:
                 del self._grants[key]
         key = (approval.conversation.session_key.lower(), approval.tool_call_id or "")
-        self._grants[key] = (actor, now + GRANT_TTL_MS)
+        self._grants[key] = (actor, approval.tool_name or "", now + GRANT_TTL_MS)
         while len(self._grants) > MAX_GRANTS:
             self._grants.popitem(last=False)
 
@@ -388,7 +434,7 @@ class Approvals:
         self._by_source.pop((approval.kind, approval.source_id), None)
         if approval._timer is not None:
             approval._timer.cancel()
-        if decision == "approved" and approval.tool_call_id is not None:
+        if decision == "approved" and approval.tool_call_id is not None and approval.tool_name:
             self._grant(approval, actor or OPENCLAW_ACTOR)
         self._resolved[approval.id] = approval.conversation
         while len(self._resolved) > _RECENT:

@@ -20,7 +20,7 @@ import logging
 import re
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -153,7 +153,7 @@ class ToolCalls:
         *,
         clock: Callable[[], float] = time.monotonic,
         turn_of: Callable[[str], _Turn | None] = lambda _: None,
-        take_grant: Callable[[str | None, str | None], Actor | None] = lambda _s, _t: None,
+        take_grant: Callable[[str | None, str | None, str | None], Awaitable[Actor | None]] | None = None,
     ) -> None:
         self._catalog = catalog
         self._events = events_hub
@@ -190,8 +190,8 @@ class ToolCalls:
         # as the machine); the device still gets the conversation's audience (Sito, 2026-12-07).
         approver = None
         found = self._catalog.provider_of(call.tool, self._clock())
-        if found is not None and found[1].level == "sensitive":
-            approver = self._take_grant(call.session_key, call.tool_call_id)
+        if found is not None and found[1].level == "sensitive" and self._take_grant is not None:
+            approver = await self._take_grant(call.session_key, call.tool_call_id, call.tool)
         try:
             result, provider, decision = await self._run(
                 call, conversation, approver or actor, audience_actor=actor,
@@ -272,6 +272,8 @@ class ToolCalls:
         sensitive act asks for (`confirm` counts as allowed, as in `POST /approvals/{id}`)."""
 
         def allowed(d: Decision) -> bool:
+            if approved and d.level != "sensitive":
+                return False  # the approval was for a sensitive act; a tool that changed level is not
             return d.effect == "allow" or (approved and d.effect == "confirm")
 
         generation = self._generation

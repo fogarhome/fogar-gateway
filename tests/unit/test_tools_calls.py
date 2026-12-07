@@ -109,8 +109,11 @@ class Env:
         ])
         self.calls = ToolCalls(
             self.catalog, self.hub, self.index, clock=clock, turn_of=self.turns.get,
-            take_grant=lambda sk, tc: self.grants.pop((sk, tc), None),
+            take_grant=self._take_grant,
         )
+
+    async def _take_grant(self, sk, tc, tool):
+        return self.grants.pop((sk, tc, tool), self.grants.pop((sk, tc), None))
 
     def provide(self, c: Client, *tools: ToolSpec) -> FakeDevice:
         # una familia del hogar (`tv`) no la ofrece un aparato personal: el suyo es otra
@@ -646,6 +649,22 @@ async def test_an_approver_without_the_level_is_still_refused(monkeypatch):
     assert res.to_plugin() == {"ok": False, "error": "not_allowed"}
     assert dev.published == []
     assert env.audits[0][0] is MEMBER_APPROVER
+
+
+async def test_an_approval_does_not_cover_a_tool_that_became_manage(monkeypatch):
+    # Approved while sensitive; by the time it runs, the tool is manage: refused even for an admin.
+    env = Env(monkeypatch)
+    dev = env.provide(client(), spec(level="sensitive"))
+    env.grants[(HOUSE_SK, "tc-1")] = ADMIN_APPROVER
+    real_decide = calls_mod.decide
+
+    def as_manage(conv, provider, tool, actor):
+        return real_decide(conv, provider, spec(level="manage"), actor)
+
+    monkeypatch.setattr(calls_mod, "decide", as_manage)
+    res = await env.calls.handle(call())
+    assert res.to_plugin() == {"ok": False, "error": "not_allowed"}
+    assert dev.published == []
 
 
 @pytest.mark.parametrize("level", ["read", "operate", "manage"])

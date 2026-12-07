@@ -236,7 +236,7 @@ def test_approving_a_fogar_tool_call_grants_it_to_the_person_who_approved(client
     [approval] = world.approvals.pending_for(world.household.id)
     assert _post(client, approval.id, world.ana).status_code == 403  # a member cannot
     assert _post(client, approval.id, world.owner).status_code == 200
-    granted = world.approvals.take_grant(world.household.session_key, "tc-9")
+    granted = world.approvals.take_grant(world.household.session_key, "tc-9", "tv_type")
     assert granted is not None and granted.user_id == world.sito_id and granted.kind == "person"
 
 
