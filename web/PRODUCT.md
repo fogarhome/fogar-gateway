@@ -16,7 +16,7 @@ La web de fogar-gateway es su panel de administración y su cliente de chat. La 
 Es la cara de un asistente propio en casa: enseña el estado real del gateway, en vivo y sin adornos, con el lenguaje visual de la pantalla de Fogar (Fogar TV).
 
 ## Operating Context
-- Pantallas: Conectar (token de administrador), Estado (con el acceso a OpenClaw: permisos, cómo entra y el comando para aprobarlo), Conversaciones (todas las de la casa; las del panel se crean con su agente y se siguen por texto en vivo, las de otros aparatos solo se leen), Sesiones y Clientes (con emparejamiento por código de 6 cifras).
+- Pantallas: Conectar (token de administrador), Estado (con el acceso a OpenClaw: permisos, cómo entra y el comando para aprobarlo), Conversaciones (todas las de la casa; las del panel se crean con su agente y se siguen por texto en vivo, las de otros aparatos solo se leen), Sesiones, Clientes (con emparejamiento por código de 6 cifras) y Ajustes (una lista de secciones, `src/lib/ajustes.ts`; hoy, Orquestador: la conexión con OpenClaw y el plugin Fogar, con sus versiones e instalación).
 - Datos en vivo por `/admin/state/stream` (fetch, sin EventSource) y endpoints de `/admin/*`; especificación en Obsidian, spec «Web en Vue» del 2026-11-02.
 - Voz en la web: fuera de M19 (el chat es solo texto). Cuando llegue, el micrófono solo funciona con HTTPS o en `localhost`.
 

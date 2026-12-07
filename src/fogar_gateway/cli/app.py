@@ -29,6 +29,7 @@ COMMANDS: dict[str, tuple[str, str]] = {
     "migrate": ("fogar_gateway.cli.migrate:migrate", "Copia una instalación Docker a la nativa."),
     "onboard": ("fogar_gateway.cli.onboard:onboard", "Asistente: OpenClaw, voz, servicio y dashboard."),
     "pair": ("fogar_gateway.cli.pair:pair", "Empareja un cliente con un código."),
+    "plugin": ("fogar_gateway.cli.plugin:plugin", "El plugin Fogar de OpenClaw: check, update."),
     "serve": ("fogar_gateway.cli.serve:serve", "Arranca el gateway."),
     "start": ("fogar_gateway.cli.service:start", "Arranca el servicio."),
     "status": ("fogar_gateway.cli.status:status", "Estado del gateway y sus servicios."),
@@ -46,7 +47,7 @@ SECTIONS: list[tuple[str, list[str]]] = [
     ("Día a día", ["status", "pair", "users", "clients", "logs"]),
     ("Entrar", ["access"]),
     ("Servicio", ["start", "stop", "restart", "install", "uninstall"]),
-    ("Avanzado", ["config", "doctor", "token", "migrate", "version", "init"]),
+    ("Avanzado", ["config", "doctor", "plugin", "token", "migrate", "version", "init"]),
 ]
 # Invocables pero fuera de la ayuda: `serve` lo lanza el servicio, no hace falta a mano.
 HIDDEN = {"serve"}
@@ -94,10 +95,16 @@ def _local_url() -> str:
             host = None
     host = (host or "").strip()
     try:
-        ip = ipaddress.ip_address(host)  # un nombre o un IPv6 con %zona no son una IP aquí
-        if ip.is_unspecified:
+        ip = ipaddress.ip_address(host)  # un nombre no es una IP: ValueError
+        v4 = getattr(ip, "ipv4_mapped", None) or ip  # ::ffff:a.b.c.d se juzga como a.b.c.d
+        # Una IPv6 con %zona no sirve en la URL; multicast y broadcast se pueden enlazar pero no
+        # son el gateway.
+        if (ip.is_unspecified or ip.is_multicast or v4 == ipaddress.IPv4Address("255.255.255.255")
+                or (ip.version == 6 and ip.scope_id)):
             return DEFAULT_URL
         # bind no toca la red; si falla, la IP no es de esta máquina y el gateway tampoco escucha ahí.
+        # shortcut: con net.ipv4.ip_nonlocal_bind=1 (keepalived, HAProxy) el bind acepta cualquier IP
+        # y esta comprobación no vale; en ese caso, pasa --url.
         sock = socket.socket(socket.AF_INET6 if ip.version == 6 else socket.AF_INET, socket.SOCK_STREAM)
         try:
             sock.bind((str(ip), 0))

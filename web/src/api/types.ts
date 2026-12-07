@@ -185,6 +185,43 @@ export interface ToolsState {
   families: Record<string, string[]>
   unknown_tools: string[]
   devices: number
+  /** La última versión publicada que conoce el gateway (sin preguntar a GitHub); antes de la 5.5, falta. */
+  latest?: string | null
+  /** La instalación en curso o la última (5.5); `null` si no ha habido. */
+  job?: PluginJob | null
+}
+
+/** Una instalación del plugin Fogar (`tools.job` y `GET /system/orchestrator/plugin`). */
+export interface PluginJob {
+  version: string
+  status: 'installing' | 'done' | 'failed'
+  /** Solo con `failed`: `download_failed`, `too_large`, `checksum_mismatch`, `install_failed`… */
+  reason?: string
+  started_at: string
+  finished_at?: string
+}
+
+/** Una versión publicada del plugin; `notes` es texto de GitHub: se pinta como texto, nunca como HTML. */
+export interface PluginRelease {
+  version: string
+  published_at: string | null
+  /** "" si la release no trae notas. */
+  notes: string
+}
+
+/** `GET /system/orchestrator/plugin` (5.5). */
+export interface PluginOverview {
+  installed: string | null
+  latest: string | null
+  /** De la más nueva a la más vieja. */
+  available: PluginRelease[]
+  can_install: boolean
+  /** Con `can_install: false`: `remote_orchestrator` u `openclaw_not_found`. */
+  reason?: string
+  job: PluginJob | null
+  checked_at: string | null
+  /** `github_unavailable`: la lista es la última que había. */
+  warning?: string
 }
 
 /** Crear y rotar: la única vez que llega la clave. Nunca se guarda en un store de admin ni se loguea. */

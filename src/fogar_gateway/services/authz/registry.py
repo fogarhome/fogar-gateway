@@ -58,6 +58,9 @@ _ALL: Final = (
     # Administración: `manage` (home:admin en el aparato y rol admin/owner, o la máquina).
     Action("audit.read", "manage", read_only=True),
     Action("system.orchestrator.reconnect", "manage"),
+    # El plugin Fogar de OpenClaw: ver sus versiones (y «comprobar ahora») e instalar una oficial.
+    Action("system.orchestrator.plugin.read", "manage", read_only=True),
+    Action("system.orchestrator.plugin.install", "manage"),
     Action("home.update", "manage"),
     Action("home.users.create", "manage"),
     Action("home.users.update", "manage"),

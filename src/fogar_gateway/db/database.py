@@ -8,7 +8,7 @@ from sqlalchemy import event
 from sqlalchemy.engine import Engine, make_url
 from sqlmodel import Session, create_engine
 
-from fogar_gateway import paths
+from fogar_gateway import access, paths
 from fogar_gateway.core.config import settings
 
 _engine = None
@@ -51,15 +51,9 @@ def _ensure_sqlite_dir(database_url: str) -> None:
     Path(url.database).parent.mkdir(parents=True, exist_ok=True)
 
 
-def _in_docker() -> bool:
-    from fogar_gateway.access import in_docker  # import local: evita ciclos al cargar este módulo
-
-    return in_docker()
-
-
 def _init_hint() -> str:
     # En Docker no hay `fogar-gw init`: la imagen crea la BD con `serve --create-db`.
-    if _in_docker():
+    if access.in_docker():
         return ("la imagen la crea al arrancar con `serve --create-db`: revisa que el volumen de "
                 "datos de docker-compose esté montado")
     return "créala con `fogar-gw init`"
@@ -144,7 +138,7 @@ def _refuse_old_schema(cfg: Config) -> None:
         raise DatabaseFromOldVersion(
             "La base de datos es de una versión anterior a la 4.0 y no se convierte. "
             + ("Mueve este gateway.db a otro sitio y reinicia el contenedor para crear una nueva."
-               if _in_docker() else
+               if access.in_docker() else
                "Instala de cero en otro directorio base (`fogar-gw --home DIR init`) o mueve "
                "este gateway.db a otro sitio y ejecuta `fogar-gw init`.")
         )

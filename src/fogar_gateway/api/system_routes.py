@@ -11,6 +11,9 @@ acceso. Leer exige `home:read`; reconectar OpenClaw, `home:admin`.
   GET    /system/sessions[/{id}]     — sesiones en memoria
   GET    /system/services/orchestrator | transcriber | tts — estado de cada servicio
   POST   /system/services/orchestrator/reconnect (202)
+  GET    /system/orchestrator/plugin  — el plugin Fogar: instalada, publicadas, si se puede instalar
+  POST   /system/orchestrator/plugin/check — lo mismo consultando GitHub ya (1/min)
+  POST   /system/orchestrator/plugin/install (202) — instala una versión oficial en segundo plano
   GET    /system/speech              — proveedores de voz
   GET    /system/access              — vías para llegar al gateway, verificadas (caché 15 s)
 """
@@ -24,14 +27,16 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, StrictBool
 from starlette.background import BackgroundTask
 
 from fogar_gateway._version import __version__
-from fogar_gateway.api.deps import current_actor, gate, require_scope, sees
+from fogar_gateway.api.deps import confirmation_required, current_actor, gate, require_scope, sees
 from fogar_gateway.services.audit import audit_required
 from fogar_gateway.services.authz import Actor, Decision
 from fogar_gateway.services.authz.registry import SYSTEM_ACCESS_READ, SYSTEM_SESSIONS_READ
 from fogar_gateway.services.openclaw.models import OrchestratorAccess, access_texts
+from fogar_gateway.services.plugin_updates import PluginUpdateError
 from fogar_gateway.services.reconnection import ConnectionState, ServiceStatus
 from fogar_gateway.services.scopes import (
     HOME_READ,
@@ -186,6 +191,56 @@ async def post_orchestrator_reconnect(
 
 
 # ---------------------------------------------------------------------------
+# El plugin Fogar de OpenClaw — versiones e instalación (services/plugin_updates.py)
+# ---------------------------------------------------------------------------
+
+_PLUGIN_READ = gate("system.orchestrator.plugin.read")
+_PLUGIN_ERRORS = {"cannot_install": 503, "install_in_progress": 409, "unknown_version": 422}
+
+
+class PluginInstall(BaseModel):
+    # Solo una versión de la lista oficial: un campo de más (una URL, una ruta) es un 422.
+    model_config = ConfigDict(extra="forbid")
+    version: str
+    confirm: StrictBool = False
+
+
+@router.get("/orchestrator/plugin", dependencies=[_PLUGIN_READ])
+async def get_plugin(request: Request) -> dict:
+    return await request.app.state.plugin_updates.overview()
+
+
+@router.post("/orchestrator/plugin/check", dependencies=[_PLUGIN_READ])
+async def check_plugin(request: Request) -> dict:
+    return await request.app.state.plugin_updates.overview(force=True)
+
+
+@router.post("/orchestrator/plugin/install", status_code=202)
+async def install_plugin(
+    body: PluginInstall,
+    request: Request,
+    decision: Decision = gate("system.orchestrator.plugin.install"),
+    actor: Actor = Depends(current_actor),
+) -> dict:
+    """Instala una versión oficial del plugin: pide `confirm: true` y se audita ANTES de empezar
+    (sin fila no se instala: 503 `audit_unavailable`). El trabajo sigue en segundo plano: su
+    estado está en `GET /system/orchestrator/plugin` y en `/system/state` (`tools.job`)."""
+    if not body.confirm:
+        raise confirmation_required()
+
+    async def audit() -> None:
+        await audit_required(
+            actor, decision, resource_type="orchestrator_plugin", target=body.version
+        )
+
+    try:
+        job = await request.app.state.plugin_updates.install(body.version, audit)
+    except PluginUpdateError as e:
+        raise HTTPException(_PLUGIN_ERRORS[e.code], detail={"code": e.code}) from None
+    return {"job": job}
+
+
+# ---------------------------------------------------------------------------
 # Transcriber / TTS — estado (solo lectura; ver docstring del módulo)
 # ---------------------------------------------------------------------------
 
@@ -319,6 +374,8 @@ def _tools(app: FastAPI) -> dict[str, Any]:
     return {
         **app.state.tool_link.state(),
         "devices": app.state.tool_catalog.device_count(time.monotonic()),
+        # La última versión publicada que se conoce y la instalación en curso (sin consultar GitHub).
+        **app.state.plugin_updates.summary(),
     }
 
 

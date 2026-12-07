@@ -67,6 +67,19 @@ describe('BarraLateral: «Casa» para quien puede verla (#464)', () => {
     expect(enlaces(el)).toContain('Estado')
   })
 
+  it('«Ajustes» solo con manage', async () => {
+    const el = montar({})
+    const sesion = useSessionStore()
+    sesion.signIn('tok', 'd1', { ...MIEMBRO, role: 'admin' }, false, [], ['read', 'operate', 'sensitive', 'manage'])
+    await nextTick()
+    expect(enlaces(el)).toContain('Ajustes')
+    // En el móvil va al menú de la cabecera, no a la barra de abajo.
+    expect([...el.querySelectorAll('.inferior > *')].map((a) => a.textContent?.trim())).not.toContain('Ajustes')
+    sesion.setLevels(['read', 'operate', 'sensitive'])
+    await nextTick()
+    expect(enlaces(el)).not.toContain('Ajustes')
+  })
+
   it('un administrador cuyo aparato no llega a manage no ve lo del hogar: manda el gateway, no el rol', async () => {
     const el = montar({})
     useSessionStore().signIn('tok', 'd1', { ...MIEMBRO, role: 'admin' }, false, ['conversations:write'], ['read', 'operate'])

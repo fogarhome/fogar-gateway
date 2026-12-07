@@ -1,6 +1,6 @@
 #!/bin/sh
 # Compila la web (web/) y la deja dentro del paquete (src/fogar_gateway/web/), donde la sirve
-# api/web_routes.py y de donde la recoge el wheel. La usan la release (.releaserc.json), la CI y
+# api/web_routes.py y de donde la recoge el wheel. La usan la release (.github/workflows/release.yml), la CI y
 # el Dockerfile; en el destino no hace falta Node.
 set -eu
 cd "$(dirname "$0")/.."

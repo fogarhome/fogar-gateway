@@ -1,6 +1,6 @@
 # Web de fogar-gateway
 
-El panel de Fogar: conectar con el token de administrador, el estado en vivo (con el acceso del gateway a OpenClaw), las conversaciones de la casa (leer las de cada aparato; crear las del panel con su agente y chatear en ellas por texto), las sesiones y los clientes (emparejar, crear, editar, rotar la clave, activar y borrar). Lo sirve el propio gateway en `/` (`src/fogar_gateway/api/web_routes.py`). Vue 3 + TypeScript + Vite + Pinia, sin librería de componentes, con la identidad de `fogar-brand`.
+El panel de Fogar: conectar con el token de administrador, el estado en vivo (con el acceso del gateway a OpenClaw), las conversaciones de la casa (leer las de cada aparato; crear las del panel con su agente y chatear en ellas por texto), las sesiones, los clientes (emparejar, crear, editar, rotar la clave, activar y borrar) y los ajustes (el plugin Fogar de OpenClaw: versiones, notas e instalación). Lo sirve el propio gateway en `/` (`src/fogar_gateway/api/web_routes.py`). Vue 3 + TypeScript + Vite + Pinia, sin librería de componentes, con la identidad de `fogar-brand`.
 
 ## Desarrollo
 
