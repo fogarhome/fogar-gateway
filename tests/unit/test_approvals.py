@@ -9,6 +9,7 @@ import pytest
 
 from fogar_gateway.services.approvals import (
     MAX_PENDING,
+    MAX_PER_CONVERSATION,
     SUMMARY_MAX,
     ApprovalError,
     Approvals,
@@ -26,6 +27,7 @@ from fogar_gateway.services.openclaw.registry import TurnRegistry
 
 FIX = json.loads((Path(__file__).parents[1] / "fixtures/openclaw_approvals.json").read_text("utf-8"))
 CONV = Conversation("conv-1", "dev-1", "main", "agent:main:fogar:conv-1", "created", owner_user_id="u1")
+EXPIRES = 1796650120000  # el `expiresAtMs` del fixture
 
 
 def fixture(name: str) -> dict:
@@ -34,7 +36,11 @@ def fixture(name: str) -> dict:
 
 class Index:
     def get(self, session_key: str) -> Conversation | None:
-        return CONV if session_key == CONV.session_key else None
+        if session_key == CONV.session_key:
+            return CONV
+        if session_key.startswith("agent:main:fogar:"):
+            return Conversation(session_key.rsplit(":", 1)[1], "dev-1", "main", session_key, "created")
+        return None
 
 
 class Channel:
@@ -54,14 +60,17 @@ class Channels:
 
 
 class OpenClaw:
-    def __init__(self, fail: Exception | None = None, lists: dict | None = None) -> None:
+    def __init__(
+        self, fail: Exception | None = None, lists: dict | None = None, *, only_resolve: bool = False,
+    ) -> None:
         self.calls: list[tuple[str, dict]] = []
         self.fail = fail
         self.lists = lists or {}
+        self.only_resolve = only_resolve  # `fail` solo al contestar; las listas responden
 
     async def request(self, method: str, params: dict, timeout: float = 10.0) -> dict:
         self.calls.append((method, params))
-        if self.fail is not None:
+        if self.fail is not None and (not self.only_resolve or method.endswith(".resolve")):
             raise self.fail
         return self.lists.get(method, {})
 
@@ -91,13 +100,37 @@ async def test_plugin_high_severity_needs_an_admin():
     assert approvals.pending_for("conv-1")[0].level == "sensitive"
 
 
-async def test_command_is_cleaned_and_cut():
+async def test_command_is_cleaned_and_cut_and_a_cut_one_is_high_risk():
     payload = fixture("exec_requested")
     payload["request"]["command"] = "rm‮ -rf /\x07" + "x" * 2000
     fields = parse("exec", payload)
     assert fields is not None
     assert "‮" not in fields["summary"] and "\x07" not in fields["summary"]
-    assert len(fields["summary"]) == SUMMARY_MAX
+    assert len(fields["summary"]) == SUMMARY_MAX and fields["risk"] == "high"
+
+
+async def test_blanks_cannot_hide_the_rest_of_a_command():
+    payload = fixture("exec_requested")
+    payload["request"]["command"] = "ls" + "\n" * 40 + " " * 500 + "; rm -rf ~"
+    fields = parse("exec", payload)
+    assert fields is not None and fields["summary"] == "ls ; rm -rf ~" and fields["risk"] == "normal"
+
+
+async def test_exec_with_a_warning_is_high_risk():
+    payload = fixture("exec_requested")
+    payload["request"]["warningText"] = "Comando peligroso"
+    assert parse("exec", payload)["risk"] == "high"  # type: ignore[index]
+
+
+@pytest.mark.parametrize(
+    ("severity", "risk"),
+    [("low", "normal"), ("Info", "normal"), ("high", "high"), ("warning", "high"), (None, "high"),
+     (["low"], "high")],
+)
+async def test_plugin_severity_fails_closed(severity, risk):
+    payload = fixture("plugin_requested")
+    payload["request"]["severity"] = severity
+    assert parse("plugin", payload)["risk"] == risk  # type: ignore[index]
 
 
 @pytest.mark.parametrize(
@@ -106,6 +139,8 @@ async def test_command_is_cleaned_and_cut():
         lambda p: p.pop("id"),
         lambda p: p.pop("request"),
         lambda p: p.__setitem__("expiresAtMs", "mañana"),
+        lambda p: p.__setitem__("expiresAtMs", True),
+        lambda p: p.__setitem__("expiresAtMs", 10**17),  # más de un día: no es de OpenClaw
         lambda p: p["request"].pop("sessionKey"),
         lambda p: p["request"].pop("command"),
     ],
@@ -189,8 +224,62 @@ async def test_openclaw_down_keeps_it_pending():
     assert approvals.get(approval.id) is approval and len(channel.sent) == 1
 
 
+async def test_openclaw_rejecting_one_it_still_has_keeps_it_pending():
+    oc = OpenClaw(
+        fail=OrchestratorRequestError(ORCHESTRATOR_ERROR, "INVALID"), only_resolve=True,
+        lists={"exec.approval.list": [fixture("exec_requested")]},
+    )
+    approvals, channel, _ = make(oc)
+    approvals.on_event("exec.approval.requested", fixture("exec_requested"))
+    approval = approvals.pending_for("conv-1")[0]
+    with pytest.raises(ApprovalError, match="orchestrator_unavailable"):
+        await approvals.resolve(approval, "approve", "Sito")
+    assert approvals.get(approval.id) is approval and len(channel.sent) == 1
+
+
+async def test_answer_reaching_openclaw_wins_over_expiry_meanwhile():
+    gate = asyncio.Event()
+
+    class Slow(OpenClaw):
+        async def request(self, method, params, timeout=10.0):
+            await gate.wait()
+            return {}
+
+    approvals, channel, _ = make(Slow(), now_ms=EXPIRES - 20)
+    approvals.on_event("exec.approval.requested", fixture("exec_requested"))
+    answer = asyncio.create_task(approvals.resolve(approvals.pending_for("conv-1")[0], "approve", "Sito"))
+    await asyncio.sleep(0.05)  # caduca mientras se contesta
+    gate.set()
+    assert await answer == "approved"
+    assert [m["decision"] for m in channel.sent[1:]] == ["approved"]
+
+
+async def test_resolved_in_openclaw_while_answering_wins_if_our_answer_fails():
+    gate = asyncio.Event()
+
+    class Failing(OpenClaw):
+        async def request(self, method, params, timeout=10.0):
+            await gate.wait()
+            raise OrchestratorRequestError("orchestrator_unavailable")
+
+    approvals, channel, _ = make(Failing())
+    approvals.on_event("exec.approval.requested", fixture("exec_requested"))
+    answer = asyncio.create_task(approvals.resolve(approvals.pending_for("conv-1")[0], "approve", "Sito"))
+    await asyncio.sleep(0)
+    approvals.on_event("exec.approval.resolved", fixture("exec_resolved"))
+    gate.set()
+    with pytest.raises(ApprovalError, match="already_resolved"):
+        await answer
+    assert channel.sent[-1]["decision"] == "denied" and approvals.pending_for("conv-1") == []
+
+
 async def test_openclaw_rejecting_means_it_was_already_gone():
-    approvals, channel, _ = make(OpenClaw(fail=OrchestratorRequestError(ORCHESTRATOR_ERROR, "NOT_FOUND")))
+    approvals, channel, _ = make(
+        OpenClaw(
+            fail=OrchestratorRequestError(ORCHESTRATOR_ERROR, "NOT_FOUND"), only_resolve=True,
+            lists={"exec.approval.list": {"approvals": []}},  # OpenClaw ya no la tiene
+        )
+    )
     approvals.on_event("exec.approval.requested", fixture("exec_requested"))
     approval = approvals.pending_for("conv-1")[0]
     with pytest.raises(ApprovalError, match="already_resolved"):
@@ -210,19 +299,34 @@ async def test_resolved_from_openclaw_disappears(decision, shown):
 
 
 async def test_expires_when_openclaw_says():
-    approvals, channel, _ = make(now_ms=4102444800000 - 20)  # le quedan 20 ms
+    approvals, channel, _ = make(now_ms=EXPIRES - 20)  # le quedan 20 ms
     approvals.on_event("exec.approval.requested", fixture("exec_requested"))
     await asyncio.sleep(0.05)
     assert channel.sent[-1]["decision"] == "expired" and approvals.pending_for("conv-1") == []
 
 
+def _ask_in(approvals: Approvals, conversation: str, n: int) -> None:
+    payload = fixture("exec_requested")
+    payload["id"] = f"oc-{conversation}-{n}"
+    payload["request"]["sessionKey"] = f"agent:main:fogar:{conversation}"
+    approvals.on_event("exec.approval.requested", payload)
+
+
+async def test_one_conversation_does_not_take_every_slot():
+    approvals, _, _ = make()
+    for n in range(MAX_PER_CONVERSATION + 3):
+        _ask_in(approvals, "conv-1", n)
+    _ask_in(approvals, "conv-2", 0)
+    assert len(approvals.pending_for("conv-1")) == MAX_PER_CONVERSATION
+    assert len(approvals.pending_for("conv-2")) == 1
+
+
 async def test_pending_is_bounded():
-    approvals, channel, _ = make()
-    for n in range(MAX_PENDING + 3):
-        payload = fixture("exec_requested")
-        payload["id"] = f"oc-{n}"
-        approvals.on_event("exec.approval.requested", payload)
-    assert len(approvals.pending_for("conv-1")) == MAX_PENDING
+    approvals, _, _ = make()
+    for c in range(MAX_PENDING // MAX_PER_CONVERSATION + 1):
+        for n in range(MAX_PER_CONVERSATION):
+            _ask_in(approvals, f"conv-{c + 10}", n)
+    assert len(approvals._by_id) == MAX_PENDING
 
 
 async def test_backfill_reads_both_lists():

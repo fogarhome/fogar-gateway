@@ -22,6 +22,7 @@ a los logs: ids, tipo y resultado.
 
 import asyncio
 import logging
+import re
 import uuid
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
@@ -50,11 +51,16 @@ RESOLVE_METHOD: dict[Kind, str] = {"exec": "exec.approval.resolve", "plugin": "p
 LIST_METHOD: dict[Kind, str] = {"exec": "exec.approval.list", "plugin": "plugin.approval.list"}
 _TO_OPENCLAW: dict[Answer, str] = {"approve": "allow-once", "deny": "deny"}
 _FROM_OPENCLAW = {"allow-once": "approved", "allow-always": "approved", "deny": "denied"}
-_HIGH_SEVERITY = frozenset({"high", "critical"})
+# Falla cerrado: solo una severidad baja conocida deja la aprobación en `operate`; cualquier otra (o
+# ninguna) es de riesgo alto.
+_LOW_SEVERITY = frozenset({"info", "low", "normal", "medium"})
+_BLANKS = re.compile(r"\s+")
 
 TITLE_MAX = 120
 SUMMARY_MAX = 500
 MAX_PENDING = 64  # por gateway: lo que pase de aquí se queda en OpenClaw (su Control UI)
+MAX_PER_CONVERSATION = 8  # una conversación no agota los huecos de las demás
+MAX_EXPIRY_S = 24 * 3600  # una caducidad más lejana no es de OpenClaw: se descarta
 _RECENT = 256  # ids ya resueltos que se recuerdan para contestar 409 y no 404
 REQUEST_TIMEOUT_S = 10.0
 
@@ -94,6 +100,9 @@ class Approval:
     risk: Risk
     expires_at_ms: int
     answering: bool = False
+    # Lo que llegó mientras se contestaba (caducidad o respuesta desde OpenClaw): se aplica si la
+    # respuesta del gateway no llega a OpenClaw.
+    deferred: str | None = None
     _timer: asyncio.TimerHandle | None = field(default=None, repr=False)
 
     @property
@@ -125,7 +134,10 @@ def parse(kind: Kind, payload: dict) -> dict[str, Any] | None:
     source_id = _str(payload.get("id"))
     request = payload.get("request")
     expires = payload.get("expiresAtMs")
-    if source_id is None or not isinstance(request, dict) or not isinstance(expires, int):
+    if (
+        source_id is None or not isinstance(request, dict)
+        or not isinstance(expires, int) or isinstance(expires, bool)
+    ):
         return None
     session_key = _str(request.get("sessionKey"))
     if session_key is None:
@@ -135,8 +147,11 @@ def parse(kind: Kind, payload: dict) -> dict[str, Any] | None:
         if command is None:
             return None
         title = "Ejecutar un comando"
-        summary = clean_display(command, SUMMARY_MAX, one_line=False)
-        risk: Risk = "high" if _str(request.get("warningText")) else "normal"
+        # En una línea y sin blancos repetidos: que saltos o espacios no escondan el resto.
+        full = _BLANKS.sub(" ", clean_display(command, len(command) + 1))
+        summary = clean_display(full, SUMMARY_MAX)
+        # Un comando que no se ve entero, o con aviso de OpenClaw, es de riesgo alto.
+        risk: Risk = "high" if _str(request.get("warningText")) or len(full) > SUMMARY_MAX else "normal"
     else:
         plugin_title = _str(request.get("title"))
         if plugin_title is None:
@@ -144,7 +159,7 @@ def parse(kind: Kind, payload: dict) -> dict[str, Any] | None:
         title = clean_display(plugin_title, TITLE_MAX)
         summary = clean_display(_str(request.get("description")) or "", SUMMARY_MAX, one_line=False)
         severity = request.get("severity")
-        risk = "high" if isinstance(severity, str) and severity.lower() in _HIGH_SEVERITY else "normal"
+        risk = "normal" if isinstance(severity, str) and severity.lower() in _LOW_SEVERITY else "high"
     return {
         "source_id": source_id, "session_key": session_key.lower(), "title": title,
         "summary": summary, "risk": risk, "expires_at_ms": expires,
@@ -193,19 +208,20 @@ class Approvals:
             logger.debug("approvals: %s de una sesión que no es de Fogar: ignorada", kind)
             return
         delay_s = (fields["expires_at_ms"] - self._now_ms()) / 1000
-        if delay_s <= 0:
+        if delay_s <= 0 or delay_s > MAX_EXPIRY_S:
             return
-        if len(self._by_id) >= MAX_PENDING:
-            logger.warning("approvals: %d pendientes: la nueva solo se ve en OpenClaw", MAX_PENDING)
+        if (
+            len(self._by_id) >= MAX_PENDING
+            or len(self.pending_for(conversation.id)) >= MAX_PER_CONVERSATION
+        ):
+            logger.warning("approvals: demasiadas pendientes: la nueva solo se ve en OpenClaw")
             return
         approval = Approval(
             id=uuid.uuid4().hex, kind=kind, source_id=fields["source_id"],
             conversation=conversation, title=fields["title"], summary=fields["summary"],
             risk=fields["risk"], expires_at_ms=fields["expires_at_ms"],
         )
-        approval._timer = asyncio.get_running_loop().call_later(
-            delay_s, self._finish, approval, "expired", None
-        )
+        approval._timer = asyncio.get_running_loop().call_later(delay_s, self._expire, approval)
         self._by_id[approval.id] = approval
         self._by_source[(kind, approval.source_id)] = approval
         logger.info(
@@ -217,9 +233,12 @@ class Approvals:
     def _remote_resolved(self, kind: Kind, payload: dict) -> None:
         source_id = _str(payload.get("id"))
         approval = self._by_source.get((kind, source_id)) if source_id is not None else None
-        if approval is None or approval.answering:
-            return  # no es nuestra, o la está contestando el gateway (su respuesta la cierra)
+        if approval is None:
+            return  # no es nuestra
         decision = _FROM_OPENCLAW.get(payload.get("decision"), "resolved")  # type: ignore[arg-type]
+        if approval.answering:
+            approval.deferred = decision  # si la respuesta del gateway falla, ganó esta
+            return
         self._finish(approval, decision, None)
 
     async def backfill(self) -> None:
@@ -265,9 +284,11 @@ class Approvals:
                 REQUEST_TIMEOUT_S,
             )
         except Exception as e:  # noqa: BLE001 — frontera con OpenClaw
+            # Rechazada: solo se da por cerrada si OpenClaw ya no la tiene pendiente.
+            gone = _rejected(e) and not await self._still_pending(approval)
             approval.answering = False
-            if _already_gone(e):
-                self._finish(approval, "resolved", None)
+            if approval.deferred is not None or gone:
+                self._finish(approval, approval.deferred or "resolved", None)
                 raise ApprovalError("already_resolved") from None
             logger.warning("approvals: no se pudo contestar id=%s (%s)", approval.id, describe_error(e))
             raise ApprovalError("orchestrator_unavailable") from None
@@ -276,6 +297,23 @@ class Approvals:
         return decision
 
     # --- interno ----------------------------------------------------------------------------
+
+    def _expire(self, approval: Approval) -> None:
+        if approval.answering:
+            approval.deferred = "expired"  # si la respuesta llega a OpenClaw, gana ella
+            return
+        self._finish(approval, "expired", None)
+
+    async def _still_pending(self, approval: Approval) -> bool:
+        """Si OpenClaw la sigue teniendo pendiente (ante la duda, sí: no se cierra a ciegas)."""
+        try:
+            result = await self._request(LIST_METHOD[approval.kind], {}, REQUEST_TIMEOUT_S)
+        except Exception:  # noqa: BLE001 — frontera con OpenClaw
+            return True
+        items = result.get("approvals") if isinstance(result, dict) else result
+        if not isinstance(items, list):
+            return True
+        return any(isinstance(i, dict) and i.get("id") == approval.source_id for i in items)
 
     def _finish(self, approval: Approval, decision: str, by: str | None) -> None:
         if self._by_id.pop(approval.id, None) is None:
@@ -301,9 +339,7 @@ class Approvals:
             channel.publish_approval(payload)
 
 
-def _already_gone(error: Exception) -> bool:
-    """OpenClaw rechazó la respuesta (`orchestrator_error`, no una caída). El id y la decisión los
-    pone el gateway, así que lo normal es que ya no esté pendiente (resuelta en otro sitio o
-    caducada: «unknown or expired approval id»). Se da por cerrada; si no lo estuviera, sigue en
-    la Control UI de OpenClaw."""
+def _rejected(error: Exception) -> bool:
+    """OpenClaw rechazó la respuesta (`orchestrator_error`, no una caída): puede que ya no esté
+    pendiente («unknown or expired approval id») o que no acepte la decisión."""
     return isinstance(error, OrchestratorRequestError) and str(error) == ORCHESTRATOR_ERROR

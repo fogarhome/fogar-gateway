@@ -11,7 +11,8 @@ Aprobaciones en el chat (pieza 2 de la UI del chat, `services/approvals.py`).
   una conversación que quien contesta no ve), 409 `already_resolved` (otra respuesta, OpenClaw o la
   caducidad ganó), 403 `missing_scope` (`authorize` con el `Actor` de quien contesta: `operate`
   para la persona de la conversación; `sensitive`, admin u owner con `home:admin`, si OpenClaw la
-  marca de riesgo alto; pulsar «Aprobar» es su confirmación), 503 `orchestrator_unavailable` (no
+  marca de riesgo alto; pulsar «Aprobar» es su confirmación), 503 `audit_unavailable` (una de riesgo
+  alto sin poder apuntarla antes: no se contesta), 503 `orchestrator_unavailable` (no
   se pudo contestar en OpenClaw: sigue pendiente) o 200 `{"id", "decision"}`. Cada respuesta
   aplicada queda en la auditoría (`approvals.resolve*`, con su resultado).
 
@@ -35,7 +36,7 @@ from fogar_gateway.api.deps import (
     require_scope,
 )
 from fogar_gateway.services.approvals import Answer, ApprovalError
-from fogar_gateway.services.audit import audit
+from fogar_gateway.services.audit import AuditUnavailable, audit, audit_required
 from fogar_gateway.services.authz import ACTIONS, Actor, Resource
 from fogar_gateway.services.conversations import Conversation
 from fogar_gateway.services.scopes import CONVERSATIONS_READ, CONVERSATIONS_WRITE
@@ -121,6 +122,15 @@ async def resolve_approval(
         "conversation", conversation.id,
         home_id=conversation.home_id, owner_user_id=conversation.owner_user_id,
     ), not_found="approval_not_found")
+    if approval.level == "sensitive":
+        # Un acto sensible no se hace sin rastro: la fila va antes de contestar a OpenClaw.
+        try:
+            await audit_required(
+                actor, decision, resource_type="approval", resource_id=approval.id,
+                outcome="executing",
+            )
+        except AuditUnavailable:
+            raise _error(503, "audit_unavailable") from None
     try:
         result = await approvals.resolve(approval, answer, _by(principal))
     except ApprovalError as e:

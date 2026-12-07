@@ -1785,9 +1785,10 @@ Cuando OpenClaw necesita permiso para ejecutar un comando (`exec`) o para una ac
 - **En vivo:** `approval_requested` y `approval_resolved` (§12) llegan a cada sesión de `/ws/stream` y a cada `/events` que tenga abierta esa conversación, en orden con el resto de mensajes. No son de ningún turno: no llevan `turn_id`.
 - **Al abrir una conversación:** `GET /conversations/{id}/approvals` (`conversations:read`) devuelve las pendientes, con la misma forma que `approval_requested`. `404` si quien llama no ve esa conversación.
 - El `id` es del gateway; el de OpenClaw nunca sale. `title` y `summary` (el comando, en un `exec`) vienen de OpenClaw ya limpios de caracteres de control, bidi e invisibles, y cortados (120 y 500 caracteres). Píntalos como texto, nunca como Markdown ni HTML.
-- `risk: "high"`: OpenClaw lo marcó como peligroso (un `exec` con aviso, o un plugin con severidad `high`/`critical`). Solo lo puede aprobar un admin u owner (ver abajo).
+- `risk: "high"`: un `exec` con aviso de OpenClaw o con un comando que no cabe entero en `summary`, o un plugin sin severidad baja conocida (`info`, `low`, `normal`, `medium`). Solo lo puede aprobar un admin u owner (ver abajo).
 - Caducan cuando dice OpenClaw (`expires_at`); el gateway no pone un plazo propio. Mientras haya una pendiente en la conversación, su turno no caduca por `TURN_TIMEOUT_S`.
-- Viven en memoria: tras reiniciar el gateway o reconectar con OpenClaw, se recuperan las pendientes de OpenClaw (con un `id` nuevo).
+- Viven en memoria: al reconectar con OpenClaw se recuperan las pendientes que falten; tras reiniciar el gateway vuelven todas, con un `id` nuevo.
+- El comando se enseña en una línea, sin blancos repetidos, para que no se pueda esconder nada tras saltos o espacios.
 
 ### Contestar: `POST /approvals/{id}`
 
@@ -1800,6 +1801,7 @@ Con `conversations:write`. Cuerpo, estricto: `{"decision": "approve" | "deny"}`.
 | `404 approval_not_found` | No existe, o es de una conversación que quien contesta no ve |
 | `409 already_resolved` | Otra respuesta, OpenClaw o la caducidad ganaron |
 | `403 missing_scope` | Quien contesta no puede: ver abajo |
+| `503 audit_unavailable` | Una de riesgo alto que no se pudo apuntar antes en la auditoría: no se contesta |
 | `503 orchestrator_unavailable` | No se pudo contestar en OpenClaw; sigue pendiente y se puede reintentar |
 
 **Quién puede:** lo decide la capa de autorización (§0, «Quién ve qué») con quien contesta:
@@ -1808,4 +1810,4 @@ Con `conversations:write`. Cuerpo, estricto: `{"decision": "approve" | "deny"}`.
 
 Cada respuesta aplicada queda en la auditoría (`approvals.resolve` o `approvals.resolve.sensitive`, con su resultado). Ni el comando ni el título van a los logs.
 
-**Límites:** como mucho 64 pendientes a la vez en el gateway (las demás solo se ven en OpenClaw). Sin push: una aprobación solo llega a un aparato con el chat o `/events` abierto.
+**Límites:** como mucho 8 pendientes por conversación y 64 en el gateway (las demás solo se ven en OpenClaw). Sin push: una aprobación solo llega a un aparato con el chat o `/events` abierto.
