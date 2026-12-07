@@ -77,6 +77,7 @@ watch(
   color: var(--hueso-suave);
 }
 .titulo {
+  unicode-bidi: isolate;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

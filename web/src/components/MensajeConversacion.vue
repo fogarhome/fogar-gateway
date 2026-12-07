@@ -122,6 +122,10 @@ p.escribiendo::after,
 .markdown :deep(a:not(.tarjeta):hover) {
   text-decoration-color: var(--hueso);
 }
+/* Un U+202E del texto de un enlace no puede dar la vuelta al host que se enseña al lado. */
+.markdown :deep(:is(a, .host)) {
+  unicode-bidi: isolate;
+}
 .markdown :deep(.host) {
   font-size: 13px;
   color: var(--hueso-tenue);

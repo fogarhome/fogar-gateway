@@ -27,7 +27,8 @@ const LINK_TARGET = 'https://[A-Za-z0-9.-]+(?::[0-9]+)?(?:[/?#][^\\s)]*)?'
 const BARE_URL = '(?<![\\w/@.-])https://[A-Za-z0-9.-]+(?::[0-9]+)?(?:[/?#][^\\s<>()\\[\\]]*)?(?![@\\w.:-])'
 const INLINE = new RegExp(
   '`([^`\\n]+)`' +
-    '|\\[([^\\]\\n]+)\\]\\((' + LINK_TARGET + ')\\)' +
+    // Sin `[` dentro y con tope: `[[[[…` sin cerrar no prueba cada `[` hasta el final de la línea.
+    '|\\[([^\\[\\]\\n]{1,500})\\]\\((' + LINK_TARGET + ')\\)' +
     '|(' + BARE_URL + ')' +
     '|\\*\\*(.+?)\\*\\*' +
     '|\\*(?![\\s*])([^*\\n]+?)(?<!\\s)\\*' +
@@ -85,12 +86,25 @@ export function parseInline(text: string, links = true): Inline[] {
 const BULLET = /^\s{0,3}[-*+]\s+(.*)$/
 const NUMBER = /^\s{0,3}(\d{1,9})[.)]\s+(.*)$/
 const FENCE = /^\s{0,3}(`{3,}|~{3,})/
-const HEADING = /^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/
+// Sin `\s+(.*?)\s*$`: con miles de espacios eso es cuadrático. Las `#` de cierre se quitan en `heading`.
+const HEADING = /^\s{0,3}(#{1,6})(?:\s+(.*))?$/
 const QUOTE = /^\s{0,3}>\s?(.*)$/
 const HR = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/
-const TABLE_SEP = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/
+const SEP_CELL = /^:?-+:?$/
+/** Las líneas más largas van como texto, sin pasar por ninguna regex: el mensaje lo escribe un modelo
+ *  que puede estar bajo inyección de prompts, y se vuelve a analizar entero con cada trozo que llega. */
+const MAX_LINE = 2000
 /** Citas dentro de citas: a partir de aquí, el resto va como texto (sin recursión sin fondo). */
 const MAX_QUOTE_DEPTH = 3
+
+/** El texto de un título sin las `#` de cierre (`## Hecho ##`), sin regex. */
+function headingText(raw: string): string {
+  let s = raw.trimEnd()
+  let end = s.length
+  while (end > 0 && s[end - 1] === '#') end--
+  if (end === 0 || /\s/.test(s[end - 1]!)) s = s.slice(0, end).trimEnd()
+  return s
+}
 
 function cells(line: string): string[] {
   let s = line.trim()
@@ -127,10 +141,15 @@ export function parseMarkdown(text: string, depth = 0): MdBlock[] {
       flush()
       continue
     }
+    if (line.length > MAX_LINE) {
+      flush()
+      out.push({ t: 'p', c: [{ t: 'text', v: line }] })
+      continue
+    }
     const heading = HEADING.exec(line)
     if (heading) {
       flush()
-      out.push({ t: 'h', level: heading[1]!.length, c: parseInline(heading[2]!) })
+      out.push({ t: 'h', level: heading[1]!.length, c: parseInline(headingText(heading[2] ?? '')) })
       continue
     }
     if (HR.test(line)) {
@@ -151,12 +170,13 @@ export function parseMarkdown(text: string, depth = 0): MdBlock[] {
       continue
     }
     const next = lines[i + 1]
-    if (line.includes('|') && next !== undefined && TABLE_SEP.test(next) && next.includes('-')) {
+    if (line.includes('|') && next !== undefined && next.length <= MAX_LINE && next.includes('-')) {
       const head = cells(line)
-      if (cells(next).length === head.length) {
+      const sep = cells(next)
+      if (sep.length === head.length && sep.every((c) => SEP_CELL.test(c))) {
         flush()
         const rows: Inline[][][] = []
-        for (i += 2; i < lines.length && lines[i]!.includes('|') && lines[i]!.trim() !== ''; i++) {
+        for (i += 2; i < lines.length && lines[i]!.includes('|') && lines[i]!.trim() !== '' && lines[i]!.length <= MAX_LINE; i++) {
           const row = cells(lines[i]!).slice(0, head.length)
           while (row.length < head.length) row.push('')
           rows.push(row.map((c) => parseInline(c)))

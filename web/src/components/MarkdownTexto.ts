@@ -6,7 +6,15 @@ import TarjetaGithub from './TarjetaGithub.vue'
 // El Markdown de un mensaje de Fogar, pintado nodo a nodo con `h()` (nunca HTML). Junto a cada enlace
 // con texto va su host, para que se vea adónde lleva aunque el texto diga otra cosa. Con `cards`, un
 // enlace a una PR o issue de GitHub pasa a `TarjetaGithub` (que enseña el enlace hasta tener la tarjeta).
-function inline(nodes: Inline[], cards: boolean): (VNode | string)[] {
+
+/** Tarjetas que quedan en este mensaje: un mensaje con cien PR no gasta la cuota de GitHub del gateway. */
+interface Cards {
+  left: number
+}
+export const MAX_CARDS = 10
+const NONE: Cards = { left: 0 }
+
+function inline(nodes: Inline[], cards: Cards): (VNode | string)[] {
   return nodes.map((n) => {
     switch (n.t) {
       case 'text':
@@ -18,15 +26,17 @@ function inline(nodes: Inline[], cards: boolean): (VNode | string)[] {
       case 'em':
         return h('em', inline(n.c, cards))
       case 'link': {
-        const a = h('a', { href: n.href, target: '_blank', rel: 'noopener noreferrer nofollow' }, inline(n.c, false))
+        const a = h('a', { href: n.href, target: '_blank', rel: 'noopener noreferrer nofollow' }, inline(n.c, NONE))
         const link = n.bare ? a : h('span', { class: 'enlace' }, [a, h('span', { class: 'host' }, ` (${n.host})`)])
-        return cards && isGithubLink(n.href) ? h(TarjetaGithub, { href: n.href }, () => link) : link
+        if (cards.left <= 0 || !isGithubLink(n.href)) return link
+        cards.left--
+        return h(TarjetaGithub, { href: n.href }, () => link)
       }
     }
   })
 }
 
-function block(b: MdBlock, cards: boolean): VNode {
+function block(b: MdBlock, cards: Cards): VNode {
   const ins = (c: Inline[]) => inline(c, cards)
   switch (b.t) {
     case 'p':
@@ -62,6 +72,9 @@ export default defineComponent({
     tarjetas: { type: Boolean, default: false },
   },
   setup(props) {
-    return () => h('div', { class: 'markdown' }, parseMarkdown(props.text).map((b) => block(b, props.tarjetas)))
+    return () => {
+      const cards: Cards = { left: props.tarjetas ? MAX_CARDS : 0 }
+      return h('div', { class: 'markdown' }, parseMarkdown(props.text).map((b) => block(b, cards)))
+    }
   },
 })

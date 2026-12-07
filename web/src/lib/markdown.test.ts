@@ -63,7 +63,7 @@ describe('parseInline', () => {
 
   it('nunca hay un enlace dentro de otro', () => {
     const links = parseInline('[a [b](https://x.example) c](https://y.example)').filter((n) => n.t === 'link')
-    expect(links[0]).toEqual({ t: 'link', c: [{ t: 'text', v: 'a [b' }], href: 'https://x.example', host: 'x.example' })
+    expect(links[0]).toEqual({ t: 'link', c: [{ t: 'text', v: 'b' }], href: 'https://x.example', host: 'x.example' })
     for (const l of links) expect(JSON.stringify(l.t === 'link' && l.c)).not.toContain('"link"')
   })
 
@@ -147,7 +147,7 @@ describe('parseMarkdown', () => {
   })
 
   it('citas anidadas sin fondo: a partir de la tercera, texto', () => {
-    const md = parseMarkdown('>'.repeat(5000) + ' x')
+    const md = parseMarkdown('>'.repeat(1000) + ' x')
     let depth = 0
     let b = md[0]
     while (b?.t === 'quote') {
@@ -156,6 +156,34 @@ describe('parseMarkdown', () => {
     }
     expect(depth).toBe(3)
     expect(b?.t).toBe('p')
+  })
+
+  it('títulos: # de cierre fuera, #hashtag no es título', () => {
+    expect(parseMarkdown('### Hecho ###')).toEqual([{ t: 'h', level: 3, c: [{ t: 'text', v: 'Hecho' }] }])
+    expect(parseMarkdown('# C#')).toEqual([{ t: 'h', level: 1, c: [{ t: 'text', v: 'C#' }] }])
+    expect(parseMarkdown('#hashtag').map((b) => b.t)).toEqual(['p'])
+  })
+
+  // Lo escribe un modelo que puede estar bajo inyección de prompts: nada de regex cuadráticas.
+  it.each([
+    ['título con espacios', '# a' + ' '.repeat(40_000) + 'x'],
+    ['corchetes sin cerrar', '['.repeat(40_000)],
+    ['separador de tabla', 'a | b\n' + ' '.repeat(40_000) + 'x'],
+    ['separador con guion', 'a | b\n-' + ' '.repeat(40_000) + 'x'],
+    ['muchas líneas cortas', ('[[[[' + ' '.repeat(1990) + 'x\n').repeat(20)],
+    ['corchetes justo bajo el tope', ('['.repeat(1999) + '\n').repeat(50)],
+    ['títulos justo bajo el tope', ('# a' + ' '.repeat(1990) + 'x\n').repeat(50)],
+    ['negritas sin cerrar', '**a '.repeat(10_000)],
+    ['enlaces sin cerrar', '[a](https://x/'.repeat(140)],
+  ])('%s se analiza deprisa', (_, text) => {
+    const t0 = performance.now()
+    parseMarkdown(text)
+    expect(performance.now() - t0).toBeLessThan(250)
+  })
+
+  it('una línea larguísima va como texto', () => {
+    const line = '**' + 'a'.repeat(3000) + '**'
+    expect(parseMarkdown(line)).toEqual([{ t: 'p', c: [{ t: 'text', v: line }] }])
   })
 
   it('el HTML se queda en texto', () => {

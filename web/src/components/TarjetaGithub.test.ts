@@ -67,6 +67,12 @@ describe('TarjetaGithub', () => {
     expect(el.querySelector('a')?.getAttribute('href')).toBe(PR)
   })
 
+  it('como mucho 10 tarjetas por mensaje: el resto, enlace normal sin preguntar', async () => {
+    const fetch = reply(204)
+    await mount(Array.from({ length: 15 }, (_, i) => `https://github.com/a/b/pull/${i + 1}`).join('\n'))
+    expect(fetch).toHaveBeenCalledTimes(10)
+  })
+
   it('otros enlaces nunca se preguntan', async () => {
     const fetch = reply(204)
     await mount('[x](https://example.com/a/b/pull/1) y https://github.com/fogarhome')

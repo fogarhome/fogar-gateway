@@ -11,6 +11,9 @@ demás no sale a la red (`None`), así que la ruta no sirve para pedir URLs arbi
 - Caché en memoria por `owner/repo#n` (minúsculas) de `TTL_S`, también para los fallos: sin token
   GitHub da 60 peticiones/hora. Dos peticiones iguales a la vez comparten la consulta. Como mucho
   `MAX_ENTRIES`; sale la más antigua.
+- Cuota: sin token GitHub da 60 peticiones/hora por IP, compartidas con `plugin_updates`. Con un
+  403/429, o si quedan `RESERVE` o menos (`X-RateLimit-Remaining`), no se sale a la red hasta
+  `X-RateLimit-Reset` (entre 1 min y 1 h); como mucho `CONCURRENCY` consultas a la vez.
 - Repo privado, inexistente, límite, error o plazo: `None` («sin vista previa»), sin distinguir.
 - El título se limpia (controles, bidi e invisibles) y se corta a `TITLE_MAX`.
 
@@ -41,6 +44,9 @@ MAX_BYTES = 1024 * 1024
 MAX_ENTRIES = 512
 TITLE_MAX = 200
 URL_MAX = 2048
+CONCURRENCY = 4
+RESERVE = 10  # lo que se deja de la cuota para las versiones del plugin
+PAUSE_MIN_S, PAUSE_MAX_S, PAUSE_DEFAULT_S = 60.0, 3600.0, 600.0
 
 # Usuario u organización de GitHub (39 caracteres como mucho) y repo; `n` hasta 9 cifras. Detrás,
 # solo `/files`, `/commits` o `/checks` de una PR, y la consulta o el ancla, que se ignoran.
@@ -125,6 +131,8 @@ class LinkPreviews:
     ) -> None:
         self._transport = transport
         self._clock = clock
+        self._slots = asyncio.Semaphore(CONCURRENCY)
+        self._paused_until = 0.0
         self._cache: OrderedDict[str, tuple[float, asyncio.Task[dict[str, Any] | None]]] = (
             OrderedDict()
         )
@@ -151,10 +159,15 @@ class LinkPreviews:
         outcome: Outcome = "error"
         result: dict[str, Any] | None = None
         try:
-            async with asyncio.timeout(TIMEOUT_S):
-                status, body = await self._get(
-                    f"https://api.github.com/repos/{ref.owner}/{ref.repo}/issues/{ref.number}"
-                )
+            async with self._slots:
+                if self._clock() < self._paused_until:
+                    logger.info("links: outcome=limited (en pausa)")
+                    return None
+                async with asyncio.timeout(TIMEOUT_S):
+                    status, headers, body = await self._get(
+                        f"https://api.github.com/repos/{ref.owner}/{ref.repo}/issues/{ref.number}"
+                    )
+            self._watch_quota(status, headers)
             if status == 200:
                 result = summary(ref, json.loads(body))
                 outcome = "ok" if result is not None else "error"
@@ -169,7 +182,17 @@ class LinkPreviews:
         logger.info("links: outcome=%s", outcome)
         return result
 
-    async def _get(self, url: str) -> tuple[int, bytes]:
+    def _watch_quota(self, status: int, headers: httpx.Headers) -> None:
+        remaining = headers.get("x-ratelimit-remaining", "")
+        low = remaining.isdigit() and int(remaining) <= RESERVE
+        if status not in (403, 429) and not low:
+            return
+        reset = headers.get("x-ratelimit-reset", "")
+        pause = float(reset) - time.time() if reset.isdigit() else PAUSE_DEFAULT_S
+        self._paused_until = self._clock() + min(max(pause, PAUSE_MIN_S), PAUSE_MAX_S)
+        logger.warning("links: cuota de GitHub baja, sin tarjetas %.0f s", self._paused_until - self._clock())
+
+    async def _get(self, url: str) -> tuple[int, httpx.Headers, bytes]:
         headers = {
             "User-Agent": f"fogar-gateway/{__version__}",
             "Accept": "application/vnd.github+json",
@@ -185,7 +208,7 @@ class LinkPreviews:
             client.stream("GET", url) as resp,
         ):
             if resp.status_code != 200:
-                return resp.status_code, b""
+                return resp.status_code, resp.headers, b""
             declared = resp.headers.get("content-length", "")
             if declared.isdigit() and int(declared) > MAX_BYTES:
                 raise _TooLarge
@@ -194,4 +217,4 @@ class LinkPreviews:
                 body += chunk
                 if len(body) > MAX_BYTES:
                     raise _TooLarge
-            return 200, bytes(body)
+            return 200, resp.headers, bytes(body)
