@@ -51,9 +51,10 @@ RESOLVE_METHOD: dict[Kind, str] = {"exec": "exec.approval.resolve", "plugin": "p
 LIST_METHOD: dict[Kind, str] = {"exec": "exec.approval.list", "plugin": "plugin.approval.list"}
 _TO_OPENCLAW: dict[Answer, str] = {"approve": "allow-once", "deny": "deny"}
 _FROM_OPENCLAW = {"allow-once": "approved", "allow-always": "approved", "deny": "denied"}
-# Falla cerrado: solo una severidad baja conocida deja la aprobación en `operate`; cualquier otra (o
-# ninguna) es de riesgo alto.
-_LOW_SEVERITY = frozenset({"info", "low", "normal", "medium"})
+# Las severidades de un plugin en OpenClaw: `info`, `warning` (la de por defecto) y `critical`. Falla
+# cerrado: solo `info` y `warning` dejan la aprobación en `operate`; cualquier otra (o ninguna) es de
+# riesgo alto (Sito, 2026-12-07).
+_LOW_SEVERITY = frozenset({"info", "warning"})
 _BLANKS = re.compile(r"\s+")
 
 TITLE_MAX = 120
@@ -107,8 +108,8 @@ class Approval:
 
     @property
     def level(self) -> str:
-        """El nivel de `authorize` de quien contesta: `sensitive` (admin u owner) si OpenClaw la
-        marca de riesgo alto, si no `operate` (la persona de la conversación)."""
+        """El nivel de `authorize` de quien contesta: `sensitive` (admin u owner) si es de riesgo
+        alto (`parse`), si no `operate` (la persona de la conversación)."""
         return "sensitive" if self.risk == "high" else "operate"
 
     def requested(self) -> dict[str, Any]:
@@ -150,8 +151,9 @@ def parse(kind: Kind, payload: dict) -> dict[str, Any] | None:
         # En una línea y sin blancos repetidos: que saltos o espacios no escondan el resto.
         full = _BLANKS.sub(" ", clean_display(command, len(command) + 1))
         summary = clean_display(full, SUMMARY_MAX)
-        # Un comando que no se ve entero, o con aviso de OpenClaw, es de riesgo alto.
-        risk: Risk = "high" if _str(request.get("warningText")) or len(full) > SUMMARY_MAX else "normal"
+        # Un comando en la máquina de OpenClaw siempre es de riesgo alto: lo aprueba un admin u owner
+        # (Sito, 2026-12-07). `warningText` no sirve de señal: son avisos de la ejecución.
+        risk: Risk = "high"
     else:
         plugin_title = _str(request.get("title"))
         if plugin_title is None:

@@ -85,10 +85,10 @@ async def test_exec_request_reaches_the_conversation_with_our_id():
     approvals.on_event("exec.approval.requested", fixture("exec_requested"))
     [sent] = channel.sent
     assert sent["type"] == "approval_requested" and sent["conversation"] == "conv-1"
-    assert sent["kind"] == "exec" and sent["risk"] == "normal"
+    assert sent["kind"] == "exec" and sent["risk"] == "high"  # un comando, siempre
     assert sent["summary"] == "gh pr merge 517 --squash"
     assert sent["id"] != "oc-exec-1" and "oc-exec-1" not in json.dumps(sent)  # el id de OpenClaw no sale
-    assert approvals.pending_for("conv-1")[0].level == "operate"
+    assert approvals.pending_for("conv-1")[0].level == "sensitive"
     assert approvals.waiting(CONV.session_key)
 
 
@@ -100,32 +100,26 @@ async def test_plugin_high_severity_needs_an_admin():
     assert approvals.pending_for("conv-1")[0].level == "sensitive"
 
 
-async def test_command_is_cleaned_and_cut_and_a_cut_one_is_high_risk():
+async def test_command_is_cleaned_and_cut():
     payload = fixture("exec_requested")
     payload["request"]["command"] = "rm‮ -rf /\x07" + "x" * 2000
     fields = parse("exec", payload)
     assert fields is not None
     assert "‮" not in fields["summary"] and "\x07" not in fields["summary"]
-    assert len(fields["summary"]) == SUMMARY_MAX and fields["risk"] == "high"
+    assert len(fields["summary"]) == SUMMARY_MAX
 
 
 async def test_blanks_cannot_hide_the_rest_of_a_command():
     payload = fixture("exec_requested")
     payload["request"]["command"] = "ls" + "\n" * 40 + " " * 500 + "; rm -rf ~"
     fields = parse("exec", payload)
-    assert fields is not None and fields["summary"] == "ls ; rm -rf ~" and fields["risk"] == "normal"
-
-
-async def test_exec_with_a_warning_is_high_risk():
-    payload = fixture("exec_requested")
-    payload["request"]["warningText"] = "Comando peligroso"
-    assert parse("exec", payload)["risk"] == "high"  # type: ignore[index]
+    assert fields is not None and fields["summary"] == "ls ; rm -rf ~"
 
 
 @pytest.mark.parametrize(
     ("severity", "risk"),
-    [("low", "normal"), ("Info", "normal"), ("high", "high"), ("warning", "high"), (None, "high"),
-     (["low"], "high")],
+    [("info", "normal"), ("Warning", "normal"), ("critical", "high"), ("high", "high"),
+     ("low", "high"), (None, "high"), (["info"], "high")],
 )
 async def test_plugin_severity_fails_closed(severity, risk):
     payload = fixture("plugin_requested")

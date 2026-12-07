@@ -57,8 +57,13 @@ def world(client, db_engine):
     return w
 
 
-def _ask(world, conv: Conversation, kind: str = "exec", source: str = "oc-1") -> str:
+def _ask(world, conv: Conversation, *, high: bool = False, source: str = "oc-1") -> str:
+    """Una de riesgo normal (un plugin con `warning`, la severidad por defecto de OpenClaw) o alto
+    (un comando: siempre lo es)."""
+    kind = "exec" if high else "plugin"
     payload = fixture(f"{kind}_requested")
+    if not high:
+        payload["request"]["severity"] = "warning"
     payload["id"] = source
     payload["request"]["sessionKey"] = conv.session_key
     payload["expiresAtMs"] = int(time.time() * 1000) + 120_000
@@ -106,7 +111,7 @@ def test_the_person_of_the_conversation_approves(client, world, db_engine):
     approval = _ask(world, world.private_ana)
     r = _post(client, approval, world.ana)
     assert r.status_code == 200 and r.json() == {"id": approval, "decision": "approved"}
-    assert world.oc.calls == [("exec.approval.resolve", {"id": "oc-1", "decision": "allow-once"})]
+    assert world.oc.calls == [("plugin.approval.resolve", {"id": "oc-1", "decision": "allow-once"})]
     [row] = _rows(db_engine)
     assert row.action == "approvals.resolve" and row.outcome == "approved" and row.resource_id == approval
     assert _post(client, approval, world.ana).json()["detail"] == {"code": "already_resolved"}
@@ -120,7 +125,7 @@ def test_someone_who_does_not_see_the_conversation_gets_404(client, world):
 
 
 def test_high_risk_in_a_members_private_conversation_is_blocked(client, world, db_engine):
-    approval = _ask(world, world.private_ana, kind="plugin")
+    approval = _ask(world, world.private_ana, high=True)
     r = _post(client, approval, world.ana)
     assert r.status_code == 403 and world.oc.calls == []
     assert world.approvals.get(approval) is not None  # sigue pendiente (C3)
@@ -128,12 +133,12 @@ def test_high_risk_in_a_members_private_conversation_is_blocked(client, world, d
 
 
 def test_high_risk_in_the_household_goes_to_an_admin(client, world):
-    approval = _ask(world, world.household, kind="plugin")
+    approval = _ask(world, world.household, high=True)
     assert _post(client, approval, world.salon).status_code == 403  # un aparato del hogar, no
     assert _post(client, approval, world.ana).status_code == 403  # un miembro, tampoco
     r = _post(client, approval, world.owner, "deny")
     assert r.status_code == 200 and r.json()["decision"] == "denied"
-    assert world.oc.calls == [("plugin.approval.resolve", {"id": "oc-1", "decision": "deny"})]
+    assert world.oc.calls == [("exec.approval.resolve", {"id": "oc-1", "decision": "deny"})]
 
 
 def test_high_risk_without_audit_is_not_answered(client, world, monkeypatch):
@@ -143,14 +148,14 @@ def test_high_risk_without_audit_is_not_answered(client, world, monkeypatch):
         raise AuditUnavailable
 
     monkeypatch.setattr(approval_routes, "audit_required", broken)
-    approval = _ask(world, world.household, kind="plugin")
+    approval = _ask(world, world.household, high=True)
     r = _post(client, approval, world.owner)
     assert r.status_code == 503 and r.json()["detail"] == {"code": "audit_unavailable"}
     assert world.oc.calls == [] and world.approvals.get(approval) is not None
 
 
 def test_high_risk_is_audited_before_answering(client, world, db_engine):
-    approval = _ask(world, world.household, kind="plugin")
+    approval = _ask(world, world.household, high=True)
     assert _post(client, approval, world.owner).status_code == 200
     outcomes = [r.outcome for r in _rows(db_engine) if r.action == "approvals.resolve.sensitive"]
     assert outcomes[-2:] == ["executing", "approved"]

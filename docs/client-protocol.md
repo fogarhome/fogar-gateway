@@ -1785,7 +1785,7 @@ Cuando OpenClaw necesita permiso para ejecutar un comando (`exec`) o para una ac
 - **En vivo:** `approval_requested` y `approval_resolved` (§12) llegan a cada sesión de `/ws/stream` y a cada `/events` que tenga abierta esa conversación, en orden con el resto de mensajes. No son de ningún turno: no llevan `turn_id`.
 - **Al abrir una conversación:** `GET /conversations/{id}/approvals` (`conversations:read`) devuelve las pendientes, con la misma forma que `approval_requested`. `404` si quien llama no ve esa conversación.
 - El `id` es del gateway; el de OpenClaw nunca sale. `title` y `summary` (el comando, en un `exec`) vienen de OpenClaw ya limpios de caracteres de control, bidi e invisibles, y cortados (120 y 500 caracteres). Píntalos como texto, nunca como Markdown ni HTML.
-- `risk: "high"`: un `exec` con aviso de OpenClaw o con un comando que no cabe entero en `summary`, o un plugin sin severidad baja conocida (`info`, `low`, `normal`, `medium`). Solo lo puede aprobar un admin u owner (ver abajo).
+- `risk: "high"`: **todo `exec`** (un comando en la máquina de OpenClaw) y todo plugin cuya severidad no sea `info` ni `warning` (la de por defecto en OpenClaw): `critical`, un valor desconocido o ninguno. Solo lo puede aprobar un admin u owner (ver abajo).
 - Caducan cuando dice OpenClaw (`expires_at`); el gateway no pone un plazo propio. Mientras haya una pendiente en la conversación, su turno no caduca por `TURN_TIMEOUT_S`.
 - Viven en memoria: al reconectar con OpenClaw se recuperan las pendientes que falten; tras reiniciar el gateway vuelven todas, con un `id` nuevo.
 - El comando se enseña en una línea, sin blancos repetidos, para que no se pueda esconder nada tras saltos o espacios.
@@ -1805,7 +1805,7 @@ Con `conversations:write`. Cuerpo, estricto: `{"decision": "approve" | "deny"}`.
 | `503 orchestrator_unavailable` | No se pudo contestar en OpenClaw; sigue pendiente y se puede reintentar |
 
 **Quién puede:** lo decide la capa de autorización (§0, «Quién ve qué») con quien contesta:
-- `risk: "normal"`: nivel `operate`, la persona de la conversación (en una del hogar, cualquier aparato del hogar).
+- `risk: "normal"` (solo plugins con `info` o `warning`): nivel `operate`, la persona de la conversación (en una del hogar, cualquier aparato del hogar).
 - `risk: "high"`: nivel `sensitive`, solo admin u owner con `home:admin`; pulsar «Aprobar» es su confirmación. La máquina (`ADMIN_TOKEN`) también puede. En la conversación privada de un miembro nadie más la ve, así que queda bloqueada: se contesta desde la Control UI de OpenClaw o caduca.
 
 Cada respuesta aplicada queda en la auditoría (`approvals.resolve` o `approvals.resolve.sensitive`, con su resultado). Ni el comando ni el título van a los logs.

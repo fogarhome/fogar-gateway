@@ -10,8 +10,8 @@ Aprobaciones en el chat (pieza 2 de la UI del chat, `services/approvals.py`).
   este orden: 422 `invalid_params` (`field`, `error`), 404 `approval_not_found` (no existe o es de
   una conversación que quien contesta no ve), 409 `already_resolved` (otra respuesta, OpenClaw o la
   caducidad ganó), 403 `missing_scope` (`authorize` con el `Actor` de quien contesta: `operate`
-  para la persona de la conversación; `sensitive`, admin u owner con `home:admin`, si OpenClaw la
-  marca de riesgo alto; pulsar «Aprobar» es su confirmación), 503 `audit_unavailable` (una de riesgo
+  para la persona de la conversación; `sensitive`, admin u owner con `home:admin`, si es de riesgo
+  alto: todo comando y los plugins `critical` o sin severidad conocida; pulsar «Aprobar» es su confirmación), 503 `audit_unavailable` (una de riesgo
   alto sin poder apuntarla antes: no se contesta), 503 `orchestrator_unavailable` (no
   se pudo contestar en OpenClaw: sigue pendiente) o 200 `{"id", "decision"}`. Cada respuesta
   aplicada queda en la auditoría (`approvals.resolve*`, con su resultado).
