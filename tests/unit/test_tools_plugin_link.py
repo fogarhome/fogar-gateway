@@ -13,7 +13,7 @@ from fogar_gateway.services.conversations import Conversation, ConversationIndex
 from fogar_gateway.services.openclaw.client import OrchestratorRequestError
 from fogar_gateway.services.tools import plugin_link as link_mod
 from fogar_gateway.services.tools.calls import CallResult, PluginCall
-from fogar_gateway.services.tools.catalog import DeviceCatalog, ToolCatalog, ToolSpec
+from fogar_gateway.services.tools.catalog import CheckResult, DeviceCatalog, ToolCatalog, ToolSpec
 from fogar_gateway.services.tools.plugin_link import PluginLink
 
 SCHEMA = {"type": "object", "properties": {"action": {"type": "string"}}}
@@ -70,6 +70,8 @@ class FakeOrchestrator:
 class FakeCalls:
     def __init__(self) -> None:
         self.handled: list[PluginCall] = []
+        self.checked: list[PluginCall] = []
+        self.check_result: CheckResult | Exception = CheckResult("allow")
         self.failed: list[str] = []
         self.gates: dict[str, asyncio.Event] = {}
 
@@ -79,6 +81,12 @@ class FakeCalls:
         if gate is not None:
             await gate.wait()
         return CallResult(True, result={"done": call.call_id})
+
+    async def check(self, call: PluginCall) -> CheckResult:
+        self.checked.append(call)
+        if isinstance(self.check_result, Exception):
+            raise self.check_result
+        return self.check_result
 
     def fail_all(self, outcome: str) -> None:
         self.failed.append(outcome)
@@ -722,5 +730,115 @@ async def test_null_args_are_empty_and_bad_args_go_through_handle(env):
         await until(lambda: len(orch.results) == 2)
         assert sorted((c.call_id, c.args) for c in calls.handled) == [("b", ["x"]), ("n", {})]
         assert {"callId": "b", "ok": False, "error": "invalid_args"} in orch.results
+    finally:
+        await link.aclose()
+
+
+# --- tools the gateway serves, and the per-call approval query ---------------------------------
+
+HA_HELLO = {**HELLO, "families": {**HELLO["families"], "ha": ["ha_plain", "ha_checked"]}}
+
+
+async def _gateway_tool_names(env, hello: dict, *, known_tools: tuple[str, ...] = ("ha_plain", "ha_checked")):
+    """The tools in the first `fogar.catalog` for a plugin that said `hello`."""
+    orch, _, catalog, _, _, link = env
+    orch.hello = hello
+
+    async def handler(call):
+        return None
+
+    async def check(call):
+        return CheckResult("allow")
+
+    if "ha_plain" in known_tools:
+        catalog.register_gateway_tool("ha", spec("ha_plain"), handler)
+    if "ha_checked" in known_tools:
+        catalog.register_gateway_tool("ha", spec("ha_checked"), handler, check=check)
+    link.start()
+    try:
+        await until(lambda: len(orch.catalogs) == 1)
+    finally:
+        await link.aclose()
+    return {t["name"]: t for t in orch.catalogs[0]["tools"]}
+
+
+async def test_gateway_tools_with_check_go_only_to_a_plugin_with_call_check(env):
+    with_cap = await _gateway_tool_names(env, {**HA_HELLO, "capabilities": ["call_check"]})
+    assert set(with_cap) == {"ha_plain", "ha_checked"}
+    assert with_cap["ha_checked"]["check"] is True and "check" not in with_cap["ha_plain"]
+    assert with_cap["ha_plain"]["visibility"] == "household" and with_cap["ha_plain"]["online"] is True
+
+
+@pytest.mark.parametrize("capabilities", [None, [], ["sensitive_approval"], "call_check"])
+async def test_a_plugin_without_call_check_never_gets_a_tool_with_check(env, capabilities):
+    hello = dict(HA_HELLO) if capabilities is None else {**HA_HELLO, "capabilities": capabilities}
+    names = await _gateway_tool_names(env, hello)
+    assert set(names) == {"ha_plain"}
+
+
+async def test_gateway_tools_need_the_plugin_to_know_their_family_and_name(env):
+    # a plugin that does not know `ha` at all (0.5.x)
+    assert await _gateway_tool_names(env, {**HELLO, "capabilities": ["call_check"]}) == {}
+
+
+async def test_gateway_tool_the_plugin_does_not_list_is_not_sent(env):
+    hello = {**HELLO, "families": {**HELLO["families"], "ha": ["ha_plain"]}, "capabilities": ["call_check"]}
+    assert set(await _gateway_tool_names(env, hello)) == {"ha_plain"}
+
+
+async def test_a_check_message_goes_to_check_and_is_answered_ok_true(env):
+    orch, calls, _, _, _, link = env
+    calls.check_result = CheckResult("approval", title="Open lock", description="Front door")
+    link.start()
+    try:
+        await until(lambda: orch.open_polls == 2)
+        msg = wire_call("c1", "ha_checked")
+        msg["call"]["kind"] = "check"
+        orch.polls.put_nowait(msg)
+        await asyncio.wait_for(orch.result_sent.wait(), 2)
+        [checked] = calls.checked
+        assert (checked.call_id, checked.tool, checked.args, checked.tool_call_id) == (
+            "c1", "ha_checked", {"action": "play"}, "tc-c1",
+        )
+        assert (checked.session_key, checked.agent_id, checked.run_id) == (
+            "agent:main:fogar-house", "main", "r1",
+        )
+        assert calls.handled == []
+        assert orch.results == [{
+            "callId": "c1", "ok": True,
+            "result": {"decision": "approval", "title": "Open lock", "description": "Front door"},
+        }]
+    finally:
+        await link.aclose()
+
+
+async def test_kind_call_is_a_normal_call_and_a_missing_kind_too(env):
+    orch, calls, _, _, _, link = env
+    link.start()
+    try:
+        await until(lambda: orch.open_polls == 2)
+        explicit = wire_call("k1")
+        explicit["call"]["kind"] = "call"
+        orch.polls.put_nowait(explicit)
+        orch.polls.put_nowait(wire_call("k2"))
+        await until(lambda: len(orch.results) == 2)
+        assert sorted(c.call_id for c in calls.handled) == ["k1", "k2"] and calls.checked == []
+    finally:
+        await link.aclose()
+
+
+async def test_an_unknown_kind_is_answered_with_a_generic_error_and_runs_nothing(env, caplog):
+    orch, calls, _, _, _, link = env
+    link.start()
+    try:
+        await until(lambda: orch.open_polls == 2)
+        msg = wire_call("u1")
+        msg["call"]["kind"] = "secret-kind-" + "x" * 50
+        with caplog.at_level(logging.DEBUG):
+            orch.polls.put_nowait(msg)
+            await asyncio.wait_for(orch.result_sent.wait(), 2)
+        assert orch.results == [{"callId": "u1", "ok": False, "error": "unsupported_kind"}]
+        assert calls.handled == [] and calls.checked == []
+        assert "secret-kind" not in caplog.text
     finally:
         await link.aclose()

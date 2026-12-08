@@ -1776,10 +1776,39 @@ connection already holds (it asks for read, write and admin). The gateway calls 
 
 | Method | Params | Result |
 |---|---|---|
-| `fogar.hello` | `{}` | `{"version": str, "families": {"tv": ["tv_activity", …]}}`: the families and tool names the plugin knows (they go with the plugin: its manifest `contracts.tools` has no wildcards). The gateway only accepts from a device the names of its family |
-| `fogar.catalog` | `{"tools": [{name, description, input_schema, timeout_s, level, online, visibility}], "audiences": {sessionKey: "household" \| "person:<user_id>"}}` | ignored. The live catalog, **without** the `confirm` tools, those an admin disabled from the panel nor those whose effective level is `sensitive` or `manage` (the agent's ceiling is `operate`: it could never use them), and who each conversation is. Every audience is a **string**, as in 5.3: plugin 0.1.0 rejects the whole catalog if a value is not (it ignores extra fields of a tool object, so `level` is safe). `visibility` is `household` or `person:<user_id>` (the provider device's owner). `level` is the tool's **effective** level (`read` < `operate` < `sensitive` < `manage`: the device's declared one raised to the gateway's floor for that tool, `client-protocol.md` §19 «Niveles»). The speaker's role is **not** here: it only travels in the `audience` of the `tool_call` event to the device (`client-protocol.md` §19). Sent after every good `fogar.hello` and on every change (a burst is one send, 0.2 s debounce) |
-| `fogar.nextCall` | `{"waitMs": 25000, "catalogAware": true}` | `{"call": {callId, tool, args, sessionKey, agentId, runId} \| null, "needCatalog"?: true}`: a long wait; `null` when it ran out without a call. The gateway reads those six fields only (`args` missing = `{}`; `toolCallId` is not read). `catalogAware` tells plugin ≥ 0.3.0 that this gateway resends the catalog when asked; while a freshly loaded plugin instance has no catalog it adds `needCatalog: true` (at once on its first wait, then at the end of each one), and the gateway schedules one more `fogar.catalog`, coalesced with any other (only the literal `true` counts; at most one every `NEED_CATALOG_MIN_S` 5 s, so a plugin asking in a loop cannot hammer OpenClaw). Plugin 0.2.x ignores the extra key |
-| `fogar.result` | `{"callId", "ok": true, "result"}` or `{"callId", "ok": false, "error", "code"?}` | ignored. `error` is one of the stable codes of `client-protocol.md` §19 |
+| `fogar.hello` | `{}` | `{"version": str, "families": {"tv": ["tv_activity", …]}, "capabilities"?: [str]}`: the families and tool names the plugin knows (they go with the plugin: its manifest `contracts.tools` has no wildcards). The gateway only accepts from a device the names of its family, and only offers a gateway tool (see "Tools the gateway serves") if the plugin lists its family and name. `capabilities` (plugin ≥ 0.5.0; missing or not a list = none): `sensitive_approval` (the plugin asks for a native approval before a `sensitive` tool, so the catalog includes those) and `call_check` (plugin ≥ 0.6.0: it answers `kind: "check"` messages, so the catalog includes tools with `check`) |
+| `fogar.catalog` | `{"tools": [{name, description, input_schema, timeout_s, level, online, visibility}], "audiences": {sessionKey: "household" \| "person:<user_id>"}}` | ignored. The live catalog, **without** the `confirm` tools, those an admin disabled from the panel nor those whose effective level is `sensitive` or `manage` (the agent's ceiling is `operate`: it could never use them), and who each conversation is. Every audience is a **string**, as in 5.3: plugin 0.1.0 rejects the whole catalog if a value is not (it ignores extra fields of a tool object, so `level` is safe). `visibility` is `household` or `person:<user_id>` (the provider device's owner). `level` is the tool's **effective** level (`read` < `operate` < `sensitive` < `manage`: the device's declared one raised to the gateway's floor for that tool, `client-protocol.md` §19 «Niveles»). A tool of a gateway-served family has `visibility: "household"`, `online: true` and, if the gateway asks about each call, `"check": true`; a plugin without `call_check` never receives those. The speaker's role is **not** here: it only travels in the `audience` of the `tool_call` event to the device (`client-protocol.md` §19). Sent after every good `fogar.hello` and on every change (a burst is one send, 0.2 s debounce) |
+| `fogar.nextCall` | `{"waitMs": 25000, "catalogAware": true}` | `{"call": {callId, kind?, tool, args, sessionKey, agentId, runId, toolCallId} \| null, "needCatalog"?: true}`: a long wait; `null` when it ran out without a call. The gateway reads those fields only (`args` missing = `{}`; `toolCallId` is the agent's own call id, what an approval guards). `kind` is missing or `"call"` for a call, `"check"` for an approval query (see below); any other `kind` is answered at once with `fogar.result` `{"callId", "ok": false, "error": "unsupported_kind"}` and runs nothing. `catalogAware` tells plugin ≥ 0.3.0 that this gateway resends the catalog when asked; while a freshly loaded plugin instance has no catalog it adds `needCatalog: true` (at once on its first wait, then at the end of each one), and the gateway schedules one more `fogar.catalog`, coalesced with any other (only the literal `true` counts; at most one every `NEED_CATALOG_MIN_S` 5 s, so a plugin asking in a loop cannot hammer OpenClaw). Plugin 0.2.x ignores the extra key |
+| `fogar.result` | `{"callId", "ok": true, "result"}` or `{"callId", "ok": false, "error", "code"?}` | ignored. `error` is one of the stable codes of `client-protocol.md` §19 (plus `not_approved`, and `unsupported_kind` for an unknown message kind) |
+
+**Tools the gateway serves.** Besides the tools devices declare, the gateway can serve tools
+itself (`ToolCatalog.register_gateway_tool(family, spec, handler, check=…, available=…)`): the
+handler runs in the gateway, no device is involved and no `tool_call` event is sent. They reach
+the plugin in `fogar.catalog` like any other (same filters: not `confirm`, not above the agent's
+ceiling, family and name known to the plugin) and a call to one arrives in `fogar.nextCall` the
+same way. The gateway applies the same conversation, actor and permission checks, validates the
+arguments, caps the result (64 KiB, `device_error` / `result_too_large`) and records the call once
+with provider `gateway`. A handler that fails or raises never shows its message: the plugin gets
+`device_error` (or the stable `code` a handler gives with `ToolFailure`). `available` says whether
+the tool is on offer right now; the owner calls `notify_changed()` when it changes and the plugin
+gets a new catalog. Handlers run at most `MAX_GATEWAY_IN_FLIGHT` (16) at a time (`device_busy`).
+
+**The approval query (`kind: "check"`, plugin ≥ 0.6.0 with `call_check`).** For a tool with
+`"check": true` the plugin's `before_tool_call` hook queues, in the same `fogar.nextCall` queue,
+`{"callId", "kind": "check", "tool", "args", "sessionKey", "agentId", "runId", "toolCallId"}` and
+waits at most 10 s. The gateway resolves the conversation and the turn's actor exactly as for a
+call (`ToolCalls.check`) and asks the tool's check handler, then answers `fogar.result`
+`{"callId", "ok": true, "result": {"decision": "allow" | "approval" | "deny", "title"?, "description"?, "reason"?}}`.
+The gateway bounds the text (`title` 80, `description` 512, `reason` 200 characters; the plugin
+caps the first two the same). `allow`: nothing is asked. `approval`: the plugin asks for a native
+approval showing the gateway's `title` and `description`. `deny`, an error, an unknown or
+unavailable tool, an actor that may not use it, bad arguments, a handler that fails or takes
+longer than 8 s: the plugin blocks the call (the gateway answers `deny`, it never answers
+`allow` by default). Asking records nothing. When the call then arrives for execution the gateway
+decides again: it looks for the grant of that very `toolCallId` (`Approvals.take_grant`, one use)
+and tells the handler who approved, if anyone; the handler refuses with `not_approved` if it needed
+an approval and there is no grant. A tool with `check` is subject to the agent's ceiling like any
+other, so its level cannot be above `operate`; what needs an approval is the handler's call.
 
 **Audiences.** `audiences` lists the Fogar conversations (the gateway's `ConversationIndex`) with
 activity in the last **7 days**, most recent first, at most **200** (a daily default conversation
@@ -1848,6 +1877,10 @@ Never in a log: call arguments, results, profile labels or descriptions (types, 
 and lengths at DEBUG only).
 
 ## Change log of this file
+
+- **2026-12-08**: gateway-served tools, the `call_check` capability, `"check": true` in
+  `fogar.catalog` and the `kind: "check"` message of `fogar.nextCall` (plugin 0.6.0). Documented
+  `capabilities` of `fogar.hello` and `toolCallId` in `fogar.nextCall`, which were missing.
 
 - **2026-12-03**: "The Fogar plugin": the four `fogar.*` methods (`operator.write`; `request()` now
   allows `READ_METHODS | PLUGIN_METHODS`), the long wait observed 2026-12-02 on 2026.11.13 and
