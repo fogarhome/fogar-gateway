@@ -27,7 +27,7 @@ from fogar_gateway.services.audit import foreign_conversations
 from fogar_gateway.services.authz import Actor
 from fogar_gateway.services.db_client import effective_scopes
 from fogar_gateway.services.scopes import ADMIN_ROLES, MEMBER, Role
-from fogar_gateway.services.tools.catalog import HOUSEHOLD_FAMILIES, DeviceProfile
+from fogar_gateway.services.tools.catalog import HOUSEHOLD_FAMILIES, DeviceProfile, GatewayProvider
 
 # Retención del registro: lo que llegue antes.
 CALLS_KEEP_DAYS = 90
@@ -56,6 +56,11 @@ def _who(record_id: str | None, name: str | None) -> dict[str, str] | None:
     if record_id is None or name is None:
         return None
     return {"id": record_id, "name": name}
+
+
+# A gateway tool's call is recorded with the provider `gateway`, which is no device row (client ids
+# are UUIDs; `create_client_record` refuses the literal): it shows as the gateway, not as a gone device.
+_GATEWAY_WHO = {"id": GatewayProvider.id, "name": "Gateway"}
 
 
 def _family(profile_id: str) -> str:
@@ -143,7 +148,10 @@ def list_calls(viewer: Actor, before: int | None, limit: int) -> list[dict[str, 
                 "tool": record.tool,
                 "outcome": record.outcome,
                 "ms": record.ms,
-                "device": _who(record.provider_client_id, device),
+                "device": (
+                    _GATEWAY_WHO if record.provider_client_id == GatewayProvider.id
+                    else _who(record.provider_client_id, device)
+                ),
                 "user": _who(record.user_id, user),
             }
             for record, device, user in rows

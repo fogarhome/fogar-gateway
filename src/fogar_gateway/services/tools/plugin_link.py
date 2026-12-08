@@ -1,22 +1,28 @@
-"""El enlace con el plugin «Fogar» de OpenClaw (#480), por la conexión de operador del gateway.
+"""The link with OpenClaw's «Fogar» plugin (#480), over the gateway's operator connection.
 
-El plugin ofrece al agente las herramientas que declaran los aparatos; el gateway le habla con
-cuatro métodos que el plugin registra en OpenClaw (`PLUGIN_METHODS`):
+The plugin offers the agent the tools that devices declare and the ones the gateway serves itself
+(`GatewayTool`); the gateway talks to it with four methods the plugin registers in OpenClaw
+(`PLUGIN_METHODS`):
 
-- `fogar.hello` `{}` → `{"version", "families": {"tv": ["tv_activity", …]}}`: qué familias y
-  herramientas conoce el plugin (`known()`, lo que acepta `parse_catalog`).
-- `fogar.catalog` `{"tools": [...], "audiences": {sessionKey: "household" | "person:<id>"}}`: el
-  catálogo vivo (sin las herramientas `confirm` ni las que desactivó un admin, cada una con su `level` efectivo) y el público
-  de las conversaciones con actividad en los últimos `AUDIENCE_DAYS` días, la más reciente
-  primero, como mucho `MAX_AUDIENCES`. Cada audiencia es un texto: el plugin 0.1.0 rechaza el
-  catálogo entero si un valor no lo es (un campo extra en una herramienta, como `level`, sí lo
-  ignora). El rol de quien habla va solo en la `audience` del `tool_call` al aparato.
-  Coalescido: una ráfaga de cambios es un solo envío.
+- `fogar.hello` `{}` → `{"version", "families": {"tv": ["tv_activity", …]}, "capabilities"?: [...]}`:
+  which families and tools the plugin knows (`known()`, what `parse_catalog` accepts; also the
+  rule for a gateway tool) and what it can do (`sensitive_approval`, `call_check`).
+- `fogar.catalog` `{"tools": [...], "audiences": {sessionKey: "household" | "person:<id>"}}`: the
+  live catalog (without `confirm` tools or those an admin disabled, each with its effective
+  `level`; `"check": true` on a tool the gateway is asked about before each call, and only to a
+  plugin with `call_check`) and the audience of the conversations with activity in the last
+  `AUDIENCE_DAYS` days, most recent first, at most `MAX_AUDIENCES`. Each audience is a string:
+  plugin 0.1.0 rejects the whole catalog if a value is not (it ignores an extra field of a tool,
+  such as `level`). The speaker's role only travels in the `audience` of the `tool_call` to the
+  device. Coalesced: a burst of changes is one send.
 - `fogar.nextCall` `{"waitMs": 25000, "catalogAware": true}` → `{"call": {...} | null,
-  "needCatalog"?: true}`: espera larga; hay siempre dos abiertas y cada llamada recibida se
-  atiende en su propia tarea. `needCatalog` (plugin ≥ 0.3.0, recién recargado y sin catálogo)
-  programa otro `fogar.catalog`, coalescido como los demás; el plugin 0.2.x ignora la clave.
-- `fogar.result` `{"callId", "ok", "result"?, "error"?, "code"?}`: la respuesta de una llamada.
+  "needCatalog"?: true}`: a long wait; there are always two open and each message received is
+  served in its own task. A message with `"kind": "check"` (plugin ≥ 0.6.0) is an approval query:
+  it goes to `ToolCalls.check` and is answered with `fogar.result` `ok: true` and the decision; no
+  `kind` or `"call"` is a normal call; any other kind is answered `unsupported_kind`.
+  `needCatalog` (plugin ≥ 0.3.0, freshly reloaded and without a catalog) schedules another
+  `fogar.catalog`, coalesced like the rest; plugin 0.2.x ignores the key.
+- `fogar.result` `{"callId", "ok", "result"?, "error"?, "code"?}`: the answer to a call or check.
 
 Sin plugin (OpenClaw contesta `INVALID_REQUEST` al `fogar.hello`) el estado es `missing`: se
 dice una vez y se reintenta tras cada reconexión y con espera creciente: `MISSING_FIRST_RETRY_S`,
@@ -33,7 +39,7 @@ Nunca va a un log un argumento ni un resultado: solo tipos, códigos y nombres d
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
@@ -46,7 +52,7 @@ from fogar_gateway.services.tools.calls import (
     CallResult,
     PluginCall,
 )
-from fogar_gateway.services.tools.catalog import ToolCatalog
+from fogar_gateway.services.tools.catalog import CheckResult, GatewayProvider, ToolCatalog
 from fogar_gateway.services.tools.policy import audience_key, visibility_of
 
 logger = logging.getLogger(__name__)
@@ -70,6 +76,10 @@ AGENT_LEVELS = frozenset({"read", "operate"})
 # gets those too; the gateway still runs one only with a grant (`ToolCalls`). Never `manage`.
 SENSITIVE_APPROVAL = "sensitive_approval"
 AGENT_LEVELS_WITH_APPROVAL = AGENT_LEVELS | {"sensitive"}
+# A plugin that answers `kind: "check"` messages from `fogar.nextCall` (`fogar-openclaw` ≥ 0.6.0):
+# only to it does the gateway offer tools with `check` (`ToolCalls.check`).
+CALL_CHECK = "call_check"
+UNSUPPORTED_KIND = "unsupported_kind"
 AUDIENCE_DAYS = 7  # decisión de Sito: solo las conversaciones con actividad reciente
 MAX_AUDIENCES = 200
 
@@ -90,6 +100,8 @@ class _Orchestrator(Protocol):
 
 class _Calls(Protocol):
     async def handle(self, call: PluginCall) -> CallResult: ...
+
+    async def check(self, call: PluginCall) -> CheckResult: ...
 
     def fail_all(self, outcome: str) -> None: ...
 
@@ -385,9 +397,15 @@ class PluginLink:
         if not isinstance(call_id, str) or not call_id or not isinstance(tool, str):
             logger.warning("tools: fogar.nextCall con una llamada sin callId o tool")
             return
+        kind = raw.get("kind")
+        if kind not in (None, "call", "check"):
+            # Not a kind this gateway knows: the plugin must not wait for the full timeout.
+            logger.warning("tools: fogar.nextCall with an unsupported kind")
+            self._spawn(self._send(call_id, {"ok": False, "error": UNSUPPORTED_KIND}, "?"))
+            return
         args = raw.get("args")
         if args is None:
-            args = {}  # una herramienta sin argumentos
+            args = {}  # a tool with no arguments
         call = PluginCall(
             call_id=call_id,
             tool=tool,
@@ -397,7 +415,10 @@ class PluginLink:
             run_id=_str_or_none(raw.get("runId")),
             tool_call_id=_str_or_none(raw.get("toolCallId")),
         )
-        task = asyncio.create_task(self._serve(call), name="tools-call")
+        self._spawn(self._serve_check(call) if kind == "check" else self._serve(call))
+
+    def _spawn(self, coro: Coroutine[Any, Any, None]) -> None:
+        task = asyncio.create_task(coro, name="tools-call")
         self._call_tasks.add(task)
         task.add_done_callback(self._call_tasks.discard)
         task.add_done_callback(_log_task_failure)
@@ -405,19 +426,25 @@ class PluginLink:
     async def _serve(self, call: PluginCall) -> None:
         result = await self._calls.handle(call)
         if result.error == ORCHESTRATOR_DISCONNECTED:
-            return  # cerrada por la caída: no hay a quién contestar
-        await self._reply(call, result)
+            return  # closed by the drop: nobody to answer
+        await self._send(call.call_id, result.to_plugin(), call.tool_label)
 
-    async def _reply(self, call: PluginCall, result: CallResult) -> None:
+    async def _serve_check(self, call: PluginCall) -> None:
+        """A `kind: "check"` message: the answer is always `ok: true` with the decision (a failing
+        check is a `deny`, decided by `ToolCalls.check`); the plugin blocks on anything else."""
+        result = await self._calls.check(call)
+        await self._send(call.call_id, {"ok": True, "result": result.to_plugin()}, call.tool_label)
+
+    async def _send(self, call_id: str, body: dict[str, Any], tool_label: str) -> None:
         try:
             await self._orchestrator.request(
-                "fogar.result", {"callId": call.call_id, **result.to_plugin()}, REQUEST_TIMEOUT_S
+                "fogar.result", {"callId": call_id, **body}, REQUEST_TIMEOUT_S
             )
         except OrchestratorRequestError as e:
-            # El plugin la dará por vencida en su plazo.
+            # The plugin gives it up on its own deadline.
             logger.warning(
-                "tools: fogar.result no llegó tool=%s (%s, code=%s)",
-                call.tool_label, e, e.upstream_code,
+                "tools: fogar.result did not arrive tool=%s (%s, code=%s)",
+                tool_label, e, e.upstream_code,
             )
 
     # --- el catálogo -----------------------------------------------------------------------
@@ -448,6 +475,7 @@ class PluginLink:
         levels = (
             AGENT_LEVELS_WITH_APPROVAL if SENSITIVE_APPROVAL in self._capabilities else AGENT_LEVELS
         )
+        checks = CALL_CHECK in self._capabilities
         tools = [
             {
                 "name": spec.name,
@@ -457,9 +485,17 @@ class PluginLink:
                 "level": spec.level,  # el efectivo (suelo del gateway), no el declarado
                 "online": online,
                 "visibility": visibility_of(provider),
+                **({"check": True} if spec.check else {}),
             }
             for provider, spec, online in self._catalog.snapshot(self._clock())
             if not spec.confirm and spec.enabled and spec.level in levels
+            # Tools with `check` only to a plugin that asks; a gateway tool only if the plugin knows
+            # its family and name (the rule `parse_catalog` applies to a device's).
+            and (checks or not spec.check)
+            and (
+                not isinstance(provider, GatewayProvider)
+                or spec.name in self._known.get(provider.family, frozenset())
+            )
         ]
         audiences = {c.session_key: audience_key(c) for c in self._active()}
         return {"tools": tools, "audiences": audiences}

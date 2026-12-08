@@ -34,6 +34,7 @@ from fogar_gateway.services.tools import store
 from fogar_gateway.services.tools.calls import ToolCalls
 from fogar_gateway.services.tools.catalog import (
     HOUSEHOLD_FAMILIES,
+    RESERVED_FAMILIES,
     TOOL_NAME,
     CatalogInvalid,
     ToolCatalog,
@@ -137,13 +138,15 @@ async def put_catalog(
         raise HTTPException(status_code=401, detail="not_authenticated") from None
     body = await _json_object(request)
     known = known_families(request.app)
+    registry = tool_catalog(request.app)
+    # A family the gateway serves itself is never a device's (`reserved` → 422 `invalid_catalog`).
+    reserved = registry.reserved_families() if registry is not None else RESERVED_FAMILIES
     try:
-        catalog = parse_catalog(body, known)
+        catalog = parse_catalog(body, known, reserved)
     except CatalogInvalid as e:
         if e.error == "unknown_tool":
             _note_unknown(request.app, body, known)
         raise _error(422, "invalid_catalog", field=e.field, error=e.error) from None
-    registry = tool_catalog(request.app)
     if registry is None:
         raise _error(503, "tools_unavailable")
     if not events_open(request.app, client.id):
