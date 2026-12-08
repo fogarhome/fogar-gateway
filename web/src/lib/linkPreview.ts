@@ -20,6 +20,29 @@ const GITHUB =
 
 export const isGithubLink = (href: string) => href.length <= 2048 && GITHUB.test(href)
 
+/** What a GitHub PR or issue link says by itself, with no request: enough for its badge. */
+export interface GithubRef {
+  owner: string
+  repo: string
+  kind: 'pr' | 'issue'
+  number: number
+}
+
+/** The home organisation: its repos are shown without the owner (`fogar-gateway#527`). */
+export const HOME_OWNER = 'fogarhome'
+
+export function parseGithubLink(href: string): GithubRef | null {
+  if (!isGithubLink(href)) return null
+  const [, owner, repo, kind, number] = new URL(href).pathname.split('/')
+  return { owner: owner!, repo: repo!, kind: kind === 'pull' ? 'pr' : 'issue', number: Number(number) }
+}
+
+/** `repo#n` for the home organisation, `owner/repo#n` for anyone else. */
+export function refLabel(ref: GithubRef): string {
+  const repo = ref.owner.toLowerCase() === HOME_OWNER ? ref.repo : `${ref.owner}/${ref.repo}`
+  return `${repo}#${ref.number}`
+}
+
 const KINDS = new Set(['pr', 'issue'])
 const STATES = new Set(['open', 'draft', 'merged', 'closed'])
 

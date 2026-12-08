@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Iconos de interfaz: SVG lineales de trazo 1,75 redondeado en currentColor (fogar-brand: «propuesto»).
 // Decorativos: el texto de al lado o el aria-label del botón dice qué son.
-export type IconoNombre = 'estado' | 'sesiones' | 'clientes' | 'menu' | 'mas' | 'buscar' | 'izquierda' | 'derecha' | 'cerrar' | 'copiar' | 'conversaciones' | 'enviar' | 'parar' | 'personas' | 'dispositivos' | 'casa' | 'ajustes' | 'pr' | 'issue'
+export type IconoNombre = 'estado' | 'sesiones' | 'clientes' | 'menu' | 'mas' | 'buscar' | 'izquierda' | 'derecha' | 'cerrar' | 'copiar' | 'conversaciones' | 'enviar' | 'parar' | 'personas' | 'dispositivos' | 'casa' | 'ajustes' | 'pr' | 'pr-fusionada' | 'pr-cerrada' | 'issue' | 'issue-cerrada'
 
 defineProps<{ nombre: IconoNombre; tam?: number }>()
 </script>
@@ -39,7 +39,10 @@ defineProps<{ nombre: IconoNombre; tam?: number }>()
     <template v-else-if="nombre === 'casa'"><path d="M4 11l8-7 8 7" /><path d="M6 9.5V20h12V9.5M10 20v-5h4v5" /></template>
     <template v-else-if="nombre === 'ajustes'"><path d="M4 7h9M17 7h3M4 17h3M11 17h9" /><circle cx="15" cy="7" r="2" /><circle cx="9" cy="17" r="2" /></template>
     <template v-else-if="nombre === 'pr'"><circle cx="6" cy="6" r="2.5" /><circle cx="6" cy="18" r="2.5" /><circle cx="18" cy="18" r="2.5" /><path d="M6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-4M13 3.5L10.5 6 13 8.5" /></template>
+    <template v-else-if="nombre === 'pr-fusionada'"><circle cx="6" cy="6" r="2.5" /><circle cx="6" cy="18" r="2.5" /><circle cx="18" cy="14" r="2.5" /><path d="M6 8.5v7M6 8.5c0 3 2.5 5.5 9.5 5.5" /></template>
+    <template v-else-if="nombre === 'pr-cerrada'"><circle cx="6" cy="6" r="2.5" /><circle cx="6" cy="18" r="2.5" /><circle cx="18" cy="18" r="2.5" /><path d="M6 8.5v7M18 15.5V11M15.5 4.5l5 5M20.5 4.5l-5 5" /></template>
     <template v-else-if="nombre === 'issue'"><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="1.5" /></template>
+    <template v-else-if="nombre === 'issue-cerrada'"><circle cx="12" cy="12" r="8" /><path d="M8.5 12.2l2.4 2.4 4.6-5" /></template>
     <template v-else-if="nombre === 'dispositivos'"><rect x="7" y="2.5" width="10" height="19" rx="2" /><path d="M11 18.5h2" /></template>
   </svg>
 </template>
