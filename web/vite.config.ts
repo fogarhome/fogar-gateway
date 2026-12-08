@@ -20,6 +20,7 @@ export default defineConfig({
       '/ready': { target, changeOrigin: true },
       '/healthz': { target, changeOrigin: true },
       '/v1': { target, changeOrigin: true },
+      '/links': { target, changeOrigin: true },
       '/ws': { target, changeOrigin: true, ws: true },
     },
   },

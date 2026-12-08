@@ -38,6 +38,9 @@ EXEMPT_PUBLISHERS = {
     "fogar_gateway.services.events.DeviceEvents.publish": "ya va a un solo aparato, elegido antes",
     "fogar_gateway.services.events.DeviceEvents.publish_live": "ya va a un solo aparato",
     "fogar_gateway.services.tools.calls._LiveDevice.publish_live": "protocolo: lo implementa DeviceEvents",
+    "fogar_gateway.services.approvals._Channel.publish_approval": (
+        "protocol: implemented by ConversationChannel"
+    ),
     "fogar_gateway.services.openclaw.registry.ClientRegistry.broadcast_status": (
         "el estado de un servicio a las sesiones propias de /ws/stream: sin datos del hogar"
     ),

@@ -1679,6 +1679,11 @@ above: "not covered", not "agrees".
 ### Server events and how the gateway treats them
 
 - **Handled:** `chat`, `agent`, `session.message`, `session.tool`.
+- **Approvals** (`APPROVAL_EVENTS`, chat UI piece 2): `exec.approval.requested/resolved` and
+  `plugin.approval.requested/resolved` go to `services/approvals.py`, which keeps only those of
+  Fogar conversations and bridges them to the devices (`client-protocol.md` §20). It answers with
+  `exec.approval.resolve` / `plugin.approval.resolve` (`{id, decision: "allow-once" | "deny"}`)
+  and, on connect and reconnect, backfills with `exec.approval.list` / `plugin.approval.list`.
 - **Ignored on purpose** (`IGNORED_EVENTS`, DEBUG only, never drift):
   - `tick`: the server's keepalive. The reference client closes with 4000 after 2 × `tickIntervalMs`
     without one; the gateway does not watch it and relies on WebSocket ping/pong (websockets'
@@ -1694,9 +1699,9 @@ above: "not covered", not "agrees".
     useful for conversation titles (#451).
   - `session.operation`, `session.observer`, `session.narration`, `session.approval`,
     `socket.drain` (a session reset or deleted).
-- **Still drift** (one INFO line each): anything else, including approval and pairing events
-  (`exec.approval.*`, `plugin.approval.*`, `device.pair.*`, `node.pair.*`,
-  `node.invoke.request`), which an operator connection should not get in practice.
+- **Still drift** (one INFO line each): anything else, including pairing events
+  (`device.pair.*`, `node.pair.*`, `node.invoke.request`), which an operator connection should
+  not get in practice.
 
 ### Where the official docs differ from this file or the code
 

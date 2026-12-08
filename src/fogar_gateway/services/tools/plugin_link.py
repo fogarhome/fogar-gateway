@@ -66,6 +66,10 @@ NEED_CATALOG_MIN_S = 5.0
 MAX_UNKNOWN = 64
 # Niveles que el agente puede usar (su techo es `operate`, `authz/engine.py`): lo demás no va al plugin.
 AGENT_LEVELS = frozenset({"read", "operate"})
+# A plugin that asks for a native approval before a `sensitive` tool runs (`fogar-openclaw` ≥ 0.5.0)
+# gets those too; the gateway still runs one only with a grant (`ToolCalls`). Never `manage`.
+SENSITIVE_APPROVAL = "sensitive_approval"
+AGENT_LEVELS_WITH_APPROVAL = AGENT_LEVELS | {"sensitive"}
 AUDIENCE_DAYS = 7  # decisión de Sito: solo las conversaciones con actividad reciente
 MAX_AUDIENCES = 200
 
@@ -88,6 +92,14 @@ class _Calls(Protocol):
     async def handle(self, call: PluginCall) -> CallResult: ...
 
     def fail_all(self, outcome: str) -> None: ...
+
+
+def _parse_capabilities(payload: dict) -> frozenset[str]:
+    """`capabilities` of `fogar.hello` (since plugin 0.5.0); missing or malformed means none."""
+    raw = payload.get("capabilities")
+    if not isinstance(raw, list):
+        return frozenset()
+    return frozenset(c for c in raw if isinstance(c, str))
 
 
 def _parse_families(payload: dict) -> tuple[str, dict[str, frozenset[str]]] | None:
@@ -133,6 +145,7 @@ class PluginLink:
         self._status = UNKNOWN
         self._version: str | None = None
         self._known: dict[str, frozenset[str]] = {}
+        self._capabilities: frozenset[str] = frozenset()
         self._unknown_tools: list[str] = []
         self._missing_logged = False
         self._missing_tries = 0  # hellos seguidos sin plugin: la espera crece con ellos
@@ -272,6 +285,7 @@ class PluginLink:
             self._set_status(ERROR)
             return False
         self._version, self._known = parsed
+        self._capabilities = _parse_capabilities(payload)
         self._dropped = False
         self._missing_logged = False
         self._missing_tries = 0
@@ -284,6 +298,7 @@ class PluginLink:
     def _went_missing(self) -> None:
         self._known = {}
         self._version = None
+        self._capabilities = frozenset()
         self._missing_tries += 1
         if not self._missing_logged:
             self._missing_logged = True
@@ -380,6 +395,7 @@ class PluginLink:
             session_key=_str_or_none(raw.get("sessionKey")),
             agent_id=_str_or_none(raw.get("agentId")),
             run_id=_str_or_none(raw.get("runId")),
+            tool_call_id=_str_or_none(raw.get("toolCallId")),
         )
         task = asyncio.create_task(self._serve(call), name="tools-call")
         self._call_tasks.add(task)
@@ -428,6 +444,10 @@ class PluginLink:
     def _catalog_payload(self) -> dict[str, Any]:
         # Solo lo que el agente puede llegar a usar: sin `confirm`, activas y bajo su techo.
         # (`decide` vuelve a comprobarlo en cada llamada; esto evita ruido en el plugin.)
+        # `sensitive` only to a plugin that asks for approval before running one.
+        levels = (
+            AGENT_LEVELS_WITH_APPROVAL if SENSITIVE_APPROVAL in self._capabilities else AGENT_LEVELS
+        )
         tools = [
             {
                 "name": spec.name,
@@ -439,7 +459,7 @@ class PluginLink:
                 "visibility": visibility_of(provider),
             }
             for provider, spec, online in self._catalog.snapshot(self._clock())
-            if not spec.confirm and spec.enabled and spec.level in AGENT_LEVELS
+            if not spec.confirm and spec.enabled and spec.level in levels
         ]
         audiences = {c.session_key: audience_key(c) for c in self._active()}
         return {"tools": tools, "audiences": audiences}

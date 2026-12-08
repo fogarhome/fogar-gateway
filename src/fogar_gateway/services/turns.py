@@ -618,6 +618,13 @@ class TurnController:
             return
         self._put(("message", message))
 
+    def on_approval(self, payload: dict) -> None:
+        """An approval requested or closed (`approval_requested`/`approval_resolved`), through the
+        session's ordered queue. The channel already limits it to whoever has the conversation open."""
+        if self._closing:
+            return
+        self._put(("approval", payload))
+
     def announcements_pending(self) -> int:
         """Avisos sin conversación (`announce`) de esta sesión que aún no han acabado de sonar."""
         return sum(
@@ -1037,7 +1044,7 @@ class TurnController:
     def _put(self, item: tuple) -> None:
         """Lo que entrega el canal (síncrono, nunca bloquea). Nada una vez cerrándose, salvo
         lo de turnos que la sesión ya vio (su fin)."""
-        if self._closing and item[0] in ("turn_start", "message"):
+        if self._closing and item[0] in ("turn_start", "message", "approval"):
             return
         if item[0] in ("turn_start", "event", "turn_end") and item[1].parked:
             item[1].held.append(item)  # #202 entre canales: sale cuando le toque
@@ -1087,6 +1094,8 @@ class TurnController:
                     await self._paint_refused(item[1], item[2])
                 elif kind == "message":
                     await self._paint_message(item[1])
+                elif kind == "approval":
+                    await self._paint_approval(item[1])
                 elif kind == "leave":
                     _, conversation_id, reason = item
                     for turn in list(self._live):
@@ -1094,7 +1103,7 @@ class TurnController:
                             await self._end(turn, reason)
             except Exception as e:  # noqa: BLE001 — frontera: un evento roto no para el worker
                 # Solo el tipo: el evento puede llevar texto del usuario.
-                origin = item[1].origin if kind not in ("leave", "message") else kind
+                origin = item[1].origin if kind not in ("leave", "message", "approval") else kind
                 logger.warning(f"[{self._client_id}] {origin} {kind} falló: {type(e).__name__}")
             finally:
                 inbox = self._inbox
@@ -1102,6 +1111,14 @@ class TurnController:
                 if inbox.pending == 0:
                     inbox.since = None
                 queue.task_done()
+
+    async def _paint_approval(self, payload: dict) -> None:
+        if self.client_gone:
+            return
+        try:
+            await self._sender.send_json(payload)
+        except Exception as e:  # noqa: BLE001 — frontera: envío a un cliente que puede haberse ido
+            self._send_failed("approval", e)
 
     async def _paint_message(self, message: ChannelMessage) -> None:
         """El `message` de un mensaje de usuario (2b). Lleva su texto: solo al cliente, nunca

@@ -1,0 +1,36 @@
+{
+  "_": "Shape of OpenClaw 2026.12.1 approval events, taken from its build (dist/control-ui, what the Control UI reads and answers). See the note \"JGW Tarea 2026-12-07 - Aprobaciones deterministas en el chat\", Progreso P1.",
+  "exec_requested": {
+    "id": "oc-exec-1",
+    "createdAtMs": 1796650000000,
+    "expiresAtMs": 1796650120000,
+    "request": {
+      "agentId": "main",
+      "sessionKey": "agent:main:fogar:conv-1",
+      "command": "gh pr merge 517 --squash",
+      "warningText": null,
+      "cwd": "/home/sito/fogar-gateway",
+      "host": "gateway",
+      "security": "allowlist",
+      "ask": "on-miss",
+      "runId": "run-1",
+      "allowedDecisions": ["allow-once", "allow-always", "deny"]
+    }
+  },
+  "plugin_requested": {
+    "id": "oc-plugin-1",
+    "createdAtMs": 1796650000000,
+    "expiresAtMs": 1796650120000,
+    "request": {
+      "agentId": "main",
+      "sessionKey": "agent:main:fogar:conv-1",
+      "title": "Enviar un correo",
+      "description": "A 3 destinatarios",
+      "detail": null,
+      "severity": "high",
+      "pluginId": "mail",
+      "allowedDecisions": ["allow-once", "deny"]
+    }
+  },
+  "exec_resolved": {"id": "oc-exec-1", "decision": "deny"}
+}

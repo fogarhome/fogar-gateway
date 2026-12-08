@@ -260,6 +260,7 @@ async def test_call_dispatched_and_result_sent(env):
         assert (handled.session_key, handled.agent_id, handled.run_id) == (
             "agent:main:fogar-house", "main", "r1",
         )
+        assert handled.tool_call_id == "tc-p1"  # what a plugin approval guards
         assert orch.results == [{"callId": "p1", "ok": True, "result": {"done": "p1"}}]
         # Atendida la llamada, vuelve a haber dos esperas abiertas.
         await until(lambda: orch.open_polls == 2)
@@ -513,6 +514,31 @@ async def test_confirm_tools_not_sent(env):
         "agent:main:fogar-mine": "person:u1",
     }
     assert all(isinstance(v, str) for v in payload["audiences"].values())
+
+
+@pytest.mark.parametrize(
+    ("capabilities", "sent"),
+    [
+        (None, ["tv_state", "tv_netflix"]),  # plugin ≤ 0.4.0: no capabilities
+        (["something_else"], ["tv_state", "tv_netflix"]),
+        ("sensitive_approval", ["tv_state", "tv_netflix"]),  # not a list: ignored
+        (["sensitive_approval"], ["tv_state", "tv_netflix", "tv_type"]),
+    ],
+)
+async def test_sensitive_only_to_a_plugin_that_asks_for_approval(env, capabilities, sent):
+    # `manage` never; `sensitive` only if `fogar.hello` says `sensitive_approval` (C1, C7).
+    orch, _, catalog, _, _, link = env
+    if capabilities is not None:
+        orch.hello = {**HELLO, "capabilities": capabilities}
+    tools = (spec("tv_state", level="read"), spec("tv_netflix"),
+             spec("tv_type", level="sensitive"), spec("tv_admin_link", level="manage"))
+    catalog.put(client("tv1"), DeviceCatalog("tv", tools, ()), 0.0)
+    link.start()
+    try:
+        await until(lambda: len(orch.catalogs) == 1)
+    finally:
+        await link.aclose()
+    assert [t["name"] for t in orch.catalogs[0]["tools"]] == sent
 
 
 async def test_tools_above_the_agent_ceiling_are_not_sent(env):

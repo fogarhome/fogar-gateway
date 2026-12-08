@@ -356,6 +356,9 @@ class _Adapter:
     def on_message(self, message: ChannelMessage) -> None:
         self._device.publish(message_payload(message, self.client.id))
 
+    def on_approval(self, payload: dict) -> None:
+        self._device.publish(payload)
+
     def _token(self, turn: ChannelTurn, text: str) -> None:
         self._device.publish({
             "type": "token", "turn_id": turn.id, "conversation": turn.conversation_id, "text": text,
