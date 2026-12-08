@@ -257,14 +257,19 @@ watch(firma, () => {
   if (!alFinal || fotograma) return
   fotograma = requestAnimationFrame(() => {
     fotograma = 0
-    // Follow the end, but never past the start of Fogar's latest reply: one that arrives in one go
-    // and is taller than the screen is read from its top, not found already scrolled to its end.
+    // Follow the end, except when the newest line is Fogar's and has grown taller than the screen
+    // (OpenClaw often sends the whole answer at once): then stop at its start so it is read from the
+    // top, and stop following (the reader takes it from there). Never scroll back up.
     const bottom = document.documentElement.scrollHeight
-    const last = [...document.querySelectorAll('.vivos .mensaje:not(.propio)')].at(-1)
-    const start = last ? last.getBoundingClientRect().top + window.scrollY - 96 : bottom
-    const tall = last !== undefined && bottom - start > window.innerHeight
-    // Never scroll back up: if the reader is already past the reply's start, leave them there.
-    window.scrollTo({ top: tall ? Math.max(window.scrollY, start) : bottom })
+    const last = [...document.querySelectorAll('.vivos .mensaje')].at(-1)
+    const fogar = last !== undefined && !last.matches('.propio')
+    const start = fogar ? last.getBoundingClientRect().top + window.scrollY - 96 : bottom
+    if (fogar && bottom - start > window.innerHeight) {
+      if (start > window.scrollY) window.scrollTo({ top: start })
+      alFinal = false
+      return
+    }
+    window.scrollTo({ top: bottom })
   })
 })
 </script>
@@ -480,11 +485,11 @@ textarea {
 }
 @keyframes latir {
   0% {
-    box-shadow: 0 0 0 0 rgb(124 199 146 / 0.45);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--contra) 45%, transparent);
   }
   70%,
   100% {
-    box-shadow: 0 0 0 6px rgb(124 199 146 / 0);
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--contra) 0%, transparent);
   }
 }
 @media (prefers-reduced-motion: reduce) {

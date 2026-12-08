@@ -4,7 +4,7 @@
 // The state and title are asked for (`/links/preview`) only once the badge is on screen; until they
 // arrive, or if GitHub never answers, the badge stays neutral. Hover or keyboard focus shows the
 // detail (title, state, full name). The state is said in text too, never by colour alone.
-import { computed, onBeforeUnmount, onMounted, ref, useId, useTemplateRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { linkPreview, parseGithubLink, refLabel, type LinkPreview } from '@/lib/linkPreview'
 import FgIcono, { type IconoNombre } from './FgIcono.vue'
 
@@ -20,6 +20,7 @@ const state = computed(() => preview.value?.state ?? null)
 const icon = computed<IconoNombre>(() => {
   if (gh.value.kind === 'issue') return state.value === 'closed' ? 'issue-cerrada' : 'issue'
   if (state.value === 'merged') return 'pr-fusionada'
+  if (state.value === 'draft') return 'pr-borrador'
   if (state.value === 'closed') return 'pr-cerrada'
   return 'pr'
 })
@@ -41,6 +42,14 @@ async function load(): Promise<void> {
   const p = await linkPreview(href)
   if (props.href === href) preview.value = p
 }
+// A re-used badge pointed elsewhere: forget the old state and ask again.
+watch(
+  () => props.href,
+  () => {
+    preview.value = null
+    void load()
+  },
+)
 onMounted(() => {
   if (typeof IntersectionObserver === 'undefined' || !el.value) return void load()
   observer = new IntersectionObserver((entries) => {
@@ -52,19 +61,30 @@ onMounted(() => {
   }, { rootMargin: '200px' })
   observer.observe(el.value)
 })
-onBeforeUnmount(() => observer?.disconnect())
-
 // The detail floats above everything (`position: fixed`): a table or a scrolling block around the
-// badge would clip it otherwise.
-const tipId = useId()
-const tip = ref<{ top: number; left: number } | null>(null)
+// badge would clip it otherwise. Visual only: the accessible name already says all of it. It is
+// placed once and closes on any scroll or resize rather than drifting away from its badge.
+const TIP_H = 96 // room it needs below; otherwise it opens above
+const tip = ref<{ top?: number; bottom?: number; left: number } | null>(null)
 function show(): void {
   const r = el.value?.getBoundingClientRect()
   if (!r) return
   const left = Math.min(Math.max(8, r.left), window.innerWidth - 328)
-  tip.value = { top: r.bottom + 6, left }
+  tip.value = r.bottom + 6 + TIP_H > window.innerHeight
+    ? { bottom: window.innerHeight - r.top + 6, left }
+    : { top: r.bottom + 6, left }
+  window.addEventListener('scroll', hide, { capture: true, passive: true })
+  window.addEventListener('resize', hide, { passive: true })
 }
-const hide = () => (tip.value = null)
+function hide(): void {
+  tip.value = null
+  window.removeEventListener('scroll', hide, { capture: true })
+  window.removeEventListener('resize', hide)
+}
+onBeforeUnmount(() => {
+  observer?.disconnect()
+  hide()
+})
 </script>
 
 <template>
@@ -76,7 +96,6 @@ const hide = () => (tip.value = null)
     target="_blank"
     rel="noopener noreferrer nofollow"
     :aria-label="spoken"
-    :aria-describedby="tip ? tipId : undefined"
     @mouseenter="show"
     @mouseleave="hide"
     @focus="show"
@@ -87,7 +106,12 @@ const hide = () => (tip.value = null)
     <span class="ref">{{ label }}</span>
   </a>
   <Teleport to="body">
-    <div v-if="tip" :id="tipId" class="gh-tip" role="tooltip" :style="{ top: `${tip.top}px`, left: `${tip.left}px` }">
+    <div
+      v-if="tip"
+      class="gh-tip"
+      aria-hidden="true"
+      :style="{ top: tip.top === undefined ? 'auto' : `${tip.top}px`, bottom: tip.bottom === undefined ? 'auto' : `${tip.bottom}px`, left: `${tip.left}px` }"
+    >
       <p class="gh-tip-name">{{ fullName }}</p>
       <p v-if="preview" class="gh-tip-title">{{ preview.title }}</p>
       <p class="gh-tip-state" :class="state ?? 'unknown'">
@@ -132,7 +156,7 @@ const hide = () => (tip.value = null)
   --tone: var(--no-disponible);
 }
 .badge.merged {
-  --tone: #b69cf2;
+  --tone: var(--fusionada);
 }
 .badge.closed {
   --tone: var(--error);
@@ -193,7 +217,7 @@ const hide = () => (tip.value = null)
   color: var(--contra);
 }
 .gh-tip-state.merged {
-  color: #b69cf2;
+  color: var(--fusionada);
 }
 .gh-tip-state.closed {
   color: var(--error);

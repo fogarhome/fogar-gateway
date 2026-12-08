@@ -79,19 +79,36 @@ describe('GithubBadge', () => {
     expect(el.querySelector('a.badge')!.getAttribute('aria-label')).toBe('Issue fogarhome/days#4, Cerrada, Fallo')
   })
 
-  it('keyboard focus shows the detail, Escape hides it', async () => {
+  it('keyboard focus shows the detail; Escape or a scroll hides it', async () => {
     reply(200, { kind: 'pr', repo: 'fogarhome/fogar-gateway', number: 516, title: 'UI del chat', state: 'open' })
     const el = await mount(`Hecho: ${PR}`)
     const badge = el.querySelector<HTMLAnchorElement>('a.badge')!
     badge.dispatchEvent(new FocusEvent('focus'))
     await nextTick()
-    const tip = document.querySelector('[role="tooltip"]')!
+    const tip = document.querySelector('.gh-tip')!
     expect(tip.textContent).toContain('UI del chat')
     expect(tip.textContent).toContain('Abierta')
-    expect(badge.getAttribute('aria-describedby')).toBe(tip.id)
+    expect(tip.getAttribute('aria-hidden')).toBe('true') // the accessible name already says it
     badge.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await nextTick()
-    expect(document.querySelector('[role="tooltip"]')).toBeNull()
+    expect(document.querySelector('.gh-tip')).toBeNull()
+    badge.dispatchEvent(new FocusEvent('focus'))
+    await nextTick()
+    window.dispatchEvent(new Event('scroll'))
+    await nextTick()
+    expect(document.querySelector('.gh-tip')).toBeNull()
+  })
+
+  it('a link with its own words keeps them, badge after; "#522" alone is just the badge', async () => {
+    reply(204)
+    const el = await mount(`Mira [el arreglo del login](${PR}) y [#522](https://github.com/fogarhome/fogar-gateway/pull/522)`)
+    const words = [...el.querySelectorAll('a:not(.badge)')].map((a) => a.textContent)
+    expect(words).toEqual(['el arreglo del login'])
+    expect([...el.querySelectorAll('a.badge')].map((b) => b.textContent?.trim())).toEqual([
+      'fogar-gateway#516',
+      'fogar-gateway#522',
+    ])
+    expect(el.textContent).not.toContain('#522fogar') // the bare number is not repeated
   })
 
   it('while Fogar writes, no badges: the URL may be cut', async () => {

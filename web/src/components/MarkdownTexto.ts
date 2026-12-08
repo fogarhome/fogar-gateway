@@ -13,6 +13,11 @@ interface Cards {
 }
 const NONE: Cards = { badges: false }
 
+/** The visible text of some inline nodes. */
+function plain(nodes: Inline[]): string {
+  return nodes.map((n) => (n.t === 'text' || n.t === 'code' ? n.v : n.t === 'link' || n.t === 'strong' || n.t === 'em' ? plain(n.c) : '')).join('')
+}
+
 function inline(nodes: Inline[], cards: Cards): (VNode | string)[] {
   return nodes.map((n) => {
     switch (n.t) {
@@ -25,9 +30,13 @@ function inline(nodes: Inline[], cards: Cards): (VNode | string)[] {
       case 'em':
         return h('em', inline(n.c, cards))
       case 'link': {
-        if (cards.badges && isGithubLink(n.href)) return h(GithubBadge, { href: n.href })
+        const github = cards.badges && isGithubLink(n.href)
+        // A bare URL, or a text that only says the number ("#522"), is just the badge; a link with
+        // its own words keeps them, with the badge after it instead of the host.
+        if (github && (n.bare || /^\s*#?\d+\s*$/.test(plain(n.c)))) return h(GithubBadge, { href: n.href })
         const a = h('a', { href: n.href, target: '_blank', rel: 'noopener noreferrer nofollow' }, inline(n.c, NONE))
-        return n.bare ? a : h('span', { class: 'enlace' }, [a, h('span', { class: 'host' }, ` (${n.host})`)])
+        const after = github ? h(GithubBadge, { href: n.href }) : h('span', { class: 'host' }, `(${n.host})`)
+        return n.bare ? a : h('span', { class: 'enlace' }, [a, ' ', after])
       }
     }
   })

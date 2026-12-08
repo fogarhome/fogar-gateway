@@ -201,7 +201,7 @@ p.escribiendo::after,
 }
 /* The first column usually names things (a repo, a device): never wrapped mid-name. */
 .markdown :deep(.tabla td:first-child) {
-  white-space: nowrap;
+  white-space: nowrap; /* a long first column scrolls sideways (.tabla), never one letter per line */
 }
 /* En qué está Fogar antes de escribir: una línea tenue bajo el cursor, sin ocupar su sitio. */
 .progreso {
@@ -213,12 +213,19 @@ p.escribiendo::after,
   font-size: 15px;
   line-height: 1.55;
   color: var(--hueso-tenue);
-  background: linear-gradient(90deg, var(--hueso-tenue) 0%, var(--hueso) 50%, var(--hueso-tenue) 100%) 0 0 / 200% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  animation: brillo 2.2s linear infinite;
   align-self: flex-start;
+}
+/* The sheen only where text clipping exists and colours are ours: plain text otherwise. */
+@supports (background-clip: text) or (-webkit-background-clip: text) {
+  @media (forced-colors: none) {
+    .trabajando {
+      background: linear-gradient(90deg, var(--hueso-tenue) 0%, var(--hueso) 50%, var(--hueso-tenue) 100%) 0 0 / 200% 100%;
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+      animation: brillo 2.2s linear infinite;
+    }
+  }
 }
 @keyframes brillo {
   from {
@@ -230,8 +237,9 @@ p.escribiendo::after,
 }
 @media (prefers-reduced-motion: reduce) {
   .trabajando {
-    animation: none;
-    -webkit-text-fill-color: currentColor;
+    animation: none !important;
+    background: none !important;
+    -webkit-text-fill-color: currentColor !important;
   }
 }
 .aviso {
