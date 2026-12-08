@@ -1379,6 +1379,7 @@ Desde la I3 (#464) Fogar también **actúa** sobre Home Assistant: el panel (vis
 | `valve` | `open_valve`, `set_valve_position` | `position` entero 0–100 (solo `set_valve_position`) | **delicada** |
 | `siren` | `turn_off` | — | cotidiana |
 | `siren` | `turn_on` | — | **delicada** |
+| `vacuum` | `start`, `pause`, `stop`, `return_to_base` (cada una solo si la entidad tiene su bit de `supported_features`: 8192, 4, 8 y 16) | — | cotidiana |
 
 - **Lo que la entidad soporta lo decide el gateway, no HA:** una acción que pide un bit de `supported_features` que la entidad no tiene (posición de una persiana, volumen de un reproductor, `lock.open`…) no existe para esa entidad. Sin `code`: armar una alarma con `code_arm_required: true` o desarmar una con `code_format` tampoco existe. Una cerradura que pide código no se sabe de antemano: HA la rechaza y sale `ha_action_failed`.
 - **Parámetros:** salvo en `light.turn_on`, el parámetro de una acción es obligatorio. Los tipos son estrictos: un entero es un entero JSON (`40`, no `"40"` ni `40.0` ni `true`); un número, entero o decimal finito. Uno desconocido, de más, fuera de rango o que la entidad no admite es `invalid_params`; a HA solo llegan los parámetros validados.

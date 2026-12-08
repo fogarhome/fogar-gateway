@@ -205,6 +205,10 @@ const ACCIONES: Record<string, string> = {
   close_valve: 'Cerrar',
   open_valve: 'Abrir',
   set_valve_position: 'Mover',
+  start: 'Iniciar',
+  pause: 'Pausar',
+  stop: 'Parar',
+  return_to_base: 'Volver a la base',
 }
 // `turn_on` no «enciende» una escena ni un script.
 const ACCIONES_DE: Record<string, string> = { 'scene.turn_on': 'Activar', 'script.turn_on': 'Ejecutar' }
