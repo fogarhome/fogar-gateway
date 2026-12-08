@@ -1,17 +1,22 @@
-"""Las llamadas a herramientas de los aparatos (#480): del plugin al aparato y vuelta.
+"""Tool calls (#480): from the plugin to the device (or the gateway itself) and back.
 
-`ToolCalls.handle` recibe una llamada del plugin de OpenClaw, resuelve su conversación
-(`ConversationIndex`) y el `Actor` del turno (quien habla, no el aparato que da la herramienta),
-comprueba los permisos (`policy.decide`: reglas de recurso y `authorize`, techo `operate` del
-agente), valida los argumentos, elige el aparato (en su gracia de reconexión espera hasta
-`GRACE_WAIT_S` a que vuelva) y revalida que siga activo y con `tools:provide`, aplica el tope de
-`MAX_IN_FLIGHT` por aparato, le manda un evento `tool_call` en vivo por su `/events` (sin id ni
-búfer: nunca se repite al reconectar) y espera su respuesta (`resolve`, desde
-`POST /tools/calls/{call_id}`) hasta el `timeout_s` de la herramienta.
+`ToolCalls.handle` receives a call from the OpenClaw plugin, resolves its conversation
+(`ConversationIndex`) and the turn's `Actor` (whoever speaks, not the device that serves the tool),
+checks permissions (`policy.decide`: resource rules and `authorize`, the agent's `operate`
+ceiling), validates the arguments, picks the device (in its reconnection grace it waits up to
+`GRACE_WAIT_S` for it to come back), revalidates that it is still active and has `tools:provide`,
+applies the `MAX_IN_FLIGHT` cap per device, sends it a live `tool_call` event over its `/events`
+(no id, no buffer: never replayed on reconnect) and waits for its answer (`resolve`, from
+`POST /tools/calls/{call_id}`) up to the tool's `timeout_s`.
 
-Toda llamada se registra una sola vez (`store.record_call`, la auditoría unificada, el contador
-`tools` de `gateway_stats` y una línea a INFO) con su `outcome` y sus `ms`. Nunca van a un log argumentos,
-resultados ni etiquetas de perfiles: a DEBUG solo longitudes.
+A tool the gateway serves itself (`GatewayTool`) takes the same permission and argument checks,
+then runs its handler in this process (capped by `MAX_GATEWAY_IN_FLIGHT`, no device involved).
+The plugin also asks `check` before a gateway tool that has one: does this call need an approval?
+Executing such a tool looks for a grant (`take_grant`) and tells the handler who approved, if anyone.
+
+Every call is recorded exactly once (`store.record_call`, the unified audit trail, the `tools`
+counter of `gateway_stats` and an INFO line) with its `outcome` and `ms`. Arguments, results and
+profile labels never go to a log: DEBUG only gets lengths.
 """
 
 import asyncio
@@ -35,12 +40,23 @@ from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import MEMBER, TOOLS_PROVIDE
 from fogar_gateway.services.stats import gateway_stats
 from fogar_gateway.services.tools import store
-from fogar_gateway.services.tools.catalog import TOOL_NAME, ToolCatalog, ToolSpec, validate_args
+from fogar_gateway.services.tools.catalog import (
+    TOOL_NAME,
+    CheckResult,
+    GatewayCall,
+    GatewayProvider,
+    Provider,
+    ToolCatalog,
+    ToolSpec,
+    validate_args,
+)
 from fogar_gateway.services.tools.policy import audience_for, audience_role, decide
 
 logger = logging.getLogger(__name__)
 
-MAX_IN_FLIGHT = 8  # por aparato
+MAX_IN_FLIGHT = 8  # per device
+MAX_GATEWAY_IN_FLIGHT = 16  # gateway tool handlers running at once, all tools together
+CHECK_TIMEOUT_S = 8.0  # the plugin gives up on a check after 10 s
 GRACE_WAIT_S = 3.0  # lo que espera una llamada a un aparato en su gracia de reconexión
 MAX_RESULT_BYTES = 64 * 1024
 _GRACE_POLL_S = 0.25  # respaldo si nadie avisa de un cambio del catálogo
@@ -79,7 +95,7 @@ class _Turn(Protocol):
     run_id: str | None  # el run de OpenClaw del turno, cuando ya se conoce
 
 
-# Sin conversación ni herramienta resuelta no hay nivel: se apunta como el más alto (falla cerrado).
+# Without a conversation or a resolved tool there is no level: it is recorded as the highest (fails closed).
 _UNRESOLVED = Decision("deny", "not_visible", "manage", TOOLS_CALL["manage"].id)
 
 
@@ -134,6 +150,22 @@ class CallResult:
         return out
 
 
+class ToolFailure(Exception):
+    """A gateway tool handler's way to refuse or fail with a stable code (`[a-z_]{1,64}`, never
+    free text or details): `not_approved` is the `NOT_APPROVED` outcome (an approval was needed and
+    there is none); any other code is a `device_error` carrying it, as a device's error does."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+    def result(self) -> CallResult:
+        if self.code == NOT_APPROVED:
+            return CallResult(False, error=NOT_APPROVED)
+        code = self.code if _ERROR_CODE.fullmatch(self.code) else None
+        return CallResult(False, error=DEVICE_ERROR, code=code)
+
+
 @dataclass
 class _Pending:
     provider_id: str
@@ -142,6 +174,26 @@ class _Pending:
 
 def _result_size(value: object) -> int:
     return len(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+
+
+def _ok_result(value: object) -> CallResult:
+    """A success carrying `value`, or `result_too_large` (also when it cannot be measured)."""
+    try:
+        size = _result_size(value)
+    except (TypeError, ValueError, RecursionError):
+        size = MAX_RESULT_BYTES + 1
+    if size > MAX_RESULT_BYTES:
+        return CallResult(False, error=DEVICE_ERROR, code=RESULT_TOO_LARGE)
+    logger.debug("tools: resultado result_len=%d", size)
+    return CallResult(True, result=value)
+
+
+def _allowed(d: Decision, approved: bool) -> bool:
+    """`approved`: a person already approved this very call, which is the confirmation a sensitive
+    act asks for (`confirm` counts as allowed, as in `POST /approvals/{id}`)."""
+    if approved and d.level != "sensitive":
+        return False  # the approval was for a sensitive act; a tool that changed level is not
+    return d.effect == "allow" or (approved and d.effect == "confirm")
 
 
 class ToolCalls:
@@ -165,6 +217,7 @@ class ToolCalls:
         self._take_grant = take_grant
         self._pending: dict[str, _Pending] = {}
         self._in_flight: dict[str, int] = {}
+        self._gateway_in_flight = 0
         self._changed = asyncio.Event()
         # `fail_all` la sube: una llamada aún sin mandar que la ve cambiar se cierra igual.
         self._generation = 0
@@ -189,8 +242,13 @@ class ToolCalls:
         # A `sensitive` tool runs only as whoever approved that very call in Fogar (or in OpenClaw,
         # as the machine); the device still gets the conversation's audience (Sito, 2026-12-07).
         approver = None
+        # A tool with `check` (gateway tools only) also looks for a grant: its handler decides what
+        # an approval was needed for.
         found = self._catalog.provider_of(call.tool, self._clock())
-        if found is not None and found[1].level == "sensitive" and self._take_grant is not None:
+        if (
+            found is not None and (found[1].level == "sensitive" or found[1].check)
+            and self._take_grant is not None
+        ):
             approver = await self._take_grant(call.session_key, call.tool_call_id, call.tool)
         try:
             result, provider, decision = await self._run(
@@ -266,15 +324,12 @@ class ToolCalls:
     async def _run(
         self, call: PluginCall, conversation: Conversation | None, actor: Actor,
         *, audience_actor: Actor | None = None, approved: bool = False,
-    ) -> tuple[CallResult, Client | None, Decision]:
+    ) -> tuple[CallResult, Provider | None, Decision]:
         """`actor` decides; `audience_actor` (the turn's, by default `actor`) sets the audience.
-        `approved`: a person already approved this very call, which is the confirmation a
-        sensitive act asks for (`confirm` counts as allowed, as in `POST /approvals/{id}`)."""
+        `approved`: a person already approved this very call (see `_allowed`)."""
 
         def allowed(d: Decision) -> bool:
-            if approved and d.level != "sensitive":
-                return False  # the approval was for a sensitive act; a tool that changed level is not
-            return d.effect == "allow" or (approved and d.effect == "confirm")
+            return _allowed(d, approved)
 
         generation = self._generation
         if conversation is None:
@@ -283,6 +338,11 @@ class ToolCalls:
         if found is None:
             return CallResult(False, error=DEVICE_OFFLINE), None, _UNRESOLVED
         provider, tool, _ = found
+        if isinstance(provider, GatewayProvider):
+            return await self._run_gateway(
+                call, conversation, provider, tool, actor,
+                speaker=audience_actor or actor, approved=approved,
+            )
         decision = decide(conversation, provider, tool, actor)
         if not allowed(decision):
             return CallResult(False, error=NOT_ALLOWED), provider, decision
@@ -368,15 +428,95 @@ class ToolCalls:
             else:
                 self._in_flight.pop(provider.id, None)
 
+    async def _run_gateway(
+        self, call: PluginCall, conversation: Conversation, provider: GatewayProvider,
+        tool: ToolSpec, actor: Actor, *, speaker: Actor, approved: bool,
+    ) -> tuple[CallResult, Provider | None, Decision]:
+        """A gateway tool: the same permission and argument checks, then its handler, here.
+        With `check`, an approval is the handler's business (it gets `approver` and refuses with
+        `not_approved` if it needed one), so the ceiling is applied to whoever speaks; without it,
+        a grant works as for a device's `sensitive` tool."""
+        gateway = self._catalog.gateway_tool(call.tool)
+        if gateway is None:
+            return CallResult(False, error=DEVICE_OFFLINE), provider, _UNRESOLVED
+        by_grant = approved and not tool.check
+        decision = decide(conversation, provider, tool, actor if by_grant else speaker)
+        if not _allowed(decision, by_grant):
+            return CallResult(False, error=NOT_ALLOWED), provider, decision
+        args = call.args
+        if not isinstance(args, dict) or not validate_args(tool.input_schema, args):
+            return CallResult(False, error=INVALID_ARGS), provider, decision
+        # No await between the check and the increment: the cap is exact.
+        if self._gateway_in_flight >= MAX_GATEWAY_IN_FLIGHT:
+            return CallResult(False, error=DEVICE_BUSY), provider, decision
+        self._gateway_in_flight += 1
+        try:
+            gateway_call = GatewayCall(
+                call.tool, args, conversation, speaker, actor if approved else None,
+                call.tool_call_id,
+            )
+            try:
+                value = await asyncio.wait_for(gateway.handler(gateway_call), tool.timeout_s)
+            except TimeoutError:
+                return CallResult(False, error=TIMEOUT), provider, decision
+            except ToolFailure as e:
+                return e.result(), provider, decision
+            except Exception as e:  # noqa: BLE001 — boundary: a handler's failure never leaks its details
+                logger.warning(
+                    "tools: gateway tool failed tool=%s (%s)", call.tool_label, type(e).__name__
+                )
+                return CallResult(False, error=DEVICE_ERROR), provider, decision
+            return _ok_result(value), provider, decision
+        finally:
+            self._gateway_in_flight -= 1
+
+    async def check(self, call: PluginCall) -> CheckResult:
+        """The plugin asks, before a gateway tool with `check` runs, whether this call needs an
+        approval. Same conversation, turn actor, permissions and arguments as `handle`; the tool's
+        check handler says `allow`, `approval` (with the text to show) or `deny`. Fails closed: an
+        unknown or unavailable tool, a refusal, a bad argument, a slow or failing handler → `deny`.
+        Nothing is recorded here: a call that runs is recorded by `handle`."""
+        try:
+            conversation = (
+                self._conversations.get(call.session_key) if call.session_key is not None else None
+            )
+            gateway = self._catalog.gateway_tool(call.tool)
+            found = self._catalog.provider_of(call.tool, self._clock())
+            if conversation is None or gateway is None or gateway.check is None or found is None:
+                return CheckResult("deny", reason="not_available")
+            provider, tool, _ = found
+            actor = await self._actor(call, conversation)
+            if decide(conversation, provider, tool, actor).effect != "allow":
+                return CheckResult("deny", reason="not_allowed")
+            args = call.args
+            if not isinstance(args, dict) or not validate_args(tool.input_schema, args):
+                return CheckResult("deny", reason="invalid_args")
+            result = await asyncio.wait_for(
+                gateway.check(GatewayCall(
+                    call.tool, args, conversation, actor, None, call.tool_call_id,
+                )),
+                CHECK_TIMEOUT_S,
+            )
+            if not isinstance(result, CheckResult):
+                return CheckResult("deny", reason="invalid_check")
+            logger.debug("tools: check tool=%s decision=%s", call.tool_label, result.decision)
+            return result
+        except Exception as e:  # noqa: BLE001 — boundary: a failing check never allows
+            logger.warning("tools: check failed tool=%s (%s)", call.tool_label, type(e).__name__)
+            return CheckResult("deny", reason="check_failed")
+
     async def _wait_connected(self, tool: str) -> tuple[Client, ToolSpec, bool] | None:
-        """El proveedor conectado de `tool`; en la gracia espera hasta `GRACE_WAIT_S`."""
+        """The connected device that serves `tool`; in its grace it waits up to `GRACE_WAIT_S`."""
         deadline = self._clock() + GRACE_WAIT_S
         while True:
             found = self._catalog.provider_of(tool, self._clock())
             if found is None:
                 return None
-            if found[2]:
-                return found
+            provider, spec, live = found
+            if isinstance(provider, GatewayProvider):
+                return None  # a gateway tool is not a device: it is never waited for
+            if live:
+                return provider, spec, True
             remaining = deadline - self._clock()
             if remaining <= 0:
                 return None
@@ -397,7 +537,7 @@ class ToolCalls:
         self,
         call: PluginCall,
         conversation: Conversation | None,
-        provider: Client | None,
+        provider: Provider | None,
         actor: Actor,
         decision: Decision,
         outcome: str,
@@ -438,16 +578,7 @@ class ToolCalls:
         if pending is None or pending.provider_id != client_id or pending.future.done():
             return False
         if body.get("ok") is True:
-            value = body.get("result")
-            try:
-                size = _result_size(value)
-            except (TypeError, ValueError, RecursionError):
-                size = MAX_RESULT_BYTES + 1
-            if size > MAX_RESULT_BYTES:
-                result = CallResult(False, error=DEVICE_ERROR, code=RESULT_TOO_LARGE)
-            else:
-                result = CallResult(True, result=value)
-                logger.debug("tools: resultado result_len=%d", size)
+            result = _ok_result(body.get("result"))
         else:
             err = body.get("error")
             code = err if isinstance(err, str) and _ERROR_CODE.fullmatch(err) else None

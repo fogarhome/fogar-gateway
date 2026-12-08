@@ -1,21 +1,27 @@
-"""El catálogo de herramientas que declaran los aparatos (#480): puro, en memoria.
+"""The catalog of tools (#480): the ones paired devices declare and the ones the gateway serves
+itself. Pure, in memory.
 
-Sin red ni base de datos. `now` es siempre `time.monotonic()`, lo pasa quien llama.
-Nada de descripciones ni argumentos a los logs: solo ids y tipos.
+No network and no database. `now` is always `time.monotonic()`, passed by the caller.
+Never descriptions or arguments in logs: only ids and types.
+
+A gateway tool (`GatewayTool`) is registered by the code that owns it (for `ha`, the Home Assistant
+service) and runs in this process, never on a device. Its provider is a `GatewayProvider`, never a
+`Client`, so no code path can mistake it for a device.
 """
 
 import json
 import logging
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, ClassVar, Final, Literal
 
 from jsonschema import Draft202012Validator
 
 from fogar_gateway.models.schemas import Client
-from fogar_gateway.services.authz import LEVELS, Level
+from fogar_gateway.services.authz import LEVELS, Actor, Level
+from fogar_gateway.services.conversations import Conversation
 from fogar_gateway.services.reconnection import describe_error
 
 logger = logging.getLogger(__name__)
@@ -78,8 +84,83 @@ class ToolSpec:
     input_schema: dict[str, Any]
     confirm: bool
     timeout_s: int
-    level: Level = "operate"  # el efectivo (`effective_level`), nunca solo lo que dice el aparato
-    enabled: bool = True  # False = un admin la desactivó (lo pone `ToolCatalog`, no el aparato)
+    level: Level = "operate"  # the effective one (`effective_level`), never just what the device says
+    enabled: bool = True  # False = an admin disabled it (set by `ToolCatalog`, not by the device)
+    # True = the plugin asks the gateway before each call (`ToolCalls.check`) whether it needs an
+    # approval. Only gateway tools can have it: a device never declares it (`_parse_tool`).
+    check: bool = False
+
+
+# --- tools the gateway serves itself --------------------------------------------------------
+
+CheckDecision = Literal["allow", "approval", "deny"]
+_CHECK_DECISIONS: Final = ("allow", "approval", "deny")
+MAX_CHECK_TITLE = 80  # what the plugin shows; the plugin caps the same
+MAX_CHECK_DESCRIPTION = 512
+MAX_CHECK_REASON = 200
+
+
+@dataclass(frozen=True)
+class GatewayProvider:
+    """The provider of a gateway tool: the gateway itself, for one tool family. Not a `Client`."""
+
+    family: str
+    id: ClassVar[str] = "gateway"  # what the call log and the audit trail record as the provider
+
+
+Provider = Client | GatewayProvider
+
+
+@dataclass(frozen=True)
+class GatewayCall:
+    """What a gateway tool handler receives (never the plugin's raw message)."""
+
+    tool: str
+    args: dict[str, Any]  # already validated against the tool's `input_schema`
+    conversation: Conversation
+    actor: Actor  # who speaks in the turn
+    # Who approved this very call (a one-use grant, `Approvals.take_grant`); only tools with `check`
+    # look for one. A handler that needed an approval and finds None must refuse (`not_approved`).
+    approver: Actor | None
+    tool_call_id: str | None
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    """A check handler's answer: run it (`allow`), ask a person first (`approval`, with the text
+    the approval shows) or refuse (`deny`, with a short reason)."""
+
+    decision: CheckDecision
+    title: str | None = None
+    description: str | None = None
+    reason: str | None = None
+
+    def to_plugin(self) -> dict[str, str]:
+        """The wire form, bounded: anything odd is a `deny` (fail closed)."""
+        if self.decision not in _CHECK_DECISIONS:
+            return {"decision": "deny", "reason": "invalid_check"}
+        out: dict[str, str] = {"decision": self.decision}
+        for key, value, cap in (
+            ("title", self.title, MAX_CHECK_TITLE),
+            ("description", self.description, MAX_CHECK_DESCRIPTION),
+            ("reason", self.reason, MAX_CHECK_REASON),
+        ):
+            if isinstance(value, str) and value:
+                out[key] = value[:cap]
+        return out
+
+
+GatewayHandler = Callable[[GatewayCall], Awaitable[object]]
+GatewayCheck = Callable[[GatewayCall], Awaitable[CheckResult]]
+
+
+@dataclass(frozen=True)
+class GatewayTool:
+    family: str
+    spec: ToolSpec
+    handler: GatewayHandler
+    check: GatewayCheck | None
+    available: Callable[[], bool]
 
 
 @dataclass(frozen=True)
@@ -250,7 +331,47 @@ class ToolCatalog:
         # familia) aquí, en `load_settings`, `refusal`/`put` (el hogar del `client`) y `assign`.
         self._owners: dict[str, str | None] = {}
         self._disabled: dict[str, frozenset[str]] = {}
+        self._gateway: dict[str, GatewayTool] = {}
         self.on_change: Callable[[], None] | None = None
+
+    def register_gateway_tool(
+        self,
+        family: str,
+        spec: ToolSpec,
+        handler: GatewayHandler,
+        *,
+        check: GatewayCheck | None = None,
+        available: Callable[[], bool] = lambda: True,
+    ) -> None:
+        """The gateway serves `spec` itself, in `family`: `handler` runs in this process, never on a
+        device. `check` makes it a tool the plugin asks about before each call. `available` says
+        whether it is on offer right now (for `ha`: the Home Assistant copy is ready); when it
+        changes, the owner calls `notify_changed()` so the plugin hears. The tool's `level` is the
+        owner's to set (the agent ceiling still applies to it). The name must be new and also
+        shadows a device tool of the same name for good, available or not."""
+        if not TOOL_NAME.fullmatch(spec.name) or spec.name in self._gateway:
+            raise ValueError("invalid or duplicate gateway tool name")
+        self._gateway[spec.name] = GatewayTool(
+            family, replace(spec, check=check is not None), handler, check, available
+        )
+        self._changed()
+
+    def notify_changed(self) -> None:
+        """The owner of a gateway tool says its availability changed: the plugin gets a new catalog."""
+        self._changed()
+
+    def gateway_tool(self, name: str) -> GatewayTool | None:
+        """The gateway tool `name` if it is on offer right now; None if unknown or unavailable."""
+        tool = self._gateway.get(name)
+        return tool if tool is not None and self._available(tool) else None
+
+    @staticmethod
+    def _available(tool: GatewayTool) -> bool:
+        try:
+            return bool(tool.available())
+        except Exception as e:  # noqa: BLE001 — boundary: someone else's callback; unsure = not on offer
+            logger.warning("gateway tool availability failed: %s", describe_error(e))
+            return False
 
     def load(self, owners: Mapping[str, str | None], disabled: Mapping[str, Iterable[str]]) -> None:
         self._owners = dict(owners)
@@ -359,7 +480,14 @@ class ToolCatalog:
         if self._entries.pop(client_id, None) is not None:
             self._changed()
 
-    def provider_of(self, tool: str, now: float) -> tuple[Client, ToolSpec, bool] | None:
+    def provider_of(self, tool: str, now: float) -> tuple[Provider, ToolSpec, bool] | None:
+        """Who serves `tool` right now: (provider, spec, connected). A gateway tool comes first and
+        is always connected; a device's is `connected=False` while it is in its reconnection grace."""
+        gw = self.gateway_tool(tool)
+        if gw is not None:
+            return GatewayProvider(gw.family), gw.spec, True
+        if tool in self._gateway:
+            return None  # registered but unavailable: never falls through to a device
         for e in self._entries.values():
             live = self._live(e, now)
             if live is None:
@@ -380,11 +508,17 @@ class ToolCatalog:
         """Aparatos con catálogo (conectados o en la gracia)."""
         return sum(1 for e in self._entries.values() if self._live(e, now) is not None)
 
-    def snapshot(self, now: float) -> list[tuple[Client, ToolSpec, bool]]:
-        out: list[tuple[Client, ToolSpec, bool]] = []
+    def snapshot(self, now: float) -> list[tuple[Provider, ToolSpec, bool]]:
+        out: list[tuple[Provider, ToolSpec, bool]] = [
+            (GatewayProvider(t.family), t.spec, True)
+            for t in self._gateway.values() if self._available(t)
+        ]
         for e in self._entries.values():
             live = self._live(e, now)
             if live is None:
                 continue
-            out.extend((e.client, self._view(e.client.id, spec), live) for spec in e.catalog.tools)
+            out.extend(
+                (e.client, self._view(e.client.id, spec), live)
+                for spec in e.catalog.tools if spec.name not in self._gateway
+            )
         return out
