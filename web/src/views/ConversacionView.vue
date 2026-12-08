@@ -358,11 +358,9 @@ watch(firma, () => {
   display: flex;
   flex-direction: column;
   gap: 28px;
-  /* One centred column that grows with the screen: prose keeps its own measure (72ch) inside, tables
-     and code get the rest. */
+  /* Grows with the window (responsive, not a fixed centred column): prose keeps its own readable
+     measure (72ch) inside, tables and code use the whole width. */
   width: 100%;
-  max-width: 1000px;
-  margin-inline: auto;
   min-height: calc(100vh - 100px);
 }
 .titulo {

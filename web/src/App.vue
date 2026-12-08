@@ -76,10 +76,8 @@ watch(
 .contenido {
   flex: 1 1 560px;
   min-width: 0;
-  max-width: 1240px;
-  /* Centred in what the sidebar leaves: on a wide screen the page no longer hugs the left edge. */
-  margin-inline: auto;
-  padding: 36px 40px 64px;
+  /* Fluid: the page grows with the window instead of stopping at a fixed width (Sito, 2026-12-08). */
+  padding: 36px clamp(24px, 3vw, 56px) 64px;
 }
 @media (max-width: 760px) {
   .armazon {
