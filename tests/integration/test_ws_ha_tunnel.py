@@ -21,7 +21,7 @@ from tests.integration.test_ws_ha import (
 )
 
 # 6 suscripciones + 5 registros + get_states + exposición a Assist.
-SYNC_COMMANDS = 13
+SYNC_COMMANDS = 14
 
 
 @pytest.fixture

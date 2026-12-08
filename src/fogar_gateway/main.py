@@ -63,6 +63,7 @@ from fogar_gateway.services.conversations import ConversationService, TitleCache
 from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.events import EventHub
 from fogar_gateway.services.gateway_identity import load_gateway_id
+from fogar_gateway.services.ha import agent_tools as ha_agent_tools
 from fogar_gateway.services.ha.home import HomeAssistantHome
 from fogar_gateway.services.ha_link import HomeAssistantLink
 from fogar_gateway.services.link_preview import LinkPreviews
@@ -289,6 +290,8 @@ async def _lifespan_body(app: FastAPI):
         take_grant=approvals.wait_grant,
     )
     tool_link = PluginLink(openclaw, tool_calls, tool_catalog, conversations.index)
+    # The agent's Home Assistant tools (`ha`), served by the gateway while the copy is ready.
+    ha_agent_tools.register(tool_catalog, app.state.ha_home)
 
     def _tools_changed() -> None:
         tool_calls.catalog_changed()
@@ -333,6 +336,7 @@ async def _lifespan_body(app: FastAPI):
         openclaw.on_state_change = None
         openclaw.on_connected = None
         tool_catalog.on_change = None
+        app.state.ha_home.on_ready_change = None
         conversations.index.on_change = None
         stt.on_state_change = None
         tts.on_state_change = None

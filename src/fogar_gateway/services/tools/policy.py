@@ -10,13 +10,12 @@ Nunca se registran argumentos ni resultados.
 import logging
 from typing import Any, Final
 
-from fogar_gateway.models.schemas import Client
 from fogar_gateway.services.authz import Actor, Decision, DenyReason, safe_authorize
 from fogar_gateway.services.authz.registry import TOOLS_CALL
 from fogar_gateway.services.conversations import Conversation
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import ADMIN_ROLES, HOME_ADMIN, MEMBER, Role
-from fogar_gateway.services.tools.catalog import ToolSpec
+from fogar_gateway.services.tools.catalog import GatewayProvider, Provider, ToolSpec
 
 logger = logging.getLogger(__name__)
 
@@ -26,11 +25,12 @@ Audience = dict[str, Any]
 _FALLBACK: Final = TOOLS_CALL["manage"]  # el nivel de lo que no se pudo decidir: el más alto
 
 
-def decide(conversation: Conversation | None, provider: Client, tool: ToolSpec, actor: Actor) -> Decision:
-    """¿Puede `actor` (quien habla en el turno) usar `tool` de `provider` en `conversation`?
-    Falla cerrado: sin conversación, `confirm` o desactivada por un admin, otro hogar, un aparato personal de otra persona,
-    un nivel fuera del registro o cualquier error → deny. Las reglas de recurso (hogar, dueño)
-    van antes; luego manda `authorize` (techo del agente)."""
+def decide(conversation: Conversation | None, provider: Provider, tool: ToolSpec, actor: Actor) -> Decision:
+    """Can `actor` (whoever speaks in the turn) use `tool` of `provider` in `conversation`?
+    Fails closed: no conversation, `confirm` or disabled by an admin, another home, a personal
+    device of another person, a level outside the registry or any error → deny. The resource rules
+    (home, owner) come first; then `authorize` decides (the agent ceiling). A gateway tool has no
+    home or owner of its own: it is visible wherever the gateway serves."""
     action = _FALLBACK
 
     def deny(reason: DenyReason) -> Decision:
@@ -43,13 +43,13 @@ def decide(conversation: Conversation | None, provider: Client, tool: ToolSpec, 
         action = found
         # `not_visible`: no es de este actor (también una herramienta desactivada: con `confirm` por
         # el aparato o por un admin desde el panel).
-        if (
-            conversation is None or tool.confirm or not tool.enabled
-            or provider.home_id != conversation.home_id
-        ):
+        if conversation is None or tool.confirm or not tool.enabled:
             return deny("not_visible")
-        if provider.user_id is not None and conversation.owner_user_id != provider.user_id:
-            return deny("not_visible")
+        if not isinstance(provider, GatewayProvider):
+            if provider.home_id != conversation.home_id:
+                return deny("not_visible")
+            if provider.user_id is not None and conversation.owner_user_id != provider.user_id:
+                return deny("not_visible")
         return safe_authorize(actor, action)
     except Exception as e:  # noqa: BLE001 — frontera de permisos: ante un fallo se deniega
         logger.warning("tool policy failed closed: %s", describe_error(e))
@@ -76,8 +76,8 @@ def audience_name(user_id: str | None) -> str:
     return "household" if user_id is None else f"person:{user_id}"
 
 
-def visibility_of(provider: Client) -> str:
-    return audience_name(provider.user_id)
+def visibility_of(provider: Provider) -> str:
+    return "household" if isinstance(provider, GatewayProvider) else audience_name(provider.user_id)
 
 
 def audience_key(conversation: Conversation) -> str:

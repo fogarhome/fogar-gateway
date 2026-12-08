@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 ActorKind = Literal["machine", "admin", "limited"]
 __all__ = [
     "ActorKind", "Decision", "DenyReason", "Override", "action_of", "actor_kind", "decide",
-    "safe_decide", "security_floor",
+    "kind_of", "safe_decide", "security_floor",
 ]
 # Los motivos de un `deny` (los ve el cliente en `reason`). `missing_scope` no sale de `decide`: lo
 # pone `/controls` cuando quien llama no tiene `home:control`.
@@ -102,8 +102,20 @@ def actor_kind(principal: Principal) -> ActorKind:
         return "machine"
     # Solo importan la membresía (el rol de esta petición) y los scopes del aparato.
     m = principal.membership
-    who = _who("person" if m else "unknown", m.role if m else MEMBER, principal.device.scopes)
-    return "limited" if authorize(who, HA_ENTITY_ACT_DELICATE).effect == "deny" else "admin"
+    return kind_of(
+        _who("person" if m else "unknown", m.role if m else MEMBER, principal.device.scopes)
+    )
+
+
+def kind_of(who: Actor) -> ActorKind:
+    """The policy's view of an `Actor` (the same one the audit records): `system` is the machine;
+    anyone else is `admin` only if `authorize` would let them do a sensitive act over HTTP (role
+    admin/owner and `home:admin`). The channel is ignored on purpose: the agent ceiling is the
+    tools' business, this only says who the person is."""
+    if who.kind == "system":
+        return "machine"
+    plain = _who(who.kind, who.role, who.scopes)
+    return "limited" if authorize(plain, HA_ENTITY_ACT_DELICATE).effect == "deny" else "admin"
 
 
 def decide(

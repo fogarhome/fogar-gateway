@@ -137,6 +137,16 @@ CATALOG: Mapping[str, Mapping[str, ActionSpec]] = MappingProxyType(
             ("turn_off", "everyday", 2, ()),
             ("turn_on", "delicate", 1, ()),
         ),
+        # `VacuumEntityFeature`: PAUSE 4, STOP 8, RETURN_HOME 16, START 8192 (the TURN_ON/TURN_OFF
+        # bits are deprecated and not supported by `StateVacuumEntity`). Brand commands
+        # (`send_command`, `clean_spot`, `set_fan_speed`...) are not in the catalog.
+        "vacuum": _domain(
+            "vacuum",
+            ("start", "everyday", 8192, ()),
+            ("pause", "everyday", 4, ()),
+            ("stop", "everyday", 8, ()),
+            ("return_to_base", "everyday", 16, ()),
+        ),
     }
 )
 

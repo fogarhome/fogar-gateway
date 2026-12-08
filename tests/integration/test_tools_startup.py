@@ -114,6 +114,22 @@ def test_lifespan_closes_plugin_link(mock_services, mock_registry, seed_client, 
     assert prune.cancelled()
 
 
+def test_ha_tools_are_registered_at_startup_but_not_offered_without_ha(
+    mock_services, mock_registry, seed_client, monkeypatch
+):
+    _configure_app_mocks(mock_registry, monkeypatch)
+    from fogar_gateway.main import app
+
+    with TestClient(app):
+        catalog = app.state.tool_catalog
+        assert "ha" in catalog.reserved_families()
+        # HA is not connected: none of the three is on offer to the plugin (C1).
+        names = {spec.name for _, spec, _ in catalog.snapshot(time.monotonic())}
+        assert not names & {"ha_overview", "ha_search", "ha_act"}
+        assert app.state.ha_home.on_ready_change == catalog.notify_changed
+    assert app.state.ha_home.on_ready_change is None  # unhooked at shutdown
+
+
 async def test_prune_loop_prunes_and_survives_a_failure(monkeypatch, caplog):
     calls: list[int] = []
 

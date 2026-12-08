@@ -1,34 +1,30 @@
 """
 ha_control_routes.py
 ~~~~~~~~~~~~~~~~~~~~
-`/home/ha` de control (#464, I3): actuar sobre la casa de Home Assistant desde Fogar.
+Control `/home/ha` (#464, I3): act on the Home Assistant house from Fogar.
 
-- `POST /home/ha/entities/{entity_id}/actions` (`home:control`): una acción del catálogo
-  (`services/ha/actions.py`) sobre una entidad de la copia, si la política
-  (`services/ha/policy.py`) la deja. Las respuestas son la tabla de la spec, en este orden:
-  404 `entity_not_found` (también un `entity_id` con forma rara, sin tocar la BD ni HA, y para
-  quien no es admin una entidad no expuesta a Assist: no existe para él),
+- `POST /home/ha/entities/{entity_id}/actions` (`home:control`): one action of the catalog
+  (`services/ha/actions.py`) on an entity of the copy, if the policy
+  (`services/ha/policy.py`) allows it. The work itself is `services/ha/control.py`; this route
+  parses the request and maps each `control.Result` to the table below, in this order:
+  404 `entity_not_found` (also an `entity_id` of odd shape, without touching the DB or HA, and
+  for a non-admin an entity not exposed to Assist: it does not exist for them),
   503 `ha_unavailable`, 422 `unsupported_action` / `invalid_params`, 403 `action_not_allowed`
-  (+ `reason`), 409 `confirmation_required`, 503 `audit_unavailable` (un acto sensible que no se
-  pudo apuntar antes: no se manda a HA), 504 `ha_timeout`, 502 `ha_action_failed`
+  (+ `reason`), 409 `confirmation_required`, 503 `audit_unavailable` (a sensitive act that could
+  not be recorded first: it is not sent to HA), 504 `ha_timeout`, 502 `ha_action_failed`
   (+ `ha_code`), 200 `{"ok": true}`.
-- `GET /home/ha/controls` (`home:read` o `home:control`): para quien llama, las acciones de
-  cada entidad con su decisión. Es lo que pinta el panel.
-- `GET|PUT|DELETE /home/ha/policies[/{entity_id}]` (`home:admin`): el ajuste por entidad.
-- `GET /home/ha/actions` (`home:admin`): el registro, lo más reciente primero.
+- `GET /home/ha/controls` (`home:read` or `home:control`): for the caller, the actions of
+  each entity with their decision. It is what the panel draws.
+- `GET|PUT|DELETE /home/ha/policies[/{entity_id}]` (`home:admin`): the per-entity setting.
+- `GET /home/ha/actions` (`home:admin`): the record, most recent first.
 
-Desde que la entidad y la acción se conocen, cada salida se cuenta y va al log a INFO sin
-`entity_id` (es contenido de HA: solo a DEBUG; el log de acceso lo enmascara,
-`core/logging.HaEntityAccessFilter`). El registro (sin parámetros) guarda solo lo que llega a
-la política: un 422 del catálogo no.
-Del cuerpo nunca sale un valor: solo el campo y el tipo de fallo. De HA nunca sale su texto.
+No value ever leaves the body: only the field and the kind of failure. HA's text never leaves.
 """
 
 import asyncio
 import json
 import logging
 import re
-import time
 from datetime import UTC, datetime
 from typing import Any, cast, get_args
 
@@ -47,60 +43,41 @@ from fogar_gateway.api.deps import (
     require_scope,
 )
 from fogar_gateway.db.models import DEFAULT_HOME_ID
-from fogar_gateway.services.audit import (
-    AuditUnavailable,
-    add_audit,
-    audit,
-    audit_required,
-    worth_recording,
-)
+from fogar_gateway.services.audit import add_audit
 from fogar_gateway.services.authz import ACTIONS, Actor
 from fogar_gateway.services.authz import Decision as AuthzDecision
 from fogar_gateway.services.ha import actions as catalog
-from fogar_gateway.services.ha import store
-from fogar_gateway.services.ha.client import HaError
+from fogar_gateway.services.ha import control, store
 from fogar_gateway.services.ha.home import HomeAssistantHome
 from fogar_gateway.services.ha.policy import (
     Decision,
-    DenyReason,
     Override,
-    action_of,
     actor_kind,
+    kind_of,
     safe_decide,
     security_floor,
 )
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import HOME_CONTROL, HOME_READ
-from fogar_gateway.services.stats import HaActionOutcome, gateway_stats
 
 logger = logging.getLogger(__name__)
 
-# Cada cuánto se poda el registro (además de al arrancar): `store.prune`.
+# How often the record is pruned (besides at startup): `store.prune`. The prune every N rows is
+# `control.ACTIONS_PRUNE_EVERY_ROWS`.
 ACTIONS_PRUNE_EVERY_S = 86_400
-# ...y cada tantos apuntes, para que un ráfaga no deje crecer el registro hasta la poda diaria.
-ACTIONS_PRUNE_EVERY_ROWS = 1_000
-_recorded_since_prune = 0  # en proceso: un reinicio lo pone a 0 (la poda de arranque ya cubre)
 
 ACTIONS_LIMIT_DEFAULT = 50
 ACTIONS_LIMIT_MAX = 200
 
 _ENTITY_ID = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
-# Un nombre de acción o de parámetro con forma de serlo: lo único que vuelve a quien llama,
-# va a un log o se guarda en el registro.
-_ACTION_NAME = re.compile(r"[a-z_]{1,64}")
-_PARAM_NAME = re.compile(r"[a-z_]{1,32}")
-_HA_CODE = re.compile(r"[a-z_]{1,64}")
 _POSITIVE_INT = re.compile(r"[0-9]{1,18}")
 _MODES: frozenset[str] = frozenset(get_args(Override))
-# `HaError.code` que significan «el túnel no está»: sin copia, cerrado o reabierto a mitad, o
-# cortado por una resincronización (decisión 10 de la spec).
-_UNAVAILABLE_CODES = frozenset({"unavailable", "closed", "interrupted"})
 
 router = APIRouter(prefix="/home/ha", tags=["home-assistant"])
 
 
 class ActionRequest(BaseModel):
-    """El cuerpo de una orden. Estricto: ni conversiones (`"confirm": 1`) ni claves de más."""
+    """An order's body. Strict: no conversions (`"confirm": 1`) and no extra keys."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -120,8 +97,8 @@ def _error(status_code: int, code: str, **extra: object) -> HTTPException:
 
 
 def _home_id(principal: Principal) -> str:
-    """El hogar de quien llama. La copia de HA es una por gateway y la política y el registro
-    son del hogar único (`DEFAULT_HOME_ID`): un aparato de otro hogar no actúa sobre ella."""
+    """The caller's home. The HA copy is one per gateway and the policy and the record belong to
+    the single home (`DEFAULT_HOME_ID`): a device of another home does not act on it."""
     home_id = principal.device.home_id if isinstance(principal, Caller) else DEFAULT_HOME_ID
     if home_id != DEFAULT_HOME_ID:
         raise _error(403, "ha_other_home")
@@ -136,8 +113,33 @@ def _invalid(field: str, error: str) -> HTTPException:
     return _error(422, "invalid_params", field=field, error=error)
 
 
+def _failure(result: control.Result, home: HomeAssistantHome) -> HTTPException:
+    """The HTTP response for a `control.Result` that is not `ok`."""
+    match result.outcome:
+        case "not_found":
+            return _error(404, "entity_not_found")
+        case "ha_unavailable":
+            return _unavailable(home)
+        case "unsupported_action":
+            return _error(422, "unsupported_action")
+        case "invalid_params":
+            return _invalid(result.field or "params", result.error or "type")
+        case "denied":
+            return _error(403, "action_not_allowed", reason=result.reason)
+        case "confirmation_required":
+            return _error(409, "confirmation_required")
+        case "audit_unavailable":
+            return _error(503, "audit_unavailable")
+        case "ha_timeout":
+            return _error(504, "ha_timeout")
+        case _:  # ha_action_failed (`ok` never gets here)
+            return _error(
+                502, "ha_action_failed", **({"ha_code": result.ha_code} if result.ha_code else {})
+            )
+
+
 def _parse[M: BaseModel](model: type[M], raw: bytes) -> M:
-    """El cuerpo, o 422 `invalid_params` con el campo y el tipo de fallo; nunca el valor."""
+    """The body, or 422 `invalid_params` with the field and the kind of failure; never the value."""
     try:
         return model.model_validate(json.loads(raw))
     except ValidationError as e:
@@ -147,13 +149,13 @@ def _parse[M: BaseModel](model: type[M], raw: bytes) -> M:
         error = {"missing": "missing", "extra_forbidden": "unknown"}.get(kind, "type")
         logger.debug("ha: cuerpo inválido field=%s error=%s", field, kind)
         raise _invalid(str(field), error) from None
-    except (ValueError, RecursionError):  # no es JSON (o no es UTF-8, o anida sin fin)
+    except (ValueError, RecursionError):  # not JSON (or not UTF-8, or nests endlessly)
         logger.debug("ha: cuerpo inválido field=body error=json")
         raise _invalid("body", "type") from None
 
 
 def _entity(home: HomeAssistantHome, entity_id: str) -> dict:
-    """La entidad de la copia, o 503 (copia no lista) o 404 (no está)."""
+    """The entity in the copy, or 503 (copy not ready) or 404 (not there)."""
     if home.status != "ready":
         raise _unavailable(home)
     entity = home.entity(entity_id)
@@ -162,107 +164,10 @@ def _entity(home: HomeAssistantHome, entity_id: str) -> dict:
     return entity
 
 
-def _exposed(entity: dict) -> bool | None:
-    """Solo `True` es «expuesta»; lo que no sea un bool es «HA no lo dijo»."""
-    value = entity.get("exposed")
-    return value if isinstance(value, bool) else None
-
-
-async def _visible_entity(
-    home: HomeAssistantHome, entity_id: str, principal: Principal, who: Actor
-) -> dict:
-    """`_entity`, y para un `limited` lo no expuesto a Assist no existe (como en `/home/ha/home`,
-    el stream y `/controls`): el mismo 404, sin sondear con 422 vs 404 ni dejar fila en el registro
-    de acciones. El admin y la máquina siguen viendo los motivos de la política. El 404 deja un deny
-    `not_exposed` en la auditoría (quien llama no lo ve)."""
-    entity = _entity(home, entity_id)
-    if actor_kind(principal) == "limited" and _exposed(entity) is not True:
-        act = ACTIONS["ha.entity.act"]
-        await audit(
-            who, AuthzDecision("deny", "not_exposed", act.level, act.id),
-            resource_type="ha_entity", resource_id=entity_id,
-        )
-        raise _error(404, "entity_not_found")
-    return entity
-
-
-class _Order:
-    """Una orden desde que se conocen su entidad y su acción: quién, sobre qué, y cómo acaba."""
-
-    def __init__(self, principal: Principal, who: Actor, entity_id: str, action: str) -> None:
-        self.started = time.monotonic()
-        self.who = who  # la identidad completa, para la auditoría
-        self.decision: AuthzDecision | None = None  # la de la política, en cuanto se conoce
-        device = principal.device if isinstance(principal, Caller) else None
-        self.home_id = _home_id(principal)
-        self.actor: store.Actor = "device" if device else "machine"
-        self.client_id = device.id if device else None
-        self.user_id = device.user_id if device else None
-        self.entity_id = entity_id
-        self.domain = entity_id.split(".", 1)[0]
-        # Lo que manda quien llama solo se apunta si tiene forma de nombre de acción.
-        self.action = action if _ACTION_NAME.fullmatch(action) else "?"
-
-    async def finish(
-        self, outcome: HaActionOutcome, reason: str | None = None, *, record: bool = True
-    ) -> None:
-        """Cuenta, loguea y apunta la salida. Nunca cambia la respuesta de la orden.
-
-        `record=False` para lo que no llega a la política (`invalid`): se cuenta y se loguea,
-        pero el registro solo guarda órdenes con entidad y acción válidas (y así nadie lo
-        llena a base de peticiones mal hechas)."""
-        ms = int((time.monotonic() - self.started) * 1000)
-        gateway_stats.ha_action(outcome)
-        who = self.client_id or "machine"
-        logger.info(
-            "ha: acción client_id=%s domain=%s action=%s outcome=%s ms=%d",
-            who, self.domain, self.action, outcome, ms,
-        )
-        logger.debug(
-            "ha: acción client_id=%s entity_id=%s action=%s outcome=%s reason=%s",
-            who, self.entity_id, self.action, outcome, reason,
-        )
-        if not record:
-            return
-        if self.decision is not None and worth_recording(self.who, self.decision):
-            await audit(
-                self.who, self.decision, resource_type="ha_entity", resource_id=self.entity_id,
-                outcome=outcome, duration_ms=ms, target=f"{self.domain}.{self.action}",
-            )
-        global _recorded_since_prune
-        try:
-            await asyncio.to_thread(
-                store.record_action, self.home_id, self.actor, self.client_id, self.user_id,
-                self.entity_id, self.action, outcome, reason,
-            )
-            _recorded_since_prune += 1
-            if _recorded_since_prune >= ACTIONS_PRUNE_EVERY_ROWS:
-                _recorded_since_prune = 0
-                await asyncio.to_thread(store.prune, datetime.now(UTC))
-        except Exception as e:  # noqa: BLE001 — frontera: un fallo al apuntar no cambia lo que ya pasó con la orden (HA pudo ejecutarla)
-            logger.error("ha: no se pudo apuntar la acción (%s)", describe_error(e))
-
-
-async def _resolve(
-    order: _Order, entity: dict, body: ActionRequest
-) -> tuple[catalog.ActionSpec, dict]:
-    try:
-        return catalog.resolve(entity, body.action, body.params)
-    except catalog.UnsupportedAction:
-        await order.finish("invalid", "unsupported_action", record=False)
-        raise _error(422, "unsupported_action") from None
-    except catalog.InvalidParams as e:
-        # La clave la escribe quien llama: solo vuelve si tiene forma de nombre de parámetro.
-        field = e.field if _PARAM_NAME.fullmatch(e.field) else "params"
-        logger.debug("ha: parámetros inválidos field=%s error=%s", field, e.error)
-        await order.finish("invalid", "invalid_params", record=False)
-        raise _invalid(field, e.error) from None
-
-
-# `:path` en las rutas con `entity_id`: un id con barras (`light.x/../y`) llega aquí y es el
-# mismo 404 `entity_not_found`, en vez de caer en otra ruta.
-# La política de HA es la vista de `authorize` sobre estas dos acciones (`safe_decide`): la ruta las
-# declara y decide ella (un `confirm`, una exposición, un ajuste por entidad).
+# `:path` in the routes with `entity_id`: an id with slashes (`light.x/../y`) gets here and is the
+# same 404 `entity_not_found`, instead of falling into another route.
+# HA's policy is `authorize`'s view of these two actions (`safe_decide`): the route declares them
+# and `control.act` decides (a `confirm`, an exposure, a per-entity setting).
 @router.post(
     "/entities/{entity_id:path}/actions",
     dependencies=[
@@ -275,67 +180,24 @@ async def post_action(
     principal: Principal = Depends(require_scope(HOME_CONTROL)),
     who: Actor = Depends(current_actor),
 ) -> dict:
-    # 1. Un id con forma rara no llega ni a la copia, ni a la BD, ni a HA.
+    # 1. An id of odd shape reaches neither the copy, nor the DB, nor HA.
     if not _ENTITY_ID.fullmatch(entity_id):
         raise _error(404, "entity_not_found")
     home: HomeAssistantHome = request.app.state.ha_home
-    # El cuerpo se lee ya (es el único `await` hasta el paso 4) pero se mira después de la
-    # copia y la entidad: el orden de las respuestas es el de la tabla.
+    # The body is read now (the only `await` until the entity is looked up) but looked at after
+    # the copy and the entity: the order of the responses is the table's.
     raw = await request.body()
-    # 2 y 3. La copia lista y la entidad en ella (para un `limited`, solo si está expuesta).
-    entity = await _visible_entity(home, entity_id, principal, who)
+    # 2 and 3. The ready copy and the entity in it (for a `limited`, only if exposed).
+    # The same kind `Requester.for_actor` gives below: it comes from the audited identity.
+    entity = await control.visible_entity(home, entity_id, kind_of(who), who)
+    if isinstance(entity, control.Result):
+        raise _failure(entity, home)
     body = _parse(ActionRequest, raw)
-    order = _Order(principal, who, entity_id, body.action)
-    # 4. El catálogo: la acción existe para esta entidad y sus parámetros valen.
-    await _resolve(order, entity, body)
-    # 5. La política. Leer el ajuste es un `await`: después se vuelve a mirar la copia, para
-    # decidir y mandar con la entidad (y su exposición a Assist) de este mismo instante.
-    overrides = await asyncio.to_thread(store.overrides, order.home_id)
-    entity = await _visible_entity(home, entity_id, principal, who)
-    spec, data = await _resolve(order, entity, body)
-    decision = safe_decide(
-        actor_kind(principal),
-        catalog.level_of(spec, entity),
-        _exposed(entity),
-        overrides.get(entity_id),
-        security=security_floor(spec.domain, spec.action, entity.get("device_class")),
-    )
-    # El motivo fino va a la auditoría; si la política falló, un deny `policy_error`.
-    order.decision = decision.fine or AuthzDecision(
-        "deny", "policy_error", "sensitive", action_of("delicate").id
-    )
-    if decision.kind == "deny":
-        reason: DenyReason = decision.reason or "policy_error"
-        await order.finish("denied", reason)
-        raise _error(403, "action_not_allowed", reason=reason)
-    if decision.kind != "allow" and not (decision.kind == "confirm" and body.confirm is True):
-        await order.finish("confirmation_required")
-        raise _error(409, "confirmation_required")
-    # 6. Un acto sensible queda apuntado ANTES de mandarlo (fila `executing`; `finish` apunta el
-    # resultado en una segunda): si no se puede apuntar, no se manda (503, sin tocar HA).
-    if order.decision.level == "sensitive":
-        try:
-            await audit_required(
-                order.who, order.decision, resource_type="ha_entity", resource_id=entity_id,
-                outcome="executing", target=f"{order.domain}.{order.action}",
-            )
-        except AuditUnavailable:
-            await order.finish("audit_unavailable")
-            raise _error(503, "audit_unavailable") from None
-    # HA. `call_service` comprueba el túnel antes de su primer `await`.
-    try:
-        await home.call_service(spec.domain, spec.service, data, entity_id)
-    except HaError as e:
-        if e.code == "timeout":
-            await order.finish("ha_timeout")
-            raise _error(504, "ha_timeout") from None
-        if e.code in _UNAVAILABLE_CODES:
-            await order.finish("ha_unavailable")
-            raise _unavailable(home) from None
-        ha_code = e.code if e.code != "error" and _HA_CODE.fullmatch(e.code) else None
-        await order.finish("ha_action_failed", ha_code)
-        raise _error(502, "ha_action_failed", **({"ha_code": ha_code} if ha_code else {})) from None
-    await order.finish("ok")
+    req = control.Requester.for_actor(who, _home_id(principal))
+    # 4 to 6. Catalog, policy, prior audit, HA and record (`control.act`).
+    result = await control.act(home, entity, req, body.action, body.params, body.confirm)
+    if result.outcome != "ok":
+        raise _failure(result, home)
     return {"ok": True}
 
 
@@ -348,12 +210,12 @@ async def get_controls(
     if home.status != "ready":
         raise _unavailable(home)
     overrides = await asyncio.to_thread(store.overrides, _home_id(principal))
-    if home.status != "ready":  # cambió mientras se leía la BD
+    if home.status != "ready":  # it changed while the DB was being read
         raise _unavailable(home)
     actor = actor_kind(principal)
-    # Quien ve la casa sin `home:control` no puede actuar: lo mismo que le diría el `POST`,
-    # sin evaluar la política: cada fila sale `deny missing_scope` en la respuesta (un 200, no un
-    # acceso denegado: no deja fila de auditoría).
+    # Whoever sees the house without `home:control` cannot act: the same the `POST` would say,
+    # without evaluating the policy: every row comes out `deny missing_scope` in the response (a
+    # 200, not an access denied: it leaves no audit row).
     can_act = not isinstance(principal, Caller) or HOME_CONTROL in principal.device.scopes
     out: dict[str, list[dict]] = {}
     for entity in home.entities():
@@ -362,9 +224,9 @@ async def get_controls(
         if not isinstance(entity_id, str) or not specs:
             continue
         override = overrides.get(entity_id)
-        exposed = _exposed(entity)
+        exposed = control.exposed(entity)
         if actor == "limited" and exposed is not True:
-            continue  # como `/home/ha/home` y el stream: lo no expuesto no existe para él
+            continue  # as `/home/ha/home` and the stream: what is not exposed does not exist for them
         rows = []
         for spec in specs:
             level = catalog.level_of(spec, entity)
@@ -386,8 +248,8 @@ async def get_controls(
 @router.get("/policies", dependencies=[gate("ha.policies.read")])
 async def get_policies(principal: Principal = Depends(current_principal)) -> dict:
     rows = await asyncio.to_thread(store.list_overrides, _home_id(principal))
-    # `mode` es lo guardado tal cual; `known: false` = un valor fuera del contrato (la política
-    # lo trata como `blocked`), para que el panel lo señale.
+    # `mode` is what is stored as is; `known: false` = a value outside the contract (the policy
+    # treats it as `blocked`), so the panel flags it.
     return {"policies": [{**row, "known": row["mode"] in _MODES} for row in rows]}
 
 
@@ -402,7 +264,7 @@ async def put_policy(
     if not _ENTITY_ID.fullmatch(entity_id):
         raise _error(404, "entity_not_found")
     raw = await request.body()
-    # Solo se ajusta una entidad que está en la copia (sin copia no se sabe si existe).
+    # Only an entity that is in the copy gets a setting (without a copy it is not known whether it exists).
     _entity(request.app.state.ha_home, entity_id)
     body = _parse(PolicyRequest, raw)
     if body.mode not in _MODES:
@@ -411,7 +273,7 @@ async def put_policy(
     by_kind: store.Actor = "device" if by else "machine"
     await asyncio.to_thread(
         store.set_override, _home_id(principal), entity_id, cast(Override, body.mode), by_kind, by,
-        lambda s: add_audit(  # `manage`: la fila va en la transacción del ajuste
+        lambda s: add_audit(  # `manage`: the row goes in the setting's transaction
             s, actor, decision, resource_type="ha_entity", resource_id=entity_id, target=body.mode
         ),
     )
@@ -426,7 +288,7 @@ async def delete_policy(
     actor: Actor = Depends(current_actor),
     decision: AuthzDecision = gate("ha.policies.delete"),
 ) -> dict:
-    # No mira la copia: la fila de una entidad que ya no está en HA se puede borrar.
+    # It does not look at the copy: the row of an entity that is no longer in HA can be deleted.
     if not _ENTITY_ID.fullmatch(entity_id) or not await asyncio.to_thread(
         store.delete_override, _home_id(principal), entity_id,
         lambda s: add_audit(s, actor, decision, resource_type="ha_entity", resource_id=entity_id),
@@ -449,7 +311,7 @@ async def get_actions(
     limit: str | None = None,
     principal: Principal = Depends(current_principal),
 ) -> dict:
-    # `before`: un `id` (entero positivo) o nada. `limit`: se recorta a 1..200.
+    # `before`: an `id` (positive integer) or nothing. `limit`: clamped to 1..200.
     before_id = None if before is None else _positive_int("before", before)
     size = ACTIONS_LIMIT_DEFAULT
     if limit is not None:
@@ -463,12 +325,12 @@ async def get_actions(
 
 
 async def prune_actions_loop() -> None:
-    """La poda del registro: una al arrancar y otra cada `ACTIONS_PRUNE_EVERY_S`. La arranca
-    el lifespan y la cancela su `Teardown`."""
+    """Pruning the record: one at startup and another every `ACTIONS_PRUNE_EVERY_S`. The lifespan
+    starts it and its `Teardown` cancels it."""
     while True:
         try:
             removed = await asyncio.to_thread(store.prune, datetime.now(UTC))
-        except Exception as e:  # noqa: BLE001 — frontera: tarea de fondo; un fallo de la poda no para el gateway y se reintenta en la siguiente
+        except Exception as e:  # noqa: BLE001 — boundary: background task; a failed prune does not stop the gateway and is retried on the next one
             logger.warning("ha: la poda del registro de acciones falló (%s)", describe_error(e))
         else:
             if removed:
