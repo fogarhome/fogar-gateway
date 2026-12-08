@@ -198,6 +198,8 @@ describe('control (#464)', () => {
     expect(accionLegible('script', 'turn_on')).toBe('Ejecutar')
     expect(accionLegible('button', 'press')).toBe('Pulsar')
     expect(accionLegible('alarm_control_panel', 'alarm_disarm')).toBe('Desarmar')
+    expect(accionLegible('vacuum', 'return_to_base')).toBe('Volver a la base')
+    expect(accionLegible('vacuum', 'start')).toBe('Iniciar')
     expect(accionLegible('x', 'accion_rara')).toBe('accion_rara')
   })
 

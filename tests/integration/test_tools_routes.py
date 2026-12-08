@@ -15,7 +15,7 @@ from fogar_gateway.db.models import (
 )
 from fogar_gateway.services import events as ev
 from fogar_gateway.services.auth import hash_key
-from fogar_gateway.services.tools.catalog import ToolCatalog
+from fogar_gateway.services.tools.catalog import ToolCatalog, ToolSpec
 from tests.integration.conftest import ADMIN_TOKEN, CLIENT_ID, VALID_KEY
 from tests.integration.test_auth import _add_user
 from tests.integration.test_events_route import _read
@@ -144,6 +144,24 @@ def test_catalog_unknown_family_422(client, tv):
     assert r.status_code == 422
     d = r.json()["detail"]
     assert d["field"] == "family" and d["error"] == "unknown_tool"
+
+
+def test_catalog_of_a_gateway_family_is_reserved_422(client, tv, db_engine):
+    # `ha` is reserved even when the plugin knows it; a registered family is reserved too
+    client.app.state.tools_known = lambda: {**KNOWN, "ha": frozenset({"ha_like"}), "cams": frozenset()}
+
+    async def handler(call):
+        return None
+
+    spec = ToolSpec("cam_x", "d", {"type": "object"}, False, 5, "operate")
+    client.app.state.tool_catalog.register_gateway_tool("cams", spec, handler)
+    for family in ("ha", "cams"):
+        r = _put(client, {"family": family, "tools": []})
+        assert r.status_code == 422, r.text
+        d = r.json()["detail"]
+        assert d["code"] == "invalid_catalog" and d["field"] == "family" and d["error"] == "reserved"
+    assert _profiles(db_engine) == []
+    client.app.state.tools_known = lambda: KNOWN
 
 
 def test_catalog_without_plugin_is_unknown_tool(client, tv):

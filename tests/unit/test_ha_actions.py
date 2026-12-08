@@ -64,6 +64,12 @@ SPEC = {
         "set_valve_position": "delicate",
     },
     "siren": {"turn_off": "everyday", "turn_on": "delicate"},
+    "vacuum": {
+        "start": "everyday",
+        "pause": "everyday",
+        "stop": "everyday",
+        "return_to_base": "everyday",
+    },
 }
 
 SPEC_PARAMS = {
@@ -104,6 +110,11 @@ SPEC_FEATURES = {
     ("valve", "set_valve_position"): 4,
     ("siren", "turn_on"): 1,
     ("siren", "turn_off"): 2,
+    # `VacuumEntityFeature` in HA core: PAUSE 4, STOP 8, RETURN_HOME 16, START 8192.
+    ("vacuum", "pause"): 4,
+    ("vacuum", "stop"): 8,
+    ("vacuum", "return_to_base"): 16,
+    ("vacuum", "start"): 8192,
 }
 
 
@@ -139,6 +150,27 @@ def test_catalog_matches_spec():
             assert (spec.domain, spec.action, spec.service) == (domain, action, action)
             assert spec.params == SPEC_PARAMS.get((domain, action), ())
             assert spec.feature == SPEC_FEATURES.get((domain, action))
+
+
+def test_vacuum_actions_follow_each_entitys_features():
+    # Roborock-like: START | STOP | PAUSE | RETURN_HOME | STATE (+ FAN_SPEED, LOCATE...).
+    full = entity("vacuum.conga", supported_features=8192 | 8 | 4 | 16 | 4096 | 32 | 512)
+    assert [s.action for s in available(full)] == ["start", "pause", "stop", "return_to_base"]
+    spec, data = resolve(full, "return_to_base", None)
+    assert (spec.domain, spec.service, data) == ("vacuum", "return_to_base", {})
+    # A vacuum that can start and stop but has no dock command and cannot pause.
+    basic = entity("vacuum.barato", supported_features=8192 | 8 | 4096)
+    assert [s.action for s in available(basic)] == ["start", "stop"]
+    for action in ("return_to_base", "pause"):
+        with pytest.raises(UnsupportedAction):
+            resolve(basic, action, None)
+    # No `supported_features` at all: nothing is offered. Brand commands never are.
+    assert available(entity("vacuum.sin_datos")) == []
+    for action in ("send_command", "clean_spot", "set_fan_speed", "locate"):
+        with pytest.raises(UnsupportedAction):
+            resolve(full, action, None)
+    assert _invalid(full, "start", {"speed": 1}) == ("speed", "unknown")
+    assert level_of(spec, full) == "everyday"
 
 
 def test_catalog_never_takes_a_code():

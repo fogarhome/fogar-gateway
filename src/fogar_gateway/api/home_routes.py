@@ -109,7 +109,7 @@ from fogar_gateway.services.scopes import (
     to_list,
 )
 from fogar_gateway.services.tools import store as tools_store
-from fogar_gateway.services.tools.catalog import HOUSEHOLD_FAMILIES, TOOL_NAME
+from fogar_gateway.services.tools.catalog import HOUSEHOLD_FAMILIES, TOOL_NAME, GatewayProvider
 
 _ROTATE_KEY_ATTEMPTS = 3
 
@@ -538,6 +538,9 @@ def create_client_record(
     no, uno nuevo. Guarda solo el hash de `body.client_key` (M20): quien necesite enseñar la
     clave la pone en `body` antes. `on_add(session, record)` escribe lo que deba ir en la transacción
     del alta (la auditoría): si falla, no hay aparato."""
+    if client_id == GatewayProvider.id:
+        # Reserved: the call log shows a gateway tool's provider under this id (`tools.store`).
+        raise ValueError("reserved client id")
     _check_agent_consistency(body.default_agent, body.allowed_agents)
     scopes = normalize_scopes(body.scopes) if body.scopes is not None else DEFAULT_SCOPES
     if user_id is None:
