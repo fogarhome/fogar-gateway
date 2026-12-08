@@ -106,6 +106,28 @@ export const TURN_PROGRESS: Record<string, string> = {
   thinking: 'Pensando…',
 }
 
+/** What the agent is doing, by tool name (OpenClaw's own tools and Fogar's families). An unknown
+ * tool keeps its name: «Usando ha_call_service…». User-facing (es). */
+export const TOOL_PROGRESS: Record<string, string> = {
+  exec: 'Ejecutando un comando…',
+  process: 'Revisando un proceso…',
+  read: 'Leyendo un archivo…',
+  write: 'Escribiendo un archivo…',
+  edit: 'Editando un archivo…',
+  apply_patch: 'Editando un archivo…',
+  web_search: 'Buscando en la web…',
+  web_fetch: 'Leyendo una página…',
+  browser: 'Usando el navegador…',
+  memory_search: 'Buscando en la memoria…',
+  memory_get: 'Buscando en la memoria…',
+  sessions_spawn: 'Pidiendo ayuda a otro agente…',
+  image: 'Mirando una imagen…',
+  pdf: 'Leyendo un PDF…',
+  tts: 'Preparando la voz…',
+  cron: 'Programando una tarea…',
+  message: 'Enviando un mensaje…',
+}
+
 /** Modos de entrada y salida de una sesión. */
 export const MODE: Record<string, string> = {
   audio: 'Voz',

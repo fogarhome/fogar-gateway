@@ -139,7 +139,7 @@ describe('ConversacionView: regiones vivas (C7)', () => {
       copia.querySelectorAll('[aria-hidden="true"]').forEach((n) => n.remove())
       return copia.textContent ?? ''
     }
-    const anuncios = vivas.filter((r) => leido(r).includes('Usando ha_call_service…'))
+    const anuncios = vivas.filter((r) => leido(r).includes('Usando la casa…'))
     expect(anuncios).toHaveLength(1)
     expect(anuncios[0]!.closest('.vivos')).toBeNull()
   })
