@@ -41,23 +41,32 @@ describe('MensajeConversacion: Markdown', () => {
 })
 
 describe('MensajeConversacion: el progreso', () => {
-  it('lo enseña en una línea visual oculta al lector y no lleva región viva propia', async () => {
+  it('before any text, the progress is the message itself (no lone caret), hidden from the reader', async () => {
     const { el, state } = mount({ escribiendo: true, progreso: null })
-    expect(el.querySelector('[aria-live]')).toBeNull() // lo anuncia ConversacionView, una sola vez
-    expect(el.querySelector('.progreso')).toBeNull()
+    expect(el.querySelector('[aria-live]')).toBeNull() // ConversacionView announces it, once
+    expect(el.querySelector('.trabajando')?.textContent).toBe('Pensando…')
+    expect(el.querySelector('.texto.escribiendo')).toBeNull()
 
-    state.progreso = 'Pensando…'
+    state.progreso = 'Ejecutando un comando…'
     await nextTick()
-    const visual = el.querySelector('.progreso')!
-    expect(visual.textContent).toBe('Pensando…')
+    const visual = el.querySelector('.trabajando')!
+    expect(visual.textContent).toBe('Ejecutando un comando…')
     expect(visual.getAttribute('aria-hidden')).toBe('true')
     expect(el.querySelector('[aria-live]')).toBeNull()
   })
 
-  it('al terminar la respuesta la línea visible desaparece', async () => {
+  it('once text arrives, the progress goes to a small line under it', async () => {
     const { el, state } = mount({ escribiendo: true, progreso: 'Pensando…' })
+    state.texto = 'Hola'
+    await nextTick()
+    expect(el.querySelector('.trabajando')).toBeNull()
+    expect(el.querySelector('.progreso')?.textContent).toBe('Pensando…')
+  })
+
+  it('when the reply ends, no progress line remains', async () => {
+    const { el, state } = mount({ escribiendo: true, progreso: 'Pensando…', texto: 'Hola' })
     state.escribiendo = false
     await nextTick()
-    expect(el.querySelector('.progreso')).toBeNull()
+    expect(el.querySelector('.progreso, .trabajando')).toBeNull()
   })
 })

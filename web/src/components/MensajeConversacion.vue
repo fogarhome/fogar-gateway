@@ -25,9 +25,11 @@ defineProps<{
       <span class="quien">{{ quien }}</span><template v-if="push"> · sin que le preguntaras</template><template v-if="hora"> · <time>{{ hora }}</time></template>
     </p>
     <MarkdownTexto v-if="!propio && texto" class="texto" :class="{ escribiendo }" :text="texto" :tarjetas="!escribiendo" />
+    <!-- No text yet: what it is doing IS the message (no lone caret block above a tiny line). -->
+    <p v-else-if="escribiendo && !propio" class="trabajando" aria-hidden="true">{{ progreso || 'Pensando…' }}</p>
     <p v-else-if="texto || escribiendo" class="texto" :class="{ escribiendo }">{{ texto }}</p>
     <p v-else-if="!aviso" class="texto fg-tenue">(sin texto)</p>
-    <p v-if="escribiendo && progreso" class="progreso fg-meta" aria-hidden="true">{{ progreso }}</p>
+    <p v-if="escribiendo && progreso && texto" class="progreso fg-meta" aria-hidden="true">{{ progreso }}</p>
     <!-- Sin región viva propia: el progreso lo anuncia ConversacionView en una sola, fuera de `.vivos`
          (regiones anidadas se anuncian dos veces). -->
     <p v-if="aviso" class="aviso">{{ aviso }}</p>
@@ -204,6 +206,33 @@ p.escribiendo::after,
 /* En qué está Fogar antes de escribir: una línea tenue bajo el cursor, sin ocupar su sitio. */
 .progreso {
   overflow-wrap: anywhere;
+}
+/* Before the first words: the progress line in body size, with a slow sheen running through it. */
+.trabajando {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--hueso-tenue);
+  background: linear-gradient(90deg, var(--hueso-tenue) 0%, var(--hueso) 50%, var(--hueso-tenue) 100%) 0 0 / 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: brillo 2.2s linear infinite;
+  align-self: flex-start;
+}
+@keyframes brillo {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .trabajando {
+    animation: none;
+    -webkit-text-fill-color: currentColor;
+  }
 }
 .aviso {
   margin: 0;

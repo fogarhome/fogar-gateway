@@ -289,7 +289,7 @@ watch(firma, () => {
         <FgBoton tam="sm" :ocupado="cargando" @click="cargarHistoria()">Reintentar</FgBoton>
       </div>
       <p v-else-if="!historia && cargando" class="fg-meta">Leyendo lo que se dijo…</p>
-      <p v-else-if="vacia" class="fg-meta">Todavía no habéis hablado. Escribe abajo para empezar.</p>
+      <p v-else-if="vacia" class="vacia">Todavía no habéis hablado. Escribe abajo para empezar.</p>
       <!-- Siempre en el DOM y solo cambia su texto: una región creada con su texto ya puesto no se anuncia. -->
       <span class="fg-solo-lector" aria-live="polite">{{ progresoVivo }}</span>
       <!-- The inner span is re-created on each announcement, so the same sentence twice is read twice. -->
@@ -459,6 +459,11 @@ textarea {
 }
 .linea {
   padding-left: 16px;
+}
+.vacia {
+  margin: 0;
+  font-size: 15px;
+  color: var(--hueso-suave);
 }
 .en-vivo {
   display: inline-flex;
