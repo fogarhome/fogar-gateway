@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from fogar_gateway.services.approvals import OPENCLAW_ACTOR
 from fogar_gateway.services.authz import Actor
 from fogar_gateway.services.conversations import Conversation
 from fogar_gateway.services.ha import agent_tools, control, store
@@ -198,6 +199,24 @@ async def test_lock_is_allowed_and_unlock_asks_for_approval(seen, speaker):
     assert result.description == "Entrada · Entrada (lock.entrada)"
 
 
+async def test_the_approval_shows_the_value_it_approves(seen):
+    seen.overrides = {"climate.salon": "all_delicate"}
+    home = FakeHome(
+        ent("cover.garaje", "Garaje", device_class="garage", area=None, attributes={"supported_features": 4}),
+        ent("valve.riego", "Riego", area=None, attributes={"supported_features": 4}),
+        ent("climate.salon", "Termostato", area=None, attributes={"supported_features": 1}),
+    )
+    garage = await check(home, "cover.garaje", "set_cover_position", params={"position": 30})
+    assert garage.title == "Mover a 30 % · Garaje"
+    assert garage.description == "Garaje (cover.garaje) · a 30 %"
+    valve = await check(home, "valve.riego", "set_valve_position", params={"position": 75})
+    assert valve.title == "Mover válvula a 75 % · Riego"
+    heat = await check(home, "climate.salon", "set_temperature", params={"temperature": 21.5})
+    assert heat.title == "Poner temperatura a 21.5° · Termostato"
+    # Bounded even with a long label and name.
+    assert garage.title is not None and len(garage.title) <= MAX_CHECK_TITLE
+
+
 @pytest.mark.parametrize(
     ("entity", "action", "params"),
     [
@@ -273,6 +292,34 @@ async def test_delicate_act_with_approver_runs_as_the_approver(seen):
     # Audited before it was sent and recorded as the approver, not the speaker.
     assert seen.required == [APPROVER]
     assert seen.records == [("home", "device", "own-mac", "u-own", "lock.entrada", "unlock", "ok", None)]
+
+
+async def test_an_approver_of_another_home_is_not_approved(seen):
+    home = FakeHome(ent("lock.entrada"))
+    other = Actor("person", "owner", "other-home", "u-x", "x-mac", frozenset({"home:admin"}), "http", "r2")
+    with pytest.raises(ToolFailure) as e:
+        await act(home, "lock.entrada", "unlock", HOUSEHOLD, approver=other)
+    assert e.value.code == NOT_APPROVED
+    assert home.calls == [] and seen.required == [] and seen.records == []
+
+
+async def test_an_openclaw_approval_runs_as_the_machine_and_is_audited_so(seen, monkeypatch):
+    """M1: an approval resolved in OpenClaw's Control UI arrives as the `system` actor (OpenClaw
+    operator access is root for Fogar, Sito 2026-12-07): it may run a delicate act, and both the
+    prior audit and the action record name the machine, never the speaker."""
+    assert (OPENCLAW_ACTOR.kind, OPENCLAW_ACTOR.home_id, OPENCLAW_ACTOR.trace_id) == (
+        "system", None, "openclaw-approval",
+    )
+    home = FakeHome(ent("lock.entrada", "Entrada", area="entrada"))
+    env = _Env(monkeypatch, home)
+    unlock = {"entity_id": "lock.entrada", "action": "unlock"}
+    assert (await env.calls.check(env.plugin_call(unlock, "tc-1"))).decision == "approval"
+    env.grants["tc-1"] = OPENCLAW_ACTOR
+    assert (await env.calls.handle(env.plugin_call(unlock, "tc-1"))).ok
+    assert home.calls == [("lock", "unlock", {}, "lock.entrada")]
+    assert seen.required == [OPENCLAW_ACTOR]
+    assert seen.records == [("home", "machine", None, None, "lock.entrada", "unlock", "ok", None)]
+    assert seen.audits[-1][0] is OPENCLAW_ACTOR
 
 
 async def test_an_approver_without_rights_is_refused_by_the_policy(seen):

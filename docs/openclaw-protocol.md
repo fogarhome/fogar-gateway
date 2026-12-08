@@ -1847,13 +1847,20 @@ Assistant copy, on offer only while it is `ready` (`HomeAssistantHome.on_ready_c
   (`actions.level_of`), the physical-security floor, the entity's setting and its exposure, for the
   speaker. An everyday act the policy allows is `allow`; anything sensitive is `approval` whoever
   speaks (the agent never does it alone), with the title `<action> · <entity>` (user-facing, es:
-  «Abrir cerradura · Entrada») and the description `<entity> · <room> (<entity_id>)`; a blocked or
+  «Abrir cerradura · Entrada») and the description `<entity> · <room> (<entity_id>)`; an action
+  with a value shows it in both, so a person approves the value too («Mover a 30 % · Garaje»,
+  description `… · a 30 %`; the validated value, bounded). The approval is bound to the checked
+  arguments (see above), so that value is the one that runs; a blocked or
   not exposed entity, or a failing policy, is `deny` with its reason.
 - **At execution** the handler decides again from the real arguments and the copy of that instant
   (an entity that stopped being exposed is `not_found`; a call whose check said `allow` but is now
   delicate is `not_approved`). A delicate act runs only with the approver of that very call, as the
-  approver (`control.act` with `confirm`; an approver without the right is refused by the policy);
-  anything else runs as the speaker. Every act goes through `control.act`: prior audit of a
+  approver (`control.act` with `confirm`; an approver without the right is refused by the policy;
+  a person of another home is `not_approved`); anything else runs as the speaker. An approval
+  resolved in OpenClaw's own Control UI arrives as the `system` actor (`OPENCLAW_ACTOR`): OpenClaw
+  operator access is root for Fogar (Sito, 2026-12-07), so it may run a delicate act, audited and
+  recorded as the machine (`system`, trace `openclaw-approval`), never as the speaker. Every act
+  goes through `control.act`: prior audit of a
   sensitive act, the action record (`home_actions`, the approver's or the speaker's device) and the
   `audit_events` row with the full identity.
 - Everything HA wrote (names, aliases, rooms, states, attribute strings) is cleaned
