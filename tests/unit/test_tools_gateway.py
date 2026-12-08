@@ -23,12 +23,15 @@ from fogar_gateway.services.tools.calls import (
     ToolFailure,
 )
 from fogar_gateway.services.tools.catalog import (
+    RESERVED_FAMILIES,
+    CatalogInvalid,
     CheckResult,
     DeviceCatalog,
     GatewayCall,
     GatewayProvider,
     ToolCatalog,
     ToolSpec,
+    parse_catalog,
 )
 
 SCHEMA = {
@@ -79,8 +82,10 @@ class Env:
             ) if sk == HOUSE_SK else None
         )
         self.turns: dict[str, SimpleNamespace] = {}
+        self.now = 1000.0
         self.calls = ToolCalls(
             self.catalog, hub, self.index, turn_of=self.turns.get, take_grant=self._take_grant,
+            clock=lambda: self.now,
         )
 
     async def _take_grant(self, sk, tc, tool):
@@ -149,17 +154,19 @@ def test_unavailable_gateway_tool_is_not_offered_and_notifies_when_it_comes_back
     assert catalog.provider_of("ha_like", 0.0) is not None and len(changes) == 2
 
 
-def test_a_failing_availability_callback_means_unavailable():
+def test_a_failing_availability_callback_means_unavailable_and_logs_only_its_type(caplog):
     catalog = ToolCatalog()
 
     def boom():
-        raise RuntimeError("secret")
+        raise RuntimeError("token=hunter2")
 
     async def handler(call):
         return None
 
     catalog.register_gateway_tool("ha", spec(), handler, available=boom)
-    assert catalog.provider_of("ha_like", 0.0) is None
+    with caplog.at_level(logging.DEBUG):
+        assert catalog.provider_of("ha_like", 0.0) is None
+    assert "RuntimeError" in caplog.text and "hunter2" not in caplog.text
 
 
 def test_duplicate_or_odd_names_are_refused():
@@ -312,18 +319,22 @@ async def test_concurrency_is_bounded(monkeypatch):
 
 async def test_a_check_tool_gets_the_approver_when_a_grant_exists_and_none_otherwise(monkeypatch):
     env = Env(monkeypatch)
+    decisions = iter(["allow", "approval", "allow"])
 
     async def check(call):
-        return CheckResult("approval", title="t")
+        return CheckResult(next(decisions), title="t")  # type: ignore[arg-type]
 
     env.register(check=check)
+    await env.calls.check(plugin_call())
     assert (await env.calls.handle(plugin_call())).ok
     assert env.seen[-1].approver is None
+    await env.calls.check(plugin_call())
     env.grants[(HOUSE_SK, "tc-1", "ha_like")] = APPROVER
     assert (await env.calls.handle(plugin_call())).ok
     assert env.seen[-1].approver == APPROVER
     # the speaker stays the turn's actor, and the grant is one use
     assert env.seen[-1].actor.kind == "unknown"
+    await env.calls.check(plugin_call())
     assert (await env.calls.handle(plugin_call())).ok and env.seen[-1].approver is None
     assert env.grant_asks == [(HOUSE_SK, "tc-1", "ha_like")] * 3
 
@@ -335,16 +346,22 @@ async def test_a_tool_without_check_or_sensitive_level_never_asks_for_a_grant(mo
     assert env.grant_asks == []
 
 
-async def test_a_grant_does_not_lift_a_check_tool_above_the_agent_ceiling(monkeypatch):
-    env = Env(monkeypatch)
+def test_a_check_tool_must_be_read_or_operate():
+    catalog = ToolCatalog()
+
+    async def handler(call):
+        return None
 
     async def check(call):
         return CheckResult("allow")
 
-    env.register(level="manage", check=check)
-    env.grants[(HOUSE_SK, "tc-1", "ha_like")] = APPROVER
-    assert (await env.calls.handle(plugin_call())).error == "not_allowed"
-    assert env.seen == []
+    for level in ("sensitive", "manage"):
+        with pytest.raises(ValueError):
+            catalog.register_gateway_tool("ha", spec(level=level), handler, check=check)
+    catalog.register_gateway_tool("ha", spec("r", level="read"), handler, check=check)
+    catalog.register_gateway_tool("ha", spec("o", level="operate"), handler, check=check)
+    # without check any level is fine
+    catalog.register_gateway_tool("ha", spec("s", level="sensitive"), handler)
 
 
 async def test_a_sensitive_gateway_tool_without_check_works_like_a_device_one(monkeypatch):
@@ -404,16 +421,13 @@ async def test_check_denies_what_is_unknown_unavailable_or_has_no_check(monkeypa
     assert (await env2.calls.check(plugin_call(sk=None))).decision == "deny"
 
 
-async def test_check_applies_the_agent_ceiling_and_the_arguments(monkeypatch):
-    env = Env(monkeypatch)
+async def test_check_applies_the_arguments(monkeypatch):
     asked: list[int] = []
 
     async def check(call):
         asked.append(1)
         return CheckResult("allow")
 
-    env.register(level="manage", check=check)
-    assert (await env.calls.check(plugin_call())).decision == "deny"
     env2 = Env(monkeypatch)
     env2.register(check=check)
     assert (await env2.calls.check(plugin_call(args={"bad": 1}))).decision == "deny"
@@ -456,3 +470,184 @@ def test_check_result_is_bounded_and_odd_decisions_deny():
     assert len(big["title"]) == 80 and len(big["description"]) == 512 and len(big["reason"]) == 200
     assert CheckResult("allow").to_plugin() == {"decision": "allow"}
     assert CheckResult("nope").to_plugin()["decision"] == "deny"  # type: ignore[arg-type]
+
+
+# --- a check tool never runs without the verdict of its check (M2) --------------------------------
+
+
+def _checking(env: Env, *decisions: str) -> None:
+    answers = iter(decisions)
+
+    async def check(call):
+        return CheckResult(next(answers), title="t")  # type: ignore[arg-type]
+
+    env.register(check=check)
+
+
+async def test_a_check_tool_without_a_prior_verdict_does_not_run(monkeypatch):
+    env = Env(monkeypatch)
+    _checking(env, "allow")
+    assert (await env.calls.handle(plugin_call())).error == "not_approved"
+    assert env.seen == []
+    # even with a grant: an approval is not a verdict
+    env.grants[(HOUSE_SK, "tc-1", "ha_like")] = APPROVER
+    assert (await env.calls.handle(plugin_call())).error == "not_approved"
+    assert env.seen == []
+
+
+async def test_an_allow_verdict_is_single_use(monkeypatch):
+    env = Env(monkeypatch)
+    _checking(env, "allow")
+    await env.calls.check(plugin_call())
+    assert (await env.calls.handle(plugin_call())).ok and len(env.seen) == 1
+    assert (await env.calls.handle(plugin_call())).error == "not_approved" and len(env.seen) == 1
+
+
+async def test_an_approval_verdict_needs_the_grant(monkeypatch):
+    env = Env(monkeypatch)
+    _checking(env, "approval", "approval")
+    await env.calls.check(plugin_call())
+    assert (await env.calls.handle(plugin_call())).error == "not_approved"  # no grant taken
+    assert env.seen == []
+    await env.calls.check(plugin_call())
+    env.grants[(HOUSE_SK, "tc-1", "ha_like")] = APPROVER
+    assert (await env.calls.handle(plugin_call())).ok
+    assert env.seen[-1].approver == APPROVER
+
+
+async def test_a_verdict_expires(monkeypatch):
+    env = Env(monkeypatch)
+    _checking(env, "allow", "allow")
+    await env.calls.check(plugin_call())
+    env.now += calls_mod.VERDICT_TTL_S + 1
+    assert (await env.calls.handle(plugin_call())).error == "not_approved"
+    await env.calls.check(plugin_call())
+    env.now += calls_mod.VERDICT_TTL_S - 1
+    assert (await env.calls.handle(plugin_call())).ok  # a 120 s approval still fits
+
+
+async def test_a_verdict_is_for_one_session_call_and_tool(monkeypatch):
+    env = Env(monkeypatch)
+    _checking(env, "allow", "allow")
+    await env.calls.check(plugin_call(tool_call_id="tc-1"))
+    assert (await env.calls.handle(plugin_call(tool_call_id="tc-2"))).error == "not_approved"
+    assert (await env.calls.handle(plugin_call(tool_call_id=None))).error == "not_approved"
+    assert env.seen == []
+    # a check without a tool call id leaves nothing to find
+    await env.calls.check(plugin_call(tool_call_id=None))
+    assert env.calls._verdicts.keys() == {(HOUSE_SK, "tc-1", "ha_like")}
+    assert (await env.calls.handle(plugin_call(tool_call_id="tc-1"))).ok
+
+
+async def test_deny_and_failed_checks_leave_no_verdict(monkeypatch):
+    env = Env(monkeypatch)
+    _checking(env, "deny", "maybe")
+    await env.calls.check(plugin_call())
+    await env.calls.check(plugin_call())
+    assert env.calls._verdicts == {}
+    assert (await env.calls.handle(plugin_call())).error == "not_approved"
+
+
+async def test_verdicts_are_bounded_and_the_oldest_goes_first(monkeypatch):
+    env = Env(monkeypatch)
+
+    async def check(call):
+        return CheckResult("allow")
+
+    env.register(check=check)
+    for i in range(calls_mod.MAX_VERDICTS + 10):
+        await env.calls.check(plugin_call(tool_call_id=f"tc-{i}"))
+    assert len(env.calls._verdicts) == calls_mod.MAX_VERDICTS
+    assert (HOUSE_SK, "tc-0", "ha_like") not in env.calls._verdicts
+    assert (HOUSE_SK, f"tc-{calls_mod.MAX_VERDICTS + 9}", "ha_like") in env.calls._verdicts
+
+
+# --- checks count against the cap and are bounded as a whole (L3, L4) ------------------------------
+
+
+async def test_checks_count_against_the_gateway_cap(monkeypatch):
+    env = Env(monkeypatch)
+    release = asyncio.Event()
+
+    async def check(call):
+        await release.wait()
+        return CheckResult("allow")
+
+    env.register(check=check)
+    tasks = [
+        asyncio.create_task(env.calls.check(plugin_call(tool_call_id=f"tc-{i}")))
+        for i in range(MAX_GATEWAY_IN_FLIGHT)
+    ]
+    for _ in range(100):
+        if env.calls._gateway_in_flight == MAX_GATEWAY_IN_FLIGHT:
+            break
+        await asyncio.sleep(0.01)
+    busy = await env.calls.check(plugin_call(tool_call_id="extra"))
+    assert busy.decision == "deny" and busy.reason == "busy"
+    assert (await env.calls.handle(plugin_call())).error == "device_busy"
+    release.set()
+    assert all(r.decision == "allow" for r in await asyncio.gather(*tasks))
+    assert env.calls._gateway_in_flight == 0
+
+
+async def test_a_slow_actor_lookup_is_inside_the_check_timeout(monkeypatch):
+    monkeypatch.setattr(calls_mod, "CHECK_TIMEOUT_S", 0.05)
+    env = Env(monkeypatch)
+
+    async def check(call):
+        return CheckResult("allow")
+
+    env.register(check=check)
+
+    async def slow_actor(call, conversation):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(env.calls, "_actor", slow_actor)
+    started = time.monotonic()
+    res = await env.calls.check(plugin_call())
+    assert res.decision == "deny" and time.monotonic() - started < 2
+    assert env.calls._gateway_in_flight == 0 and env.calls._verdicts == {}
+
+
+async def test_the_check_debug_log_never_prints_an_unvalidated_decision(monkeypatch, caplog):
+    env = Env(monkeypatch)
+
+    async def check(call):
+        return CheckResult("token=hunter2")  # type: ignore[arg-type]
+
+    env.register(check=check)
+    with caplog.at_level(logging.DEBUG):
+        assert (await env.calls.check(plugin_call())).to_plugin()["decision"] == "deny"
+    assert "hunter2" not in caplog.text
+
+
+# --- a device never serves a gateway family (M1) -------------------------------------------------
+
+
+def test_parse_catalog_refuses_the_static_ha_family_even_if_the_plugin_knows_it():
+    body = {"family": "ha", "tools": []}
+    known = {"ha": frozenset({"ha_like"})}
+    with pytest.raises(CatalogInvalid) as e:
+        parse_catalog(body, known)
+    assert (e.value.field, e.value.error) == ("family", "reserved")
+    assert parse_catalog({"family": "tv", "tools": []}, {"tv": frozenset()}).family == "tv"
+
+
+def test_a_registered_gateway_family_is_reserved_too():
+    catalog = ToolCatalog()
+
+    async def handler(call):
+        return None
+
+    assert catalog.reserved_families() == RESERVED_FAMILIES
+    catalog.register_gateway_tool("cams", spec(), handler)
+    assert catalog.reserved_families() == RESERVED_FAMILIES | {"cams"}
+    with pytest.raises(CatalogInvalid) as e:
+        parse_catalog(
+            {"family": "cams", "tools": []}, {"cams": frozenset()}, catalog.reserved_families()
+        )
+    assert e.value.error == "reserved"
+    device = Client(id="d1", key_hash="h", is_active=True, user_id=None, home_id="home", scopes=frozenset())
+    # defence in depth: `put` refuses it too and registers nothing
+    assert catalog.put(device, DeviceCatalog("cams", (spec("cam_x"),), ()), 0.0) == ["family_not_allowed"]
+    assert catalog.snapshot(0.0) == [(GatewayProvider("cams"), catalog.gateway_tool("ha_like").spec, True)]  # type: ignore[union-attr]

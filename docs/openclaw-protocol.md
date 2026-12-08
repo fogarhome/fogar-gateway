@@ -1791,7 +1791,11 @@ arguments, caps the result (64 KiB, `device_error` / `result_too_large`) and rec
 with provider `gateway`. A handler that fails or raises never shows its message: the plugin gets
 `device_error` (or the stable `code` a handler gives with `ToolFailure`). `available` says whether
 the tool is on offer right now; the owner calls `notify_changed()` when it changes and the plugin
-gets a new catalog. Handlers run at most `MAX_GATEWAY_IN_FLIGHT` (16) at a time (`device_busy`).
+gets a new catalog. Handlers and approval queries together run at most `MAX_GATEWAY_IN_FLIGHT`
+(16) at a time (`device_busy`; a query over the cap is answered `deny`). A family the gateway
+serves (`ha`, always, plus every family a gateway tool registers) is reserved: a device that
+declares it in `PUT /tools/catalog` gets 422 `invalid_catalog` (`field: "family"`, `error:
+"reserved"`), so a device can never serve or shadow a gateway tool.
 
 **The approval query (`kind: "check"`, plugin ≥ 0.6.0 with `call_check`).** For a tool with
 `"check": true` the plugin's `before_tool_call` hook queues, in the same `fogar.nextCall` queue,
@@ -1803,12 +1807,22 @@ The gateway bounds the text (`title` 80, `description` 512, `reason` 200 charact
 caps the first two the same). `allow`: nothing is asked. `approval`: the plugin asks for a native
 approval showing the gateway's `title` and `description`. `deny`, an error, an unknown or
 unavailable tool, an actor that may not use it, bad arguments, a handler that fails or takes
-longer than 8 s: the plugin blocks the call (the gateway answers `deny`, it never answers
-`allow` by default). Asking records nothing. When the call then arrives for execution the gateway
-decides again: it looks for the grant of that very `toolCallId` (`Approvals.take_grant`, one use)
-and tells the handler who approved, if anyone; the handler refuses with `not_approved` if it needed
-an approval and there is no grant. A tool with `check` is subject to the agent's ceiling like any
-other, so its level cannot be above `operate`; what needs an approval is the handler's call.
+longer than 8 s (the actor lookup included): the plugin blocks the call (the gateway answers `deny`,
+it never answers `allow` by default). Asking records nothing, but an `allow` or `approval` verdict
+is remembered for 3 minutes under (`sessionKey`, `toolCallId`, `tool`), at most 256 at a time (the
+oldest goes first), and only when `toolCallId` is not empty. When the call then arrives for
+execution the gateway decides again: a tool with `check` **never runs without the verdict of its
+query** (`not_approved` otherwise, also when it expired); the verdict is used up by the execution.
+An `approval` verdict also needs the grant of that very `toolCallId` (`Approvals.take_grant`, one
+use), else `not_approved`. The handler is told who approved, if anyone; it may still refuse with
+`not_approved`. A tool with `check` is subject to the agent's ceiling like any other and must be
+`read` or `operate` (`register_gateway_tool` refuses `sensitive` and `manage` with a `check`); what
+needs an approval is the handler's call.
+
+**Who the audit names.** For a `check` tool with a grant, the call's permission (the agent ceiling)
+is evaluated for the **speaker** of the turn, but the audit row (and the call log) names the
+**approver** as the actor, because that is who authorised this call. They can be different people.
+The handler receives both (`GatewayCall.actor` = the speaker, `GatewayCall.approver`).
 
 **Audiences.** `audiences` lists the Fogar conversations (the gateway's `ConversationIndex`) with
 activity in the last **7 days**, most recent first, at most **200** (a daily default conversation

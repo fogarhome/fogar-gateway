@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import text
 from sqlmodel import Session, SQLModel, create_engine, select
 
-from fogar_gateway.api.home_routes import retire_client
+from fogar_gateway.api.home_routes import create_client_record, retire_client
 from fogar_gateway.db import database
 from fogar_gateway.db.models import (
     DEFAULT_HOME_ID,
@@ -16,6 +16,7 @@ from fogar_gateway.db.models import (
     ToolCallRecord,
     UserRecord,
 )
+from fogar_gateway.models.admin_schemas import ClientCreate
 from fogar_gateway.services.authz import Actor
 from fogar_gateway.services.tools import store
 from fogar_gateway.services.tools.catalog import DeviceProfile
@@ -142,6 +143,19 @@ def test_record_and_list_calls_newest_first(engine):
     page = store.list_calls(SYSTEM, rows[0]["id"], 10)
     assert [r["tool"] for r in page] == ["tv_play"]
     assert len(store.list_calls(SYSTEM, None, 1)) == 1
+
+
+def test_a_gateway_tool_call_shows_the_gateway_not_a_missing_device(engine):
+    store.record_call(
+        conversation_id=None, user_id=None, provider_client_id="gateway", tool="ha_state",
+        outcome="ok", ms=3,
+    )
+    assert store.list_calls(SYSTEM, None, 10)[0]["device"] == {"id": "gateway", "name": "Gateway"}
+
+
+def test_the_gateway_provider_id_is_reserved_for_clients(engine):
+    with Session(engine) as s, pytest.raises(ValueError):
+        create_client_record(s, ClientCreate(name="x"), client_id="gateway")
 
 
 def test_prune_days_and_rows(engine, monkeypatch):

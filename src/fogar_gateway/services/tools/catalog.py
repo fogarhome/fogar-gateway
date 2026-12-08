@@ -12,7 +12,7 @@ service) and runs in this process, never on a device. Its provider is a `Gateway
 import json
 import logging
 import re
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, ClassVar, Final, Literal
@@ -43,6 +43,11 @@ TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 # que la declara; queda guardado (`tool_families`) y sobrevive a reinicios. La que pierde su dueño
 # (retirado, o un admin la deja libre) queda vacante: nadie la toma hasta que un admin la asigne.
 HOUSEHOLD_FAMILIES: Final = frozenset({"tv"})
+
+# Families the gateway serves itself: a device never declares them, so it can never serve (or
+# shadow) a gateway tool. `ha` is static so it holds even before or without registration; every
+# family of `register_gateway_tool` is added to it (`ToolCatalog.reserved_families`).
+RESERVED_FAMILIES: Final = frozenset({"ha"})
 
 # El suelo de nivel de cada herramienta conocida (ADR 2026-12-04 §2.6): el aparato no decide su
 # propio nivel, el efectivo es `max(declarado, suelo)`. Una herramienta nueva de la tele se añade
@@ -271,8 +276,14 @@ def _parse_profile(raw: object, i: int) -> DeviceProfile:
     return DeviceProfile(pid, label)
 
 
-def parse_catalog(body: dict[str, Any], known: Mapping[str, frozenset[str]]) -> DeviceCatalog:
+def parse_catalog(
+    body: dict[str, Any],
+    known: Mapping[str, frozenset[str]],
+    reserved: Collection[str] = RESERVED_FAMILIES,
+) -> DeviceCatalog:
     family = body.get("family")
+    if isinstance(family, str) and family in reserved:
+        raise CatalogInvalid("family", "reserved")
     if not isinstance(family, str) or family not in known:
         raise CatalogInvalid("family", "unknown_tool")
     raw_tools = body.get("tools")
@@ -348,13 +359,22 @@ class ToolCatalog:
         whether it is on offer right now (for `ha`: the Home Assistant copy is ready); when it
         changes, the owner calls `notify_changed()` so the plugin hears. The tool's `level` is the
         owner's to set (the agent ceiling still applies to it). The name must be new and also
-        shadows a device tool of the same name for good, available or not."""
+        shadows a device tool of the same name for good, available or not. A tool with `check`
+        is `read` or `operate` only: its approval is the handler's business, and a `sensitive` or
+        `manage` act must go through the grant flow instead. `family` becomes reserved: no device
+        can declare it."""
         if not TOOL_NAME.fullmatch(spec.name) or spec.name in self._gateway:
             raise ValueError("invalid or duplicate gateway tool name")
+        if check is not None and spec.level not in ("read", "operate"):
+            raise ValueError("a gateway tool with check must be read or operate")
         self._gateway[spec.name] = GatewayTool(
             family, replace(spec, check=check is not None), handler, check, available
         )
         self._changed()
+
+    def reserved_families(self) -> frozenset[str]:
+        """The families only the gateway serves: the static ones plus every registered tool's."""
+        return RESERVED_FAMILIES | {t.family for t in self._gateway.values()}
 
     def notify_changed(self) -> None:
         """The owner of a gateway tool says its availability changed: the plugin gets a new catalog."""
@@ -370,7 +390,7 @@ class ToolCatalog:
         try:
             return bool(tool.available())
         except Exception as e:  # noqa: BLE001 — boundary: someone else's callback; unsure = not on offer
-            logger.warning("gateway tool availability failed: %s", describe_error(e))
+            logger.warning("gateway tool availability failed (%s)", type(e).__name__)
             return False
 
     def load(self, owners: Mapping[str, str | None], disabled: Mapping[str, Iterable[str]]) -> None:
@@ -442,6 +462,8 @@ class ToolCatalog:
         el primero que la declaró), esté conectado o no: la tele apagada una noche no la pierde.
         Vacante, no la ofrece nadie. Otra familia no se la lleva nadie a quien la tiene viva
         (conectado o en la gracia)."""
+        if family in self.reserved_families():
+            return "family_not_allowed"  # defence in depth: `parse_catalog` already refuses it
         if family in HOUSEHOLD_FAMILIES:
             if client.user_id is not None:
                 return "family_not_allowed"

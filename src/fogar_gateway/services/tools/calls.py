@@ -57,6 +57,8 @@ logger = logging.getLogger(__name__)
 MAX_IN_FLIGHT = 8  # per device
 MAX_GATEWAY_IN_FLIGHT = 16  # gateway tool handlers running at once, all tools together
 CHECK_TIMEOUT_S = 8.0  # the plugin gives up on a check after 10 s
+VERDICT_TTL_S = 180.0  # a check verdict outlives a 120 s approval with slack, then it is gone
+MAX_VERDICTS = 256  # verdicts waiting for their execution (oldest dropped first)
 GRACE_WAIT_S = 3.0  # lo que espera una llamada a un aparato en su gracia de reconexión
 MAX_RESULT_BYTES = 64 * 1024
 _GRACE_POLL_S = 0.25  # respaldo si nadie avisa de un cambio del catálogo
@@ -217,7 +219,10 @@ class ToolCalls:
         self._take_grant = take_grant
         self._pending: dict[str, _Pending] = {}
         self._in_flight: dict[str, int] = {}
-        self._gateway_in_flight = 0
+        self._gateway_in_flight = 0  # handlers and checks of gateway tools, together
+        # (session_key, tool_call_id, tool) → ("allow" | "approval", expiry): what `check` said, for
+        # the execution of that very call to find. One use; bounded; expires.
+        self._verdicts: dict[tuple[str, str, str], tuple[str, float]] = {}
         self._changed = asyncio.Event()
         # `fail_all` la sube: una llamada aún sin mandar que la ve cambiar se cierra igual.
         self._generation = 0
@@ -435,7 +440,12 @@ class ToolCalls:
         """A gateway tool: the same permission and argument checks, then its handler, here.
         With `check`, an approval is the handler's business (it gets `approver` and refuses with
         `not_approved` if it needed one), so the ceiling is applied to whoever speaks; without it,
-        a grant works as for a device's `sensitive` tool."""
+        a grant works as for a device's `sensitive` tool. Such a tool also needs the verdict of a
+        prior `check` of this very call (`_take_verdict`), and its `approval` needs the grant.
+
+        Audit note: for a `check` tool with a grant, `handle` records the approver as the actor,
+        while the ceiling above was evaluated for the speaker (the approver may hold a role the
+        speaker lacks; the handler decides what the approval covers)."""
         gateway = self._catalog.gateway_tool(call.tool)
         if gateway is None:
             return CallResult(False, error=DEVICE_OFFLINE), provider, _UNRESOLVED
@@ -449,6 +459,12 @@ class ToolCalls:
         # No await between the check and the increment: the cap is exact.
         if self._gateway_in_flight >= MAX_GATEWAY_IN_FLIGHT:
             return CallResult(False, error=DEVICE_BUSY), provider, decision
+        if tool.check:
+            # Never runs without a prior `check` verdict for this very call (single use); one that
+            # asked for an approval also needs the grant that was taken for it.
+            verdict = self._take_verdict(call)
+            if verdict is None or (verdict == "approval" and not approved):
+                return CallResult(False, error=NOT_APPROVED), provider, decision
         self._gateway_in_flight += 1
         try:
             gateway_call = GatewayCall(
@@ -475,35 +491,81 @@ class ToolCalls:
         approval. Same conversation, turn actor, permissions and arguments as `handle`; the tool's
         check handler says `allow`, `approval` (with the text to show) or `deny`. Fails closed: an
         unknown or unavailable tool, a refusal, a bad argument, a slow or failing handler → `deny`.
-        Nothing is recorded here: a call that runs is recorded by `handle`."""
+        Nothing is recorded here: a call that runs is recorded by `handle`.
+
+        An `allow` or `approval` verdict is remembered for `VERDICT_TTL_S` under (session,
+        toolCallId, tool): the execution of a tool with `check` refuses (`not_approved`) unless it
+        finds it, and uses it up. The whole check (the actor lookup included) is bounded by
+        `CHECK_TIMEOUT_S` and counts against `MAX_GATEWAY_IN_FLIGHT`, like a handler."""
         try:
-            conversation = (
-                self._conversations.get(call.session_key) if call.session_key is not None else None
-            )
-            gateway = self._catalog.gateway_tool(call.tool)
-            found = self._catalog.provider_of(call.tool, self._clock())
-            if conversation is None or gateway is None or gateway.check is None or found is None:
-                return CheckResult("deny", reason="not_available")
-            provider, tool, _ = found
+            result = await asyncio.wait_for(self._check(call), CHECK_TIMEOUT_S)
+        except TimeoutError:
+            logger.warning("tools: check timed out tool=%s", call.tool_label)
+            return CheckResult("deny", reason="timeout")
+        except Exception as e:  # noqa: BLE001 — boundary: a failing check never allows
+            logger.warning("tools: check failed tool=%s (%s)", call.tool_label, type(e).__name__)
+            return CheckResult("deny", reason="check_failed")
+        if result.decision in ("allow", "approval"):
+            self._put_verdict(call, result.decision)
+        return result
+
+    async def _check(self, call: PluginCall) -> CheckResult:
+        conversation = (
+            self._conversations.get(call.session_key) if call.session_key is not None else None
+        )
+        gateway = self._catalog.gateway_tool(call.tool)
+        found = self._catalog.provider_of(call.tool, self._clock())
+        if conversation is None or gateway is None or gateway.check is None or found is None:
+            return CheckResult("deny", reason="not_available")
+        provider, tool, _ = found
+        # No await between the check and the increment: the cap is exact.
+        if self._gateway_in_flight >= MAX_GATEWAY_IN_FLIGHT:
+            return CheckResult("deny", reason="busy")
+        self._gateway_in_flight += 1
+        try:
             actor = await self._actor(call, conversation)
             if decide(conversation, provider, tool, actor).effect != "allow":
                 return CheckResult("deny", reason="not_allowed")
             args = call.args
             if not isinstance(args, dict) or not validate_args(tool.input_schema, args):
                 return CheckResult("deny", reason="invalid_args")
-            result = await asyncio.wait_for(
-                gateway.check(GatewayCall(
-                    call.tool, args, conversation, actor, None, call.tool_call_id,
-                )),
-                CHECK_TIMEOUT_S,
-            )
+            result = await gateway.check(GatewayCall(
+                call.tool, args, conversation, actor, None, call.tool_call_id,
+            ))
             if not isinstance(result, CheckResult):
                 return CheckResult("deny", reason="invalid_check")
-            logger.debug("tools: check tool=%s decision=%s", call.tool_label, result.decision)
+            # Only what goes on the wire is logged: `to_plugin` turns an odd decision into `deny`.
+            logger.debug(
+                "tools: check tool=%s decision=%s", call.tool_label, result.to_plugin()["decision"]
+            )
             return result
-        except Exception as e:  # noqa: BLE001 — boundary: a failing check never allows
-            logger.warning("tools: check failed tool=%s (%s)", call.tool_label, type(e).__name__)
-            return CheckResult("deny", reason="check_failed")
+        finally:
+            self._gateway_in_flight -= 1
+
+    def _verdict_key(self, call: PluginCall) -> tuple[str, str, str] | None:
+        if not call.session_key or not call.tool_call_id:
+            return None
+        return call.session_key, call.tool_call_id, call.tool
+
+    def _put_verdict(self, call: PluginCall, decision: str) -> None:
+        key = self._verdict_key(call)
+        if key is None:
+            return
+        now = self._clock()
+        for k in [k for k, (_, expiry) in self._verdicts.items() if expiry <= now]:
+            del self._verdicts[k]
+        self._verdicts.pop(key, None)  # a repeated check restarts its verdict (and its order)
+        while len(self._verdicts) >= MAX_VERDICTS:
+            del self._verdicts[next(iter(self._verdicts))]  # the oldest
+        self._verdicts[key] = (decision, now + VERDICT_TTL_S)
+
+    def _take_verdict(self, call: PluginCall) -> str | None:
+        """The verdict of this very call, used up; None if there is none or it expired."""
+        key = self._verdict_key(call)
+        entry = self._verdicts.pop(key, None) if key is not None else None
+        if entry is None or entry[1] <= self._clock():
+            return None
+        return entry[0]
 
     async def _wait_connected(self, tool: str) -> tuple[Client, ToolSpec, bool] | None:
         """The connected device that serves `tool`; in its grace it waits up to `GRACE_WAIT_S`."""
