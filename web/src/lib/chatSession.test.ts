@@ -27,11 +27,108 @@ function harness(live: ConversationLive = LIVE()) {
     postMessage: vi.fn(async () => ({ message_id: 'run-1' })),
     cancelTurn: vi.fn(async () => ({ cancelled: true })),
     withdrawMessage: vi.fn(async () => undefined),
+    getApprovals: vi.fn(async () => [] as unknown[]),
+    answerApproval: vi.fn(async () => ({})),
   }
   const chat = createChatSession('c1', deps)
   const emit = (event: object, id: number | null = null) => listener?.(event as GatewayEvent, id)
   return { chat, deps, stream, emit }
 }
+
+const approvalRequested = (id: string) => ({
+  type: 'approval_requested', id, conversation: 'c1', kind: 'plugin', title: 'Enviar un correo', summary: '',
+  risk: 'normal', expires_at: '2026-12-07T18:00:00+00:00',
+})
+
+describe('createChatSession: approvals', () => {
+  it('reads the pending ones on entering and applies events even while loading, whatever their id', async () => {
+    const h = harness()
+    h.deps.getApprovals = vi.fn(async () => [approvalRequested('a')])
+    h.chat.start()
+    h.emit(approvalRequested('b'), 3) // during the load and with id ≤ as_of: still applied
+    await flush()
+    expect(h.chat.state.approvals.items.map((a) => a.id)).toEqual(['b', 'a'])
+    h.emit({ type: 'approval_resolved', id: 'a', conversation: 'c1', decision: 'denied', by: 'Ana' }, 11)
+    h.emit(approvalRequested('z'), 12)
+    h.emit({ ...approvalRequested('x'), conversation: 'otra' }, 13)
+    expect(h.chat.state.approvals.pending.map((a) => a.id)).toEqual(['b', 'z'])
+    expect(h.chat.state.log.lines).toHaveLength(0) // not chat lines
+  })
+
+  it('without the approvals list the chat still opens', async () => {
+    const h = harness()
+    h.deps.getApprovals = vi.fn(async () => {
+      throw new ApiError('server', 500, 'x')
+    })
+    h.chat.start()
+    await flush()
+    expect(h.chat.state.connection).toBe('ready')
+    expect(h.chat.state.notice).toBeNull()
+  })
+
+  it('answers once; a failed answer is said on its card and it stays pending', async () => {
+    const h = harness()
+    h.chat.start()
+    await flush()
+    h.emit(approvalRequested('a'), 11)
+    let release!: () => void
+    h.deps.answerApproval = vi.fn(
+      () =>
+        new Promise((_, reject) => {
+          release = () => reject(new ApiError('forbidden', 403, 'missing_scope'))
+        }),
+    )
+    const first = h.chat.answer('a', 'approve')
+    await h.chat.answer('a', 'deny') // the first is still on its way
+    expect(h.deps.answerApproval).toHaveBeenCalledTimes(1)
+    expect(h.deps.answerApproval).toHaveBeenCalledWith('a', 'approve')
+    release()
+    await first
+    const card = h.chat.state.approvals.items[0]!
+    expect(card.error).toBe('No puedes contestar esta: la tiene que aprobar un administrador.')
+    expect(card.outcome).toBeNull()
+    expect(card.answering).toBeNull()
+  })
+
+  it('after a 200 the card stays busy until its approval_resolved: no second answer', async () => {
+    const h = harness()
+    h.chat.start()
+    await flush()
+    h.emit(approvalRequested('a'), 11)
+    await h.chat.answer('a', 'approve')
+    await h.chat.answer('a', 'deny')
+    expect(h.deps.answerApproval).toHaveBeenCalledTimes(1)
+    expect(h.chat.state.approvals.items[0]!.answering).toBe('approve')
+    h.emit({ type: 'approval_resolved', id: 'a', conversation: 'c1', decision: 'approved', by: 'Ana' }, 12)
+    expect(h.chat.state.approvals.items[0]).toMatchObject({ outcome: 'approved', answering: null })
+  })
+
+  it.each([404, 409])('a %s on answering closes the card instead of leaving it answerable', async (status) => {
+    const h = harness()
+    h.chat.start()
+    await flush()
+    h.emit(approvalRequested('a'), 11)
+    h.deps.answerApproval = vi.fn(async () => {
+      throw new ApiError(status === 404 ? 'not-found' : 'conflict', status, 'x')
+    })
+    await h.chat.answer('a', 'approve')
+    expect(h.chat.state.approvals.items[0]).toMatchObject({ outcome: 'resolved', error: null })
+  })
+
+  it('a resync reads the list again and closes the pending ones missing from it', async () => {
+    const h = harness()
+    h.deps.getApprovals = vi.fn(async () => [approvalRequested('a')])
+    h.chat.start()
+    await flush()
+    h.deps.getApprovals = vi.fn(async () => [approvalRequested('b')])
+    h.emit({ type: 'resync' })
+    await flush()
+    expect(h.chat.state.approvals.items.map((x) => [x.id, x.outcome])).toEqual([
+      ['a', 'resolved'],
+      ['b', null],
+    ])
+  })
+})
 
 describe('createChatSession', () => {
   it('entra con el estado leído (turno en curso y pendientes) y descarta lo que ya traía (id ≤ as_of)', async () => {

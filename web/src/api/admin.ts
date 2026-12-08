@@ -79,6 +79,14 @@ export const cancelTurn = (id: string, turnId?: string) =>
   })
 export const withdrawMessage = (id: string, messageId: string) =>
   api<void>(`/conversations/${enc(id)}/messages/${enc(messageId)}`, { method: 'DELETE' })
+/** The pending approvals of a conversation (docs/client-protocol.md §20), shaped like `approval_requested`. */
+export const getApprovals = (id: string) => api<unknown[]>(`/conversations/${enc(id)}/approvals`)
+/** Answers an approval; the result reaches everyone as `approval_resolved`. */
+export const answerApproval = (approvalId: string, decision: 'approve' | 'deny') =>
+  api<{ id: string; decision: string }>(`/approvals/${enc(approvalId)}`, {
+    method: 'POST',
+    body: json({ decision }),
+  })
 /** Conversación nueva del panel web; sin agente, el que toque por defecto. */
 export const createConversation = (agent: string | null) =>
   api<Conversation>('/conversations', { method: 'POST', body: json(agent ? { agent } : {}) })
