@@ -52,6 +52,7 @@ from fogar_gateway.services.pipeline_tracker import PipelineTracker
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import HOME_READ
 from fogar_gateway.services.speech.ports import TextToSpeechProvider, TtsStream
+from fogar_gateway.services.turn_progress import Progress, TurnProgress
 from fogar_gateway.services.turns import EndReason, _tool_call_message
 
 logger = logging.getLogger(__name__)
@@ -241,6 +242,8 @@ class _Adapter:
         self.channel = channel
         self._started: set[str] = set()
         self._phase: dict[str, tuple[str, str | None]] = {}
+        # Per turn: which tools are open, so a tool call also says "using X" (`turn_progress`).
+        self._tools: dict[str, TurnProgress] = {}
         self._speech: dict[str, _SpeechTurn] = {}
 
     @property
@@ -313,30 +316,39 @@ class _Adapter:
         base = {"conversation": turn.conversation_id}
         if isinstance(event, ChannelToken):
             self._token(turn, event.text)
+            self._phase.pop(turn.id, None)  # the client cleared its progress line: the next one is new
             speech = self._speech.get(turn.id)
             if speech is not None:
                 speech.feed(event.text)
         elif isinstance(event, ChannelToolCall):
             if self._device.config.tool_calls_enabled:
                 self._device.publish({**_tool_call_message(turn.id, event.tool_call), **base})
+            # Like the WebSocket: a tool call is also progress (only the tool's name, never its
+            # arguments), so a client of /events sees "using X" instead of a silent wait.
+            tools = self._tools.setdefault(turn.id, TurnProgress())
+            self._progress(turn, tools.tool(event.tool_call), base)
         elif isinstance(event, ChannelProgress):
-            # shortcut: sin el ritmo de TurnProgress (solo sin repetir fase); si un cliente
-            # SSE lo necesita, reutilizar TurnProgress con su tarea de flush.
-            phase = (event.progress.phase, event.progress.tool)
-            if turn.cancel_reason is None and self._phase.get(turn.id) != phase:
-                self._phase[turn.id] = phase
-                self._device.publish({**event.progress.message(turn.id), **base})
+            self._progress(turn, event.progress, base)
         elif isinstance(event, ChannelError):
             self._device.publish({
                 "type": "error", "code": "TURN_ERROR", "message": event.code, "fatal": False,
                 "turn_id": turn.id, **base,
             })
 
+    def _progress(self, turn: ChannelTurn, progress: Progress, base: dict) -> None:
+        # shortcut: without TurnProgress's pacing (only never repeating a phase); if an SSE client
+        # needs it, reuse TurnProgress with its flush task.
+        phase = (progress.phase, progress.tool)
+        if turn.cancel_reason is None and self._phase.get(turn.id) != phase:
+            self._phase[turn.id] = phase
+            self._device.publish({**progress.message(turn.id), **base})
+
     def on_turn_end(self, turn: ChannelTurn, reason: EndReason) -> None:
         if turn.id not in self._started:
             return
         self._started.discard(turn.id)
         self._phase.pop(turn.id, None)
+        self._tools.pop(turn.id, None)
         end = {
             "type": "turn_end", "turn_id": turn.id, "conversation": turn.conversation_id,
             "reason": reason,

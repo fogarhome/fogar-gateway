@@ -217,3 +217,20 @@ async def test_turn_end_carries_the_reply_history_id(hub, events):
     await channel.push_idle()
     end = _events(device)[-1][1]
     assert end["type"] == "turn_end" and end["message_id"] == "c-1"
+
+
+async def test_a_tool_call_says_using_it_with_only_its_name(hub, events):
+    """A client of /events (the panel) sees which tool the agent is using, as `turn_progress`:
+    only the name, never the arguments; when it ends, back to `thinking`."""
+    device = events.open(_client(), ClientConfig())  # tool_calls_enabled: off
+    channel = await push(hub, HOME, end=False)
+    tool = {"name": "exec", "toolCallId": "tc-1", "args": {"command": "gh pr list --secret"}}
+    channel.enqueue_push("tool", {**tool, "phase": "start"})
+    channel.enqueue_push("tool", {**tool, "phase": "start"})  # repeated: said once
+    channel.enqueue_push("tool", {"name": "exec", "toolCallId": "tc-1", "phase": "result", "result": {}})
+    await channel.push_idle()
+    progress = [e for _, e in _events(device) if e["type"] == "turn_progress"]
+    assert [(p["phase"], p["tool"]) for p in progress] == [("tool", "exec"), ("thinking", None)]
+    assert all(p["conversation"] == "conv-home" for p in progress)
+    assert "secret" not in json.dumps(_events(device))
+    assert not any(e["type"] == "tool_call" for _, e in _events(device))
