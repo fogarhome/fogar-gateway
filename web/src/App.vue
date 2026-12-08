@@ -77,6 +77,8 @@ watch(
   flex: 1 1 560px;
   min-width: 0;
   max-width: 1240px;
+  /* Centred in what the sidebar leaves: on a wide screen the page no longer hugs the left edge. */
+  margin-inline: auto;
   padding: 36px 40px 64px;
 }
 @media (max-width: 760px) {

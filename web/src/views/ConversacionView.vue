@@ -128,7 +128,14 @@ const titulo = computed(() => (conv.value ? conversationTitle(conv.value, ahora.
 const meta = computed(() => {
   const c = conv.value
   if (!c) return ''
-  const cuando = c.last_turn_at ? `habló ${formatRelative(c.last_turn_at, ahora.value)}` : 'sin mensajes todavía'
+  // The list is only re-read when a turn ends: what is live here wins over it.
+  const cuando = turnoAbierto.value
+    ? 'hablando ahora'
+    : c.last_turn_at
+      ? `habló ${formatRelative(c.last_turn_at, ahora.value)}`
+      : vivos.value.length
+        ? 'habló ahora mismo'
+        : 'sin mensajes todavía'
   return `${c.client_name} · agente ${c.agent} · ${cuando}`
 })
 
@@ -250,7 +257,14 @@ watch(firma, () => {
   if (!alFinal || fotograma) return
   fotograma = requestAnimationFrame(() => {
     fotograma = 0
-    window.scrollTo({ top: document.documentElement.scrollHeight })
+    // Follow the end, but never past the start of Fogar's latest reply: one that arrives in one go
+    // and is taller than the screen is read from its top, not found already scrolled to its end.
+    const bottom = document.documentElement.scrollHeight
+    const last = [...document.querySelectorAll('.vivos .mensaje:not(.propio)')].at(-1)
+    const start = last ? last.getBoundingClientRect().top + window.scrollY - 96 : bottom
+    const tall = last !== undefined && bottom - start > window.innerHeight
+    // Never scroll back up: if the reader is already past the reply's start, leave them there.
+    window.scrollTo({ top: tall ? Math.max(window.scrollY, start) : bottom })
   })
 })
 </script>
@@ -327,7 +341,9 @@ watch(firma, () => {
         <!-- mousedown.prevent: el botón no se lleva el foco, así la caja lo conserva y el teclado del móvil no se cierra -->
         <FgBoton type="submit" variante="principal" icono="enviar" :disabled="!puedeEscribir || !texto.trim()" @mousedown.prevent>Enviar</FgBoton>
       </form>
-      <FgEstado v-if="lineaEstado" class="linea fg-meta" :tono="lineaEstado.tono" :texto="lineaEstado.texto" :tam="12" />
+      <!-- Live is a quiet pulsing dot: the brand's "ok" square with a tick read as a checkbox. -->
+      <p v-if="lineaEstado?.tono === 'ok'" class="linea en-vivo fg-meta"><span class="punto" aria-hidden="true" />{{ lineaEstado.texto }}</p>
+      <FgEstado v-else-if="lineaEstado" class="linea fg-meta" :tono="lineaEstado.tono" :texto="lineaEstado.texto" :tam="12" />
     </div>
   </div>
 </template>
@@ -337,7 +353,11 @@ watch(firma, () => {
   display: flex;
   flex-direction: column;
   gap: 28px;
-  max-width: 820px;
+  /* One centred column that grows with the screen: prose keeps its own measure (72ch) inside, tables
+     and code get the rest. */
+  width: 100%;
+  max-width: 1000px;
+  margin-inline: auto;
   min-height: calc(100vh - 100px);
 }
 .titulo {
@@ -439,6 +459,33 @@ textarea {
 }
 .linea {
   padding-left: 16px;
+}
+.en-vivo {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.punto {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--contra);
+  animation: latir 2.4s var(--ease-out) infinite;
+}
+@keyframes latir {
+  0% {
+    box-shadow: 0 0 0 0 rgb(124 199 146 / 0.45);
+  }
+  70%,
+  100% {
+    box-shadow: 0 0 0 6px rgb(124 199 146 / 0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .punto {
+    animation: none;
+  }
 }
 @media (max-width: 760px) {
   .conversacion {

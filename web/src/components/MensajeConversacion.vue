@@ -39,7 +39,13 @@ defineProps<{
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
   max-width: 72ch;
+}
+/* Fogar's answers may carry tables and code: they get the column's width; their prose stays at a
+   readable measure (below). */
+.mensaje:not(.propio) {
+  max-width: 100%;
 }
 .propio {
   align-self: flex-start;
@@ -92,6 +98,12 @@ p.escribiendo::after,
 /* Markdown de Fogar: el ritmo de un párrafo de chat, sin titulares grandes ni cajas de más. */
 .markdown {
   white-space: normal;
+  /* `anywhere` (inherited from .texto) lets the browser shrink a table column to one letter: words
+     only break when they do not fit on a line at all. */
+  overflow-wrap: break-word;
+}
+.markdown > :deep(:is(p, ul, ol, blockquote, .titulo)) {
+  max-width: 72ch;
 }
 .markdown > :deep(* + *) {
   margin-top: 10px;
@@ -114,12 +126,12 @@ p.escribiendo::after,
 .markdown :deep(li + li) {
   margin-top: 4px;
 }
-.markdown :deep(a:not(.tarjeta)) {
+.markdown :deep(a:not(.badge)) {
   text-decoration: underline;
   text-decoration-color: var(--hueso-tenue);
   text-underline-offset: 3px;
 }
-.markdown :deep(a:not(.tarjeta):hover) {
+.markdown :deep(a:not(.badge):hover) {
   text-decoration-color: var(--hueso);
 }
 /* Un U+202E del texto de un enlace no puede dar la vuelta al host que se enseña al lado. */
@@ -154,8 +166,40 @@ p.escribiendo::after,
   border: 0;
   border-top: 1px solid var(--veta);
 }
+/* A table scrolls sideways inside the message rather than squeezing its columns. */
 .markdown :deep(.tabla) {
+  max-width: 100%;
   overflow-x: auto;
+  border-radius: var(--radio-nodo);
+  box-shadow: inset 0 0 0 1px var(--veta);
+}
+.markdown :deep(.tabla:focus-visible) {
+  outline: 2px solid var(--hueso);
+  outline-offset: 2px;
+}
+.markdown :deep(.tabla table) {
+  width: auto;
+  min-width: 100%;
+  font-size: 14px;
+}
+.markdown :deep(.tabla :is(th, td)) {
+  padding: 7px 12px;
+  white-space: normal;
+  overflow-wrap: normal;
+  vertical-align: top;
+  line-height: 1.45;
+}
+.markdown :deep(.tabla th) {
+  padding-top: 9px;
+  white-space: nowrap;
+  background: var(--piedra);
+}
+.markdown :deep(.tabla tr:first-child td) {
+  border-top-color: var(--veta);
+}
+/* The first column usually names things (a repo, a device): never wrapped mid-name. */
+.markdown :deep(.tabla td:first-child) {
+  white-space: nowrap;
 }
 /* En qué está Fogar antes de escribir: una línea tenue bajo el cursor, sin ocupar su sitio. */
 .progreso {
