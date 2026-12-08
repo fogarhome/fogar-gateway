@@ -37,6 +37,12 @@ _ALL: Final = (
     Action("ha.home.read", "read"),
     Action("openai.models.read", "read"),
     Action("links.preview", "read"),  # la tarjeta de un enlace del chat (`/links/preview`)
+    # Approvals in the chat (piece 2): view and answer them. Answering belongs to the person in
+    # the conversation (`operate`); a high-risk one needs admin or owner (`sensitive`: the
+    # "Approve" click is their confirmation). The route records each answer with its outcome.
+    Action("approvals.read", "read"),
+    Action("approvals.resolve", "operate"),
+    Action("approvals.resolve.sensitive", "sensitive"),
     Action("conversations.write", "operate"),
     Action("conversations.stream", "operate"),
     Action("speech.dictation", "operate"),

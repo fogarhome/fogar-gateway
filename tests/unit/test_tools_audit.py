@@ -36,7 +36,7 @@ async def test_a_denied_sensitive_call_is_audited_with_every_id(monkeypatch, eng
     env.turn(MINE_SK)
     env.identity = ("owner", frozenset({"home:admin"}))  # ni un owner en su privado
     res = await env.calls.handle(call(args={"action": "argumento-secreto"}, sk=MINE_SK))
-    assert res.error == "not_allowed"
+    assert res.error == "not_approved"  # a sensitive call with no approval behind it
     [row] = _rows(engine)
     assert (row.actor_kind, row.role, row.user_id, row.device_id) == ("person", "owner", "u1", "phone")
     assert (row.channel, row.agent_id, row.run_id, row.trace_id) == ("agent", "main", "r1", "turn-1")
@@ -45,7 +45,7 @@ async def test_a_denied_sensitive_call_is_audited_with_every_id(monkeypatch, eng
     )
     assert (row.target, row.resource_type, row.resource_id) == ("tv_netflix", "tool", "tv_netflix")
     assert (row.conversation_id, row.provider_device_id, row.call_id) == ("mine", "tv1", "plugin-1")
-    assert row.outcome == "not_allowed" and isinstance(row.duration_ms, int)
+    assert row.outcome == "not_approved" and isinstance(row.duration_ms, int)
     assert "secreto" not in repr(row.model_dump())
 
 

@@ -13,6 +13,8 @@ vi.mock('@/api/admin', () => ({
   postMessage: vi.fn(),
   cancelTurn: vi.fn(),
   withdrawMessage: vi.fn(),
+  getApprovals: vi.fn(),
+  answerApproval: vi.fn(),
 }))
 // Sin /events real: el test reparte los eventos a mano.
 let emit: (event: GatewayEvent) => void = () => {}
@@ -47,6 +49,78 @@ beforeEach(() => {
   vi.clearAllMocks()
   admin.getConversationMessages.mockResolvedValue({ conversation_id: 'conv1', messages: [], has_more: false })
   admin.getConversationLive.mockResolvedValue({ as_of: 0, pending: [], turn: { turn_id: 't1', text: '' } } as never)
+  admin.getApprovals.mockResolvedValue([])
+})
+
+describe('ConversacionView: approvals (§20)', () => {
+  const requested = {
+    type: 'approval_requested', conversation: 'conv1', id: 'a1', kind: 'exec', title: 'Ejecutar un comando',
+    summary: 'ls', risk: 'high', expires_at: new Date(Date.now() + 60_000).toISOString(),
+  }
+
+  it('a pending one docks above the message box, announced once; once answered it is one line under its turn', async () => {
+    admin.answerApproval.mockResolvedValue({ id: 'a1', decision: 'approved' })
+    const el = await mount()
+    emit(requested)
+    await flush()
+
+    const card = el.querySelector('.pie .aprobaciones section')!
+    expect(card.compareDocumentPosition(el.querySelector('form.redactar')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(card.closest('[aria-live]')).toBeNull()
+    const anuncios = [...el.querySelectorAll('[aria-live]')].filter((r) => r.textContent?.includes('Fogar pide permiso'))
+    expect(anuncios.map((r) => r.textContent)).toEqual(['Fogar pide permiso: Ejecutar un comando.'])
+
+    ;[...card.querySelectorAll('button')].find((b) => b.textContent?.includes('Aprobar'))!.click()
+    await flush()
+    expect(admin.answerApproval).toHaveBeenCalledWith('a1', 'approve')
+
+    emit({ type: 'approval_resolved', conversation: 'conv1', id: 'a1', decision: 'approved', by: 'Ana' })
+    await flush()
+    expect(el.querySelector('.pie .aprobaciones')).toBeNull()
+    const recibo = el.querySelector('.vivos .recibo')!
+    expect(recibo.textContent).toContain('Ejecutar un comando')
+    expect(recibo.textContent).toContain('Aprobado por Ana.')
+    // Right under the turn that was open when it was asked for.
+    expect(recibo.previousElementSibling?.textContent ?? '').not.toContain('Aprobado')
+  })
+
+  it('several pending ones stack: the one that expires first, and «y N más» unfolds the rest', async () => {
+    const el = await mount()
+    const later = new Date(Date.now() + 120_000).toISOString()
+    emit({ ...requested, id: 'a2', title: 'Segunda', expires_at: later })
+    emit(requested)
+    await flush()
+    const dock = el.querySelector('.pie .aprobaciones')!
+    expect([...dock.querySelectorAll('h2')].map((h) => h.textContent)).toEqual(['Ejecutar un comando'])
+    const more = [...dock.querySelectorAll('button')].find((b) => b.textContent?.includes('y 1 más'))!
+    expect(more.getAttribute('aria-expanded')).toBe('false')
+    more.click()
+    await flush()
+    expect([...dock.querySelectorAll('h2')].map((h) => h.textContent)).toEqual(['Ejecutar un comando', 'Segunda'])
+  })
+
+  it('the one-second clock runs only while something is pending', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      await mount()
+      expect(vi.getTimerCount()).toBe(1) // only the view's 30 s clock
+      emit(requested)
+      await flush()
+      expect(vi.getTimerCount()).toBe(2)
+      emit({ type: 'approval_resolved', conversation: 'conv1', id: 'a1', decision: 'denied', by: null })
+      await flush()
+      expect(vi.getTimerCount()).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('the pending ones are read on entering', async () => {
+    admin.getApprovals.mockResolvedValue([requested])
+    const el = await mount()
+    expect(admin.getApprovals).toHaveBeenCalledWith('conv1')
+    expect(el.querySelector('.aprobaciones')?.textContent).toContain('Ejecutar un comando')
+  })
 })
 
 describe('ConversacionView: regiones vivas (C7)', () => {

@@ -34,7 +34,7 @@ import httpx
 
 from fogar_gateway._version import __version__
 from fogar_gateway.services.reconnection import describe_error
-from fogar_gateway.services.text import without_lone_surrogates
+from fogar_gateway.services.text import clean_display
 
 logger = logging.getLogger(__name__)
 
@@ -55,16 +55,6 @@ _GITHUB = re.compile(
     r"/(pull|issues)/([1-9][0-9]{0,8})(?:/(?:files|commits|checks))?/?(?:[?#][^\s]*)?",
     re.ASCII,
 )
-# Controles C0 (salvo \t y \n) y C1, marcas y overrides bidi, separadores U+2028/9, invisibles y
-# rellenos, tags y selectores de variante suplementarios (copia de `services/ui.py` de
-# `feature/chat-ui`). ZWJ/ZWNJ y U+FE00-FE0F se quedan: emojis y persa.
-_HIDDEN = re.compile(
-    r"[\x00-\x08\x0b-\x1f\x7f-\x9f\xad\U0000034f\U0000061c\U0000115f\U00001160\U0000180b-\U0000180f"
-    r"\U0000200b\U0000200e\U0000200f\U00002028-\U0000202e\U00002060-\U0000206f\U00002800\U00003164"
-    r"\U0000feff\U0000ffa0\U0000fff9-\U0000fffb\U00013430-\U0001343f"
-    r"\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e007f\U000e0100-\U000e01ef]"
-)
-
 State = Literal["open", "draft", "merged", "closed"]
 Outcome = Literal["ok", "unsupported", "not_found", "limited", "error"]
 
@@ -91,8 +81,7 @@ def parse_github(url: str) -> GithubRef | None:
 
 
 def clean_title(value: str) -> str:
-    title = _HIDDEN.sub("", without_lone_surrogates(value)).replace("\n", " ").strip()
-    return title[: TITLE_MAX - 1] + "…" if len(title) > TITLE_MAX else title
+    return clean_display(value, TITLE_MAX)
 
 
 def summary(ref: GithubRef, data: object) -> dict[str, Any] | None:

@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 from fogar_gateway import access, paths
 from fogar_gateway._version import __version__
 from fogar_gateway.api.announce_routes import router as announce_router
+from fogar_gateway.api.approval_routes import router as approval_router
 from fogar_gateway.api.auth_routes import router as auth_router
 from fogar_gateway.api.conversation_routes import router as conversation_router
 from fogar_gateway.api.dictation_routes import router as dictation_router
@@ -54,6 +55,7 @@ from fogar_gateway.db.database import (
 )
 from fogar_gateway.models.schemas import PROTOCOL_VERSION
 from fogar_gateway.services import device_feed
+from fogar_gateway.services.approvals import Approvals
 from fogar_gateway.services.audit import AuditUnavailable, prune_audit_loop
 from fogar_gateway.services.auth import LoginLimiter
 from fogar_gateway.services.channel import ChannelHub
@@ -186,8 +188,15 @@ async def _lifespan_body(app: FastAPI):
         max_backoff=settings.ORCHESTRATOR_RECONNECT_MAX_BACKOFF,
     )
     channel_hub.orchestrator = openclaw
+    # OpenClaw command and plugin approvals in the chat (chat UI piece 2): wired before connecting
+    # so none is missed; the ones from before are recovered with `backfill`.
+    approvals = Approvals(conversations.index, channel_hub, openclaw.request)
+    dispatcher.on_approval = approvals.on_event
+    channel_hub.approval_waiting = approvals.waiting
+    app.state.approvals = approvals
     # Never raises: a failed first connect is logged and retried in the background.
     await openclaw.connect()
+    channel_hub.spawn(approvals.backfill(), "approvals-backfill")
 
     # Wired *after* the initial connect on purpose: on_state_change firing
     # CONNECTED on a normal first-time success would send a spurious
@@ -276,6 +285,8 @@ async def _lifespan_body(app: FastAPI):
         tool_catalog, events, conversations.index,
         # El turno abierto de la conversación: de quién es la llamada del agente (`Actor`).
         turn_of=lambda key: getattr(channel_hub.get(key), "current_turn", None),
+        # A `sensitive` call runs only with an approval in Fogar behind it (one use).
+        take_grant=approvals.wait_grant,
     )
     tool_link = PluginLink(openclaw, tool_calls, tool_catalog, conversations.index)
 
@@ -289,6 +300,7 @@ async def _lifespan_body(app: FastAPI):
     def _openclaw_connected() -> None:
         channel_hub.reconnected()
         tool_link.on_reconnected()
+        channel_hub.spawn(approvals.backfill(), "approvals-backfill")
 
     openclaw.on_connected = _openclaw_connected
     app.state.tool_catalog = tool_catalog
@@ -446,6 +458,7 @@ app.include_router(conversation_router)  # HTTP /conversations
 app.include_router(events_router)  # HTTP /events (5.0, SSE por aparato)
 app.include_router(dictation_router)  # WS /speech/dictation (5.0, dictado)
 app.include_router(link_router)  # HTTP /links/preview (tarjetas de enlaces del chat)
+app.include_router(approval_router)  # HTTP /approvals, /conversations/{id}/approvals (piece 2)
 app.include_router(pairing_public_router)  # HTTP /.well-known/fogar-gateway, /pair
 app.include_router(pairing_admin_router)  # HTTP /home/pairing
 # La web va la última: su GET /{path} recoge lo que no es de la API (rutas de Vue).
