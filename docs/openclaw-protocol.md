@@ -1813,6 +1813,9 @@ is remembered for 3 minutes under (`sessionKey`, `toolCallId`, `tool`), at most 
 oldest goes first), and only when `toolCallId` is not empty. When the call then arrives for
 execution the gateway decides again: a tool with `check` **never runs without the verdict of its
 query** (`not_approved` otherwise, also when it expired); the verdict is used up by the execution.
+The verdict is bound to the arguments that were checked (sha256 of their canonical JSON: sorted
+keys, compact separators, UTF-8): an execution under the same `toolCallId` with other arguments is
+`not_approved` and uses the verdict up, so an approval of one act never covers another.
 An `approval` verdict also needs the grant of that very `toolCallId` (`Approvals.take_grant`, one
 use), else `not_approved`. The handler is told who approved, if anyone; it may still refuse with
 `not_approved`. A tool with `check` is subject to the agent's ceiling like any other and must be
@@ -1822,6 +1825,47 @@ needs an approval is the handler's call.
 **Who the audit names.** For a `check` tool with a grant, the call's permission (the agent ceiling)
 is evaluated for the **speaker** of the turn, but the audit row (and the call log) names the
 **approver** as the actor, because that is who authorised this call. They can be different people.
+
+**The `ha` family (`services/ha/agent_tools.py`).** Three gateway tools over the live Home
+Assistant copy, on offer only while it is `ready` (`HomeAssistantHome.on_ready_change` →
+`notify_changed`, so the plugin hears when HA connects or drops):
+
+| Tool | Level | Arguments | Result |
+|---|---|---|---|
+| `ha_overview` | `read` | none | `{as_of, areas: [{area, counts: {domain: n}, notable?: {lights_on?, covers_open?, climate?: [{name, state, temp?, target?}], climate_more?, vacuum?: [{name, state}], vacuum_more?}}]}`; rooms by name, the entities without a room last under `area: null`; at most 8 climates and 8 vacuums listed per room, the rest counted in `climate_more`/`vacuum_more`. About 3.4 KiB for 180 entities |
+| `ha_search` | `read` | `query?` (≤ 100; only its first 8 words count; every word must appear, accents and case ignored, in the name, an entity alias, the `entity_id`, the room or a room alias), `area?` (id, name or alias), `domain?`, `label?` (id or name), `detail?` | `{as_of, total, results: [{entity_id, name, area, state}]}`, at most 20. With `detail`: `attributes` (a closed list per domain, never the whole dump) and `actions: [{action, decision, params?}]`, the catalog actions the entity supports with `allow`, `approval` or `deny` for the speaker |
+| `ha_act` | `operate`, `check` | `entity_id`, `action`, `params?` (object, ≤ 8 keys) | `{ok: true, entity_id, action}`; a failure is `device_error` with `code` `not_found`, `unsupported_action`, `invalid_params`, `ha_unavailable`, `ha_timeout`, `ha_action_failed`, `audit_unavailable`, `confirmation_required` or a policy reason (`entity_blocked`, `not_exposed`, `delicate_requires_admin`), or `not_approved` |
+
+- **One visibility rule** for the three: a speaker who is not admin (a member, the household
+  conversation) only sees what is exposed to Assist; a `blocked` entity, a hidden one, the
+  integrations `mobile_app`, `icloud`, `life360`, `owntracks`, `gpslogger` and `traccar` and the
+  domains `person`, `device_tracker`, `camera` and `zone` (personal data: where people are, their
+  phones) never exist for the agent, admin or not. What is not visible does not count in the overview and is `not_found` on
+  an act, like an entity that does not exist. Who the speaker is for the policy comes from the same
+  `Actor` the audit records (`control.Requester.for_actor`).
+- **The check of `ha_act`**: catalog (`unsupported_action`, `invalid_params` → `deny`), level
+  (`actions.level_of`), the physical-security floor, the entity's setting and its exposure, for the
+  speaker. An everyday act the policy allows is `allow`; anything sensitive is `approval` whoever
+  speaks (the agent never does it alone), with the title `<action> · <entity>` (user-facing, es:
+  «Abrir cerradura · Entrada») and the description `<entity> · <room> (<entity_id>)`; an action
+  with a value shows it in both, so a person approves the value too («Mover a 30 % · Garaje»,
+  description `… · a 30 %`; the validated value, bounded). The approval is bound to the checked
+  arguments (see above), so that value is the one that runs; a blocked or
+  not exposed entity, or a failing policy, is `deny` with its reason.
+- **At execution** the handler decides again from the real arguments and the copy of that instant
+  (an entity that stopped being exposed is `not_found`; a call whose check said `allow` but is now
+  delicate is `not_approved`). A delicate act runs only with the approver of that very call, as the
+  approver (`control.act` with `confirm`; an approver without the right is refused by the policy;
+  a person of another home is `not_approved`); anything else runs as the speaker. An approval
+  resolved in OpenClaw's own Control UI arrives as the `system` actor (`OPENCLAW_ACTOR`): OpenClaw
+  operator access is root for Fogar (Sito, 2026-12-07), so it may run a delicate act, audited and
+  recorded as the machine (`system`, trace `openclaw-approval`), never as the speaker. Every act
+  goes through `control.act`: prior audit of a
+  sensitive act, the action record (`home_actions`, the approver's or the speaker's device) and the
+  `audit_events` row with the full identity.
+- Everything HA wrote (names, aliases, rooms, states, attribute strings) is cleaned
+  (`clean_display`, runs of spaces collapsed) and bounded (names 48, states 32 characters) before it
+  reaches the model or an approval.
 The handler receives both (`GatewayCall.actor` = the speaker, `GatewayCall.approver`).
 
 **Audiences.** `audiences` lists the Fogar conversations (the gateway's `ConversationIndex`) with
@@ -1891,6 +1935,9 @@ Never in a log: call arguments, results, profile labels or descriptions (types, 
 and lengths at DEBUG only).
 
 ## Change log of this file
+
+- **2026-12-08**: the `ha` family (`ha_overview`, `ha_search`, `ha_act`), the first gateway-served
+  tools.
 
 - **2026-12-08**: gateway-served tools, the `call_check` capability, `"check": true` in
   `fogar.catalog` and the `kind: "check"` message of `fogar.nextCall` (plugin 0.6.0). Documented

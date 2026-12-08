@@ -1070,6 +1070,29 @@ async def test_aliases_and_platform_in_the_copy(home):
     assert ents["sun.huerfano"]["aliases"] == [] and ents["sun.huerfano"]["platform"] is None
 
 
+async def test_alias_replies_are_kept_to_the_asked_chunk(home, monkeypatch):
+    monkeypatch.setattr(model, "ALIASES_CHUNK", 1)
+
+    class Client:
+        async def request(self, msg):
+            if msg["entity_ids"] == ["light.a"]:
+                return {"light.a": {"aliases": ["A"]}}
+            # The reply for `light.b` also names `light.a`: it is not what was asked.
+            return {"light.b": {"aliases": ["B"]}, "light.a": {"aliases": ["Wrong"]}}
+
+    registry = [{"entity_id": "light.a"}, {"entity_id": "light.b"}]
+    assert await home._read_aliases(Client(), registry) == {"light.a": ["A"], "light.b": ["B"]}
+
+
+async def test_on_ready_change_fires_only_when_readiness_flips(home):
+    calls: list[str] = []
+    home.on_ready_change = lambda: calls.append(home.status)
+    fake = await _ready(home)
+    assert calls == ["ready"]  # disconnected -> syncing is not a flip
+    home.tunnel_closed(fake.owner, "unavailable")
+    assert calls == ["ready", "disconnected"]
+
+
 async def test_aliases_are_asked_in_chunks(home, monkeypatch):
     monkeypatch.setattr(model, "ALIASES_CHUNK", 2)
     fake = await _ready(home)

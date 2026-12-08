@@ -539,6 +539,29 @@ async def test_a_verdict_is_for_one_session_call_and_tool(monkeypatch):
     assert (await env.calls.handle(plugin_call(tool_call_id="tc-1"))).ok
 
 
+async def test_a_verdict_is_bound_to_the_checked_arguments(monkeypatch):
+    env = Env(monkeypatch)
+    _checking(env, "approval", "approval")
+    await env.calls.check(plugin_call(args={"entity_id": "light.x"}))
+    env.grants[(HOUSE_SK, "tc-1", "ha_like")] = APPROVER
+    # same toolCallId, other arguments: the approval does not cover them, and the verdict is gone
+    assert (await env.calls.handle(plugin_call(args={"entity_id": "lock.y"}))).error == "not_approved"
+    assert env.seen == [] and env.calls._verdicts == {}
+    assert (await env.calls.handle(plugin_call(args={"entity_id": "light.x"}))).error == "not_approved"
+    # identical arguments (key order does not count) still run
+    await env.calls.check(plugin_call(args={"entity_id": "light.x"}))
+    env.grants[(HOUSE_SK, "tc-1", "ha_like")] = APPROVER
+    assert (await env.calls.handle(plugin_call(args={"entity_id": "light.x"}))).ok
+    assert [c.args for c in env.seen] == [{"entity_id": "light.x"}]
+
+
+def test_args_digest_is_canonical():
+    digest = calls_mod._args_digest
+    assert digest({"a": 1, "b": "ñ"}) == digest({"b": "ñ", "a": 1})
+    assert digest({"a": 1}) != digest({"a": 2}) and digest({"a": 1}) != digest({"a": "1"})
+    assert digest({"a": object()}) is None
+
+
 async def test_deny_and_failed_checks_leave_no_verdict(monkeypatch):
     env = Env(monkeypatch)
     _checking(env, "deny", "maybe")
