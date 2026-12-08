@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.7.0](https://github.com/fogarhome/fogar-gateway/compare/v5.6.1...v5.7.0) (2026-12-08)
+
+### Features
+
+* **approvals:** bridge OpenClaw approvals into the chat (gateway) ([#525](https://github.com/fogarhome/fogar-gateway/issues/525)) ([846354b](https://github.com/fogarhome/fogar-gateway/commit/846354b4f8d8031b5acb87add798a1646abc907e))
+* chat enriquecido en el panel (Markdown y tarjetas de GitHub) ([#517](https://github.com/fogarhome/fogar-gateway/issues/517)) ([975d539](https://github.com/fogarhome/fogar-gateway/commit/975d53960514b34b5771a5bb1aa2d72a4b9a6dd3)), references [#516](https://github.com/fogarhome/fogar-gateway/issues/516)
+* rich chat and approvals in the chat ([#529](https://github.com/fogarhome/fogar-gateway/issues/529)) ([612c785](https://github.com/fogarhome/fogar-gateway/commit/612c78521c80bbe03366ebc119d36ae78256619f))
+
 ## [5.6.1](https://github.com/fogarhome/fogar-gateway/compare/v5.6.0...v5.6.1) (2026-12-08)
 
 ### Bug Fixes

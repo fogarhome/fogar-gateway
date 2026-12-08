@@ -1,2 +1,2 @@
 # Lo reescribe la release común en cada versión (.github/workflows/release.yml).
-__version__ = "5.6.1"
+__version__ = "5.7.0"
