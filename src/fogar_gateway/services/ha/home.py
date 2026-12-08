@@ -19,7 +19,7 @@ import asyncio
 import functools
 import json
 import logging
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -178,6 +178,9 @@ class HomeAssistantHome:
         self._resync_delay = 0.0
         self._resync_at: float | None = None
         self.status: Status = "disconnected"
+        # Called when the copy becomes ready or stops being ready (the agent's `ha` tools are only
+        # on offer while it is). Must not raise.
+        self.on_ready_change: Callable[[], None] | None = None
         self.ha_version: str | None = None
         self.synced_at: datetime | None = None
 
@@ -421,7 +424,10 @@ class HomeAssistantHome:
         return task
 
     def _set_status(self, status: Status) -> None:
+        was_ready = self.status == "ready"
         self.status = status
+        if was_ready != (status == "ready") and (cb := self.on_ready_change) is not None:
+            cb()
         summary = self.summary()
         if summary != self._last_summary:
             self._last_summary = summary
@@ -538,9 +544,13 @@ class HomeAssistantHome:
         ids = sorted(model.entity_registry(entity_result)[0])
         out: dict[str, list[str]] = {}
         for start in range(0, len(ids), model.ALIASES_CHUNK):
-            msg = {"type": _ENTITY_ENTRIES, "entity_ids": ids[start : start + model.ALIASES_CHUNK]}
+            chunk = ids[start : start + model.ALIASES_CHUNK]
+            msg = {"type": _ENTITY_ENTRIES, "entity_ids": chunk}
             try:
-                out |= model.entity_aliases(await client.request(msg))
+                found = model.entity_aliases(await client.request(msg))
+                # Only what was asked: a reply never adds aliases to another entity.
+                asked = set(chunk)
+                out |= {k: v for k, v in found.items() if k in asked}
             except HaError as e:
                 if e.code in ("closed", "interrupted"):
                     raise
