@@ -1832,14 +1832,15 @@ Assistant copy, on offer only while it is `ready` (`HomeAssistantHome.on_ready_c
 
 | Tool | Level | Arguments | Result |
 |---|---|---|---|
-| `ha_overview` | `read` | none | `{as_of, areas: [{area, counts: {domain: n}, notable?: {lights_on?, covers_open?, climate?: [{name, state, temp?, target?}], vacuum?: [{name, state}]}}]}`; rooms by name, the entities without a room last under `area: null`. About 3.4 KiB for 180 entities |
-| `ha_search` | `read` | `query?` (≤ 100; every word must appear, accents and case ignored, in the name, an entity alias, the `entity_id`, the room or a room alias), `area?` (id, name or alias), `domain?`, `label?` (id or name), `detail?` | `{as_of, total, results: [{entity_id, name, area, state}]}`, at most 20. With `detail`: `attributes` (a closed list per domain, never the whole dump) and `actions: [{action, decision, params?}]`, the catalog actions the entity supports with `allow`, `approval` or `deny` for the speaker |
+| `ha_overview` | `read` | none | `{as_of, areas: [{area, counts: {domain: n}, notable?: {lights_on?, covers_open?, climate?: [{name, state, temp?, target?}], climate_more?, vacuum?: [{name, state}], vacuum_more?}}]}`; rooms by name, the entities without a room last under `area: null`; at most 8 climates and 8 vacuums listed per room, the rest counted in `climate_more`/`vacuum_more`. About 3.4 KiB for 180 entities |
+| `ha_search` | `read` | `query?` (≤ 100; only its first 8 words count; every word must appear, accents and case ignored, in the name, an entity alias, the `entity_id`, the room or a room alias), `area?` (id, name or alias), `domain?`, `label?` (id or name), `detail?` | `{as_of, total, results: [{entity_id, name, area, state}]}`, at most 20. With `detail`: `attributes` (a closed list per domain, never the whole dump) and `actions: [{action, decision, params?}]`, the catalog actions the entity supports with `allow`, `approval` or `deny` for the speaker |
 | `ha_act` | `operate`, `check` | `entity_id`, `action`, `params?` (object, ≤ 8 keys) | `{ok: true, entity_id, action}`; a failure is `device_error` with `code` `not_found`, `unsupported_action`, `invalid_params`, `ha_unavailable`, `ha_timeout`, `ha_action_failed`, `audit_unavailable`, `confirmation_required` or a policy reason (`entity_blocked`, `not_exposed`, `delicate_requires_admin`), or `not_approved` |
 
 - **One visibility rule** for the three: a speaker who is not admin (a member, the household
   conversation) only sees what is exposed to Assist; a `blocked` entity, a hidden one, the
-  integration `mobile_app` and the domains `person`, `device_tracker` and `camera` never exist for
-  the agent, admin or not. What is not visible does not count in the overview and is `not_found` on
+  integrations `mobile_app`, `icloud`, `life360`, `owntracks`, `gpslogger` and `traccar` and the
+  domains `person`, `device_tracker`, `camera` and `zone` (personal data: where people are, their
+  phones) never exist for the agent, admin or not. What is not visible does not count in the overview and is `not_found` on
   an act, like an entity that does not exist. Who the speaker is for the policy comes from the same
   `Actor` the audit records (`control.Requester.for_actor`).
 - **The check of `ha_act`**: catalog (`unsupported_action`, `invalid_params` → `deny`), level

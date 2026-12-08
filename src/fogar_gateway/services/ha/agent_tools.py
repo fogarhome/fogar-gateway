@@ -49,11 +49,17 @@ MAX_RESULTS: Final = 20
 NAME_MAX: Final = 48  # an entity, area or label name as the model sees it
 STATE_MAX: Final = 32
 _LIST_MAX = 16  # elements of a list attribute (`hvac_modes`...)
+ROOM_LIST_MAX: Final = 8  # climates or vacuums listed per room in the overview; the rest counted
+MAX_QUERY_TOKENS: Final = 8  # words of an `ha_search` query that count; the rest are ignored
 
-# Personal data never reaches the agent, exposed or not, whoever speaks (C3): the phone and watch
-# integration (health, location, battery), people, trackers and cameras.
-_EXCLUDED_DOMAINS: Final = frozenset({"person", "device_tracker", "camera"})
-_EXCLUDED_PLATFORMS: Final = frozenset({"mobile_app"})
+# Personal data never reaches the agent, exposed or not, whoever speaks (C3). A small explicit list,
+# extended on purpose: people, trackers, cameras and zones (where people are); the phone and watch
+# app (health, location, battery) and the location integrations (iCloud, Life360, OwnTracks,
+# GPSLogger, Traccar), whatever domain their entities have.
+_EXCLUDED_DOMAINS: Final = frozenset({"person", "device_tracker", "camera", "zone"})
+_EXCLUDED_PLATFORMS: Final = frozenset(
+    {"mobile_app", "icloud", "life360", "owntracks", "gpslogger", "traccar"}
+)
 # HA enforces this shape; anything else is not offered (and `ha_act`'s schema would refuse it).
 _ENTITY_ID: Final = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
 
@@ -251,6 +257,16 @@ async def _view(home: HomeAssistantHome, call: GatewayCall) -> _View:
 # --- ha_overview ---------------------------------------------------------------------------
 
 
+def _capped(out: dict[str, object], key: str, items: list[dict]) -> None:
+    """At most `ROOM_LIST_MAX` items under `key`, and how many were left out under `<key>_more`:
+    a big home never makes the overview too large."""
+    if not items:
+        return
+    out[key] = items[:ROOM_LIST_MAX]
+    if len(items) > ROOM_LIST_MAX:
+        out[f"{key}_more"] = len(items) - ROOM_LIST_MAX
+
+
 def _notable(entities: list[dict]) -> dict:
     out: dict[str, object] = {}
     lights_on = sum(1 for e in entities if e["domain"] == "light" and e["state"] == "on")
@@ -270,14 +286,12 @@ def _notable(entities: list[dict]) -> dict:
         }
         for e in entities if e["domain"] == "climate"
     ]
-    if climate:
-        out["climate"] = [{k: v for k, v in c.items() if v is not None} for c in climate]
+    _capped(out, "climate", [{k: v for k, v in c.items() if v is not None} for c in climate])
     vacuums = [
         {"name": _text(e["name"]), "state": _text(e["state"], STATE_MAX)}
         for e in entities if e["domain"] == "vacuum"
     ]
-    if vacuums:
-        out["vacuum"] = vacuums
+    _capped(out, "vacuum", vacuums)
     return out
 
 
@@ -361,8 +375,12 @@ async def search(home: HomeAssistantHome, call: GatewayCall) -> dict:
     args = call.args
     view = await _view(home, call)
     matches = view.entities()
-    if isinstance(query := args.get("query"), str) and (tokens := _norm(query).split()):
-        matches = [e for e in matches if all(t in _haystack(view, e) for t in tokens)]
+    if isinstance(query := args.get("query"), str) and (
+        tokens := _norm(query).split()[:MAX_QUERY_TOKENS]
+    ):
+        # One haystack per entity per call, then every word against it.
+        hays = ((e, _haystack(view, e)) for e in matches)
+        matches = [e for e, hay in hays if all(t in hay for t in tokens)]
     if isinstance(area := args.get("area"), str):
         ids = _area_ids(view, area)
         matches = [e for e in matches if e.get("area_id") in ids]

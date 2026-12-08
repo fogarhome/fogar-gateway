@@ -170,6 +170,13 @@ async def test_personal_data_is_out_even_exposed_and_for_an_admin(seen):
     )
     assert ids(await search(home, ADMIN)) == {"light.salon"}
     assert ids(await search(home, ADMIN, query="pulso")) == set()
+    home = FakeHome(
+        ent("zone.casa", "Casa", platform="zone"),
+        ent("sensor.ana_bateria", "Batería de Ana", platform="life360"),
+        ent("binary_sensor.ana_en_casa", platform="owntracks"),
+        ent("light.salon"),
+    )
+    assert ids(await search(home, ADMIN)) == {"light.salon"}
     overview = await agent_tools.overview(home, call("ha_overview", {}))  # type: ignore[arg-type]
     assert overview["areas"][0]["counts"] == {"light": 1}
     with pytest.raises(ToolFailure) as e:
@@ -442,6 +449,24 @@ async def test_search_matches_accents_aliases_areas_and_labels(seen):
     assert ids(await search(home, domain="media_player")) == {"media_player.tele"}
 
 
+async def test_search_builds_each_haystack_once_and_caps_the_words(seen, monkeypatch):
+    home = FakeHome(*(ent(f"light.l{i:02d}", "Luz del techo grande") for i in range(10)))
+    built: list[str] = []
+    real = agent_tools._haystack
+
+    def counting(view, entity):
+        built.append(entity["entity_id"])
+        return real(view, entity)
+
+    monkeypatch.setattr(agent_tools, "_haystack", counting)
+    assert len(ids(await search(home, query="luz del techo grande salon"))) == 10
+    assert len(built) == 10  # one per entity, not one per entity and word
+    # Words past MAX_QUERY_TOKENS are ignored.
+    query = " ".join(["luz"] * agent_tools.MAX_QUERY_TOKENS + ["nada"])
+    assert len(ids(await search(home, query=query))) == 10
+    assert agent_tools.SEARCH.input_schema["properties"]["query"]["maxLength"] == 100
+
+
 async def test_search_caps_results_and_reports_the_total(seen):
     home = FakeHome(*(ent(f"light.l{i:02d}") for i in range(30)))
     result = await search(home)
@@ -493,6 +518,19 @@ async def test_overview_of_180_entities_fits_about_1000_tokens(seen):
     assert result["areas"][-1]["area"] is None  # the bucket without a room, last
     assert sum(sum(a["counts"].values()) for a in result["areas"]) == 180
     assert any("climate" in a.get("notable", {}) for a in result["areas"])
+
+
+async def test_overview_caps_the_lists_of_a_room_and_counts_the_rest(seen):
+    cap = agent_tools.ROOM_LIST_MAX
+    home = FakeHome(
+        *(ent(f"climate.c{i:02d}", f"Termostato {i}", state="heat", attributes={"temperature": 21})
+          for i in range(cap + 12)),
+        *(ent(f"vacuum.v{i:02d}", state="docked") for i in range(cap)),
+    )
+    [room] = (await agent_tools.overview(home, call("ha_overview", {})))["areas"]  # type: ignore[arg-type]
+    notable = room["notable"]
+    assert len(notable["climate"]) == cap and notable["climate_more"] == 12
+    assert len(notable["vacuum"]) == cap and "vacuum_more" not in notable
 
 
 # --- C1: availability ----------------------------------------------------------------------
