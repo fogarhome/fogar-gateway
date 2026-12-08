@@ -224,6 +224,7 @@ async function enviar(): Promise<void> {
   const escrito = texto.value
   if (await chat.value.send(escrito)) {
     if (texto.value === escrito) texto.value = ''
+    alFinal = true // what you just sent, and its answer, stay in view
   }
 }
 function alTeclear(e: KeyboardEvent): void {

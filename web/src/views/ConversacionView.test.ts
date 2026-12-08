@@ -80,6 +80,33 @@ describe('ConversacionView: following the end', () => {
     expect(scrolls).toHaveLength(1) // no longer dragged to the end
   })
 
+  it('after stopping at a long reply, sending a message follows the end again', async () => {
+    admin.postMessage.mockResolvedValue({ message_id: 'm1' } as never)
+    const el = await mount()
+    let scrolls = layout(5000, 300)
+    emit({ type: 'token', conversation: 'conv1', turn_id: 't1', text: 'una respuesta larga' })
+    await flush()
+    await frame()
+    emit({ type: 'turn_end', conversation: 'conv1', turn_id: 't1', reason: 'done' } as GatewayEvent)
+    await flush()
+
+    const caja = el.querySelector('textarea')!
+    caja.value = 'otra pregunta'
+    caja.dispatchEvent(new Event('input'))
+    await flush()
+    el.querySelector('form.redactar')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    expect(admin.postMessage).toHaveBeenCalled()
+
+    vi.restoreAllMocks()
+    scrolls = layout(900, 600) // the new reply fits
+    emit({ type: 'turn_start', conversation: 'conv1', turn_id: 't2', turn_seq: 2, origin: 'user', by: null } as GatewayEvent)
+    emit({ type: 'token', conversation: 'conv1', turn_id: 't2', text: 'corta' })
+    await flush()
+    await frame()
+    expect(scrolls.at(-1)).toBe(900)
+  })
+
   it('a reply that fits keeps following the end', async () => {
     await mount()
     const scrolls = layout(900, 600) // reply from 600 to 900: shorter than the viewport

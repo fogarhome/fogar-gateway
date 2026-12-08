@@ -69,7 +69,7 @@ const tip = ref<{ top?: number; bottom?: number; left: number } | null>(null)
 function show(): void {
   const r = el.value?.getBoundingClientRect()
   if (!r) return
-  const left = Math.min(Math.max(8, r.left), window.innerWidth - 328)
+  const left = Math.max(8, Math.min(r.left, window.innerWidth - 328)) // never off the left edge on narrow screens
   tip.value = r.bottom + 6 + TIP_H > window.innerHeight
     ? { bottom: window.innerHeight - r.top + 6, left }
     : { top: r.bottom + 6, left }
@@ -184,7 +184,7 @@ onBeforeUnmount(() => {
   position: fixed;
   z-index: 50;
   width: max-content;
-  max-width: 320px;
+  max-width: min(320px, calc(100vw - 16px));
   padding: 10px 12px;
   border-radius: var(--radio-nodo);
   background: var(--piedra-alta);
