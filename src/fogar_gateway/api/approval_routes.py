@@ -133,7 +133,7 @@ async def resolve_approval(
         except AuditUnavailable:
             raise _error(503, "audit_unavailable") from None
     try:
-        result = await approvals.resolve(approval, answer, _by(principal))
+        result = await approvals.resolve(approval, answer, _by(principal), actor)
     except ApprovalError as e:
         await audit(actor, decision, resource_type="approval", resource_id=approval.id, outcome=e.code)
         raise _error(409 if e.code == "already_resolved" else 503, e.code) from None

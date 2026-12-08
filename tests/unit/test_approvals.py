@@ -8,13 +8,17 @@ from pathlib import Path
 import pytest
 
 from fogar_gateway.services.approvals import (
+    GRANT_TTL_MS,
     MAX_PENDING,
     MAX_PER_CONVERSATION,
+    OPENCLAW_ACTOR,
+    OPENCLAW_BY,
     SUMMARY_MAX,
     ApprovalError,
     Approvals,
     parse,
 )
+from fogar_gateway.services.authz import Actor
 from fogar_gateway.services.conversations import Conversation
 from fogar_gateway.services.openclaw.client import (
     APPROVAL_METHODS,
@@ -289,7 +293,9 @@ async def test_resolved_from_openclaw_disappears(decision, shown):
     resolved = {"id": "oc-exec-1"} if decision is None else {"id": "oc-exec-1", "decision": decision}
     approvals.on_event("exec.approval.resolved", resolved)
     assert channel.sent[-1]["type"] == "approval_resolved" and channel.sent[-1]["decision"] == shown
-    assert channel.sent[-1]["by"] is None and approvals.pending_for("conv-1") == []
+    # Approved in OpenClaw shows who: «OpenClaw»; a denial or an unknown decision, nobody.
+    assert channel.sent[-1]["by"] == (OPENCLAW_BY if shown == "approved" else None)
+    assert approvals.pending_for("conv-1") == []
 
 
 async def test_expires_when_openclaw_says():
@@ -380,3 +386,136 @@ def test_the_agent_cannot_create_or_answer_approvals():
     its methods touches approvals, and the ones the gateway answers are the `APPROVAL_METHODS`."""
     assert not PLUGIN_METHODS & APPROVAL_METHODS
     assert not any("approv" in m for m in PLUGIN_METHODS)
+
+
+# --- grants for the Fogar plugin's sensitive tools --------------------------------------------
+
+APPROVER = Actor("person", "admin", "home", "u-admin", "mac", frozenset({"home:admin"}), "http", "req-1")
+
+
+def fogar_request(tool_call_id: str = "tc-9", plugin_id: str | None = "fogar") -> dict:
+    payload = fixture("plugin_requested")
+    payload["id"] = "oc-fogar-1"
+    payload["request"].update(
+        {"pluginId": plugin_id, "toolName": "tv_type", "toolCallId": tool_call_id, "severity": "critical"}
+    )
+    return payload
+
+
+async def test_approved_in_fogar_grants_that_call_once_to_who_approved():
+    approvals, _, _ = make()
+    approvals.on_event("plugin.approval.requested", fogar_request())
+    approval = approvals.pending_for("conv-1")[0]
+    assert approval.level == "sensitive"
+    await approvals.resolve(approval, "approve", "Sito", APPROVER)
+    assert approvals.take_grant(CONV.session_key, "tc-other", "tv_type") is None
+    assert approvals.take_grant(CONV.session_key, "tc-9", "tv_type") is APPROVER
+    assert approvals.take_grant(CONV.session_key, "tc-9", "tv_type") is None  # one use
+
+
+async def test_approved_in_openclaw_counts_as_the_machine():
+    approvals, channel, _ = make()
+    approvals.on_event("plugin.approval.requested", fogar_request())
+    approvals.on_event("plugin.approval.resolved", {"id": "oc-fogar-1", "decision": "allow-once"})
+    assert channel.sent[-1]["by"] == OPENCLAW_BY
+    assert approvals.take_grant(CONV.session_key, "tc-9", "tv_type") is OPENCLAW_ACTOR
+
+
+@pytest.mark.parametrize("how", ["deny", "deny-in-openclaw", "expired", "gone-after-reconnect"])
+async def test_no_grant_without_an_approval(how):
+    oc = OpenClaw(lists={"plugin.approval.list": {"approvals": []}, "exec.approval.list": {"approvals": []}})
+    approvals, _, _ = make(oc, now_ms=EXPIRES - 20)
+    approvals.on_event("plugin.approval.requested", fogar_request())
+    approval = approvals.pending_for("conv-1")[0]
+    if how == "deny":
+        await approvals.resolve(approval, "deny", "Sito", APPROVER)
+    elif how == "deny-in-openclaw":
+        approvals.on_event("plugin.approval.resolved", {"id": "oc-fogar-1", "decision": "deny"})
+    elif how == "expired":
+        await asyncio.sleep(0.05)
+    else:
+        await approvals.backfill()
+    assert approvals.pending_for("conv-1") == []
+    assert approvals.take_grant(CONV.session_key, "tc-9", "tv_type") is None
+
+
+@pytest.mark.parametrize("plugin_id", ["mail", None])
+async def test_another_plugins_approval_grants_nothing(plugin_id):
+    approvals, _, _ = make()
+    approvals.on_event("plugin.approval.requested", fogar_request(plugin_id=plugin_id))
+    await approvals.resolve(approvals.pending_for("conv-1")[0], "approve", "Sito", APPROVER)
+    assert approvals.take_grant(CONV.session_key, "tc-9", "tv_type") is None
+
+
+async def test_a_grant_expires():
+    now = [1796650000000]
+    approvals = Approvals(Index(), Channels(), OpenClaw().request, now_ms=lambda: now[0])
+    approvals.on_event("plugin.approval.requested", fogar_request())
+    await approvals.resolve(approvals.pending_for("conv-1")[0], "approve", "Sito", APPROVER)
+    now[0] += GRANT_TTL_MS + 1
+    assert approvals.take_grant(CONV.session_key, "tc-9", "tv_type") is None
+
+
+async def test_a_grant_is_for_that_tool_only():
+    approvals, _, _ = make()
+    approvals.on_event("plugin.approval.requested", fogar_request())
+    await approvals.resolve(approvals.pending_for("conv-1")[0], "approve", "Sito", APPROVER)
+    assert approvals.take_grant(CONV.session_key, "tc-9", "tv_screenshot") is None
+    assert approvals.take_grant(CONV.session_key, "tc-9", "tv_type") is None  # consumed by the try
+
+
+async def test_a_call_waits_briefly_for_its_own_approval_to_close():
+    # OpenClaw may hand over the call before the gateway hears the approval was resolved.
+    approvals, _, _ = make()
+    approvals.on_event("plugin.approval.requested", fogar_request())
+    waiting = asyncio.create_task(approvals.wait_grant(CONV.session_key, "tc-9", "tv_type"))
+    await asyncio.sleep(0.1)
+    approvals.on_event("plugin.approval.resolved", {"id": "oc-fogar-1", "decision": "allow-once"})
+    assert await waiting is OPENCLAW_ACTOR
+
+
+async def test_without_an_open_approval_a_call_does_not_wait():
+    approvals, _, _ = make()
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    assert await approvals.wait_grant(CONV.session_key, "tc-9", "tv_type") is None
+    assert loop.time() - start < 0.5
+
+
+async def test_a_timed_out_answer_that_reached_openclaw_is_still_the_persons():
+    approvals, channel, _ = make(OpenClaw(fail=OrchestratorRequestError("orchestrator_unavailable")))
+    approvals.on_event("plugin.approval.requested", fogar_request())
+    with pytest.raises(ApprovalError, match="orchestrator_unavailable"):
+        await approvals.resolve(approvals.pending_for("conv-1")[0], "approve", "Sito", APPROVER)
+    approvals.on_event("plugin.approval.resolved", {"id": "oc-fogar-1", "decision": "allow-once"})
+    assert channel.sent[-1]["by"] == "Sito"
+    assert approvals.take_grant(CONV.session_key, "tc-9", "tv_type") is APPROVER
+
+
+async def test_an_approval_without_tool_name_grants_nothing():
+    payload = fogar_request()
+    payload["request"].pop("toolName")
+    approvals, _, _ = make()
+    approvals.on_event("plugin.approval.requested", payload)
+    await approvals.resolve(approvals.pending_for("conv-1")[0], "approve", "Sito", APPROVER)
+    assert approvals.take_grant(CONV.session_key, "tc-9", "tv_type") is None
+
+
+async def test_approved_in_openclaw_while_our_answer_fails_still_grants_as_the_machine():
+    gate = asyncio.Event()
+
+    class Failing(OpenClaw):
+        async def request(self, method, params, timeout=10.0):
+            await gate.wait()
+            raise OrchestratorRequestError("orchestrator_unavailable")
+
+    approvals, _, _ = make(Failing())
+    approvals.on_event("plugin.approval.requested", fogar_request())
+    pending = approvals.pending_for("conv-1")[0]
+    answer = asyncio.create_task(approvals.resolve(pending, "deny", "Ana", APPROVER))
+    await asyncio.sleep(0)
+    approvals.on_event("plugin.approval.resolved", {"id": "oc-fogar-1", "decision": "allow-once"})
+    gate.set()
+    with pytest.raises(ApprovalError):
+        await answer
+    assert approvals.take_grant(CONV.session_key, "tc-9", "tv_type") is OPENCLAW_ACTOR
