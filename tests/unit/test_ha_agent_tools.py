@@ -335,6 +335,29 @@ async def test_the_plugin_flow_check_grant_and_handle(seen, monkeypatch):
     gateway_stats.reset()
 
 
+async def test_an_approval_never_covers_other_arguments_under_the_same_call_id(seen, monkeypatch):
+    home = FakeHome(
+        ent("cover.garaje", "Garaje", device_class="garage", attributes={"supported_features": 3}),
+        ent("lock.entrada", "Entrada", area="entrada"),
+    )
+    env = _Env(monkeypatch, home)
+    garage = {"entity_id": "cover.garaje", "action": "open_cover"}
+    unlock = {"entity_id": "lock.entrada", "action": "unlock"}
+    assert (await env.calls.check(env.plugin_call(garage, "tc-1"))).decision == "approval"
+    env.grants["tc-1"] = APPROVER
+    result = await env.calls.handle(env.plugin_call(unlock, "tc-1"))
+    assert (result.ok, result.error) == (False, NOT_APPROVED)
+    assert home.calls == [] and seen.required == []
+    # the verdict was used up: the approved arguments no longer run either without a new check
+    result = await env.calls.handle(env.plugin_call(garage, "tc-1"))
+    assert (result.ok, result.error) == (False, NOT_APPROVED)
+    # identical arguments, checked and granted: they run
+    assert (await env.calls.check(env.plugin_call(garage, "tc-2"))).decision == "approval"
+    env.grants["tc-2"] = APPROVER
+    assert (await env.calls.handle(env.plugin_call(dict(garage), "tc-2"))).ok
+    assert home.calls == [("cover", "open_cover", {}, "cover.garaje")]
+
+
 # --- C7: decided again at execution --------------------------------------------------------
 
 

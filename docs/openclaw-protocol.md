@@ -1813,6 +1813,9 @@ is remembered for 3 minutes under (`sessionKey`, `toolCallId`, `tool`), at most 
 oldest goes first), and only when `toolCallId` is not empty. When the call then arrives for
 execution the gateway decides again: a tool with `check` **never runs without the verdict of its
 query** (`not_approved` otherwise, also when it expired); the verdict is used up by the execution.
+The verdict is bound to the arguments that were checked (sha256 of their canonical JSON: sorted
+keys, compact separators, UTF-8): an execution under the same `toolCallId` with other arguments is
+`not_approved` and uses the verdict up, so an approval of one act never covers another.
 An `approval` verdict also needs the grant of that very `toolCallId` (`Approvals.take_grant`, one
 use), else `not_approved`. The handler is told who approved, if anyone; it may still refuse with
 `not_approved`. A tool with `check` is subject to the agent's ceiling like any other and must be

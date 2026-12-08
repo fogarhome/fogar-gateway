@@ -20,6 +20,7 @@ profile labels never go to a log: DEBUG only gets lengths.
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -178,6 +179,16 @@ def _result_size(value: object) -> int:
     return len(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
 
 
+def _args_digest(args: object) -> str | None:
+    """sha256 of the canonical JSON of a call's arguments (key order and spacing do not count);
+    None if they cannot be serialised (then no verdict is kept)."""
+    try:
+        canonical = json.dumps(args, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def _ok_result(value: object) -> CallResult:
     """A success carrying `value`, or `result_too_large` (also when it cannot be measured)."""
     try:
@@ -220,9 +231,10 @@ class ToolCalls:
         self._pending: dict[str, _Pending] = {}
         self._in_flight: dict[str, int] = {}
         self._gateway_in_flight = 0  # handlers and checks of gateway tools, together
-        # (session_key, tool_call_id, tool) → ("allow" | "approval", expiry): what `check` said, for
-        # the execution of that very call to find. One use; bounded; expires.
-        self._verdicts: dict[tuple[str, str, str], tuple[str, float]] = {}
+        # (session_key, tool_call_id, tool) → ("allow" | "approval", args digest, expiry): what
+        # `check` said about these very arguments, for the execution of that call to find. One use;
+        # bounded; expires.
+        self._verdicts: dict[tuple[str, str, str], tuple[str, str, float]] = {}
         self._changed = asyncio.Event()
         # `fail_all` la sube: una llamada aún sin mandar que la ve cambiar se cierra igual.
         self._generation = 0
@@ -462,7 +474,8 @@ class ToolCalls:
         if tool.check:
             # Never runs without a prior `check` verdict for this very call (single use); one that
             # asked for an approval also needs the grant that was taken for it.
-            verdict = self._take_verdict(call)
+            # The verdict (and so the approval) covers the arguments that were checked, never others.
+            verdict = self._take_verdict(call, args)
             if verdict is None or (verdict == "approval" and not approved):
                 return CallResult(False, error=NOT_APPROVED), provider, decision
         self._gateway_in_flight += 1
@@ -494,8 +507,9 @@ class ToolCalls:
         Nothing is recorded here: a call that runs is recorded by `handle`.
 
         An `allow` or `approval` verdict is remembered for `VERDICT_TTL_S` under (session,
-        toolCallId, tool): the execution of a tool with `check` refuses (`not_approved`) unless it
-        finds it, and uses it up. The whole check (the actor lookup included) is bounded by
+        toolCallId, tool) with a digest of the checked arguments: the execution of a tool with
+        `check` refuses (`not_approved`) unless it finds it for the same arguments, and uses it up
+        either way. The whole check (the actor lookup included) is bounded by
         `CHECK_TIMEOUT_S` and counts against `MAX_GATEWAY_IN_FLIGHT`, like a handler."""
         try:
             result = await asyncio.wait_for(self._check(call), CHECK_TIMEOUT_S)
@@ -549,23 +563,26 @@ class ToolCalls:
 
     def _put_verdict(self, call: PluginCall, decision: str) -> None:
         key = self._verdict_key(call)
-        if key is None:
+        digest = _args_digest(call.args)
+        if key is None or digest is None:
             return
         now = self._clock()
-        for k in [k for k, (_, expiry) in self._verdicts.items() if expiry <= now]:
+        for k in [k for k, (_, _, expiry) in self._verdicts.items() if expiry <= now]:
             del self._verdicts[k]
         self._verdicts.pop(key, None)  # a repeated check restarts its verdict (and its order)
         while len(self._verdicts) >= MAX_VERDICTS:
             del self._verdicts[next(iter(self._verdicts))]  # the oldest
-        self._verdicts[key] = (decision, now + VERDICT_TTL_S)
+        self._verdicts[key] = (decision, digest, now + VERDICT_TTL_S)
 
-    def _take_verdict(self, call: PluginCall) -> str | None:
-        """The verdict of this very call, used up; None if there is none or it expired."""
+    def _take_verdict(self, call: PluginCall, args: object) -> str | None:
+        """The verdict of this very call, used up; None if there is none, it expired or it was
+        for other arguments (an approval of one act never covers another under the same id)."""
         key = self._verdict_key(call)
         entry = self._verdicts.pop(key, None) if key is not None else None
-        if entry is None or entry[1] <= self._clock():
+        if entry is None or entry[2] <= self._clock():
             return None
-        return entry[0]
+        decision, digest, _ = entry
+        return decision if digest == _args_digest(args) else None
 
     async def _wait_connected(self, tool: str) -> tuple[Client, ToolSpec, bool] | None:
         """The connected device that serves `tool`; in its grace it waits up to `GRACE_WAIT_S`."""
