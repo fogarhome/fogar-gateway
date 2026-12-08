@@ -319,20 +319,22 @@ async def test_disconnected_outcome_is_not_sent(env):
         await link.aclose()
 
 
-async def test_missing_plugin_logs_once_and_retries_every_300s(env, caplog):
+async def test_missing_plugin_logs_once_and_retries_from_5s_up_to_300s(env, caplog):
+    """OpenClaw recién arrancado carga el plugin segundos después del primer hello: el
+    reintento empieza en 5 s y dobla hasta 300 s (antes, 5 min sin herramientas)."""
     orch, _, _, _, gate, link = env
     orch.hello = OrchestratorRequestError("orchestrator_error", upstream_code="INVALID_REQUEST")
     caplog.set_level(logging.INFO, logger=link_mod.__name__)
     link.start()
     try:
         await until(lambda: len(gate.asked) == 1)
-        assert gate.asked == [300.0]
+        assert gate.asked == [5.0]
         assert link.state()["status"] == "missing"
         assert link.known() == {}
-        for n in (2, 3):
+        for n in range(2, 9):
             gate.release()
             await until(lambda n=n: len(orch.methods("fogar.hello")) == n and len(gate.asked) == n)
-        assert gate.asked == [300.0, 300.0, 300.0]
+        assert gate.asked == [5.0, 10.0, 20.0, 40.0, 80.0, 160.0, 300.0, 300.0]
         assert orch.methods("fogar.nextCall") == []
         assert orch.methods("fogar.catalog") == []
         missing_lines = [r for r in caplog.records if "plugin" in r.getMessage() and "no está" in r.getMessage()]
@@ -343,6 +345,12 @@ async def test_missing_plugin_logs_once_and_retries_every_300s(env, caplog):
         link.on_reconnected()
         await until(lambda: orch.open_polls == 2)
         assert link.state()["status"] == "ok"
+
+        # Un hello bueno reinicia la cuenta: si vuelve a faltar, otra vez desde 5 s.
+        orch.hello = OrchestratorRequestError("orchestrator_error", upstream_code="INVALID_REQUEST")
+        link.on_reconnected()
+        await until(lambda: len(gate.asked) == 9)
+        assert gate.asked[-1] == 5.0
     finally:
         await link.aclose()
 
@@ -671,6 +679,7 @@ async def test_aclose_closes_in_flight_calls_without_sending(env):
 
 
 def test_default_intervals():
+    assert link_mod.MISSING_FIRST_RETRY_S == 5.0
     assert link_mod.MISSING_RETRY_S == 300.0
     assert link_mod.POLL_WAIT_MS == 25000  # el tope del plugin 0.3.0
     assert link_mod.POLL_TIMEOUT_S == 30.0
