@@ -10,8 +10,38 @@ from fogar_gateway.services.ha.client import HaError
 WHO = Actor("system", "owner", None, None, None, frozenset(), "http", "")
 
 
-def _req(kind="machine", **kw) -> control.Requester:
-    return control.Requester(WHO, kind, "home", **kw)
+def _req(kind="machine", actor="machine", client_id=None, user_id=None) -> control.Requester:
+    return control.Requester(WHO, kind, "home", actor, client_id, user_id)
+
+
+@pytest.mark.parametrize(
+    ("who", "expected"),
+    [
+        (WHO, ("machine", "machine", None, None)),
+        (
+            Actor("person", "admin", "home", "u1", "mac", frozenset({"home:admin"}), "agent", "t"),
+            ("admin", "device", "mac", "u1"),
+        ),
+        # An admin's device without `home:admin` is limited, as over HTTP.
+        (
+            Actor("person", "admin", "home", "u1", "mac", frozenset({"home:control"}), "http", "t"),
+            ("limited", "device", "mac", "u1"),
+        ),
+        (
+            Actor("person", "member", "home", "u2", "phone", frozenset({"home:admin"}), "http", "t"),
+            ("limited", "device", "phone", "u2"),
+        ),
+        # The household conversation, or the agent with no device behind its turn: never the machine.
+        (
+            Actor("unknown", "member", "home", None, None, frozenset(), "agent", "t"),
+            ("limited", "device", None, None),
+        ),
+    ],
+)
+def test_requester_for_actor_derives_kind_and_record_from_the_audited_identity(who, expected):
+    req = control.Requester.for_actor(who, "home")
+    assert (req.kind, req.actor, req.client_id, req.user_id) == expected
+    assert req.who is who and req.home_id == "home"
 
 
 def _light(**extra) -> dict:

@@ -38,6 +38,7 @@ from fogar_gateway.services.ha.policy import (
     ActorKind,
     DenyReason,
     action_of,
+    kind_of,
     safe_decide,
     security_floor,
 )
@@ -84,14 +85,24 @@ class Result:
 
 @dataclass(frozen=True)
 class Requester:
-    """Who acts, as audit and record need it. No FastAPI types: a tool builds it as well."""
+    """Who acts, as audit and record need it. No FastAPI types: a tool builds it as well.
+    Build it with `for_actor`, so the policy's kind always comes from the audited identity."""
 
     who: Actor  # the full identity, for the audit
     kind: ActorKind  # what the policy sees: machine, admin or limited
     home_id: str
-    actor: store.Actor = "machine"  # for the action record
-    client_id: str | None = None
-    user_id: str | None = None
+    actor: store.Actor  # for the action record
+    client_id: str | None
+    user_id: str | None
+
+    @classmethod
+    def for_actor(cls, who: Actor, home_id: str) -> "Requester":
+        """The requester of `who`: the machine (`system`) or a device (a person or a household
+        device; the agent with no device behind its turn is a device with no id, never the
+        machine)."""
+        if who.kind == "system":
+            return cls(who, "machine", home_id, "machine", None, None)
+        return cls(who, kind_of(who), home_id, "device", who.device_id, who.user_id)
 
 
 def exposed(entity: dict) -> bool | None:

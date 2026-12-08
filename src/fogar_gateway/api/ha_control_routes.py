@@ -53,6 +53,7 @@ from fogar_gateway.services.ha.policy import (
     Decision,
     Override,
     actor_kind,
+    kind_of,
     safe_decide,
     security_floor,
 )
@@ -187,16 +188,12 @@ async def post_action(
     # the copy and the entity: the order of the responses is the table's.
     raw = await request.body()
     # 2 and 3. The ready copy and the entity in it (for a `limited`, only if exposed).
-    kind = actor_kind(principal)
-    entity = await control.visible_entity(home, entity_id, kind, who)
+    # The same kind `Requester.for_actor` gives below: it comes from the audited identity.
+    entity = await control.visible_entity(home, entity_id, kind_of(who), who)
     if isinstance(entity, control.Result):
         raise _failure(entity, home)
     body = _parse(ActionRequest, raw)
-    device = principal.device if isinstance(principal, Caller) else None
-    req = control.Requester(
-        who, kind, _home_id(principal), "device" if device else "machine",
-        device.id if device else None, device.user_id if device else None,
-    )
+    req = control.Requester.for_actor(who, _home_id(principal))
     # 4 to 6. Catalog, policy, prior audit, HA and record (`control.act`).
     result = await control.act(home, entity, req, body.action, body.params, body.confirm)
     if result.outcome != "ok":
