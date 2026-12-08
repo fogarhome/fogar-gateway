@@ -13,6 +13,7 @@ from fogar_gateway.api import ha_control_routes
 from fogar_gateway.core.config import settings
 from fogar_gateway.db.models import ClientRecord, HaEntityPolicyRecord, HomeActionRecord, HomeRecord
 from fogar_gateway.services.auth import hash_key
+from fogar_gateway.services.ha import control
 from fogar_gateway.services.stats import gateway_stats
 from tests.fakes.fake_ha import T0, FakeHa
 from tests.integration.conftest import ADMIN_TOKEN
@@ -270,7 +271,7 @@ def test_admin_turns_on_light(client, ready, admin_headers, db_engine, caplog):
 
 
 def test_entity_id_only_at_debug(client, ready, admin_headers, caplog):
-    caplog.set_level(logging.DEBUG, logger=ha_control_routes.__name__)
+    caplog.set_level(logging.DEBUG, logger=control.__name__)
     assert _act(client, admin_headers, "light.salon", "turn_on").status_code == 200
     with_id = [r for r in caplog.records
                if r.name.startswith("fogar_gateway") and "light.salon" in r.getMessage()]
@@ -736,8 +737,8 @@ def test_actions_list_limits(client, admin_headers, monkeypatch):
 def test_actions_are_pruned_every_n_records(client, ready, member, monkeypatch):
     calls: list = []
     monkeypatch.setattr(ha_control_routes.store, "prune", lambda now: calls.append(now) or 0)
-    monkeypatch.setattr(ha_control_routes, "ACTIONS_PRUNE_EVERY_ROWS", 2)
-    monkeypatch.setattr(ha_control_routes, "_recorded_since_prune", 0)
+    monkeypatch.setattr(control, "ACTIONS_PRUNE_EVERY_ROWS", 2)
+    monkeypatch.setattr(control, "_recorded_since_prune", 0)
     for _ in range(3):
         assert _act(client, member, "lock.entrada", "unlock").status_code == 403
     assert len(calls) == 1  # la poda llega con el 2.º apunte, no antes
