@@ -1817,7 +1817,9 @@ value is callable.
 `INVALID_REQUEST` answer to it can only mean that no plugin registered the method. The gateway
 (`OrchestratorRequestError.upstream_code`, sanitised, never OpenClaw's message) then sets the
 status `missing`, says it once in the log, empties `known()` (so every `PUT /tools/catalog` is
-`422 unknown_tool`) and tries again every 5 min and after every reconnect. Nothing else degrades.
+`422 unknown_tool`) and tries again after every reconnect and with a growing wait: 5 s, doubled
+up to 5 min, back to 5 s after a good hello (a freshly started OpenClaw loads the plugin seconds
+after the gateway's first hello). Nothing else degrades.
 It shows in `/system/state` `tools`, `fogar-gw status` and `doctor` as "plugin no instalado".
 
 **Timeouts and drops** (`OrchestratorRequestError`: `orchestrator_unavailable`,

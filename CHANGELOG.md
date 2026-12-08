@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.6.1](https://github.com/fogarhome/fogar-gateway/compare/v5.6.0...v5.6.1) (2026-12-08)
+
+### Bug Fixes
+
+* **tools:** retry a missing plugin from 5 s up to 5 min ([#515](https://github.com/fogarhome/fogar-gateway/issues/515)) ([8cd82b6](https://github.com/fogarhome/fogar-gateway/commit/8cd82b6047795a127c433d39ed1162689c2624cc))
+
 ## [5.6.0](https://github.com/fogarhome/fogar-gateway/compare/v5.5.0...v5.6.0) (2026-12-07)
 
 ### Features
