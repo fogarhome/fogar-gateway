@@ -58,6 +58,8 @@ _REGISTRIES: dict[str, str] = {
 _REGISTRY_EVENTS = {f"{kind}_registry_updated": kind for kind in _REGISTRIES}
 _EVENTS = ("state_changed", *_REGISTRY_EVENTS)
 _EXPOSE = "homeassistant/expose_entity/list"
+# `config/entity_registry/list` has no aliases (HA only puts them in the extended entry).
+_ENTITY_ENTRIES = "config/entity_registry/get_entries"
 
 
 def _now() -> datetime:
@@ -95,6 +97,10 @@ class _Copy:
             self.registry, self.disabled = model.entity_registry(result)
         else:
             self.labels = model.labels(result)
+
+    def set_aliases(self, aliases: dict[str, list[str]]) -> None:
+        for entity_id, reg in self.registry.items():
+            reg["aliases"] = aliases.get(entity_id, [])
 
     def build(self, entity_id: str) -> dict | None:
         if entity_id in self.disabled:
@@ -477,9 +483,11 @@ class HomeAssistantHome:
         results = {kind: await client.request({"type": cmd}) for kind, cmd in _REGISTRIES.items()}
         states = model.states(await client.request({"type": "get_states"}))
         seq, exposed = await self._read_exposed(client)
+        aliases = await self._read_aliases(client, results["entity"])
         copy = _Copy([], [], {}, {}, set(), [], states, exposed, {})
         for kind, result in results.items():
             copy.set_registry(kind, result)
+        copy.set_aliases(aliases)
         if gen != self._gen:
             return
         for entry in self._buffer or []:
@@ -520,6 +528,25 @@ class HomeAssistantHome:
             code = e.code if isinstance(e, HaError) else describe_error(e)
             logger.debug("ha: sin exposición a Assist (%s)", code)
             return seq, None
+
+    async def _read_aliases(self, client: HaClient, entity_result: object) -> dict[str, list[str]]:
+        """The aliases of the enabled entities, asked in chunks (see `_ENTITY_ENTRIES`).
+
+        Aliases only help to find an entity, so a failure of HA (or an odd shape) is "no aliases".
+        `closed`/`interrupted` are the gateway's (the tunnel or the sync was cut) and propagate.
+        """
+        ids = sorted(model.entity_registry(entity_result)[0])
+        out: dict[str, list[str]] = {}
+        for start in range(0, len(ids), model.ALIASES_CHUNK):
+            msg = {"type": _ENTITY_ENTRIES, "entity_ids": ids[start : start + model.ALIASES_CHUNK]}
+            try:
+                out |= model.entity_aliases(await client.request(msg))
+            except HaError as e:
+                if e.code in ("closed", "interrupted"):
+                    raise
+                logger.debug("ha: no entity aliases (%s)", e.code)
+                return {}
+        return out
 
     def _set_exposed(self, copy: _Copy, seq: int, exposed: dict[str, bool] | None) -> bool:
         """Pone en la copia una lectura de la exposición; False si no cambia nada o es vieja."""
@@ -662,11 +689,18 @@ class HomeAssistantHome:
                 }
                 # HA no avisa de un cambio de exposición: se relee con el registro de entidades.
                 expose = await self._read_exposed(client) if "entity" in kinds else None
+                aliases = (
+                    await self._read_aliases(client, results["entity"])
+                    if "entity" in kinds
+                    else None
+                )
                 copy = self._copy
                 if gen != self._gen or copy is None:
                     return
                 for kind, result in results.items():
                     copy.set_registry(kind, result)
+                if aliases is not None:
+                    copy.set_aliases(aliases)
                 if expose is not None:
                     self._set_exposed(copy, *expose)
             except Exception as e:  # noqa: BLE001 — boundary of the refetch task: a failed reload leaves the copy unknown, so resync

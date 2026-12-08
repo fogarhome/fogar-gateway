@@ -5,8 +5,18 @@ Reducen lo que manda HA a lo que el gateway guarda: nunca un atributo fuera de
 Una forma rara de HA lanza `ValueError` (la sincronización la trata como un fallo).
 """
 
+import re
 from datetime import datetime
 from typing import Any
+
+# Aliases are free text the user typed in HA: bounded so a huge registry entry cannot bloat the
+# copy, its snapshot or what reaches a model.
+MAX_ALIASES = 10
+MAX_ALIAS_CHARS = 64
+# `config/entity_registry/get_entries` is asked in chunks, so no reply grows with the house.
+ALIASES_CHUNK = 200
+# An integration domain (`mobile_app`, `hue`...): anything else is "unknown".
+_PLATFORM = re.compile(r"[a-z0-9_]{1,64}")
 
 ALLOWED_ATTRIBUTES = frozenset(
     {
@@ -45,6 +55,24 @@ def _str(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _platform(value: object) -> str | None:
+    return value if isinstance(value, str) and _PLATFORM.fullmatch(value) else None
+
+
+def _aliases(value: object) -> list[str]:
+    """HA's alias list, trimmed and capped; what is not a list of strings is empty. A `null`
+    entry (HA's "the computed full name") has no text here and is skipped."""
+    if not isinstance(value, list):
+        return []
+    out: list[str] = []
+    for alias in value:
+        if isinstance(alias, str) and (alias := alias.strip()):
+            out.append(alias[:MAX_ALIAS_CHARS])
+            if len(out) == MAX_ALIASES:
+                break
+    return out
+
+
 def items(result: object) -> list[dict]:
     """Los objetos de una lista de HA; lo que no es un objeto se salta."""
     if not isinstance(result, list):
@@ -80,6 +108,7 @@ def areas(result: object) -> list[dict]:
                 "name": _str(a.get("name")) or area_id,
                 "floor_id": _str(a.get("floor_id")),
                 "icon": _str(a.get("icon")),
+                "aliases": _aliases(a.get("aliases")),
             }
         )
     return out
@@ -115,8 +144,24 @@ def labels(result: object) -> list[dict]:
     return out
 
 
+def entity_aliases(result: object) -> dict[str, list[str]]:
+    """`config/entity_registry/get_entries` → entity_id → aliases (only the entities that have any).
+
+    `config/entity_registry/list` does not carry aliases (HA only puts them in the extended entry),
+    so they are asked apart. A shape that is not the expected one is "no aliases", never an error:
+    aliases only help to find an entity."""
+    if not isinstance(result, dict):
+        return {}
+    out = {}
+    for entity_id, entry in result.items():
+        if isinstance(entity_id, str) and isinstance(entry, dict):
+            if aliases := _aliases(entry.get("aliases")):
+                out[entity_id] = aliases
+    return out
+
+
 def entity_registry(result: object) -> tuple[dict[str, dict], set[str]]:
-    """Las entradas habilitadas del registro (reducidas) y los ids de las deshabilitadas."""
+    """The enabled registry entries (reduced) and the ids of the disabled ones."""
     enabled: dict[str, dict] = {}
     disabled: set[str] = set()
     for e in items(result):
@@ -136,6 +181,8 @@ def entity_registry(result: object) -> tuple[dict[str, dict], set[str]]:
             else [],
             "hidden": e.get("hidden_by") is not None,
             "entity_category": _str(e.get("entity_category")),
+            "platform": _platform(e.get("platform")),
+            "aliases": [],  # filled in apart (`entity_aliases`)
         }
     return enabled, disabled
 
@@ -217,4 +264,6 @@ def build_entity(
         "exposed": None if exposed_map is None else exposed_map.get(entity_id, False),
         "hidden": reg["hidden"] if reg else False,
         "entity_category": reg["entity_category"] if reg else None,
+        "platform": reg["platform"] if reg else None,
+        "aliases": list(reg["aliases"]) if reg else [],
     }

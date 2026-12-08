@@ -20,7 +20,10 @@ def default_data() -> dict[str, Any]:
             {"floor_id": "baja", "name": "Planta baja", "level": 0, "icon": None, "aliases": []},
         ],
         "config/area_registry/list": [
-            {"area_id": "salon", "name": "Salón", "floor_id": "baja", "icon": "mdi:sofa"},
+            {
+                "area_id": "salon", "name": "Salón", "floor_id": "baja", "icon": "mdi:sofa",
+                "aliases": ["Sala"],
+            },
             {"area_id": "cocina", "name": "Cocina", "floor_id": "baja", "icon": None},
         ],
         "config/device_registry/list": [
@@ -36,6 +39,7 @@ def default_data() -> dict[str, Any]:
         "config/entity_registry/list": [
             {
                 "entity_id": "light.lampara",
+                "platform": "hue",
                 "name": None,
                 "original_name": "Bombilla original",
                 "device_id": "dev1",
@@ -78,6 +82,11 @@ def default_data() -> dict[str, Any]:
                 "entity_category": None,
             },
         ],
+        # Aliases are not in `list`: HA only gives them in the extended entries.
+        "config/entity_registry/get_entries": {
+            "light.lampara": {"entity_id": "light.lampara", "aliases": ["Luz del salón", None, " "]},
+            "sensor.temperatura": {"entity_id": "sensor.temperatura", "aliases": []},
+        },
         "config/label_registry/list": [
             {"label_id": "luces", "name": "Luces", "color": "amber", "icon": None},
         ],
