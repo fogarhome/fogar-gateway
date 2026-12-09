@@ -191,7 +191,7 @@ Icono.props = ['tipo']
   width: fit-content;
   max-width: 100%;
   min-height: 32px;
-  margin: -2px 0 0 -4px;
+  margin: 0 0 0 -4px;
   padding: 6px 8px 6px 4px;
   border: 0;
   border-radius: 8px;
@@ -493,7 +493,7 @@ Icono.props = ['tipo']
 .pila-leave-active {
   transition:
     grid-template-rows 160ms var(--ease-out),
-    margin-bottom 160ms var(--ease-out),
+    margin-top 160ms var(--ease-out),
     opacity 100ms var(--ease-out);
 }
 .pila-leave-active > .pila-in {
@@ -501,7 +501,7 @@ Icono.props = ['tipo']
 }
 .pila-leave-to {
   grid-template-rows: 0fr;
-  margin-bottom: -6px; /* the gap of .mensaje (MensajeConversacion) leaves with it */
+  margin-top: -6px; /* the gap of .mensaje (MensajeConversacion) leaves with it */
   opacity: 0;
 }
 

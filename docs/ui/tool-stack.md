@@ -10,19 +10,21 @@ Margen, Cronograma (round 1); Desde el renglón, Mínimo (motion). Decision note
 ## 1. Purpose
 
 Show what Fogar did to produce a reply (tools used, failures, approvals, time) in one quiet line
-above the reply, expandable into a list. The reply stays the main thing: the stack never moves,
+**below** the reply, expandable into a list. Below, live and done (Sito, 2026-12-09): the line can
+change, end or leave without moving the text above it, and Fogar can keep working while its text
+is already on screen. The reply stays the main thing: the stack never moves,
 covers or delays it.
 
 ## 2. Anatomy
 
 ```
 Fogar · 14:02                                ← header; «· 14:02» hidden while live
+Reply text …                                    ← never moved by the stack below it
 [›] ✓ 3 pasos · 1 fallido · memoria, tele y casa · 8,1 s     ← the line: one <button>
     ✓ Buscando en la memoria            0,6 s   ┐
     ▲ Usando la tele          Falló     5 s     │ the list (<ol>), collapsed by default
     ✓ Usando la casa                    0,9 s   ┘
     [Ver N pasos más]                           ← only when rows are cut (§5)
-Reply text …                                    ← unchanged, below the stack
 ```
 
 - **The line** (`<button>`): chevron (16 px, `--hueso-tenue`) · icon slot (fixed 16 px, so text
@@ -45,7 +47,7 @@ is `--error`. Example data from the round 2 room.
 | # | State | L (visible) | R / notes |
 |---|---|---|---|
 | 1 | Live, one tool, no text yet | ring «Ejecutando un comando · 3 s» | «Ejecutando un comando · En curso · 3 s» |
-| 2 | Live, two at once, text arriving | ring «Leyendo una página y 1 más · 6 s» | ✓ «Buscando en la web 3,1 s»; «Leyendo una página · En curso · 2 s»; «Ejecutando un comando · En curso · 2 s». Reply text grows below |
+| 2 | Live, two at once, text arriving | ring «Leyendo una página y 1 más · 6 s» | ✓ «Buscando en la web 3,1 s»; «Leyendo una página · En curso · 2 s»; «Ejecutando un comando · En curso · 2 s». Reply text grows above it, pushing the line down |
 | 3 | Done, 1 tool | ✓ «1 paso · web · 2,9 s» | ✓ «Buscando en la web 1,8 s» |
 | 4 | Done, 4 tools + table | ✓ «4 pasos · comandos, web y páginas · 13 s» | Reply table capped at 860 px (§6) |
 | 5 | Done, a step failed | ▲ «3 pasos · 1 fallido · memoria, tele y casa · 8,1 s» | ▲ «Usando la tele · Falló · 5 s» (gerund kept, Sito's choice A) |
@@ -53,8 +55,8 @@ is `--error`. Example data from the round 2 room.
 | 7 | Done, approval resolved | ✓ «2 pasos · 1 permiso · comandos · 19 s» | «Permiso para ejecutar un comando» / «Aprobado por Sito» (2 lines, never clamped) |
 | 8 | Worst case: 40 rows, long name, minutes | ▲ «39 pasos · 1 permiso sin respuesta · 3 fallidos · 7 min 22 s» | Failures and approvals visible before «Ver 30 pasos más» |
 | 9 | Live end to end | «Pensando» → «Ejecutando un comando · 1 s» → … → «4 pasos · 8 s» (nothing running, text arriving) → done ✓ «4 pasos · comandos, web y páginas · 9 s» | One announcement at the end (§4) |
-| 10 | Live, text before the first tool | ring «Pensando» from `turn_start`, reply text below; then «Ejecutando un comando · 5 s» | The line exists from `turn_start`: the first tool only changes its text, nothing jumps |
-| 11 | Done, 0 steps and 0 approvals | nothing | The stack is removed at `turn_end` (close motion, §7) |
+| 10 | Live, text before the first tool | ring «Pensando» from `turn_start`, reply text above it; then «Ejecutando un comando · 5 s» | The line exists from `turn_start`: the first tool only changes its text, nothing jumps |
+| 11 | Done, 0 steps and 0 approvals | nothing | The stack is removed at `turn_end` (close motion, §7); the reply above it does not move |
 
 **Reopened** (from history; any of 3–8): same component, no durations anywhere, no total, no
 duration column (not «—»). L: ✓ «4 pasos · comandos, web y páginas»; ▲ «3 pasos · 1 fallido ·
@@ -237,12 +239,12 @@ where it is). No loops, no stagger, no shimmer.
 | Line while live | text swaps **in place, no crossfade**; icon slot and counter never fade | 0 |
 | Line at turn end | old summary removed at once; new one opacity 0.4 → 1 (`@starting-style`) | 160 ms |
 | Header time | appears at turn end, opacity 0 → 1 | 160 ms |
-| Reply start | first reply block opacity 0 → 1; the text never moves except by the stack opening | 200 ms |
+| Reply start | first reply block opacity 0 → 1, above the line; the stack never moves it | 200 ms |
 | Stack removed (0 rows at end) | close transition, then unmount | as Close |
 | Press | line `transform: scale(0.99)` on `:active` | 120 ms (`--t-pulsar`) |
 | Hover | colour and background | 160 ms `ease` |
 
-What stays still: the line's position, the header, the reply text itself.
+What stays still: the header and the reply text, through the whole turn and its end (measured: 0 px with and without steps). The line itself moves down only as the text above it grows.
 
 **Reduced motion**, via `@media (prefers-reduced-motion: reduce)` (not a class): no height
 transition (the space opens and closes at once), no chevron rotation transition, no scale; open and

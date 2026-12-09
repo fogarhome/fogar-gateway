@@ -43,10 +43,6 @@ const guardarFoco = (el: Element) => el.contains(document.activeElement) && arti
     <p class="cab fg-meta">
       <span class="quien">{{ quien }}</span><template v-if="push"> · sin que le preguntaras</template><span v-if="hora" class="hora" :class="{ llega: fueVivo, oculta: pila?.modo === 'live' }"> · <time>{{ hora }}</time></span>
     </p>
-    <!-- The stack is removed (closing first) when a turn ends without steps. -->
-    <Transition name="pila" @before-leave="guardarFoco">
-      <ToolStack v-if="pila && (pila.modo === 'live' || pila.rows.length)" v-bind="pila" />
-    </Transition>
     <MarkdownTexto v-if="!propio && texto" class="texto" :class="{ escribiendo, llega: pila?.modo === 'live' }" :text="texto" :tarjetas="!escribiendo" />
     <!-- No text yet: what it is doing IS the message (no lone caret block above a tiny line); with a
          stack, its line says it. -->
@@ -54,6 +50,11 @@ const guardarFoco = (el: Element) => el.contains(document.activeElement) && arti
     <p v-else-if="texto || (escribiendo && !pila)" class="texto" :class="{ escribiendo }">{{ texto }}</p>
     <p v-else-if="!aviso && !escribiendo" class="texto fg-tenue">(sin texto)</p>
     <p v-if="escribiendo && progreso && texto && !pila" class="progreso fg-meta" aria-hidden="true">{{ progreso }}</p>
+    <!-- Below the reply, live and done: the text never moves when the line changes, ends or leaves
+         (a turn without steps removes it, closing first). -->
+    <Transition name="pila" @before-leave="guardarFoco">
+      <ToolStack v-if="pila && (pila.modo === 'live' || pila.rows.length)" v-bind="pila" />
+    </Transition>
     <!-- Sin región viva propia: el progreso lo anuncia ConversacionView en una sola, fuera de `.vivos`
          (regiones anidadas se anuncian dos veces). -->
     <p v-if="aviso" class="aviso" :aria-live="avisoCallado ? 'off' : undefined">{{ aviso }}</p>

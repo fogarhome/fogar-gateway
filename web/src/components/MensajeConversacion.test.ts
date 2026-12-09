@@ -93,7 +93,9 @@ describe('MensajeConversacion: the tool stack', () => {
     await nextTick()
     expect(el.querySelector('.texto')?.classList).toContain('llega')
     expect(el.querySelector('.progreso')).toBeNull()
-    expect(el.querySelector('.pila')).not.toBeNull() // the first words change nothing above them
+    expect(el.querySelector('.pila')).not.toBeNull()
+    // Below the reply: when the line changes or leaves, the text above it never moves.
+    expect(el.querySelector('.texto')!.compareDocumentPosition(el.querySelector('.pila')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('state 11: a turn that ends with no steps loses its stack; the time appears', async () => {
