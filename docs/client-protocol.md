@@ -1260,10 +1260,10 @@ data: {"type":"turn_start","turn_id":"9f3c…","conversation":"c1","origin":"use
 `GET /conversations/{id}` devuelve la conversación (los campos de la lista) y su estado en vivo:
 
 ```json
-{"id": "c1", "...": "...", "turn": {"type":"turn_start","turn_id":"9f3c…","conversation":"c1","origin":"push","by":null,"text":"Lo que lleva"}, "pending": [{"type":"message","id":"run-2","state":"pending","...":"..."}], "as_of": 1795689600000003}
+{"id": "c1", "...": "...", "turn": {"type":"turn_start","turn_id":"9f3c…","conversation":"c1","origin":"push","by":null,"text":"Lo que lleva","steps":[{"type":"turn_step","turn_id":"9f3c…","step":1,"name":"web_search","state":"done","ms":1800}]}, "pending": [{"type":"message","id":"run-2","state":"pending","...":"..."}], "as_of": 1795689600000003}
 ```
 
-`turn` es el turno en curso con el texto que lleva (o `null`); `pending`, sus mensajes pendientes; `as_of`, el id del último evento que incluye. **Descarta los eventos de esa conversación con `id` ≤ `as_of`**: ni duplicados ni huecos. El historial terminado: `GET /conversations/{id}/messages` (cada mensaje con su `id` estable; `?before=<id>&limit=N` pagina hacia atrás dentro de los últimos 1000).
+`turn` es el turno en curso con el texto que lleva y, en `steps`, los `turn_step` que lleva, tal cual (5.9; o `null`); `pending`, sus mensajes pendientes; `as_of`, el id del último evento que incluye. **Descarta los eventos de esa conversación con `id` ≤ `as_of`**: ni duplicados ni huecos. El historial terminado: `GET /conversations/{id}/messages` (cada mensaje con su `id` estable; `?before=<id>&limit=N` pagina hacia atrás dentro de los últimos 1000).
 
 ### Escribir, quitar y parar
 

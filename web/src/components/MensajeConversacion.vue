@@ -2,9 +2,19 @@
 // Un mensaje de una conversación: quién, cuándo y el texto (nunca HTML). Lo de la persona va tal cual
 // en un bloque de piedra; lo de Fogar, en Markdown sobre la noche (`MarkdownTexto`). Una respuesta que
 // llega lleva el cursor al final; una que no terminó bien dice por qué debajo.
+import { ref, watch } from 'vue'
+import type { StackMode, StackRow } from '@/lib/toolStack'
 import MarkdownTexto from './MarkdownTexto'
+import ToolStack from './ToolStack.vue'
 
-defineProps<{
+export interface Pila {
+  rows: StackRow[]
+  modo: StackMode
+  startedAt?: number | null
+  endedAt?: number | null
+}
+
+const props = defineProps<{
   quien: string
   propio: boolean
   texto: string
@@ -16,20 +26,30 @@ defineProps<{
   progreso?: string | null
   /** Por qué no terminó (motivo de `turn_end`). */
   aviso?: string | null
+  /** Lo que hizo para responder (docs/ui/tool-stack.md): en vivo desde `turn_start`, o del historial. */
+  pila?: Pila | null
 }>()
+// Once live: the time and the reply's first words fade in when they appear (never on a history mount).
+const fueVivo = ref(props.pila?.modo === 'live')
+watch(() => props.pila?.modo, (m) => m === 'live' && (fueVivo.value = true))
 </script>
 
 <template>
   <article class="mensaje" :class="{ propio, push }">
     <p class="cab fg-meta">
-      <span class="quien">{{ quien }}</span><template v-if="push"> · sin que le preguntaras</template><template v-if="hora"> · <time>{{ hora }}</time></template>
+      <span class="quien">{{ quien }}</span><template v-if="push"> · sin que le preguntaras</template><span v-if="hora && pila?.modo !== 'live'" class="hora" :class="{ llega: fueVivo }"> · <time>{{ hora }}</time></span>
     </p>
-    <MarkdownTexto v-if="!propio && texto" class="texto" :class="{ escribiendo }" :text="texto" :tarjetas="!escribiendo" />
-    <!-- No text yet: what it is doing IS the message (no lone caret block above a tiny line). -->
-    <p v-else-if="escribiendo && !propio" class="trabajando" aria-hidden="true">{{ progreso || 'Pensando…' }}</p>
-    <p v-else-if="texto || escribiendo" class="texto" :class="{ escribiendo }">{{ texto }}</p>
-    <p v-else-if="!aviso" class="texto fg-tenue">(sin texto)</p>
-    <p v-if="escribiendo && progreso && texto" class="progreso fg-meta" aria-hidden="true">{{ progreso }}</p>
+    <!-- The stack is removed (closing first) when a turn ends without steps. -->
+    <Transition name="pila">
+      <ToolStack v-if="pila && (pila.modo === 'live' || pila.rows.length)" v-bind="pila" />
+    </Transition>
+    <MarkdownTexto v-if="!propio && texto" class="texto" :class="{ escribiendo, llega: pila?.modo === 'live' }" :text="texto" :tarjetas="!escribiendo" />
+    <!-- No text yet: what it is doing IS the message (no lone caret block above a tiny line); with a
+         stack, its line says it. -->
+    <p v-else-if="escribiendo && !propio && !pila" class="trabajando" aria-hidden="true">{{ progreso || 'Pensando…' }}</p>
+    <p v-else-if="texto || (escribiendo && !pila)" class="texto" :class="{ escribiendo }">{{ texto }}</p>
+    <p v-else-if="!aviso && !escribiendo" class="texto fg-tenue">(sin texto)</p>
+    <p v-if="escribiendo && progreso && texto && !pila" class="progreso fg-meta" aria-hidden="true">{{ progreso }}</p>
     <!-- Sin región viva propia: el progreso lo anuncia ConversacionView en una sola, fuera de `.vivos`
          (regiones anidadas se anuncian dos veces). -->
     <p v-if="aviso" class="aviso">{{ aviso }}</p>
@@ -72,6 +92,19 @@ defineProps<{
 .quien {
   color: var(--hueso-suave);
   font-weight: 550;
+}
+/* At the end of a live turn the time, and when it starts the reply, fade in where they are. */
+.hora.llega {
+  transition: opacity var(--t-rapido) var(--ease-out);
+}
+.texto.llega {
+  transition: opacity 200ms var(--ease-out);
+}
+@starting-style {
+  .hora.llega,
+  .texto.llega {
+    opacity: 0;
+  }
 }
 .texto {
   margin: 0;
@@ -168,12 +201,19 @@ p.escribiendo::after,
   border: 0;
   border-top: 1px solid var(--veta);
 }
-/* A table scrolls sideways inside the message rather than squeezing its columns. */
+/* A table scrolls sideways inside the message rather than squeezing its columns, capped at 860 px.
+   Scroll hint: a light edge where columns hide (the covers ride with the content, the edges stay). */
 .markdown :deep(.tabla) {
-  max-width: 100%;
+  width: fit-content;
+  max-width: min(100%, 860px);
   overflow-x: auto;
   border-radius: var(--radio-nodo);
   box-shadow: inset 0 0 0 1px var(--veta);
+  background:
+    linear-gradient(to right, var(--noche) 40%, transparent) left / 28px 100% no-repeat local,
+    linear-gradient(to left, var(--noche) 40%, transparent) right / 28px 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, rgb(236 230 220 / 0.16), transparent) left / 12px 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, rgb(236 230 220 / 0.16), transparent) right / 12px 100% no-repeat scroll;
 }
 .markdown :deep(.tabla:focus-visible) {
   outline: 2px solid var(--hueso);

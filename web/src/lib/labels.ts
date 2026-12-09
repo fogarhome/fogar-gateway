@@ -128,6 +128,49 @@ export const TOOL_PROGRESS: Record<string, string> = {
   message: 'Enviando un mensaje…',
 }
 
+/** A step of the tool stack (`turn_step`, docs/ui/tool-stack.md §4): the same gerund also once
+ * finished, never «…». `tv_*` and `ha_*` go by prefix (`toolStack.ts`). User-facing (es). */
+export const TOOL_STEP: Record<string, string> = {
+  exec: 'Ejecutando un comando',
+  process: 'Revisando un proceso',
+  read: 'Leyendo un archivo',
+  write: 'Escribiendo un archivo',
+  edit: 'Editando un archivo',
+  apply_patch: 'Editando un archivo',
+  web_search: 'Buscando en la web',
+  web_fetch: 'Leyendo una página',
+  browser: 'Usando el navegador',
+  memory_search: 'Buscando en la memoria',
+  memory_get: 'Buscando en la memoria',
+  sessions_spawn: 'Pidiendo ayuda a otro agente',
+  image: 'Mirando una imagen',
+  pdf: 'Leyendo un PDF',
+  tts: 'Preparando la voz',
+  cron: 'Programando una tarea',
+  message: 'Enviando un mensaje',
+}
+
+/** The kind of a step, for the stack's summary («memoria, tele y casa»). User-facing (es). */
+export const TOOL_TYPE: Record<string, string> = {
+  exec: 'comandos',
+  process: 'procesos',
+  read: 'archivos',
+  write: 'archivos',
+  edit: 'archivos',
+  apply_patch: 'archivos',
+  web_search: 'web',
+  web_fetch: 'páginas',
+  browser: 'navegador',
+  memory_search: 'memoria',
+  memory_get: 'memoria',
+  sessions_spawn: 'otro agente',
+  image: 'imágenes',
+  pdf: 'PDF',
+  tts: 'voz',
+  cron: 'tareas',
+  message: 'mensajes',
+}
+
 /** Modos de entrada y salida de una sesión. */
 export const MODE: Record<string, string> = {
   audio: 'Voz',

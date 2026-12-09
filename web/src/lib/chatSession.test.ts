@@ -143,6 +143,15 @@ describe('createChatSession', () => {
     expect(lines.map((l) => l.text)).toEqual(['m2', 'lleva más'])
   })
 
+  it('al entrar a mitad de turno aplica los pasos que ya lleva', async () => {
+    const step = (n: number, state: string) => ({ type: 'turn_step', turn_id: 'T', step: n, name: 'web_search', state, ms: null })
+    const h = harness(LIVE({ turn: { turn_id: 'T', origin: 'user', text: '', steps: [step(1, 'done'), step(2, 'running')] } }))
+    h.chat.start()
+    await flush()
+    const rows = h.chat.state.log.lines[0]?.steps ?? []
+    expect(rows.map((r) => ('state' in r ? r.state : r.kind))).toEqual(['done', 'running'])
+  })
+
   it('escribe con un POST; la línea llega por su `message`', async () => {
     const h = harness()
     h.chat.start()

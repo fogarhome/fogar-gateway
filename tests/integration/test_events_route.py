@@ -146,6 +146,7 @@ def test_live_state_hides_a_push_the_device_does_not_get(
     from sqlmodel import Session
 
     from fogar_gateway.db.models import ClientRecord
+    from fogar_gateway.services.turn_progress import TurnSteps
 
     conv = _conversation(client)
     with Session(db_engine) as s:
@@ -155,12 +156,20 @@ def test_live_state_hides_a_push_the_device_does_not_get(
         s.commit()
     turn = SimpleNamespace(
         id="t1", conversation_id=conv["id"], origin="push", by_client_id=None, by_name=None,
-        session_key=None, cancel_reason=None, text="aviso",
+        session_key=None, cancel_reason=None, text="aviso", steps=TurnSteps(clock=lambda: 0.0),
     )
+    turn.steps.apply(SimpleNamespace(
+        phase="start", tool_call_id="c1", name="web_search", is_error=False
+    ))
     channel = SimpleNamespace(current_turn=turn, pending_messages=lambda: [])
     monkeypatch.setattr(client.app.state.channel_hub, "get", lambda key: channel)
     body = client.get(f"/conversations/{conv['id']}", headers=BEARER).json()
     assert (body["turn"] is not None) is shown
+    if shown:  # quien abre a mitad de turno recibe también los pasos que lleva
+        assert body["turn"]["steps"] == [{
+            "type": "turn_step", "turn_id": "t1", "step": 1, "name": "web_search",
+            "state": "running", "ms": None,
+        }]
 
 
 def test_cancel_and_withdraw_without_anything_running(client):

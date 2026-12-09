@@ -20,10 +20,10 @@ import FgIcono from '@/components/FgIcono.vue'
 import MensajeConversacion from '@/components/MensajeConversacion.vue'
 import MensajeVivo from '@/components/MensajeVivo.vue'
 import { isOpen, type Approval } from '@/lib/approvals'
-import { progressText } from '@/lib/chat'
 import { createChatSession, type ChatSession } from '@/lib/chatSession'
 import { conversationTitle, historyAuthor } from '@/lib/conversations'
 import { formatClock, formatRelative } from '@/lib/format'
+import { historyRows } from '@/lib/toolStack'
 import { useConversationsStore } from '@/stores/conversations'
 import { useEventsStore } from '@/stores/events'
 import { useSessionStore } from '@/stores/session'
@@ -140,23 +140,40 @@ const meta = computed(() => {
 })
 
 const pasados = computed(() =>
-  (historia.value?.messages ?? []).map((m, i) => ({
-    key: `h-${i}`,
-    props: {
-      quien: historyAuthor(m.role, conv.value, session.user?.id),
-      propio: m.role === 'user',
-      texto: m.text,
-      hora: m.timestamp ? formatClock(m.timestamp, ahora.value) : null,
-    },
-  })),
+  (historia.value?.messages ?? []).map((m, i) => {
+    const pasos = m.role === 'assistant' ? historyRows(m.steps) : []
+    return {
+      key: `h-${i}`,
+      props: {
+        quien: historyAuthor(m.role, conv.value, session.user?.id),
+        propio: m.role === 'user',
+        texto: m.text,
+        hora: m.timestamp ? formatClock(m.timestamp, ahora.value) : null,
+        pila: pasos.length ? { rows: pasos, modo: 'history' as const } : null,
+      },
+    }
+  }),
 )
 // Las líneas en vivo, tal cual: cada MensajeVivo calcula lo suyo.
 const vivos = computed(() => chat.value?.state.log.lines ?? [])
-// En qué está Fogar ahora, para el lector de pantalla: lo anuncia una sola región viva (fuera de `.vivos`).
-const progresoVivo = computed(() => {
-  const p = vivos.value.filter((x) => x.state === 'streaming' && x.progress).at(-1)?.progress
-  return p ? progressText(p) : ''
-})
+// One sentence for the screen reader when a turn ends (tool-stack.md §4), ~60 ms after its
+// `turn_end`, in one region outside `.vivos`; nothing during the turn.
+const avisoFin = ref('')
+const avisoFinN = ref(0)
+let avisoTimer: ReturnType<typeof setTimeout> | undefined
+watch(
+  () => chat.value?.state.log.announced ?? 0,
+  (n, antes) => {
+    if (!n || n === antes) return
+    const texto = chat.value!.state.log.announcement
+    clearTimeout(avisoTimer)
+    avisoTimer = setTimeout(() => {
+      avisoFin.value = texto
+      avisoFinN.value += 1
+    }, 60)
+  },
+)
+onBeforeUnmount(() => clearTimeout(avisoTimer))
 const vacia = computed(() => historia.value && !pasados.value.length && !vivos.value.length)
 
 // Approvals (§20): their cards, one live region for what changes, and a one-second clock only while
@@ -179,8 +196,10 @@ const recibos = computed(() => {
   const porLinea = new Map<string, Approval[]>()
   const sueltos: Approval[] = []
   const claves = new Set(vivos.value.map((l) => l.key))
+  // Resolved during its turn: a row of that turn's stack, not a receipt.
+  const enPila = new Set(vivos.value.flatMap((l) => (l.steps ?? []).map((r) => (r.kind === 'approval' ? r.id : ''))))
   for (const a of aprobaciones.value) {
-    if (isOpen(a, segundo.value)) continue
+    if (isOpen(a, segundo.value) || enPila.has(a.id)) continue
     if (a.anchor && claves.has(a.anchor)) porLinea.set(a.anchor, [...(porLinea.get(a.anchor) ?? []), a])
     else sueltos.push(a) // pending on entering, or its line was folded into what was said
   }
@@ -296,8 +315,9 @@ watch(firma, () => {
       </div>
       <p v-else-if="!historia && cargando" class="fg-meta">Leyendo lo que se dijo…</p>
       <p v-else-if="vacia" class="vacia">Todavía no habéis hablado. Escribe abajo para empezar.</p>
-      <!-- Siempre en el DOM y solo cambia su texto: una región creada con su texto ya puesto no se anuncia. -->
-      <span class="fg-solo-lector" aria-live="polite">{{ progresoVivo }}</span>
+      <!-- Siempre en el DOM: una región creada con su texto ya puesto no se anuncia. The inner span is
+           re-created on each end of turn, so the same sentence twice is read twice. -->
+      <span class="fg-solo-lector" aria-live="polite"><span :key="avisoFinN">{{ avisoFin }}</span></span>
       <!-- The inner span is re-created on each announcement, so the same sentence twice is read twice. -->
       <span class="fg-solo-lector" aria-live="assertive"><span :key="avisoN">{{ avisoAprobacion }}</span></span>
       <!-- Results are read here, once, when their line appears (the urgent region only announces requests). -->

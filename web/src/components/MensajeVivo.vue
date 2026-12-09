@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { endReasonText, progressText, type ChatLine } from '@/lib/chat'
 import { formatClock } from '@/lib/format'
 import FgBoton from './FgBoton.vue'
-import MensajeConversacion from './MensajeConversacion.vue'
+import MensajeConversacion, { type Pila } from './MensajeConversacion.vue'
 
 // Una línea del chat en vivo. Cada una calcula lo suyo: un token nuevo solo vuelve a pintar la
 // respuesta que lo recibe, no toda la conversación.
@@ -25,6 +25,12 @@ const progreso = computed(() => {
   const l = props.linea
   return l.state === 'streaming' && l.progress ? progressText(l.progress) : null
 })
+// Its tool stack, from `turn_start` to the end (docs/ui/tool-stack.md).
+const pila = computed<Pila | null>(() => {
+  const l = props.linea
+  if (l.role !== 'assistant' || !l.steps) return null
+  return { rows: l.steps, modo: l.state === 'streaming' ? 'live' : 'done', startedAt: l.startedAt ?? null, endedAt: l.endedAt ?? null }
+})
 const hora = computed(() => (props.linea.at ? formatClock(props.linea.at, props.ahora) : null))
 </script>
 
@@ -38,6 +44,7 @@ const hora = computed(() => (props.linea.at ? formatClock(props.linea.at, props.
     :escribiendo="linea.state === 'streaming'"
     :progreso="progreso"
     :aviso="aviso"
+    :pila="pila"
   />
   <div v-if="linea.messageState === 'pending' && linea.messageId" class="acciones">
     <FgBoton v-if="primeroEnCola" tam="sm" @click="$emit('ahora')">Enviar ahora</FgBoton>

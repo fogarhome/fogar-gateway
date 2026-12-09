@@ -386,7 +386,7 @@ class ConversationLive(ConversationResponse):
     """`GET /conversations/{id}` (5.0, #412): su estado en vivo y `as_of`, el último id de
     `/events` que incluye (el cliente descarta los eventos con id ≤ `as_of`)."""
 
-    turn: dict | None = None  # el turno en curso: turn_start de /events + `text` que lleva
+    turn: dict | None = None  # el turno en curso: turn_start de /events + `text` y `steps` que lleva
     pending: list[dict] = []  # sus mensajes pendientes (el `message` de /events)
     as_of: int
 
