@@ -115,7 +115,13 @@ from fogar_gateway.services.openclaw.registry import TurnRegistry
 from fogar_gateway.services.reconnection import describe_error, traceback_no_message
 from fogar_gateway.services.stats import gateway_stats
 from fogar_gateway.services.teardown import Teardown, retrieve_outcome
-from fogar_gateway.services.turn_progress import Progress, ProgressPhase, chat_status_phase
+from fogar_gateway.services.turn_progress import (
+    Progress,
+    ProgressPhase,
+    Step,
+    TurnSteps,
+    chat_status_phase,
+)
 
 if TYPE_CHECKING:
     # Annotations only: `turns.py` imports this module.
@@ -340,6 +346,7 @@ class ChannelToken:
 @dataclass(frozen=True)
 class ChannelToolCall:
     tool_call: ToolCallEvent = field(repr=False)  # its args/result may carry user text
+    step: Step | None = None  # the step it changes (`turn_step`, 5.9), set by `emit`
     kind: Literal["tool_call"] = field(default="tool_call", init=False)
 
 
@@ -355,7 +362,16 @@ class ChannelError:
     kind: Literal["error"] = field(default="error", init=False)
 
 
-ChannelEvent = ChannelToken | ChannelToolCall | ChannelProgress | ChannelError
+@dataclass(frozen=True)
+class ChannelStep:
+    """A step so far, for a subscriber that attaches mid-turn (5.9). The channel never emits it:
+    live steps travel inside their `ChannelToolCall`."""
+
+    step: Step
+    kind: Literal["step"] = field(default="step", init=False)
+
+
+ChannelEvent = ChannelToken | ChannelToolCall | ChannelProgress | ChannelError | ChannelStep
 
 
 @dataclass(eq=False)
@@ -399,6 +415,9 @@ class ChannelTurn:
     # 2b.3: who collects the turn's events outside the subscribers (a /v1 request's answer).
     _sink: Callable[[ChannelEvent], None] | None = field(default=None, repr=False)
     _text: list[str] = field(default_factory=list, init=False, repr=False)
+    # Its steps (`turn_step`, 5.9): one log for every subscriber, so durations match and a late
+    # subscriber gets the steps so far.
+    steps: TurnSteps = field(default_factory=TurnSteps, init=False, repr=False)
 
     @property
     def by_session(self) -> ChannelSubscriber | None:
@@ -783,6 +802,8 @@ class ConversationChannel:
             return False
         if isinstance(event, ChannelToken):
             turn._text.append(event.text)
+        elif isinstance(event, ChannelToolCall) and event.step is None:
+            event = ChannelToolCall(event.tool_call, turn.steps.apply(event.tool_call))
         sink = turn._sink
         if sink is not None:
             try:

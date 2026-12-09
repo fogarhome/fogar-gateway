@@ -4,8 +4,11 @@ import pytest
 
 from fogar_gateway.services.openclaw.models import ToolCallEvent
 from fogar_gateway.services.turn_progress import (
+    MAX_STEPS,
     Progress,
+    Step,
     TurnProgress,
+    TurnSteps,
     chat_status_phase,
     safe_tool_name,
 )
@@ -166,3 +169,56 @@ def test_after_the_interval_a_change_goes_out_at_once():
     p.offer(Progress("preparing"))
     clock.now += 0.3
     assert p.offer(Progress("thinking")) == Progress("thinking")
+
+
+# ── TurnSteps (`turn_step`, 5.9) ────────────────────────────────────────────
+
+
+def _tool(phase, call_id="c1", name="web_search", is_error=None):
+    return ToolCallEvent(phase=phase, name=name, tool_call_id=call_id, is_error=is_error)
+
+
+class _Clock:
+    def __init__(self):
+        self.t = 100.0
+
+    def __call__(self):
+        return self.t
+
+
+def test_a_step_runs_then_ends_with_its_duration():
+    clock = _Clock()
+    steps = TurnSteps(clock)
+    assert steps.apply(_tool("start")) == Step(1, "web_search", "running")
+    clock.t += 1.84
+    assert steps.apply(_tool("result")) == Step(1, "web_search", "done", 1840)
+    assert steps.snapshot() == [Step(1, "web_search", "done", 1840)]
+
+
+def test_parallel_steps_keep_their_numbers_and_a_failure_is_failed():
+    clock = _Clock()
+    steps = TurnSteps(clock)
+    steps.apply(_tool("start", "a"))
+    steps.apply(_tool("start", "b", name="exec"))
+    clock.t += 2
+    assert steps.apply(_tool("result", "b", name="exec", is_error=True)) == Step(2, "exec", "failed", 2000)
+    assert steps.apply(_tool("result", "a")) == Step(1, "web_search", "done", 2000)
+
+
+def test_repeats_unpaired_results_and_unsafe_names():
+    steps = TurnSteps()
+    assert steps.apply(_tool("start")) is not None
+    assert steps.apply(_tool("start")) is None  # the same call again: said once
+    assert steps.apply(_tool("result", "other")) is None  # no start: nothing to end
+    assert steps.apply(_tool("start", "x", name="rm -rf /")).name is None
+    assert Step(3, None, "running").message("t-1") == {
+        "type": "turn_step", "turn_id": "t-1", "step": 3, "name": None, "state": "running", "ms": None,
+    }
+
+
+def test_steps_stop_at_the_cap():
+    steps = TurnSteps()
+    for i in range(MAX_STEPS):
+        assert steps.apply(_tool("start", f"c{i}")) is not None
+    assert steps.apply(_tool("start", "one-more")) is None
+    assert len(steps.snapshot()) == MAX_STEPS

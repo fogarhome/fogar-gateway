@@ -65,6 +65,7 @@ from fogar_gateway.services.channel import (
     ChannelHub,
     ChannelMessage,
     ChannelProgress,
+    ChannelStep,
     ChannelToken,
     ChannelToolCall,
     ChannelTurn,
@@ -81,7 +82,7 @@ from fogar_gateway.services.reconnection import describe_error, traceback_no_mes
 from fogar_gateway.services.speech.ports import TextToSpeechProvider, TtsStream
 from fogar_gateway.services.stats import gateway_stats
 from fogar_gateway.services.teardown import Teardown
-from fogar_gateway.services.turn_progress import Progress, TurnProgress
+from fogar_gateway.services.turn_progress import Progress, Step, TurnProgress
 
 logger = logging.getLogger(__name__)
 
@@ -581,6 +582,8 @@ class TurnController:
         self._by_channel[turn.id] = local
         self._live.append(local)
         self._put(("turn_start", local))
+        for step in turn.steps.snapshot():  # 5.9: se adjunta a mitad: los pasos que lleva
+            self._put(("event", local, ChannelStep(step)))
         caught_up = turn.text
         if caught_up:
             # 2a.3: se adjunta con el turno ya en marcha. Lo dicho hasta ahora le llega en un
@@ -1185,6 +1188,8 @@ class TurnController:
         elif isinstance(event, ChannelToolCall):
             # El progreso (solo el nombre) no depende de tool_calls_enabled (#254).
             await self._offer_tool_progress(turn, event.tool_call)
+            if event.step is not None:
+                await self._send_step(turn, event.step)
             if self._config.tool_calls_enabled:
                 try:
                     await self._sender.send_json(_tool_call_message(turn.turn_id, event.tool_call))
@@ -1192,6 +1197,8 @@ class TurnController:
                     self._send_failed("tool_call", e)
         elif isinstance(event, ChannelProgress):
             await self._offer_progress(turn, event.progress)
+        elif isinstance(event, ChannelStep):
+            await self._send_step(turn, event.step)
         elif isinstance(event, ChannelError):
             await self._send_turn_error(turn, event.code)
 
@@ -1300,6 +1307,16 @@ class TurnController:
             await self._sender.send_json(progress.message(turn.turn_id))
         except Exception as e:  # noqa: BLE001 — frontera: envío a un cliente que puede haberse ido
             self._send_failed("turn_progress", e)
+
+    async def _send_step(self, turn: Turn, step: Step) -> None:
+        """Un paso del turno (`turn_step`, 5.9): con `status`, como el progreso, y solo con el
+        turno abierto (sin await entre mirarlo y encolar)."""
+        if not self._progress_open(turn):
+            return
+        try:
+            await self._sender.send_json(step.message(turn.turn_id))
+        except Exception as e:  # noqa: BLE001 — frontera: envío a un cliente que puede haberse ido
+            self._send_failed("turn_step", e)
 
     # ── Comunes ───────────────────────────────────────────────────────────
 

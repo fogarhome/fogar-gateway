@@ -36,6 +36,7 @@ from fogar_gateway.db.models import DEFAULT_HOME_ID, ClientRecord, ConversationR
 from fogar_gateway.services.openclaw.chat_text import extract_message_text
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.teardown import Teardown
+from fogar_gateway.services.turn_progress import MAX_STEPS, safe_tool_name
 
 logger = logging.getLogger(__name__)
 
@@ -447,23 +448,59 @@ def session_title(row: dict) -> str | None:
     return None
 
 
+# OpenClaw 2026.12.5 (paquete, sin comprobar en vivo) acepta estas grafías antiguas.
+_TOOL_CALL_TYPES = frozenset({"toolCall", "tool_call", "toolUse", "tool_use"})
+_TOOL_RESULT_ROLES = frozenset({"toolResult", "tool_result", "tool", "function"})
+
+
 def history_messages(raw: object) -> list[dict]:
     """Los mensajes de `chat.history` normalizados a `{id, role, text, timestamp}`: solo `user` y
-    `assistant` con texto (sin herramientas, avisos ni filas vacías), del más antiguo al último.
-    `id` es el de OpenClaw (`__openclaw.id`, el mismo que su `session.message`; 5.0)."""
-    out = []
+    `assistant` con texto (sin avisos ni filas vacías), del más antiguo al último.
+    `id` es el de OpenClaw (`__openclaw.id`, el mismo que su `session.message`; 5.0).
+
+    Cada respuesta del asistente lleva además `steps`: las herramientas usadas desde el mensaje
+    anterior (`toolCall` del asistente; un `toolResult` con `isError` la marca `failed`), solo
+    `{name, state}`: nombre seguro, nunca argumentos ni resultado; sin duraciones, OpenClaw no
+    guarda cuándo empezó cada una (5.9)."""
+    out: list[dict] = []
+    steps: list[dict] = []  # los pasos que esperan a su respuesta con texto
+    by_call: dict[str, dict] = {}
     for message in raw if isinstance(raw, list) else []:
-        if not isinstance(message, dict) or message.get("role") not in ("user", "assistant"):
+        if not isinstance(message, dict) or message.get("display") is False:
             continue
+        role = message.get("role")
+        if role == "user":
+            # shortcut: los pasos de un turno sin respuesta con texto se pierden; si hace falta
+            # enseñarlos, que el turno fallido tenga su propia fila.
+            steps, by_call = [], {}
+        elif role in _TOOL_RESULT_ROLES:
+            call_id = message.get("toolCallId")
+            step = by_call.get(call_id) if isinstance(call_id, str) else None
+            if step is not None and message.get("isError") is True:
+                step["state"] = "failed"
+            continue
+        if role not in ("user", "assistant"):
+            continue
+        if role == "assistant":
+            content = message.get("content")
+            for part in content if isinstance(content, list) else []:
+                if isinstance(part, dict) and part.get("type") in _TOOL_CALL_TYPES and len(steps) < MAX_STEPS:
+                    step = {"name": safe_tool_name(part.get("name")), "state": "done"}
+                    steps.append(step)
+                    if isinstance(part.get("id"), str):
+                        by_call[part["id"]] = step
         text = extract_message_text(message).strip()
         if text:
             timestamp = _ms_to_datetime(message.get("timestamp"))
             meta = message.get("__openclaw")
             oc_id = meta.get("id") if isinstance(meta, dict) else None
-            out.append({
+            item = {
                 "id": oc_id if isinstance(oc_id, str) else None,
-                "role": message["role"], "text": text, "timestamp": timestamp,
-            })
+                "role": role, "text": text, "timestamp": timestamp,
+            }
+            if role == "assistant":
+                item["steps"], steps, by_call = steps, [], {}
+            out.append(item)
     return out
 
 

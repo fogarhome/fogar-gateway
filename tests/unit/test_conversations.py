@@ -367,9 +367,34 @@ def test_history_is_normalised_to_role_text_and_time():
         {"id": "m-1", "role": "user", "text": "hola",
          "timestamp": datetime.fromtimestamp(1_794_665_071.19, UTC)},
         {"id": None, "role": "assistant", "text": "¿qué tal?",
-         "timestamp": datetime.fromtimestamp(0.001, UTC)},
+         "timestamp": datetime.fromtimestamp(0.001, UTC), "steps": [{"name": "x", "state": "done"}]},
     ]
     assert history_messages(None) == []
+
+
+def test_history_steps_belong_to_the_reply_that_follows_them():
+    raw = [
+        {"role": "user", "content": "busca"},
+        {"role": "assistant", "content": [{"type": "toolCall", "id": "a", "name": "web_search",
+                                           "arguments": {"q": "SECRET"}},
+                                          {"type": "toolCall", "id": "b", "name": "rm -rf /"}]},
+        {"role": "toolResult", "toolCallId": "b", "toolName": "rm -rf /", "isError": True,
+         "content": [{"type": "text", "text": "SECRET"}]},
+        {"role": "toolResult", "toolCallId": "a", "isError": False},
+        {"role": "assistant", "content": [{"type": "toolCall", "id": "c", "name": "hidden"}],
+         "display": False},
+        {"role": "assistant", "content": [{"type": "text", "text": "hecho"}]},
+        {"role": "user", "content": "otra"},
+        {"role": "assistant", "content": [{"type": "toolCall", "id": "d", "name": "exec"}]},
+        {"role": "user", "content": "y otra"},  # a turn with no reply: its steps are dropped
+        {"role": "assistant", "content": [{"type": "text", "text": "sin pasos"}]},
+    ]
+    replies = [m for m in history_messages(raw) if m["role"] == "assistant"]
+    assert [m["steps"] for m in replies] == [
+        [{"name": "web_search", "state": "done"}, {"name": None, "state": "failed"}],
+        [],
+    ]
+    assert "SECRET" not in repr(history_messages(raw))
 
 
 def test_title_prefers_the_derived_one():

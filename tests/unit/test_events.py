@@ -207,6 +207,27 @@ async def test_events_without_audio_never_takes_the_push_from_its_websocket(sess
     assert texts(tv_ws) == ["suena"]
 
 
+async def test_steps_arrive_as_turn_step_with_only_name_state_and_duration(hub, events):
+    """5.9: each tool is a numbered step; its end carries a duration; a device that opens its
+    stream mid-turn gets the steps so far right after its `turn_start`."""
+    device = events.open(_client(), ClientConfig())  # tool_calls_enabled: off
+    channel = await push(hub, HOME, end=False)
+    tool = {"name": "exec", "toolCallId": "tc-1", "args": {"command": "gh pr list --secret"}}
+    channel.enqueue_push("tool", {**tool, "phase": "start"})
+    channel.enqueue_push("tool", {**tool, "phase": "start"})  # repeated: one step
+    channel.enqueue_push("tool", {"name": "exec", "toolCallId": "tc-1", "phase": "result",
+                                  "isError": True, "result": {"content": [{"type": "text", "text": "secret"}]}})
+    await channel.push_idle()
+    steps = [e for _, e in _events(device) if e["type"] == "turn_step"]
+    assert [(e["step"], e["name"], e["state"]) for e in steps] == [(1, "exec", "running"), (1, "exec", "failed")]
+    assert steps[0]["ms"] is None and isinstance(steps[1]["ms"], int)
+    assert all(e["conversation"] == "conv-home" for e in steps)
+    assert "secret" not in json.dumps(_events(device))
+    late = events.open(_client("late"), ClientConfig())
+    kinds = [(e["type"], e.get("state")) for _, e in _events(late)]
+    assert kinds[kinds.index(("turn_start", None)) + 1] == ("turn_step", "failed")
+
+
 async def test_turn_end_carries_the_reply_history_id(hub, events):
     """#465: el id de la respuesta en el historial (el que acepta `/speech`) va en `turn_end`."""
     device = events.open(_client(), ClientConfig())
