@@ -354,7 +354,7 @@ watch(firma, () => {
         <FgEstado tono="bad" :texto="estado.notice ?? 'El chat se ha parado.'" />
         <FgBoton @click="reintentar">Reintentar</FgBoton>
       </section>
-      <form v-else class="redactar" @submit.prevent="enviar">
+      <form v-else class="redactar" :class="{ parando: turnoAbierto }" @submit.prevent="enviar">
         <label for="mensaje" class="fg-solo-lector">Mensaje para Fogar</label>
         <textarea
           id="mensaje"
@@ -364,9 +364,9 @@ watch(firma, () => {
           placeholder="Escribe a Fogar"
           @keydown="alTeclear"
         />
-        <FgBoton v-if="turnoAbierto" icono="parar" @click="chat?.cancel()">Parar</FgBoton>
+        <FgBoton v-if="turnoAbierto" icono="parar" @click="chat?.cancel()"><span class="rotulo">Parar</span></FgBoton>
         <!-- mousedown.prevent: el botón no se lleva el foco, así la caja lo conserva y el teclado del móvil no se cierra -->
-        <FgBoton type="submit" variante="principal" icono="enviar" :disabled="!puedeEscribir || !texto.trim()" @mousedown.prevent>Enviar</FgBoton>
+        <FgBoton type="submit" variante="principal" icono="enviar" :disabled="!puedeEscribir || !texto.trim()" @mousedown.prevent><span class="rotulo">Enviar</span></FgBoton>
       </form>
       <!-- Live says nothing you can see (docs/ui/status-marks.md); the line keeps its height so the box never jumps. -->
       <p class="linea fg-meta"><FgEstado v-if="lineaEstado" :tono="lineaEstado.tono" :texto="lineaEstado.texto" :tam="12" callado /></p>
@@ -471,6 +471,22 @@ textarea {
   line-height: 1.4;
   resize: none;
   outline: none;
+}
+/* Estrecho y con «Parar» a la vista: los dos botones se quedan en su icono, así la caja no corta
+   «Escribe a Fogar». El rótulo sigue ahí para el lector de pantalla. */
+@media (max-width: 480px) {
+  .redactar.parando :deep(.boton) {
+    width: 44px;
+    padding: 0;
+  }
+  .redactar.parando .rotulo {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }
 .banner {
   display: flex;

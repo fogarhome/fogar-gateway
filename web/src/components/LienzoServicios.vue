@@ -290,6 +290,11 @@ a.nodo:hover {
   .hilos {
     display: none;
   }
+  /* En el móvil el humo no sale por los lados: haría la página más ancha que la pantalla. */
+  .lienzo :deep(.fondo) {
+    inset: 0 0 -60px;
+    width: 100%;
+  }
   .hub {
     flex-direction: row;
     justify-self: start;

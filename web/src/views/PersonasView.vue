@@ -178,22 +178,23 @@ async function crear(): Promise<void> {
 
     <p v-if="error" class="fg-meta">{{ error }}</p>
     <div v-else-if="items.length" class="fg-scroll">
-      <table class="fg-tabla">
-        <thead>
-          <tr>
-            <th>Persona</th>
-            <th>Rol</th>
-            <th class="opcional">Agente</th>
-            <th>Estado</th>
-            <th><span class="fg-solo-lector">Acciones</span></th>
+      <!-- Los role mantienen la tabla para el lector cuando en el móvil cada fila pasa a rejilla. -->
+      <table class="fg-tabla" role="table">
+        <thead role="rowgroup">
+          <tr role="row">
+            <th role="columnheader">Persona</th>
+            <th role="columnheader">Rol</th>
+            <th role="columnheader" class="opcional">Agente</th>
+            <th role="columnheader">Estado</th>
+            <th role="columnheader"><span class="fg-solo-lector">Acciones</span></th>
           </tr>
         </thead>
-        <tbody>
-          <tr v-for="u in items" :key="u.id">
-            <td>
+        <tbody role="rowgroup">
+          <tr role="row" v-for="u in items" :key="u.id">
+            <td role="cell">
               {{ u.display_name }} <span class="fg-tenue">· {{ u.username }}</span>
             </td>
-            <td>
+            <td role="cell">
               <select
                 v-if="tocable(u) && u.id !== session.user?.id"
                 :value="u.role"
@@ -207,14 +208,14 @@ async function crear(): Promise<void> {
               </select>
               <span v-else>{{ ROLES[u.role] }}</span>
             </td>
-            <td class="opcional">
+            <td role="cell" class="opcional">
               {{ u.effective_agent ?? '?' }}<span v-if="u.agent_shared" class="fg-tenue"> · compartido</span>
             </td>
-            <td>
+            <td role="cell" class="estado">
               <FgEstado v-if="u.is_active" tono="ok" texto="Activa" callado />
               <span v-else class="fg-tenue">Desactivada</span>
             </td>
-            <td class="accion">
+            <td role="cell" class="accion">
               <template v-if="tocable(u) && u.id !== session.user?.id">
                 <FgBoton
                   tam="sm"
@@ -304,6 +305,46 @@ td select {
   display: flex;
   gap: 8px;
   justify-content: flex-end;
+}
+/* Estrecho: cada persona en dos líneas (nombre y rol; estado y botones), sin cortar los botones. */
+@media (max-width: 560px) {
+  .fg-tabla,
+  .fg-tabla tbody {
+    display: block;
+  }
+  .fg-tabla thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .fg-tabla tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px 12px;
+    padding: 13px 0;
+    border-top: 1px solid var(--veta);
+  }
+  .fg-tabla td {
+    padding: 0;
+    border: 0;
+  }
+  .fg-tabla td:not(.accion, .opcional) {
+    display: block;
+  }
+  /* Sin botones ni nada que ver («Activa» solo se dice), la fila no deja una segunda línea vacía. */
+  .fg-tabla td.accion:empty {
+    display: none;
+  }
+  .fg-tabla td.estado:has(> .callado) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
 }
 .aviso {
   margin: 0;
