@@ -213,7 +213,9 @@ export class ChatLog {
         line.endedAt = Date.parse(at)
         const said = endAnnouncement(line.steps ?? [], line.reason, line.startedAt == null ? null : (line.endedAt - line.startedAt) / 1000)
         if (said) {
-          this.announcement = said
+          // Why it did not finish goes in the same sentence: its notice is not read again (MensajeVivo).
+          const why = endReasonText(line)
+          this.announcement = why ? `${said} ${why}` : said
           this.announced += 1
         }
         return true

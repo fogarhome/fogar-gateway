@@ -207,7 +207,7 @@ function approvalPieces(t: ReturnType<typeof tally>, withPlain: boolean): string
 
 const listJoin = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} y ${xs.at(-1)}`)
 
-export type PieceTone = 'live' | 'count' | 'failed' | 'types' | 'time'
+export type PieceTone = 'live' | 'count' | 'approvals' | 'failed' | 'types' | 'time'
 export interface LineView {
   icon: 'running' | 'done' | 'failed'
   /** Visible, after the icon, joined by «·». */
@@ -239,7 +239,7 @@ export function lineView(rows: StackRow[], mode: StackMode, startedAt: number | 
     spoken.push(said)
   }
   if (t.steps) add(pasos(t.steps), 'count')
-  for (const p of approvalPieces(t, true)) add(p, 'count')
+  for (const p of approvalPieces(t, true)) add(p, 'approvals')
   if (t.failed) add(fallidos(t.failed), 'failed')
   if (t.types.length && t.types.length <= 3) add(listJoin(t.types), 'types')
   if (mode === 'done' && startedAt != null && endedAt != null) {

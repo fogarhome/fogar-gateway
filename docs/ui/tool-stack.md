@@ -157,7 +157,7 @@ for history):
 | `reason: done`, ≥ 1 step | «Fogar ha terminado: 3 pasos en 8,1 segundos, 1 de ellos ha fallado.» (2+: «, 2 de ellos han fallado»), then approval tails, then «.» |
 | `done`, 1 step | «Fogar ha terminado: 1 paso en 2,9 segundos.» |
 | `done`, 0 steps | «Fogar ha terminado.» (with approval tails: «Fogar ha terminado: 1 permiso rechazado.») |
-| `error`, `cancelled`, `interrupted`, `timeout`, `replaced` | «Fogar no ha podido terminar» + the same tail («: 3 pasos en 8,1 segundos, …») or «.» |
+| `error`, `cancelled`, `interrupted`, `timeout`, `replaced` | «Fogar no ha podido terminar» + the same tail («: 3 pasos en 8,1 segundos, …») or «.», then why, the message's own notice («Se paró.», «Falló: …»), which is then not read again (`aria-live="off"`) |
 | `closed` | nothing (the session is leaving) |
 
 ### Durations
@@ -206,7 +206,7 @@ Same structure at every width; the stack lives in the message column.
 
 | | 390 | 1440 | 2560 |
 |---|---|---|---|
-| Line | fit-content, max 100%; summary ellipsizes; types hidden (container < 560 px) | types shown if ≤ 3 | as 1440 |
+| Line | fit-content, max 100%; one line, live and done alike (the reply never moves at `turn_end`): what runs, the approval pieces and the kinds ellipsize, the step count, failures and counter/total never shrink (WCAG 1.4.10); container < 320 px: the line wraps; types hidden (container < 560 px) | types shown if ≤ 3 | as 1440 |
 | List | `padding-left: 22px`; `width: fit-content; min-width: min(100%, 360px); max-width: min(100%, 560px)` | same | same |
 | Reply table | `width: fit-content; max-width: min(100%, 860px)`; horizontal scroll with an edge shadow hint | capped at 860 px | capped at 860 px |
 
@@ -216,9 +216,11 @@ Same structure at every width; the stack lives in the message column.
 - Row: 13.5/20 px, padding 5 px 0, column gap 10 px; state and duration 13 px, `white-space: nowrap`.
 - Long content never widens the list: phrase ellipsizes; approval phrase and result wrap
   (`overflow-wrap: anywhere`, no `line-clamp`); `.sub` ellipsizes.
-- Container < 320 px (200 % zoom on a phone): the phrase wraps to 2 lines and state + duration
+- The phrase carries `title` with the whole phrase. «Ver N pasos más» is 44 px tall on a coarse pointer.
+- Container < 320 px (200 % zoom on a phone): the phrase wraps (no clamp) and state + duration
   move to a second row. No horizontal scroll at 320 px or 195 px.
-- Header time «· 14:02» in `--hueso-tenue`.
+- Header time «· 14:02» in `--hueso-tenue`; while live it is mounted but transparent, so `turn_end`
+  adds no node for the polite region to read.
 
 ## 7. Motion: Cortina
 
@@ -245,7 +247,8 @@ What stays still: the line's position, the header, the reply text itself.
 **Reduced motion**, via `@media (prefers-reduced-motion: reduce)` (not a class): no height
 transition (the space opens and closes at once), no chevron rotation transition, no scale; open and
 new step = opacity only, 160 ms; close = instant; line, header and reply fades as above (opacity
-only).
+only). These fades carry `transition-duration: 160ms !important`: `styles/base.css` cuts every
+transition to 1 ms under reduced motion, and would otherwise remove them too.
 
 ## 8. Accessibility
 

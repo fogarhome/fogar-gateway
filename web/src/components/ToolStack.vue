@@ -152,7 +152,7 @@ Icono.props = ['tipo']
               <div class="paso-in">
                 <div class="paso-c" aria-hidden="true">
                   <Icono :key="view.icon" :tipo="view.icon" />
-                  <span class="fr">{{ view.phrase }}</span>
+                  <span class="fr" :title="view.phrase">{{ view.phrase }}</span>
                   <span class="cola">
                     <span v-if="view.word" :key="view.state" class="est" :class="view.state">{{ view.word }}</span>
                     <span v-if="view.duration !== null" class="dur">{{ view.duration }}</span>
@@ -270,30 +270,26 @@ Icono.props = ['tipo']
   place-items: center;
   width: 16px;
 }
-/* Live: what runs ellipsizes, the failures and the counter stay. Done: the summary ellipsizes as a whole. */
+/* Live and done alike, on one line (the reply never moves at turn_end): what runs, approvals and kinds
+   ellipsize; the step count, the failures and the time stay (WCAG 1.4.10; the accessible name says it all). */
 .resumen {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.vivo .resumen {
   display: flex;
   gap: 6px;
+  min-width: 0;
 }
-.live {
+.resumen > :is(.live, .approvals, .types) {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.count,
 .failed,
 .time {
   flex: none;
 }
 .sep {
+  flex: none;
   color: var(--hueso-tenue);
-}
-.pila:not(.vivo) .sep {
-  margin: 0 6px;
 }
 .types {
   color: var(--hueso-tenue);
@@ -432,16 +428,29 @@ Icono.props = ['tipo']
   padding: 0 10px;
   font-size: 13px;
 }
+@media (pointer: coarse) {
+  .dentro .mas {
+    min-height: 44px;
+  }
+}
 @container pila (max-width: 319px) {
+  /* 200 % zoom on a phone: the line wraps rather than hide the count, failures or time. */
+  .capa {
+    align-items: start;
+  }
+  .hueco {
+    height: 20px;
+  }
+  .resumen {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
   .paso-c {
     grid-template-columns: 16px minmax(0, 1fr);
   }
   .paso:not(.permiso) .fr {
     white-space: normal;
     overflow-wrap: anywhere;
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
   }
   .cola {
     grid-column: 2;
@@ -484,6 +493,7 @@ Icono.props = ['tipo']
 .pila-leave-active {
   transition:
     grid-template-rows 160ms var(--ease-out),
+    margin-bottom 160ms var(--ease-out),
     opacity 100ms var(--ease-out);
 }
 .pila-leave-active > .pila-in {
@@ -491,6 +501,7 @@ Icono.props = ['tipo']
 }
 .pila-leave-to {
   grid-template-rows: 0fr;
+  margin-bottom: -6px; /* the gap of .mensaje (MensajeConversacion) leaves with it */
   opacity: 0;
 }
 
@@ -503,11 +514,12 @@ Icono.props = ['tipo']
   .pila-leave-active {
     transition: none;
   }
-  .abierta .dentro {
+  /* !important: base.css cuts every transition to 1 ms under reduced motion; these fades stay. */
+  .abierta .dentro,
+  .paso.llega,
+  .capa.fin {
     transition: opacity 160ms var(--ease-out);
-  }
-  .paso.llega {
-    transition: opacity 160ms var(--ease-out);
+    transition-duration: 160ms !important;
   }
   .linea {
     transition:

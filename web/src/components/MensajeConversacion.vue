@@ -26,21 +26,25 @@ const props = defineProps<{
   progreso?: string | null
   /** Por qué no terminó (motivo de `turn_end`). */
   aviso?: string | null
+  /** The end-of-turn sentence (ConversacionView) already says it: the notice is not read again. */
+  avisoCallado?: boolean
   /** Lo que hizo para responder (docs/ui/tool-stack.md): en vivo desde `turn_start`, o del historial. */
   pila?: Pila | null
 }>()
 // Once live: the time and the reply's first words fade in when they appear (never on a history mount).
 const fueVivo = ref(props.pila?.modo === 'live')
 watch(() => props.pila?.modo, (m) => m === 'live' && (fueVivo.value = true))
+const articulo = ref<HTMLElement | null>(null)
+const guardarFoco = (el: Element) => el.contains(document.activeElement) && articulo.value?.focus()
 </script>
 
 <template>
-  <article class="mensaje" :class="{ propio, push }">
+  <article ref="articulo" class="mensaje" :class="{ propio, push }" tabindex="-1">
     <p class="cab fg-meta">
-      <span class="quien">{{ quien }}</span><template v-if="push"> · sin que le preguntaras</template><span v-if="hora && pila?.modo !== 'live'" class="hora" :class="{ llega: fueVivo }"> · <time>{{ hora }}</time></span>
+      <span class="quien">{{ quien }}</span><template v-if="push"> · sin que le preguntaras</template><span v-if="hora" class="hora" :class="{ llega: fueVivo, oculta: pila?.modo === 'live' }"> · <time>{{ hora }}</time></span>
     </p>
     <!-- The stack is removed (closing first) when a turn ends without steps. -->
-    <Transition name="pila">
+    <Transition name="pila" @before-leave="guardarFoco">
       <ToolStack v-if="pila && (pila.modo === 'live' || pila.rows.length)" v-bind="pila" />
     </Transition>
     <MarkdownTexto v-if="!propio && texto" class="texto" :class="{ escribiendo, llega: pila?.modo === 'live' }" :text="texto" :tarjetas="!escribiendo" />
@@ -52,11 +56,14 @@ watch(() => props.pila?.modo, (m) => m === 'live' && (fueVivo.value = true))
     <p v-if="escribiendo && progreso && texto && !pila" class="progreso fg-meta" aria-hidden="true">{{ progreso }}</p>
     <!-- Sin región viva propia: el progreso lo anuncia ConversacionView en una sola, fuera de `.vivos`
          (regiones anidadas se anuncian dos veces). -->
-    <p v-if="aviso" class="aviso">{{ aviso }}</p>
+    <p v-if="aviso" class="aviso" :aria-live="avisoCallado ? 'off' : undefined">{{ aviso }}</p>
   </article>
 </template>
 
 <style scoped>
+.mensaje:focus {
+  outline: none; /* only holds the focus a leaving stack had */
+}
 .mensaje {
   display: flex;
   flex-direction: column;
@@ -94,6 +101,9 @@ watch(() => props.pila?.modo, (m) => m === 'live' && (fueVivo.value = true))
   font-weight: 550;
 }
 /* At the end of a live turn the time, and when it starts the reply, fade in where they are. */
+.hora.oculta {
+  opacity: 0;
+}
 .hora.llega {
   transition: opacity var(--t-rapido) var(--ease-out);
 }
@@ -276,6 +286,11 @@ p.escribiendo::after,
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  /* Fades stay under reduced motion (tool-stack.md §7); base.css would cut them to 1 ms. */
+  .hora.llega,
+  .texto.llega {
+    transition-duration: 200ms !important;
+  }
   .trabajando {
     animation: none !important;
     background: none !important;

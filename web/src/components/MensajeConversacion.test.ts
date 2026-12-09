@@ -9,6 +9,8 @@ interface Props {
   texto: string
   escribiendo?: boolean
   progreso?: string | null
+  aviso?: string | null
+  avisoCallado?: boolean
 }
 
 function mount(props: Partial<Props>) {
@@ -86,7 +88,7 @@ describe('MensajeConversacion: the tool stack', () => {
     const { el, state } = mountPila({ escribiendo: true, progreso: 'Pensando…', pila: { rows: [], modo: 'live', startedAt: t0 } })
     expect(el.querySelector('.pila .linea')?.textContent).toContain('Pensando')
     expect(el.querySelector('.trabajando, .progreso, .texto')).toBeNull()
-    expect(el.querySelector('.hora')).toBeNull()
+    expect(el.querySelector('.hora')?.classList.contains('oculta')).toBe(true) // mounted, so turn_end adds no node to announce
     state.texto = 'La copia de anoche falló.'
     await nextTick()
     expect(el.querySelector('.texto')?.classList).toContain('llega')
@@ -113,5 +115,14 @@ describe('MensajeConversacion: the tool stack', () => {
     const { el } = mountPila({ texto: 'Hecho', pila: { rows: [{ kind: 'step', key: 's1', step: 1, name: 'exec', state: 'done', ms: null, since: 0 }], modo: 'history' } })
     expect(el.querySelector('.pila .linea')?.textContent).toContain('1 paso')
     expect(el.querySelector('.llega, .fin')).toBeNull()
+  })
+})
+
+describe('MensajeConversacion: the end notice', () => {
+  it('is not read again when the end-of-turn sentence already says why', () => {
+    const { el } = mount({ texto: 'algo', aviso: 'Se paró.', avisoCallado: true })
+    expect(el.querySelector('.aviso')?.getAttribute('aria-live')).toBe('off')
+    const otro = mount({ texto: 'algo', aviso: 'Se paró.' })
+    expect(otro.el.querySelector('.aviso')?.hasAttribute('aria-live')).toBe(false)
   })
 })

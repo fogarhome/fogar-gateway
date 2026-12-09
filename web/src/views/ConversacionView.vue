@@ -170,6 +170,7 @@ watch(
     avisoTimer = setTimeout(() => {
       avisoFin.value = texto
       avisoFinN.value += 1
+      avisoTimer = setTimeout(() => (avisoFin.value = ''), 5000)
     }, 60)
   },
 )
@@ -197,7 +198,7 @@ const recibos = computed(() => {
   const sueltos: Approval[] = []
   const claves = new Set(vivos.value.map((l) => l.key))
   // Resolved during its turn: a row of that turn's stack, not a receipt.
-  const enPila = new Set(vivos.value.flatMap((l) => (l.steps ?? []).map((r) => (r.kind === 'approval' ? r.id : ''))))
+  const enPila = new Set(vivos.value.flatMap((l) => (l.steps ?? []).flatMap((r) => (r.kind === 'approval' ? [r.id] : []))))
   for (const a of aprobaciones.value) {
     if (isOpen(a, segundo.value) || enPila.has(a.id)) continue
     if (a.anchor && claves.has(a.anchor)) porLinea.set(a.anchor, [...(porLinea.get(a.anchor) ?? []), a])

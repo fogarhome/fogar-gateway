@@ -44,6 +44,7 @@ const hora = computed(() => (props.linea.at ? formatClock(props.linea.at, props.
     :escribiendo="linea.state === 'streaming'"
     :progreso="progreso"
     :aviso="aviso"
+    :aviso-callado="!!pila && linea.state === 'ended' && linea.reason !== 'closed'"
     :pila="pila"
   />
   <div v-if="linea.messageState === 'pending' && linea.messageId" class="acciones">

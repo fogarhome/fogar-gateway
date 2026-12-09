@@ -286,7 +286,7 @@ describe('ChatLog: the tool stack (turn_step, tool-stack.md §5)', () => {
     expect(log.lines[0]!.steps!.map((r) => r.kind === 'step' && r.state)).toEqual(['failed', 'running'])
     expect(log.lines[0]!.endedAt).toBe(Date.parse(T(8)))
     expect(log.announced).toBe(1)
-    expect(log.announcement).toBe('Fogar no ha podido terminar: 2 pasos en 8 segundos, 1 de ellos ha fallado.')
+    expect(log.announcement).toBe('Fogar no ha podido terminar: 2 pasos en 8 segundos, 1 de ellos ha fallado. Se paró.') // why, in the same sentence
     expect(log.apply(stepMsg('t-1', 3, 'running'), T(9))).toBe(false) // only inside its turn
     log.apply({ type: 'turn_end', turn_id: 't-1', reason: 'done' }, T(9))
     expect(log.announced).toBe(1)
