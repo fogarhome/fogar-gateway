@@ -1,4 +1,4 @@
-import { NOT_IN_OPENCLAW, ownText, TURN_PROGRESS, turnErrorText } from './labels'
+import { NOT_IN_OPENCLAW, ownText, TOOL_PROGRESS, TURN_PROGRESS, turnErrorText } from './labels'
 import { reconnectClass, type Reconnect } from './closeCodes'
 
 // El chat del panel (docs/client-protocol.md §16): lo que llega por `/events`, cómo queda en pantalla y
@@ -68,7 +68,12 @@ export interface TurnProgress {
 
 /** El progreso en una frase corta: «Pensando…», «Usando ha_call_service…». Una fase nueva es «Trabajando…». */
 export function progressText(progress: TurnProgress): string {
-  if (progress.phase === 'tool') return progress.tool ? `Usando ${progress.tool}…` : 'Usando una herramienta…'
+  if (progress.phase === 'tool') {
+    if (!progress.tool) return 'Usando una herramienta…'
+    if (progress.tool.startsWith('tv_')) return 'Usando la tele…'
+    if (progress.tool.startsWith('ha_')) return 'Usando la casa…'
+    return ownText(TOOL_PROGRESS, progress.tool) ?? `Usando ${progress.tool}…`
+  }
   return ownText(TURN_PROGRESS, progress.phase) ?? 'Trabajando…'
 }
 

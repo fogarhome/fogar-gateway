@@ -25,9 +25,11 @@ defineProps<{
       <span class="quien">{{ quien }}</span><template v-if="push"> · sin que le preguntaras</template><template v-if="hora"> · <time>{{ hora }}</time></template>
     </p>
     <MarkdownTexto v-if="!propio && texto" class="texto" :class="{ escribiendo }" :text="texto" :tarjetas="!escribiendo" />
+    <!-- No text yet: what it is doing IS the message (no lone caret block above a tiny line). -->
+    <p v-else-if="escribiendo && !propio" class="trabajando" aria-hidden="true">{{ progreso || 'Pensando…' }}</p>
     <p v-else-if="texto || escribiendo" class="texto" :class="{ escribiendo }">{{ texto }}</p>
     <p v-else-if="!aviso" class="texto fg-tenue">(sin texto)</p>
-    <p v-if="escribiendo && progreso" class="progreso fg-meta" aria-hidden="true">{{ progreso }}</p>
+    <p v-if="escribiendo && progreso && texto" class="progreso fg-meta" aria-hidden="true">{{ progreso }}</p>
     <!-- Sin región viva propia: el progreso lo anuncia ConversacionView en una sola, fuera de `.vivos`
          (regiones anidadas se anuncian dos veces). -->
     <p v-if="aviso" class="aviso">{{ aviso }}</p>
@@ -39,7 +41,13 @@ defineProps<{
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
   max-width: 72ch;
+}
+/* Fogar's answers may carry tables and code: they get the column's width; their prose stays at a
+   readable measure (below). */
+.mensaje:not(.propio) {
+  max-width: 100%;
 }
 .propio {
   align-self: flex-start;
@@ -92,6 +100,12 @@ p.escribiendo::after,
 /* Markdown de Fogar: el ritmo de un párrafo de chat, sin titulares grandes ni cajas de más. */
 .markdown {
   white-space: normal;
+  /* `anywhere` (inherited from .texto) lets the browser shrink a table column to one letter: words
+     only break when they do not fit on a line at all. */
+  overflow-wrap: break-word;
+}
+.markdown > :deep(:is(p, ul, ol, blockquote, .titulo)) {
+  max-width: 72ch;
 }
 .markdown > :deep(* + *) {
   margin-top: 10px;
@@ -114,12 +128,12 @@ p.escribiendo::after,
 .markdown :deep(li + li) {
   margin-top: 4px;
 }
-.markdown :deep(a:not(.tarjeta)) {
+.markdown :deep(a:not(.badge)) {
   text-decoration: underline;
   text-decoration-color: var(--hueso-tenue);
   text-underline-offset: 3px;
 }
-.markdown :deep(a:not(.tarjeta):hover) {
+.markdown :deep(a:not(.badge):hover) {
   text-decoration-color: var(--hueso);
 }
 /* Un U+202E del texto de un enlace no puede dar la vuelta al host que se enseña al lado. */
@@ -154,12 +168,79 @@ p.escribiendo::after,
   border: 0;
   border-top: 1px solid var(--veta);
 }
+/* A table scrolls sideways inside the message rather than squeezing its columns. */
 .markdown :deep(.tabla) {
+  max-width: 100%;
   overflow-x: auto;
+  border-radius: var(--radio-nodo);
+  box-shadow: inset 0 0 0 1px var(--veta);
+}
+.markdown :deep(.tabla:focus-visible) {
+  outline: 2px solid var(--hueso);
+  outline-offset: 2px;
+}
+.markdown :deep(.tabla table) {
+  width: auto;
+  min-width: 100%;
+  font-size: 14px;
+}
+.markdown :deep(.tabla :is(th, td)) {
+  padding: 7px 12px;
+  white-space: normal;
+  overflow-wrap: normal;
+  vertical-align: top;
+  line-height: 1.45;
+}
+.markdown :deep(.tabla th) {
+  padding-top: 9px;
+  white-space: nowrap;
+  background: var(--piedra);
+}
+.markdown :deep(.tabla tr:first-child td) {
+  border-top-color: var(--veta);
+}
+/* The first column usually names things (a repo, a device): never wrapped mid-name. */
+.markdown :deep(.tabla td:first-child) {
+  white-space: nowrap; /* a long first column scrolls sideways (.tabla), never one letter per line */
 }
 /* En qué está Fogar antes de escribir: una línea tenue bajo el cursor, sin ocupar su sitio. */
 .progreso {
   overflow-wrap: anywhere;
+}
+/* Before the first words: the progress line in body size, with a slow sheen running through it. */
+.trabajando {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--hueso-tenue);
+  align-self: flex-start;
+}
+/* The sheen only where text clipping exists and colours are ours: plain text otherwise. */
+@supports (background-clip: text) or (-webkit-background-clip: text) {
+  @media (forced-colors: none) {
+    .trabajando {
+      background: linear-gradient(90deg, var(--hueso-tenue) 0%, var(--hueso) 50%, var(--hueso-tenue) 100%) 0 0 / 200% 100%;
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+      animation: brillo 2.2s linear infinite;
+    }
+  }
+}
+@keyframes brillo {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .trabajando {
+    animation: none !important;
+    background: none !important;
+    -webkit-text-fill-color: currentColor !important;
+  }
 }
 .aviso {
   margin: 0;

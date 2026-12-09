@@ -1,5 +1,5 @@
 import { createPinia } from 'pinia'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import type { GatewayEvent } from '@/lib/events'
@@ -39,6 +39,7 @@ async function mount() {
   await router.push('/c/conv1')
   const pinia = createPinia()
   const el = document.createElement('div')
+  document.body.replaceChildren(el) // in the document, as in the app (the scroll code queries it)
   createApp(RouterView).use(pinia).use(router).mount(el)
   useSessionStore(pinia).signIn('tok', 'dev1', { id: 'u1', username: 'ana', display_name: 'Ana', role: 'member' }, false)
   await flush()
@@ -50,6 +51,43 @@ beforeEach(() => {
   admin.getConversationMessages.mockResolvedValue({ conversation_id: 'conv1', messages: [], has_more: false })
   admin.getConversationLive.mockResolvedValue({ as_of: 0, pending: [], turn: { turn_id: 't1', text: '' } } as never)
   admin.getApprovals.mockResolvedValue([])
+})
+
+describe('ConversacionView: following the end', () => {
+  // jsdom has no layout: page height, viewport and element positions are faked.
+  function layout(pageHeight: number, replyTop: number) {
+    const scrolls: number[] = []
+    vi.spyOn(window, 'scrollTo').mockImplementation(((o: ScrollToOptions) => scrolls.push(o.top ?? 0)) as never)
+    Object.defineProperty(document.documentElement, 'scrollHeight', { configurable: true, get: () => pageHeight })
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
+      () => ({ top: replyTop, bottom: replyTop + 10, left: 0, right: 0, width: 0, height: 10 }) as DOMRect,
+    )
+    return scrolls
+  }
+  const frame = () => new Promise((r) => requestAnimationFrame(() => r(null)))
+  afterEach(() => vi.restoreAllMocks())
+
+  it('a reply taller than the screen stops at its start, and following stops', async () => {
+    await mount()
+    const scrolls = layout(5000, 300) // reply starts at 300; page is far taller than the viewport
+    emit({ type: 'token', conversation: 'conv1', turn_id: 't1', text: 'una respuesta larga' })
+    await flush()
+    await frame()
+    expect(scrolls.at(-1)).toBe(300 - 96)
+    emit({ type: 'token', conversation: 'conv1', turn_id: 't1', text: ' y más' })
+    await flush()
+    await frame()
+    expect(scrolls).toHaveLength(1) // no longer dragged to the end
+  })
+
+  it('a reply that fits keeps following the end', async () => {
+    await mount()
+    const scrolls = layout(900, 600) // reply from 600 to 900: shorter than the viewport
+    emit({ type: 'token', conversation: 'conv1', turn_id: 't1', text: 'corta' })
+    await flush()
+    await frame()
+    expect(scrolls.at(-1)).toBe(900)
+  })
 })
 
 describe('ConversacionView: approvals (§20)', () => {
@@ -139,7 +177,7 @@ describe('ConversacionView: regiones vivas (C7)', () => {
       copia.querySelectorAll('[aria-hidden="true"]').forEach((n) => n.remove())
       return copia.textContent ?? ''
     }
-    const anuncios = vivas.filter((r) => leido(r).includes('Usando ha_call_service…'))
+    const anuncios = vivas.filter((r) => leido(r).includes('Usando la casa…'))
     expect(anuncios).toHaveLength(1)
     expect(anuncios[0]!.closest('.vivos')).toBeNull()
   })

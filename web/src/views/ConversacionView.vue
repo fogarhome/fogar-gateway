@@ -128,7 +128,14 @@ const titulo = computed(() => (conv.value ? conversationTitle(conv.value, ahora.
 const meta = computed(() => {
   const c = conv.value
   if (!c) return ''
-  const cuando = c.last_turn_at ? `habló ${formatRelative(c.last_turn_at, ahora.value)}` : 'sin mensajes todavía'
+  // The list is only re-read when a turn ends: what is live here wins over it.
+  const cuando = turnoAbierto.value
+    ? 'hablando ahora'
+    : c.last_turn_at
+      ? `habló ${formatRelative(c.last_turn_at, ahora.value)}`
+      : vivos.value.length
+        ? 'habló ahora mismo'
+        : 'sin mensajes todavía'
   return `${c.client_name} · agente ${c.agent} · ${cuando}`
 })
 
@@ -250,7 +257,19 @@ watch(firma, () => {
   if (!alFinal || fotograma) return
   fotograma = requestAnimationFrame(() => {
     fotograma = 0
-    window.scrollTo({ top: document.documentElement.scrollHeight })
+    // Follow the end, except when the newest line is Fogar's and has grown taller than the screen
+    // (OpenClaw often sends the whole answer at once): then stop at its start so it is read from the
+    // top, and stop following (the reader takes it from there). Never scroll back up.
+    const bottom = document.documentElement.scrollHeight
+    const last = [...document.querySelectorAll('.vivos .mensaje')].at(-1)
+    const fogar = last !== undefined && !last.matches('.propio')
+    const start = fogar ? last.getBoundingClientRect().top + window.scrollY - 96 : bottom
+    if (fogar && bottom - start > window.innerHeight) {
+      if (start > window.scrollY) window.scrollTo({ top: start })
+      alFinal = false
+      return
+    }
+    window.scrollTo({ top: bottom })
   })
 })
 </script>
@@ -275,7 +294,7 @@ watch(firma, () => {
         <FgBoton tam="sm" :ocupado="cargando" @click="cargarHistoria()">Reintentar</FgBoton>
       </div>
       <p v-else-if="!historia && cargando" class="fg-meta">Leyendo lo que se dijo…</p>
-      <p v-else-if="vacia" class="fg-meta">Todavía no habéis hablado. Escribe abajo para empezar.</p>
+      <p v-else-if="vacia" class="vacia">Todavía no habéis hablado. Escribe abajo para empezar.</p>
       <!-- Siempre en el DOM y solo cambia su texto: una región creada con su texto ya puesto no se anuncia. -->
       <span class="fg-solo-lector" aria-live="polite">{{ progresoVivo }}</span>
       <!-- The inner span is re-created on each announcement, so the same sentence twice is read twice. -->
@@ -327,7 +346,9 @@ watch(firma, () => {
         <!-- mousedown.prevent: el botón no se lleva el foco, así la caja lo conserva y el teclado del móvil no se cierra -->
         <FgBoton type="submit" variante="principal" icono="enviar" :disabled="!puedeEscribir || !texto.trim()" @mousedown.prevent>Enviar</FgBoton>
       </form>
-      <FgEstado v-if="lineaEstado" class="linea fg-meta" :tono="lineaEstado.tono" :texto="lineaEstado.texto" :tam="12" />
+      <!-- Live is a quiet pulsing dot: the brand's "ok" square with a tick read as a checkbox. -->
+      <p v-if="lineaEstado?.tono === 'ok'" class="linea en-vivo fg-meta"><span class="punto" aria-hidden="true" />{{ lineaEstado.texto }}</p>
+      <FgEstado v-else-if="lineaEstado" class="linea fg-meta" :tono="lineaEstado.tono" :texto="lineaEstado.texto" :tam="12" />
     </div>
   </div>
 </template>
@@ -337,7 +358,9 @@ watch(firma, () => {
   display: flex;
   flex-direction: column;
   gap: 28px;
-  max-width: 820px;
+  /* Grows with the window (responsive, not a fixed centred column): prose keeps its own readable
+     measure (72ch) inside, tables and code use the whole width. */
+  width: 100%;
   min-height: calc(100vh - 100px);
 }
 .titulo {
@@ -439,6 +462,38 @@ textarea {
 }
 .linea {
   padding-left: 16px;
+}
+.vacia {
+  margin: 0;
+  font-size: 15px;
+  color: var(--hueso-suave);
+}
+.en-vivo {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.punto {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--contra);
+  animation: latir 2.4s var(--ease-out) infinite;
+}
+@keyframes latir {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--contra) 45%, transparent);
+  }
+  70%,
+  100% {
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--contra) 0%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .punto {
+    animation: none;
+  }
 }
 @media (max-width: 760px) {
   .conversacion {

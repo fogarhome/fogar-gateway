@@ -57,6 +57,8 @@
   --velo-alto: rgb(236 230 220 / 0.12);
   --hilo: #2c3739;
   --hilo-caido: #3a4549;
+  /* A merged PR (no brand colour for it): GitHub's purple, softened for the dark surfaces. */
+  --fusionada: #b69cf2;
 
   --titular: 400 32px/1.08 var(--font-titular);
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);

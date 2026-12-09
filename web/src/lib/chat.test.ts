@@ -193,7 +193,11 @@ describe('progressText', () => {
   it('dice cada fase en una frase corta', () => {
     expect(progressText({ phase: 'preparing', tool: null })).toBe('Preparando…')
     expect(progressText({ phase: 'thinking', tool: null })).toBe('Pensando…')
-    expect(progressText({ phase: 'tool', tool: 'ha_call_service' })).toBe('Usando ha_call_service…')
+    expect(progressText({ phase: 'tool', tool: 'ha_call_service' })).toBe('Usando la casa…')
+    expect(progressText({ phase: 'tool', tool: 'tv_netflix' })).toBe('Usando la tele…')
+    expect(progressText({ phase: 'tool', tool: 'exec' })).toBe('Ejecutando un comando…')
+    expect(progressText({ phase: 'tool', tool: 'some_plugin_tool' })).toBe('Usando some_plugin_tool…')
+    expect(progressText({ phase: 'tool', tool: 'constructor' })).toBe('Usando constructor…') // own keys only
   })
   it('una herramienta sin nombre es «una herramienta»', () => {
     expect(progressText({ phase: 'tool', tool: null })).toBe('Usando una herramienta…')

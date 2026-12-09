@@ -1,18 +1,22 @@
 import { defineComponent, h, type PropType, type VNode } from 'vue'
 import { isGithubLink } from '@/lib/linkPreview'
 import { parseMarkdown, type Inline, type MdBlock } from '@/lib/markdown'
-import TarjetaGithub from './TarjetaGithub.vue'
+import GithubBadge from './GithubBadge.vue'
 
-// El Markdown de un mensaje de Fogar, pintado nodo a nodo con `h()` (nunca HTML). Junto a cada enlace
-// con texto va su host, para que se vea adónde lleva aunque el texto diga otra cosa. Con `cards`, un
-// enlace a una PR o issue de GitHub pasa a `TarjetaGithub` (que enseña el enlace hasta tener la tarjeta).
+// A Fogar message's Markdown, rendered node by node with `h()` (never HTML). Next to every link with
+// text goes its host, so where it leads shows even if the text says otherwise. With `badges`, a link to
+// a GitHub PR or issue becomes a `GithubBadge` (its repo and number come from the URL, so the host is
+// not needed): every one of them, with no cap; the badge asks for its state only when on screen.
 
-/** Tarjetas que quedan en este mensaje: un mensaje con cien PR no gasta la cuota de GitHub del gateway. */
 interface Cards {
-  left: number
+  badges: boolean
 }
-export const MAX_CARDS = 10
-const NONE: Cards = { left: 0 }
+const NONE: Cards = { badges: false }
+
+/** The visible text of some inline nodes. */
+function plain(nodes: Inline[]): string {
+  return nodes.map((n) => (n.t === 'text' || n.t === 'code' ? n.v : n.t === 'link' || n.t === 'strong' || n.t === 'em' ? plain(n.c) : '')).join('')
+}
 
 function inline(nodes: Inline[], cards: Cards): (VNode | string)[] {
   return nodes.map((n) => {
@@ -26,11 +30,13 @@ function inline(nodes: Inline[], cards: Cards): (VNode | string)[] {
       case 'em':
         return h('em', inline(n.c, cards))
       case 'link': {
+        const github = cards.badges && isGithubLink(n.href)
+        // A bare URL, or a text that only says the number ("#522"), is just the badge; a link with
+        // its own words keeps them, with the badge after it instead of the host.
+        if (github && (n.bare || /^\s*#?\d+\s*$/.test(plain(n.c)))) return h(GithubBadge, { href: n.href })
         const a = h('a', { href: n.href, target: '_blank', rel: 'noopener noreferrer nofollow' }, inline(n.c, NONE))
-        const link = n.bare ? a : h('span', { class: 'enlace' }, [a, h('span', { class: 'host' }, ` (${n.host})`)])
-        if (cards.left <= 0 || !isGithubLink(n.href)) return link
-        cards.left--
-        return h(TarjetaGithub, { href: n.href }, () => link)
+        const after = github ? h(GithubBadge, { href: n.href }) : h('span', { class: 'host' }, `(${n.host})`)
+        return n.bare ? a : h('span', { class: 'enlace' }, [a, ' ', after])
       }
     }
   })
@@ -68,12 +74,12 @@ export default defineComponent({
   name: 'MarkdownTexto',
   props: {
     text: { type: String as PropType<string>, required: true },
-    /** Tarjetas de GitHub: solo con el mensaje terminado (a medias, la URL puede estar incompleta). */
+    /** GitHub badges: only once the message is complete (mid-stream, the URL may be cut). */
     tarjetas: { type: Boolean, default: false },
   },
   setup(props) {
     return () => {
-      const cards: Cards = { left: props.tarjetas ? MAX_CARDS : 0 }
+      const cards: Cards = { badges: props.tarjetas }
       return h('div', { class: 'markdown' }, parseMarkdown(props.text).map((b) => block(b, cards)))
     }
   },

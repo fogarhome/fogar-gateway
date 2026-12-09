@@ -57,7 +57,8 @@ const titleId = computed(() => `aprobacion-${props.approval.id}`)
   padding: 14px 16px;
   border-radius: var(--radio-bloque);
   background: var(--piedra-alta);
-  box-shadow: inset 3px 0 0 var(--tono);
+  /* A full tinted border, not a bar down one side. */
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tono) 55%, transparent);
 }
 .aprobacion.alto {
   --tono: var(--error);
