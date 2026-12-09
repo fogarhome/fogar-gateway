@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.8.0](https://github.com/fogarhome/fogar-gateway/compare/v5.7.0...v5.8.0) (2026-12-08)
+
+### Features
+
+* **ha:** the agent controls the home through the gateway (ha_overview, ha_search, ha_act) ([#533](https://github.com/fogarhome/fogar-gateway/issues/533)) ([c8ab4e9](https://github.com/fogarhome/fogar-gateway/commit/c8ab4e989f2679a4831a3e6389fa1a7495179c92)), references [#530](https://github.com/fogarhome/fogar-gateway/issues/530) [#531](https://github.com/fogarhome/fogar-gateway/issues/531) [#532](https://github.com/fogarhome/fogar-gateway/issues/532)
+
 ## [5.7.0](https://github.com/fogarhome/fogar-gateway/compare/v5.6.1...v5.7.0) (2026-12-08)
 
 ### Features
