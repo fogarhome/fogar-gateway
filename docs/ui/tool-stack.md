@@ -21,7 +21,7 @@ Fogar · 14:02                                ← header; «· 14:02» hidden wh
     ✓ Buscando en la memoria            0,6 s   ┐
     ▲ Usando la tele          Falló     5 s     │ the list (<ol>), collapsed by default
     ✓ Usando la casa                    0,9 s   ┘
-    [Ver N pasos más]                           ← only when rows are cut (§6)
+    [Ver N pasos más]                           ← only when rows are cut (§5)
 Reply text …                                    ← unchanged, below the stack
 ```
 
@@ -35,7 +35,7 @@ Reply text …                                    ← unchanged, below the stack
   running = static ring in `--contra`; unfinished (running at `turn_end`) = the same ring in
   `--hueso-tenue`; approvals = line circle with ✓ (approved), ✕ (denied), clock (expired),
   short dash (resolved), all `currentColor`. No filled squares (they read as checkboxes).
-- **Live region**: one visually hidden `aria-live="polite"` element per live message (§9).
+- **Live region**: one visually hidden `aria-live="polite"` element per live message (§4, §8).
 
 ## 3. States
 
@@ -47,14 +47,14 @@ is `--error`. Example data from the round 2 room.
 | 1 | Live, one tool, no text yet | ring «Ejecutando un comando · 3 s» | «Ejecutando un comando · En curso · 3 s» |
 | 2 | Live, two at once, text arriving | ring «Leyendo una página y 1 más · 6 s» | ✓ «Buscando en la web 3,1 s»; «Leyendo una página · En curso · 2 s»; «Ejecutando un comando · En curso · 2 s». Reply text grows below |
 | 3 | Done, 1 tool | ✓ «1 paso · web · 2,9 s» | ✓ «Buscando en la web 1,8 s» |
-| 4 | Done, 4 tools + table | ✓ «4 pasos · comandos, web y páginas · 13 s» | Reply table capped at 860 px (§7) |
+| 4 | Done, 4 tools + table | ✓ «4 pasos · comandos, web y páginas · 13 s» | Reply table capped at 860 px (§6) |
 | 5 | Done, a step failed | ▲ «3 pasos · 1 fallido · memoria, tele y casa · 8,1 s» | ▲ «Usando la tele · Falló · 5 s» (gerund kept, Sito's choice A) |
 | 6 | Done, 12 tools | ✓ «12 pasos · 40 s» (5 types > 3: none shown) | 10 rows + «Ver 2 pasos más» |
 | 7 | Done, approval resolved | ✓ «2 pasos · 1 permiso · comandos · 19 s» | «Permiso para ejecutar un comando» / «Aprobado por Sito» (2 lines, never clamped) |
 | 8 | Worst case: 40 rows, long name, minutes | ▲ «39 pasos · 1 permiso sin respuesta · 3 fallidos · 7 min 22 s» | Failures and approvals visible before «Ver 30 pasos más» |
-| 9 | Live end to end | «Pensando» → «Ejecutando un comando · 1 s» → … → «4 pasos · 8 s» (nothing running, text arriving) → done ✓ «4 pasos · comandos, web y páginas · 9 s» | One announcement at the end (§9) |
+| 9 | Live end to end | «Pensando» → «Ejecutando un comando · 1 s» → … → «4 pasos · 8 s» (nothing running, text arriving) → done ✓ «4 pasos · comandos, web y páginas · 9 s» | One announcement at the end (§4) |
 | 10 | Live, text before the first tool | ring «Pensando» from `turn_start`, reply text below; then «Ejecutando un comando · 5 s» | The line exists from `turn_start`: the first tool only changes its text, nothing jumps |
-| 11 | Done, 0 steps and 0 approvals | nothing | The stack is removed at `turn_end` (close motion, §8) |
+| 11 | Done, 0 steps and 0 approvals | nothing | The stack is removed at `turn_end` (close motion, §7) |
 
 **Reopened** (from history; any of 3–8): same component, no durations anywhere, no total, no
 duration column (not «—»). L: ✓ «4 pasos · comandos, web y páginas»; ▲ «3 pasos · 1 fallido ·
@@ -95,7 +95,7 @@ no duration; counted in «N pasos».
 
 Lookups use own-property checks (`Object.hasOwn`), so `constructor`, `__proto__` fall to
 "other". Add these as new maps in `web/src/lib/labels.ts` (`TOOL_STEP`, `TOOL_TYPE`);
-`TOOL_PROGRESS` and its «…» stay as they are for `.trabajando` (out of scope, §13).
+`TOOL_PROGRESS` and its «…» stay as they are for `.trabajando` (out of scope, §12).
 
 **Unknown tool, clean name** (decision B(b)): shown dim (`--hueso-tenue`, 12.5/18 px) on the second
 line, only when expanded. Clean = drop everything up to the last `__` (MCP prefix), replace runs of
