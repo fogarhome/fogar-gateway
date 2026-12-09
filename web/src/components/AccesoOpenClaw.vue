@@ -35,11 +35,12 @@ async function copiar(): Promise<void> {
         <dt>Permisos</dt>
         <dd v-if="vista.permisos" class="permisos">
           <!-- Permisos en texto: solo el que falta cambia de palabra («sin administrar»), sin marcas. -->
-          <template v-for="(p, i) in vista.permisos" :key="p.texto">
+          <!-- El «·» va pegado a la palabra que sigue: al partir la línea nunca queda colgando. -->
+          <span v-for="(p, i) in vista.permisos" :key="p.texto" class="permiso">
             <span v-if="i" class="sep" aria-hidden="true">·</span>
             <span v-if="p.concedido">{{ p.texto }}</span>
             <span v-else class="fg-tenue">sin {{ p.texto.toLowerCase() }}</span>
-          </template>
+          </span>
           <span v-if="vista.otros.length" class="fg-tenue">y {{ vista.otros.join(', ') }}</span>
         </dd>
         <dd v-else class="fg-tenue">Desconocidos</dd>
@@ -114,7 +115,11 @@ dd {
   flex-wrap: wrap;
   gap: 4px 8px;
 }
+.permiso {
+  white-space: nowrap;
+}
 .sep {
+  margin-right: 8px;
   color: var(--hueso-tenue);
 }
 code {

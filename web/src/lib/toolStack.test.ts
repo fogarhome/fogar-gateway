@@ -194,6 +194,7 @@ describe('the line (§3)', () => {
     const rows = [step('tv_x', 'failed', 5000), step('web_fetch', 'running', null), step('exec', 'running', null)]
     const v = lineView(rows, 'live', T0, null, at(12.3))
     expect(text(v)).toBe('Leyendo una página y 1 más · 1 fallido · 12 s')
+    expect(v.icon).toBe('failed') // the only mark, already while live
     expect(v.spoken).toBe('Pasos de esta respuesta. En curso: Leyendo una página y 1 más, 1 fallido')
   })
 

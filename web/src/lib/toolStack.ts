@@ -230,7 +230,7 @@ export function lineView(rows: StackRow[], mode: StackMode, startedAt: number | 
     if (t.failed) pieces.push({ text: fallidos(t.failed), tone: 'failed' })
     const counter = startedAt == null ? '' : liveDuration((now - startedAt) / 1000)
     if (counter) pieces.push({ text: counter, tone: 'time' })
-    return { icon: 'running', pieces, spoken: `Pasos de esta respuesta. En curso: ${label}${t.failed ? `, ${fallidos(t.failed)}` : ''}` }
+    return { icon: t.failed ? 'failed' : 'running', pieces, spoken: `Pasos de esta respuesta. En curso: ${label}${t.failed ? `, ${fallidos(t.failed)}` : ''}` }
   }
   const pieces: LineView['pieces'] = []
   const spoken: string[] = []
