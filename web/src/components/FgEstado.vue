@@ -1,5 +1,6 @@
 <script lang="ts">
-// Estado con su icono de forma propia (fogar-brand/iconos/estados) y su texto: el color nunca va solo.
+// Estado con su icono de forma propia (fogar-brand/iconos/estados); el texto es opcional (el estado no siempre
+// lleva palabra: web/PRODUCT.md) y la forma lo distingue, nunca el color solo. En rediseño: ver PRODUCT.md.
 // ok → correcto (cuadrado con tic) · warn → degradado (rombo) · bad → error (triángulo) · off → no disponible.
 export type EstadoTono = 'ok' | 'warn' | 'bad' | 'off'
 </script>

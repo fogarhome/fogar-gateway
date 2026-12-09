@@ -65,8 +65,9 @@ it plateaus; reviewers that do not see every capture; prototypes with only demo 
 A direction or a build passes or fails each one; failing ones go back with the finding.
 
 1. **Clear**: in 3 seconds you know what it is and what to do.
-2. **On brand**: follows the brand rules (for Fogar: fogar-brand's README: ember as light only,
-   type roles, no orbs, no "AI orange", states with icon and text) and does not look generated.
+2. **On brand**: follows the brand rules (for Fogar: fogar-brand's `marca/reglas.md`: ember as light
+   only, type roles, no orbs, no "AI orange"; colour never alone) and the human's design rules
+   (below), and does not look generated.
 3. **Complete states**: empty, loading, error, full, worst-case data.
 4. **Responsive**: every size the brief names (web: 390, 1440, 2560 px; TV: 1920 at 3 m;
    Mac: the window's minimum and a large one), and a real device when the brief says so.
@@ -74,6 +75,24 @@ A direction or a build passes or fails each one; failing ones go back with the f
    focus, target sizes, reduced motion and transparency.
 6. **True**: nothing invented; only what the API gives, or what the same task adds to the API.
 7. **Cost**: reasonable for the current code; anything expensive is said in its card.
+
+## The human's design rules (Fogar)
+
+Sito's corrections, turned into rules for every Fogar interface. The source, with his words and the
+why of each, is the Obsidian note «JGW Decisión 2026-12-09 - Reglas de diseño de Sito»: read it
+before step 0, and add new rules there first.
+
+- **Work indicators go below what is being read, never above it.** «Thinking», loading, progress
+  or running steps sit under content already on screen, never above it or in its place, so they
+  change, end or leave without moving anything. Look for the fix that removes the jump, not an
+  option that hides it.
+- **Status marks must not look AI-made.** No tick inside a filled square or circle, no
+  green/amber/red traffic lights, no generic library icons for «ok», «failed» or «connected».
+- **A status does not always carry a word.** A mark may stand alone when its row or context says
+  what it is; then it has an accessible name and differs by shape, not only by colour (WCAG 1.4.1).
+- **Motion is critical.** Entrances, appearances and expansions complete, never cut, and fast;
+  curve, origin and parameters chosen with the motion skills and measured in the browser.
+- **Responsive everywhere** (web: 390, 1440, 2560 px).
 
 ## Orchestrator rules
 

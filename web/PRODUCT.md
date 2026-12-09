@@ -40,5 +40,13 @@ Ninguna: no hay testimonios, cifras ni capturas de usuarios. No inventarlos.
 - Menos pantalla y menos código: nada que el gateway no sepa todavía.
 - Las credenciales no se enseñan ni se registran más de lo imprescindible.
 
+## Reglas de diseño de Sito
+Fuente: Obsidian, «JGW Decisión 2026-12-09 - Reglas de diseño de Sito» (allí van primero las nuevas, con sus palabras).
+- **Lo que indica trabajo va debajo de lo que se lee, nunca encima.** «Pensando», cargando, progreso o pasos en curso van bajo el contenido ya visible, nunca encima ni en su lugar: cambian, terminan o desaparecen sin mover nada. Busca la solución que quita el salto, no la que lo esconde.
+- **Las marcas de estado no pueden parecer de IA.** Nada de tic dentro de un cuadrado o un círculo relleno, semáforos verde/ámbar/rojo ni iconos genéricos de librería para «bien», «falla» o «conectado». Marcas propias de Fogar (se están rediseñando; hasta entonces quedan las de `FgEstado`).
+- **El estado no siempre lleva palabra.** Una marca puede ir sola cuando la fila o el contexto ya dicen qué es; entonces lleva nombre accesible y se distingue por forma, no solo por color (WCAG 1.4.1).
+- **El movimiento es crítico.** Entradas, apariciones y despliegues completos, sin cortes y rápidos; curva, origen y parámetros elegidos con las skills (emil-design-eng, animate, choreograph, animation-performance) y medidos en el navegador.
+- **Responsive en todas partes:** 390, 1440 y 2560 px.
+
 ## Accessibility & Inclusion
 WCAG AA en oscuro. Siempre se respeta «reducir movimiento». Todo funciona con teclado y lector de pantalla.
