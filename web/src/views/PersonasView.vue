@@ -211,7 +211,7 @@ async function crear(): Promise<void> {
               {{ u.effective_agent ?? '?' }}<span v-if="u.agent_shared" class="fg-tenue"> · compartido</span>
             </td>
             <td>
-              <FgEstado v-if="u.is_active" tono="ok" texto="Activa" />
+              <FgEstado v-if="u.is_active" tono="ok" texto="Activa" callado />
               <span v-else class="fg-tenue">Desactivada</span>
             </td>
             <td class="accion">

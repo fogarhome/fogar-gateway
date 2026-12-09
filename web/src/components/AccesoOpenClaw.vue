@@ -34,9 +34,12 @@ async function copiar(): Promise<void> {
       <div>
         <dt>Permisos</dt>
         <dd v-if="vista.permisos" class="permisos">
-          <FgEstado v-for="p in vista.permisos" :key="p.texto" :tono="p.concedido ? 'ok' : 'off'" :tam="12">
-            <span :class="{ 'fg-tenue': !p.concedido }">{{ p.texto }}<span class="fg-solo-lector">{{ p.concedido ? ': sí' : ': no' }}</span></span>
-          </FgEstado>
+          <!-- Permisos en texto: solo el que falta cambia de palabra («sin administrar»), sin marcas. -->
+          <template v-for="(p, i) in vista.permisos" :key="p.texto">
+            <span v-if="i" class="sep" aria-hidden="true">·</span>
+            <span v-if="p.concedido">{{ p.texto }}</span>
+            <span v-else class="fg-tenue">sin {{ p.texto.toLowerCase() }}</span>
+          </template>
           <span v-if="vista.otros.length" class="fg-tenue">y {{ vista.otros.join(', ') }}</span>
         </dd>
         <dd v-else class="fg-tenue">Desconocidos</dd>
@@ -109,7 +112,10 @@ dd {
 .permisos {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 14px;
+  gap: 4px 8px;
+}
+.sep {
+  color: var(--hueso-tenue);
 }
 code {
   color: var(--hueso-suave);

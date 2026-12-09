@@ -293,7 +293,8 @@ export function rowView(row: StackRow, mode: StackMode, now: number): RowView {
     state,
     icon: state,
     phrase,
-    word: state === 'failed' ? 'Falló' : state === 'running' ? 'En curso' : '',
+    // With no mark but the failure's, «Sin terminar» is said in words (docs/ui/status-marks.md).
+    word: state === 'failed' ? 'Falló' : state === 'running' ? 'En curso' : state === 'unfinished' ? 'Sin terminar' : '',
     duration,
     sub: ext ? { text: ext.short, title: ext.full } : null,
     spoken: `${phrase}: ${SAID[state]}${said ? `, ${said}` : ''}${ext ? `. Nombre: ${ext.short}` : ''}`,

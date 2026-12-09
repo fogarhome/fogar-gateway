@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// A GitHub PR or issue in one of Fogar's messages, as a compact badge: icon + `repo#n`, coloured by
-// state. Everything on it comes from the URL itself, so every link gets one with no request and no cap.
+// A GitHub PR or issue in one of Fogar's messages, as a compact badge: icon + `repo#n`; the icon's shape
+// says the state, in ink (no GitHub green/purple/red: docs/ui/status-marks.md). Everything on it comes from the URL itself, so every link gets one with no request and no cap.
 // The state and title are asked for (`/links/preview`) only once the badge is on screen; until they
 // arrive, or if GitHub never answers, the badge stays neutral. Hover or keyboard focus shows the
 // detail (title, state, full name). The state is said in text too, never by colour alone.
@@ -148,18 +148,9 @@ onBeforeUnmount(() => {
   outline: 2px solid var(--hueso);
   outline-offset: 2px;
 }
-/* Brand colours by state; green/purple/red read as GitHub's without copying its exact hues. */
+/* The state is the icon's shape: open in full ink, the rest quieter. */
 .badge.open {
-  --tone: var(--contra);
-}
-.badge.draft {
-  --tone: var(--no-disponible);
-}
-.badge.merged {
-  --tone: var(--fusionada);
-}
-.badge.closed {
-  --tone: var(--error);
+  --tone: var(--hueso-suave);
 }
 .icon {
   flex: none;
@@ -212,14 +203,5 @@ onBeforeUnmount(() => {
   font-size: 12px;
   font-weight: 550;
   color: var(--hueso-suave);
-}
-.gh-tip-state.open {
-  color: var(--contra);
-}
-.gh-tip-state.merged {
-  color: var(--fusionada);
-}
-.gh-tip-state.closed {
-  color: var(--error);
 }
 </style>

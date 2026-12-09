@@ -93,6 +93,10 @@ before step 0, and add new rules there first.
 - **Motion is critical.** Entrances, appearances and expansions complete, never cut, and fast;
   curve, origin and parameters chosen with the motion skills and measured in the browser.
 - **Responsive everywhere** (web: 390, 1440, 2560 px).
+- **Do not make the human choose what they cannot judge: recommend and go on.** The review room
+  shows what will be seen, in plain words; technical calls (WCAG, wiring, data) are not asked as
+  questions. If the human only says what they like, the judge's recommendations stand and the
+  build starts.
 
 ## Orchestrator rules
 

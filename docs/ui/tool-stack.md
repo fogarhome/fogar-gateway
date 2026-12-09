@@ -5,7 +5,8 @@ Normative spec for the web panel's tool stack. Chosen 2026-12-09 by Sito in the 
 Margen, Cronograma (round 1); Desde el renglón, Mínimo (motion). Decision note in Obsidian:
 «JGW Decisión 2026-12-08 - Flujo de diseño de UI». Wire contract: [`client-protocol.md`](../client-protocol.md)
 §5 «`turn_step`: los pasos del turno» and §20 (approvals). Tokens: `web/src/styles/tokens.css`
-(no new tokens). "Must" is normative; every string in «» is exact.
+(no new tokens). "Must" is normative; every string in «» is exact. **The marks (✓, ▲, rings) in this
+document were replaced on 2026-12-09 by [`status-marks.md`](status-marks.md)**, which wins where they differ.
 
 ## 1. Purpose
 
@@ -20,10 +21,10 @@ covers or delays it.
 ```
 Fogar · 14:02                                ← header; «· 14:02» hidden while live
 Reply text …                                    ← never moved by the stack below it
-[›] ✓ 3 pasos · 1 fallido · memoria, tele y casa · 8,1 s     ← the line: one <button>
-    ✓ Buscando en la memoria            0,6 s   ┐
-    ▲ Usando la tele          Falló     5 s     │ the list (<ol>), collapsed by default
-    ✓ Usando la casa                    0,9 s   ┘
+[›] ⌒ 3 pasos · 1 fallido · memoria, tele y casa · 8,1 s     ← the line: one <button> (⌒ = broken arch)
+      Buscando en la memoria            0,6 s   ┐
+    ⌒ Usando la tele          Falló     5 s     │ the list (<ol>), collapsed by default
+      Usando la casa                    0,9 s   ┘
     [Ver N pasos más]                           ← only when rows are cut (§5)
 ```
 
@@ -32,10 +33,10 @@ Reply text …                                    ← never moved by the stack b
 - **The list** (`<ol>`): one row per step or resolved approval. Row grid: icon (16 px) · phrase
   (`1fr`, ellipsis) · state word (`auto`) · duration (`auto`, right-aligned). A second line
   (`.sub`) holds the approval result or an unknown tool's clean name.
-- **Icons** (14 px SVG, line style): done ✓ in `currentColor` (the row's text colour,
-  `--hueso-suave`; never dimmer); failed = filled triangle in `--error` with `--noche` mark;
-  running = static ring in `--contra`; unfinished (running at `turn_end`) = the same ring in
-  `--hueso-tenue`; approvals = line circle with ✓ (approved), ✕ (denied), clock (expired),
+- **Marks** (superseded 2026-12-09 by [`status-marks.md`](status-marks.md)): only a failed step has
+  one, the broken arch in `--error` (14 px); done, running, unfinished and approvals draw nothing and
+  keep the empty 16 px slot; running says «En curso», unfinished says «Sin terminar» (tenue). The
+  rest of this item describes the old icons: approvals were a line circle with ✓ (approved), ✕ (denied), clock (expired),
   short dash (resolved), all `currentColor`. No filled squares (they read as checkboxes).
 - **Live region**: one visually hidden `aria-live="polite"` element per live message (§4, §8).
 
@@ -63,7 +64,7 @@ duration column (not «—»). L: ✓ «4 pasos · comandos, web y páginas»; �
 memoria, tele y casa». Rows: ✓ «Buscando en la web»; ▲ «Usando la tele · Falló». History has no
 approvals and no running steps.
 
-**Unfinished step** (still `running` at `turn_end`, wire rule): unfinished ring, no state word,
+**Unfinished step** (still `running` at `turn_end`, wire rule): no mark, the word «Sin terminar» (status-marks.md),
 no duration; counted in «N pasos».
 
 **Disabled line**: live with 0 rows the button has `aria-disabled="true"`, chevron at opacity
@@ -280,8 +281,8 @@ transition to 1 ms under reduced motion, and would otherwise remove them too.
 9. Types only when ≤ 3; concurrent running steps read «y N más».
 10. Unknown tool name: cut at a word (~40 chars), no second line when the clean name is empty,
     `title` + `dir="auto"`.
-11. All icons use `currentColor` (except the fixed `--error` triangle and `--contra` ring); the done
-    ✓ has the text's contrast, not dimmer.
+11. Only the failure mark is drawn, the broken arch in `--error` (status-marks.md); every other state
+    leaves its slot empty.
 12. Focus ring not clipped («Ver N más», ≥ 6 px padding); scroll hint on tables at 390; «Ver N pasos
     más, todos hechos» / «Ver menos».
 13. Measure `grid-template-rows` open/close on a mid-range phone (or Chrome 4× CPU throttle) with

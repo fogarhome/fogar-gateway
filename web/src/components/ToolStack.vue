@@ -84,30 +84,18 @@ async function verMas(): Promise<void> {
   for (const li of raiz.value?.querySelectorAll<HTMLElement>('li') ?? []) if (li.dataset.key === primera) li.focus()
 }
 
-// 14 px line icons. Fixed colours only for the failure triangle and the running ring; the rest take
-// the row's text colour (the done ✓ is never dimmer than its text).
-const svg = (cls: string, ...children: ReturnType<typeof h>[]) =>
-  h('svg', { class: ['ico', cls], viewBox: '0 0 14 14', 'aria-hidden': 'true', focusable: 'false' }, children)
-const line = { fill: 'none', stroke: 'currentColor', 'stroke-width': 1.4, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }
-const circulo = () => h('circle', { cx: 7, cy: 7, r: 5.6, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.3 })
-const anillo = (color: string) => h('circle', { cx: 7, cy: 7, r: 4.4, fill: 'none', style: { stroke: color }, 'stroke-width': 1.5 })
-const ICONOS: Record<RowIcon, () => ReturnType<typeof h>> = {
-  done: () => svg('hecho', h('path', { d: 'M3.2 7.4l2.5 2.5 5.1-5.6', ...line, 'stroke-width': 1.6 })),
+// Marks (docs/ui/status-marks.md, chosen 9 Dec 2026): what went fine draws nothing; only a failure has a
+// mark, the hearth's broken arch in --error. The slot stays, so a row never moves when its state changes.
+const roto = { fill: 'none', stroke: 'currentColor', 'stroke-width': 1.6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }
+const ICONOS: Partial<Record<RowIcon, () => ReturnType<typeof h>>> = {
   failed: () =>
-    svg(
-      'fallo',
-      h('path', { d: 'M7 1.4L13.1 12.3H.9z', style: { fill: 'var(--error)', stroke: 'var(--error)' }, 'stroke-width': 0.8, 'stroke-linejoin': 'round' }),
-      h('path', { d: 'M7 5.1v3.4', style: { stroke: 'var(--noche)' }, 'stroke-width': 1.7, 'stroke-linecap': 'round' }),
-      h('circle', { cx: 7, cy: 10.3, r: 0.95, style: { fill: 'var(--noche)' } }),
-    ),
-  running: () => svg('corre', anillo('var(--contra)')),
-  unfinished: () => svg('sin-terminar', anillo('var(--hueso-tenue)')),
-  approved: () => svg('aprobado', circulo(), h('path', { d: 'M4.6 7.2l1.7 1.7 3.2-3.5', ...line })),
-  denied: () => svg('rechazado', circulo(), h('path', { d: 'M5.1 5.1l3.8 3.8M8.9 5.1L5.1 8.9', ...line })),
-  expired: () => svg('caducado', circulo(), h('path', { d: 'M7 4.3V7l1.9 1.2', ...line })),
-  resolved: () => svg('resuelto', circulo(), h('path', { d: 'M5 7h4', ...line })),
+    h('svg', { class: ['ico', 'fallo'], width: 14, height: 14, viewBox: '0 0 16 16', 'aria-hidden': 'true', focusable: 'false', style: { color: 'var(--error)' } }, [
+      h('path', { d: 'M2.6 13.4V8.6a5.4 5.4 0 0 1 4.1-5.25', ...roto }),
+      h('path', { d: 'M9.7 5.2l3.7 8.2', ...roto }),
+      h('path', { d: 'M1.1 13.4h13.8', ...roto }),
+    ]),
 }
-const Icono: FunctionalComponent<{ tipo: RowIcon }> = (p) => ICONOS[p.tipo]()
+const Icono: FunctionalComponent<{ tipo: RowIcon }> = (p) => ICONOS[p.tipo]?.() ?? null
 Icono.props = ['tipo']
 </script>
 
@@ -130,7 +118,7 @@ Icono.props = ['tipo']
             <span class="hueco" aria-hidden="true"><Icono :tipo="linea.icon" /></span>
             <span class="resumen" aria-hidden="true">
               <template v-for="(p, i) in linea.pieces" :key="i">
-                <span v-if="i" class="sep" :class="{ 'sep-t': p.tone === 'types' }">·</span>
+                <span v-if="i" class="sep" :class="{ 'sep-t': p.tone === 'types', 'sep-a': p.tone === 'approvals' }">·</span>
                 <span :class="p.tone">{{ p.text }}</span>
               </template>
             </span>
@@ -263,7 +251,7 @@ Icono.props = ['tipo']
     opacity: 0.4;
   }
 }
-/* A fixed slot: ring, triangle or ✓, the text never shifts when the icon changes. */
+/* A fixed slot, empty unless the step failed: the text never shifts when the state changes. */
 .hueco {
   flex: none;
   display: grid;
@@ -307,6 +295,12 @@ Icono.props = ['tipo']
 @container pila (max-width: 559px) {
   .types,
   .sep-t {
+    display: none;
+  }
+}
+/* Narrow: the counts and the time only, never a permission cut into «1 pe…» (each step says it inside). */
+@container pila (max-width: 479px) {
+  .resumen:has(.count) :is(.approvals, .sep-a) {
     display: none;
   }
 }
@@ -372,7 +366,15 @@ Icono.props = ['tipo']
   color: var(--hueso-suave);
 }
 .paso-c > .ico {
+  grid-column: 1;
   justify-self: center;
+}
+/* Pinned columns: with no mark the phrase still starts in column 2. */
+.fr {
+  grid-column: 2;
+}
+.est {
+  grid-column: 3;
 }
 .fr {
   overflow: hidden;
@@ -387,7 +389,8 @@ Icono.props = ['tipo']
   font-size: 13px;
   white-space: nowrap;
 }
-.est.running {
+.est.running,
+.est.unfinished {
   color: var(--hueso-tenue);
 }
 .dur {

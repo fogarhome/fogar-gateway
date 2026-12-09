@@ -294,7 +294,7 @@ describe('rows (§3, §4)', () => {
   it('a step still running at turn_end did not finish: no state word, no duration', () => {
     const row = step('web_fetch', 'running', null)
     expect(rowView(row, 'done', at(30))).toEqual({
-      state: 'unfinished', icon: 'unfinished', phrase: 'Leyendo una página', word: '', duration: null, sub: null,
+      state: 'unfinished', icon: 'unfinished', phrase: 'Leyendo una página', word: 'Sin terminar', duration: null, sub: null,
       spoken: 'Leyendo una página: sin terminar',
     })
   })

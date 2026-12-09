@@ -199,10 +199,10 @@ onBeforeUnmount(() => document.removeEventListener('keydown', alTeclear))
 
       <!-- Siempre en la página: así el lector de pantalla anuncia cada cambio de la instalación. -->
       <p ref="progreso" class="progreso" role="status" tabindex="-1" data-testid="progreso">
+        <!-- Sin ruleta (docs/ui/status-marks.md): lo que está en curso lo dice la frase. -->
         <template v-if="job">
-          <span v-if="enCurso" class="giro" aria-hidden="true" />
-          <FgEstado v-else :tono="tonoJob" />
-          {{ jobText(job) }}
+          <template v-if="enCurso">{{ jobText(job) }}</template>
+          <FgEstado v-else :tono="tonoJob" :texto="jobText(job)" />
         </template>
       </p>
 
@@ -318,25 +318,6 @@ dd {
 }
 .progreso:empty {
   display: none;
-}
-.giro {
-  width: 14px;
-  height: 14px;
-  flex: none;
-  border: 2px solid var(--velo-alto);
-  border-top-color: var(--hueso);
-  border-radius: 50%;
-  animation: girar 0.9s linear infinite;
-}
-@keyframes girar {
-  to {
-    transform: rotate(1turn);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .giro {
-    animation: none;
-  }
 }
 .manual {
   display: flex;

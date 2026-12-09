@@ -96,18 +96,20 @@ describe('ToolStack: rows', () => {
     expect(li.querySelector('.fg-solo-lector')?.textContent).toBe('Buscando en la web: hecho, 1,8 segundos')
   })
 
-  it('a step still running at turn_end: unfinished ring, no state word, no duration', async () => {
+  it('a step still running at turn_end: no mark, «Sin terminar» in words, no duration', async () => {
     const rows: StackRow[] = reactive([])
     const t0 = Date.now() - 3000
     applyStep(rows, { step: 1, name: 'web_fetch', state: 'running', ms: null }, t0)
     const { el, state } = mount({ rows, modo: 'live', startedAt: t0 })
-    expect(el.querySelector('li .corre')).not.toBeNull()
+    expect(el.querySelector('li svg')).toBeNull()
+    expect(el.querySelector('li .est')?.textContent).toBe('En curso')
     state.modo = 'done'
     state.endedAt = Date.now()
     await nextTick()
     const li = el.querySelector('li')!
-    expect(li.querySelector('.sin-terminar')).not.toBeNull()
-    expect(li.querySelector('.est, .dur')).toBeNull()
+    expect(li.querySelector('svg')).toBeNull()
+    expect(li.querySelector('.est')?.textContent).toBe('Sin terminar')
+    expect(li.querySelector('.dur')).toBeNull()
     expect(li.querySelector('.fg-solo-lector')?.textContent).toBe('Leyendo una página: sin terminar')
     expect(visible(el)).toBe('1 paso · páginas · 3 s')
   })

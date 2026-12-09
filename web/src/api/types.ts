@@ -126,6 +126,9 @@ export interface ClientResponse {
   /** Lo que sabe hacer (lo manda el propio aparato); solo se enseña. */
   capabilities?: string[] | null
   last_seen_at?: string | null
+  /** #473: tiene alguna conexión viva ahora (/ws/stream, /ws/ha o /events) y desde cuándo. */
+  connected?: boolean
+  connected_since?: string | null
   stt_language: string
   stt_vad_thold: number
   tts_voice: string

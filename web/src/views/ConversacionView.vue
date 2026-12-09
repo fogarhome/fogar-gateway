@@ -368,9 +368,8 @@ watch(firma, () => {
         <!-- mousedown.prevent: el botón no se lleva el foco, así la caja lo conserva y el teclado del móvil no se cierra -->
         <FgBoton type="submit" variante="principal" icono="enviar" :disabled="!puedeEscribir || !texto.trim()" @mousedown.prevent>Enviar</FgBoton>
       </form>
-      <!-- Live is a quiet pulsing dot: the brand's "ok" square with a tick read as a checkbox. -->
-      <p v-if="lineaEstado?.tono === 'ok'" class="linea en-vivo fg-meta"><span class="punto" aria-hidden="true" />{{ lineaEstado.texto }}</p>
-      <FgEstado v-else-if="lineaEstado" class="linea fg-meta" :tono="lineaEstado.tono" :texto="lineaEstado.texto" :tam="12" />
+      <!-- Live says nothing you can see (docs/ui/status-marks.md); the line keeps its height so the box never jumps. -->
+      <p class="linea fg-meta"><FgEstado v-if="lineaEstado" :tono="lineaEstado.tono" :texto="lineaEstado.texto" :tam="12" callado /></p>
     </div>
   </div>
 </template>
@@ -483,39 +482,16 @@ textarea {
   background: var(--piedra-alta);
 }
 .linea {
+  display: flex;
+  align-items: center;
+  min-height: 20px;
+  margin: 0;
   padding-left: 16px;
 }
 .vacia {
   margin: 0;
   font-size: 15px;
   color: var(--hueso-suave);
-}
-.en-vivo {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-}
-.punto {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--contra);
-  animation: latir 2.4s var(--ease-out) infinite;
-}
-@keyframes latir {
-  0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--contra) 45%, transparent);
-  }
-  70%,
-  100% {
-    box-shadow: 0 0 0 6px color-mix(in srgb, var(--contra) 0%, transparent);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .punto {
-    animation: none;
-  }
 }
 @media (max-width: 760px) {
   .conversacion {

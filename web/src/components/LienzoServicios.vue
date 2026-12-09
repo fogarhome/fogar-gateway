@@ -12,7 +12,8 @@ import LineaViva from './LineaViva.vue'
 // Quién habla con quién: los aparatos conectados a la izquierda, el gateway (la línea viva) en el centro
 // y los servicios a la derecha. Cada hilo llega a su propio puerto junto a la palabra, en el orden de los
 // nodos, así que no se cruzan. Solo el hilo de un turno abierto lleva la brasa (el foco de lo que pasa
-// ahora); se enciende con un fundido y se queda al menos 2 s. Un servicio que no responde va punteado.
+// ahora); se enciende con un fundido y se queda al menos 2 s. El hilo dice el estado del servicio: cortado si
+// no responde, punteado si está apagado a propósito, entero si funciona o reconecta (docs/ui/status-marks.md).
 const props = defineProps<{ state: GatewayState; detalles: Partial<Record<'orchestrator' | 'stt' | 'tts', { reconnect_attempts: number }>> }>()
 
 const MAX_APARATOS = 4
@@ -61,21 +62,24 @@ const servicios = computed(() =>
     const intentos = props.detalles[key]?.reconnect_attempts
     const proveedor = 'provider' in snap ? label(PROVIDER, snap.provider) : 'Orquestador'
     const nombre = { orchestrator: 'OpenClaw', stt: 'Transcripción', tts: 'Voz' }[key]
-    const texto =
+    const n = intentos ? `, ${intentos} intentos` : ''
+    const [antes, frase, despues] =
       tono === 'off'
-        ? 'apagada en la configuración'
+        ? ['', 'apagada en la configuración', '']
         : tono === 'ok'
-          ? `${proveedor} · conectado`
-          : `${proveedor} · ${tono === 'warn' ? 'reconectando' : 'no responde'}${intentos ? `, ${intentos} intentos` : ''}`
+          ? [`${proveedor} · `, 'conectado', '']
+          : [`${proveedor} · `, tono === 'warn' ? 'reconectando' : 'no responde', n]
     const estado: EstadoTono = tono
-    return { key, nombre, texto, estado, caido: tono !== 'ok' }
+    const hilo: Hilo = tono === 'bad' ? 'roto' : tono === 'off' ? 'apagado' : 'entero'
+    return { key, nombre, antes, frase, despues, estado, hilo }
   }),
 )
 
 // Geometría de los hilos, medida en el DOM (los nodos son flex, no posiciones fijas).
 const caja = useTemplateRef<HTMLDivElement>('caja')
 const hub = useTemplateRef<HTMLDivElement>('hub')
-const hilos = ref<{ d: string; viva: boolean; caido: boolean; puerto: [number, number] }[]>([])
+type Hilo = 'entero' | 'roto' | 'apagado'
+const hilos = ref<{ d: string; viva: boolean; hilo: Hilo; puerto: [number, number] }[]>([])
 const tam = ref({ w: 0, h: 0 })
 
 function medir() {
@@ -100,9 +104,9 @@ function medir() {
       const y = r.top + r.height / 2 - base.top
       const py = cy + (i - (nodos.length - 1) / 2) * 12
       const viva = n.dataset.viva === 'true'
-      const caido = n.dataset.caido === 'true'
-      if (entra) out.push({ d: curva(r.right - base.left, y, izq, py), viva, caido, puerto: [izq, py] })
-      else out.push({ d: curva(der, py, r.left - base.left, y), viva, caido, puerto: [der, py] })
+      const hilo = (n.dataset.hilo ?? 'entero') as Hilo
+      if (entra) out.push({ d: curva(r.right - base.left, y, izq, py), viva, hilo, puerto: [izq, py] })
+      else out.push({ d: curva(der, py, r.left - base.left, y), viva, hilo, puerto: [der, py] })
     })
   }
   lado('.aparato', true)
@@ -133,7 +137,7 @@ const vivaServicio = (key: string) => key === 'orchestrator' && algunaViva.value
         </linearGradient>
       </defs>
       <g v-for="(h, i) in hilos" :key="i">
-        <path :d="h.d" class="hilo" :class="{ caido: h.caido }" />
+        <path :d="h.d" class="hilo" :class="h.hilo" pathLength="100" />
         <path :d="h.d" class="brasa" :class="{ on: h.viva }" />
         <circle :cx="h.puerto[0]" :cy="h.puerto[1]" r="2.5" class="puerto" :class="{ on: h.viva }" />
       </g>
@@ -161,9 +165,9 @@ const vivaServicio = (key: string) => key === 'orchestrator' && algunaViva.value
     </div>
 
     <div class="columna">
-      <div v-for="s in servicios" :key="s.key" class="nodo servicio" :data-viva="vivaServicio(s.key)" :data-caido="s.caido">
-        <FgEstado :tono="s.estado" :texto="s.nombre" class="nombre" />
-        <span class="fg-meta">{{ s.texto }}</span>
+      <div v-for="s in servicios" :key="s.key" class="nodo servicio" :data-viva="vivaServicio(s.key)" :data-hilo="s.hilo">
+        <FgEstado :tono="s.estado" hueco class="nombre"><span>{{ s.nombre }}</span></FgEstado>
+        <span class="fg-meta">{{ s.antes }}<span :class="{ err: s.estado === 'bad' }">{{ s.frase }}</span>{{ s.despues }}</span>
       </div>
     </div>
   </div>
@@ -198,9 +202,18 @@ const vivaServicio = (key: string) => key === 'orchestrator' && algunaViva.value
   stroke: var(--hilo);
   stroke-width: 1.5;
 }
-.hilo.caido {
+.hilo.apagado {
   stroke: var(--hilo-caido);
-  stroke-dasharray: 5 6;
+  stroke-dasharray: 2 2.5;
+}
+/* Cortado por la mitad: la forma del fallo, también sin color. */
+.hilo.roto {
+  stroke: var(--hueso-tenue);
+  stroke-dasharray: 42 16 42;
+}
+.err {
+  color: var(--error);
+  font-weight: 550;
 }
 .brasa {
   fill: none;

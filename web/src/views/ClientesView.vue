@@ -8,11 +8,11 @@ import ActividadHerramientas from '@/components/ActividadHerramientas.vue'
 import ClaveNueva from '@/components/ClaveNueva.vue'
 import FgBoton from '@/components/FgBoton.vue'
 import FgCampo from '@/components/FgCampo.vue'
-import FgEstado from '@/components/FgEstado.vue'
 import FgIcono from '@/components/FgIcono.vue'
 import FondoVivo from '@/components/FondoVivo.vue'
 import PanelEmparejar from '@/components/PanelEmparejar.vue'
 import { frenarRecarga, releer, SALIR_CON_CLAVE, SALIR_EN_VUELO } from '@/lib/clave'
+import { formatClock } from '@/lib/format'
 import { CLIENT_TYPE, label } from '@/lib/labels'
 import { toast } from '@/lib/toasts'
 import { useClientsStore } from '@/stores/clients'
@@ -23,12 +23,16 @@ const router = useRouter()
 const clients = useClientsStore()
 const session = useSessionStore()
 const live = useLiveStore()
-onMounted(() => void clients.refresh())
+onMounted(() => {
+  void clients.refresh()
+  clients.follow()
+})
 
 const pestana = ref<'activos' | 'desactivados'>('activos')
 const busqueda = ref('')
 const activos = computed(() => clients.items.filter((c) => c.is_active).length)
 const desactivados = computed(() => clients.items.length - activos.value)
+const conectados = computed(() => clients.items.filter((c) => c.is_active && (c.connected || conSesion.value.has(c.id))).length)
 const puenteHa = computed(() => {
   const b = live.state?.home_assistant
   return b?.connected ? b.device.id : null
@@ -47,7 +51,8 @@ const filas = computed(() => {
       nombre: c.name,
       tipo: c.client_type ? label(CLIENT_TYPE, c.client_type) : 'Sin tipo',
       responde: c.output_mode?.length ? c.output_mode.map((m) => RESPONDE[m] ?? m).join(' y ') : '—',
-      conectado: conSesion.value.has(c.id),
+      conectado: !!c.connected || conSesion.value.has(c.id),
+      desde: c.connected_since ? formatClock(c.connected_since) : null,
       puente: c.client_type === 'ha' && puenteHa.value === c.id,
       huella: `${c.key_fp.slice(0, 4)} ${c.key_fp.slice(4)}`,
     }))
@@ -148,7 +153,7 @@ function emparejado(clientId: string, nombre: string | null) {
       <section aria-label="Lista de clientes" class="lista">
         <div class="barra">
           <div class="fg-pestanas" role="tablist" aria-label="Filtrar clientes">
-            <button type="button" role="tab" :aria-selected="pestana === 'activos'" @click="pestana = 'activos'">Activos<small>{{ activos }}</small></button>
+            <button type="button" role="tab" :aria-selected="pestana === 'activos'" @click="pestana = 'activos'">Activos<small>{{ activos }}<template v-if="conectados"> · {{ conectados }} {{ conectados === 1 ? 'conectado' : 'conectados' }}</template></small></button>
             <button type="button" role="tab" :aria-selected="pestana === 'desactivados'" @click="pestana = 'desactivados'">Desactivados<small>{{ desactivados }}</small></button>
           </div>
           <label class="buscar">
@@ -174,10 +179,14 @@ function emparejado(clientId: string, nombre: string | null) {
                 <td><RouterLink :to="`/clientes/${encodeURIComponent(f.id)}`" class="nombre">{{ f.nombre }}</RouterLink></td>
                 <td class="fg-tenue opcional">{{ f.tipo }}</td>
                 <td class="fg-tenue opcional">{{ f.responde }}</td>
-                <td>
-                  <FgEstado v-if="f.conectado" tono="ok" texto="Conectado" />
-                  <FgEstado v-else-if="f.puente" tono="ok" texto="Puente conectado" />
-                  <span v-else class="fg-tenue">Sin sesión</span>
+                <!-- Lo normal callado (docs/ui/status-marks.md): solo la hora, la palabra para el lector. -->
+                <td class="ahora">
+                  <template v-if="f.conectado || f.puente">
+                    <span class="fg-solo-lector">{{ f.puente ? 'Puente conectado' : 'Conectado' }}<template v-if="f.desde">, </template></span>
+                    <span v-if="f.desde" class="fg-tenue">desde {{ f.desde }}</span>
+                    <span v-else class="fg-tenue" aria-hidden="true">{{ f.puente ? 'puente' : 'ahora' }}</span>
+                  </template>
+                  <span v-else class="fg-solo-lector">Sin sesión</span>
                 </td>
                 <td class="num fg-tenue opcional">{{ f.huella }}</td>
               </tr>
@@ -225,6 +234,10 @@ function emparejado(clientId: string, nombre: string | null) {
 </template>
 
 <style scoped>
+.ahora {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
 .clientes {
   display: flex;
   flex-direction: column;

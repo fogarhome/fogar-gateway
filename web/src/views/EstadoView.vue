@@ -199,7 +199,7 @@ const totales = computed(() => {
       <h2 id="h-casa" class="fg-h2">Quién habla con quién</h2>
       <LienzoServicios v-if="live.state" :state="live.state" :detalles="detalles" />
       <p v-else class="fg-meta">Esperando al gateway…</p>
-      <p class="fg-meta nota">El hilo encendido es un turno que está pasando ahora. La línea punteada es un servicio que no responde; se reintenta solo.</p>
+      <p class="fg-meta nota">El hilo encendido es un turno que está pasando ahora. Un hilo cortado es un servicio que no responde, y se reintenta solo; uno punteado, uno apagado a propósito.</p>
     </section>
 
     <div class="fila">
@@ -348,6 +348,10 @@ const totales = computed(() => {
 @media (max-width: 760px) {
   .pantalla {
     gap: 28px;
+  }
+  /* Sin hilos en el lienzo estrecho, la nota que los explica sobra. */
+  .nota {
+    display: none;
   }
   .titulo :deep(.boton) {
     flex: 1 1 100%;

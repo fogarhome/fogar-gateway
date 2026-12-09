@@ -25,7 +25,7 @@ Todo sale de `fogar-brand`, copiado y sin editar a mano:
 - `src/styles/tokens.css`: el bloque de arriba es `sistema/project/tokens.css`; debajo, lo propio del panel (`vidrio-fino`).
 - `src/assets/fonts/` y `public/fonts/`: Unbounded y Figtree (`fuentes/`) con su OFL.
 - `src/lib/lineaViva.js`: el motor de `linea-viva/index.html`, envuelto para tener varias instancias.
-- `public/favicon.svg` (`web/favicon.svg`) y los iconos de estado (`iconos/estados/`).
+- `public/favicon.svg` (`web/favicon.svg`). Las marcas de estado son del panel: `docs/ui/status-marks.md`.
 
 Reglas que no se negocian: nada se carga de fuera (CSP `default-src 'self'`), nunca `v-html` ni `style="…"` estático en las plantillas (la CSP no deja estilos en línea), la clave de un cliente y el código de emparejamiento solo existen en la pantalla que los enseña. Un código abierto se anula al cerrar el panel, recargar o cerrar la pestaña (`pagehide`, DELETE con `keepalive`); con 5 abiertos, el panel ofrece «Anular los abiertos». `FgBoton` con `ocupado` queda desactivado: un doble clic no crea dos clientes ni rota dos veces.
 
