@@ -25,7 +25,7 @@ from fogar_gateway.services.channel import (
 )
 from fogar_gateway.services.conversations import Conversation, session_key_for
 from fogar_gateway.services.openclaw.models import ToolCallEvent
-from fogar_gateway.services.turn_progress import Progress
+from fogar_gateway.services.turn_progress import Progress, Step
 from fogar_gateway.services.turns import EndReason
 
 SECRET = "texto privado del usuario"
@@ -99,6 +99,8 @@ def test_turn_fans_out_to_every_subscriber():
         assert channel.emit(turn, event) is True
     assert channel.end_turn(turn, "done") is True
 
+    # 5.9: the channel stamps a tool call with the step it changes.
+    events[1] = ChannelToolCall(tool, Step(1, "search", "running"))
     expected = [("start", turn.id), *[("event", turn.id, e) for e in events], ("end", turn.id, "done")]
     assert a.calls == expected
     assert b.calls == expected
