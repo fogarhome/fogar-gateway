@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.8.1](https://github.com/fogarhome/fogar-gateway/compare/v5.8.0...v5.8.1) (2026-12-09)
+
+### Bug Fixes
+
+* **chat:** readable tables, GitHub badges, responsive layout, tool progress ([#534](https://github.com/fogarhome/fogar-gateway/issues/534)) ([2bace4e](https://github.com/fogarhome/fogar-gateway/commit/2bace4e8b96b18dcd46148e65bfebe35f491964e))
+
 ## [5.8.0](https://github.com/fogarhome/fogar-gateway/compare/v5.7.0...v5.8.0) (2026-12-08)
 
 ### Features
