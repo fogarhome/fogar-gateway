@@ -135,6 +135,32 @@ def test_messages_limit_is_validated_and_passed_to_chat_history(
     )
 
 
+def test_messages_keep_the_steps_of_each_reply(client, admin_headers, conversations, mock_orchestrator):
+    """Los pasos de cada respuesta llegan al cliente (5.10): el modelo de la respuesta no los tira."""
+    import asyncio
+
+    conv = asyncio.run(conversations.create(CLIENT_ID, "main"))
+    history = [
+        {"role": "user", "content": "¿qué hay en la carpeta?", "__openclaw": {"id": "u1"}},
+        {"role": "assistant", "__openclaw": {"id": "a1"}, "content": [
+            {"type": "text", "text": "Miro."},
+            {"type": "toolCall", "id": "c1", "name": "exec", "arguments": {"command": "ls"}},
+            {"type": "text", "text": " Hay dos."},
+        ]},
+        {"role": "toolResult", "toolCallId": "c1", "isError": False,
+         "content": [{"type": "text", "text": "a.txt\nb.txt"}]},
+    ]
+    mock_orchestrator.request = AsyncMock(return_value={"messages": history, "hasMore": False})
+    r = client.get(f"/conversations/{conv.id}/messages", headers=admin_headers)
+    assert r.status_code == 200
+    user, reply = r.json()["messages"]
+    assert user["steps"] is None
+    assert reply["steps"] == [{
+        "name": "exec", "state": "done", "detail": "ls", "input": "ls",
+        "output": "a.txt\nb.txt", "at": len("Miro."),
+    }]
+
+
 # ── POST: una conversación nueva de un usuario, de su dispositivo (M20) ──────
 
 USER_KEY = "token-del-mac-de-sito-0123456789abcdef"

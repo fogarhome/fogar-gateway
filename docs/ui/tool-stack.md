@@ -32,6 +32,12 @@ document were replaced on 2026-12-09 by [`status-marks.md`](status-marks.md)**, 
 >    at most 240 px tall and scrolling inside (`tabindex="0"`, labelled by its title), as text, never
 >    HTML. Sito reversed «ni argumentos ni resultados» (2026-12-08) for this.
 > 5. **One step alone** says what it did on the line («Buscando herramientas · 1,2 s»), not «1 paso».
+>
+> **Changed again 2026-12-10 (5.10.1):** 6. **The live line follows the turn.** Folded and live, it
+> shows the step that runs (the first, «y N más» if several) or, with none running, the last one
+> done, then what it does (`stepSub`, tone `detail`: dim, the first piece to ellipsize), then
+> «N pasos» from the second step, the failures and the counter: «Usando Obsidian · vault_read ·
+> Diario/hoy.md · 2 pasos · 4 s». «N pasos» alone no longer stands for what is happening.
 
 ## 1. Purpose
 

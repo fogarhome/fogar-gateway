@@ -303,7 +303,7 @@ Icono.props = ['tipo']
   gap: 6px;
   min-width: 0;
 }
-.resumen > :is(.live, .approvals, .types) {
+.resumen > :is(.live, .detail, .approvals, .types) {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -317,8 +317,17 @@ Icono.props = ['tipo']
   flex: none;
   color: var(--hueso-tenue);
 }
-.types {
+.types,
+.detail {
   color: var(--hueso-tenue);
+}
+/* What the step does gives way first: the phrase keeps at least its first words. */
+.live {
+  flex: 0 1 auto;
+}
+.detail {
+  flex: 0 100 auto;
+  white-space: nowrap;
 }
 .time,
 .dur {
