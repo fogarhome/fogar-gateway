@@ -356,7 +356,7 @@ frenarRecarga(() => rotando.value)
           </div>
           <div class="accion">
             <div>
-              <b><FgEstado tono="bad" texto="Borrar" /></b>
+              <b>Borrar</b>
               <p class="fg-meta">Para siempre: sus sesiones se cierran y la clave deja de existir.</p>
             </div>
             <form v-if="confirmar === 'borrar'" class="confirmar" @submit.prevent="borrar">

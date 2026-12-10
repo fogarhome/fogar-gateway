@@ -40,5 +40,14 @@ Ninguna: no hay testimonios, cifras ni capturas de usuarios. No inventarlos.
 - Menos pantalla y menos código: nada que el gateway no sepa todavía.
 - Las credenciales no se enseñan ni se registran más de lo imprescindible.
 
+## Reglas de diseño de Sito
+Fuente: Obsidian, «JGW Decisión 2026-12-09 - Reglas de diseño de Sito» (allí van primero las nuevas, con sus palabras).
+- **Lo que indica trabajo va debajo de lo que se lee, nunca encima.** «Pensando», cargando, progreso o pasos en curso van bajo el contenido ya visible, nunca encima ni en su lugar: cambian, terminan o desaparecen sin mover nada. Busca la solución que quita el salto, no la que lo esconde.
+- **Las marcas de estado no pueden parecer de IA.** Nada de tic dentro de un cuadrado o un círculo relleno, semáforos verde/ámbar/rojo ni iconos genéricos de librería para «bien», «falla» o «conectado». Lo que va bien no se dibuja, lo raro se dice con palabras y solo el fallo lleva marca: el arco roto, en `--error` (`docs/ui/status-marks.md`, elegido el 9 dic de 2026).
+- **El estado no siempre lleva palabra.** Una marca puede ir sola cuando la fila o el contexto ya dicen qué es; entonces lleva nombre accesible y se distingue por forma, no solo por color (WCAG 1.4.1).
+- **El movimiento es crítico.** Entradas, apariciones y despliegues completos, sin cortes y rápidos; curva, origen y parámetros elegidos con las skills (emil-design-eng, animate, choreograph, animation-performance) y medidos en el navegador.
+- **Responsive en todas partes:** 390, 1440 y 2560 px.
+- **No le hagas elegir lo que no puede juzgar: recomienda y sigue.** La sala de revisión enseña lo que se va a ver, en palabras llanas; lo técnico (WCAG, cableado, datos) no se pregunta. Si Sito solo dice qué le gusta, valen las recomendaciones del juez y se construye.
+
 ## Accessibility & Inclusion
 WCAG AA en oscuro. Siempre se respeta «reducir movimiento». Todo funciona con teclado y lector de pantalla.

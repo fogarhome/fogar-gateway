@@ -256,3 +256,80 @@ describe('closeAction', () => {
     expect([1, 2, 3, 10].map(backoffMs)).toEqual([1000, 2000, 4000, 30_000])
   })
 })
+
+describe('ChatLog: the tool stack (turn_step, tool-stack.md §5)', () => {
+  const stepMsg = (turn_id: string, step: number, state: string, name: string | null = 'exec', ms: number | null = null) => ({
+    type: 'turn_step', turn_id, step, name, state, ms,
+  })
+  const T = (s: number) => new Date(Date.UTC(2026, 11, 9, 14, 0, s)).toISOString()
+
+  it('a turn has a stack from its turn_start; a repeated step updates its row', () => {
+    const log = new ChatLog('c1')
+    log.apply(start('t-1'), T(0))
+    expect(log.lines[0]!.steps).toEqual([])
+    expect(log.lines[0]!.startedAt).toBe(Date.parse(T(0)))
+    expect(log.apply(stepMsg('t-1', 1, 'running'), T(1))).toBe(true)
+    const row = log.lines[0]!.steps![0]
+    log.apply(stepMsg('t-1', 1, 'done', 'exec', 1840), T(3))
+    expect(log.lines[0]!.steps).toHaveLength(1)
+    expect(log.lines[0]!.steps![0]).toBe(row)
+    expect(row).toMatchObject({ state: 'done', ms: 1840, since: Date.parse(T(1)) })
+    expect(log.apply(stepMsg('t-9', 1, 'running'), T(3))).toBe(false)
+  })
+
+  it('turn_end keeps a running step as it is (shown unfinished), stops the clock and announces once', () => {
+    const log = new ChatLog('c1')
+    log.apply(start('t-1'), T(0))
+    log.apply(stepMsg('t-1', 1, 'failed', 'tv_x', 5000), T(1))
+    log.apply(stepMsg('t-1', 2, 'running', 'web_fetch'), T(2))
+    log.apply({ type: 'turn_end', turn_id: 't-1', reason: 'cancelled' }, T(8))
+    expect(log.lines[0]!.steps!.map((r) => r.kind === 'step' && r.state)).toEqual(['failed', 'running'])
+    expect(log.lines[0]!.endedAt).toBe(Date.parse(T(8)))
+    expect(log.announced).toBe(1)
+    expect(log.announcement).toBe('Fogar no ha podido terminar: 2 pasos en 8 segundos, 1 de ellos ha fallado. Se paró.') // why, in the same sentence
+    expect(log.apply(stepMsg('t-1', 3, 'running'), T(9))).toBe(false) // only inside its turn
+    log.apply({ type: 'turn_end', turn_id: 't-1', reason: 'done' }, T(9))
+    expect(log.announced).toBe(1)
+  })
+
+  it('a turn without steps announces «Fogar ha terminado.»; a session leaving (closed) says nothing', () => {
+    const log = new ChatLog('c1')
+    log.apply(start('t-1'), T(0))
+    log.apply({ type: 'turn_end', turn_id: 't-1', reason: 'done' }, T(1))
+    expect(log.announcement).toBe('Fogar ha terminado.')
+    log.apply(start('t-2'), T(2))
+    log.apply({ type: 'turn_end', turn_id: 't-2', reason: 'closed' }, T(3))
+    log.apply(start('t-3'), T(4))
+    log.closeOpenTurns()
+    expect(log.announced).toBe(1)
+    expect(log.lines[2]!.endedAt).toBeTypeOf('number')
+  })
+
+  it('a resolved approval is a row of the open turn; with none open it is not', () => {
+    const log = new ChatLog('c1')
+    const a = { id: 'a1', title: 'Ejecutar un comando', outcome: 'denied' as const, by: 'Ana' }
+    expect(log.addApproval(a)).toBe(false)
+    log.apply(start('t-1'), T(0))
+    log.apply(stepMsg('t-1', 1, 'done', 'exec', 900), T(1))
+    expect(log.addApproval(a)).toBe(true)
+    expect(log.addApproval(a)).toBe(false) // once
+    expect(log.lines[0]!.steps!.map((r) => r.key)).toEqual(['s1', 'a-a1'])
+    log.apply(stepMsg('t-1', 2, 'done', 'exec', 900), T(2))
+    expect(log.lines[0]!.steps!.map((r) => r.key)).toEqual(['s1', 'a-a1', 's2']) // at arrival position
+    log.apply({ type: 'turn_end', turn_id: 't-1', reason: 'done' }, T(4))
+    expect(log.announcement).toBe('Fogar ha terminado: 2 pasos en 4 segundos, 1 permiso rechazado.')
+  })
+
+  it('a message absorbed mid-turn: the stack goes on with the rest of the turn', () => {
+    const log = new ChatLog('c1')
+    log.apply(start('t-1'), T(0))
+    log.apply({ type: 'token', turn_id: 't-1', text: 'Uno' })
+    log.apply(stepMsg('t-1', 1, 'done', 'exec', 900), T(1))
+    log.apply({ type: 'message', id: 'b', conversation: 'c1', text: 'b', state: 'pending', from: { source: 'device', device_id: 'yo', name: 'Mac', self: true } })
+    log.apply({ type: 'message', id: 'b', conversation: 'c1', text: 'b', state: 'delivered', from: { source: 'device', device_id: 'yo', name: 'Mac', self: true } })
+    log.apply(stepMsg('t-1', 2, 'running', 'read'), T(2))
+    const [first, , rest] = log.lines
+    expect(first!.steps).toBeUndefined()
+    expect(rest!.steps!.map((r) => r.key)).toEqual(['s1', 's2'])
+  })
+})

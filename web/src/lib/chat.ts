@@ -1,5 +1,7 @@
 import { NOT_IN_OPENCLAW, ownText, TOOL_PROGRESS, TURN_PROGRESS, turnErrorText } from './labels'
+import type { Approval } from './approvals'
 import { reconnectClass, type Reconnect } from './closeCodes'
+import { applyStep, approvalRow, endAnnouncement, type StackRow } from './toolStack'
 
 // El chat del panel (docs/client-protocol.md §16): lo que llega por `/events`, cómo queda en pantalla y
 // qué hacer cuando algo se corta. Sin Vue ni red: lo usa `chatSession.ts` y se prueba solo.
@@ -18,6 +20,7 @@ export type ServerMessage =
     }
   | { type: 'token'; turn_id: string; text: string }
   | { type: 'turn_progress'; turn_id: string; phase: string; tool?: string | null }
+  | { type: 'turn_step'; turn_id: string; step: number; name: string | null; state: string; ms: number | null }
   | { type: 'turn_end'; turn_id: string; reason?: string }
   | { type: 'error'; code: string; message: string; fatal: boolean; turn_id?: string }
   | { type: 'status'; service: string; state: string }
@@ -48,6 +51,11 @@ export interface ChatLine {
   state: 'streaming' | 'ended'
   /** En qué está la respuesta mientras no llega texto (`turn_progress`); fuera con el primer token o al terminar. */
   progress?: TurnProgress | null
+  /** Solo en las de Fogar en vivo: la pila de pasos (`turn_step` y aprobaciones resueltas en el turno). */
+  steps?: StackRow[]
+  /** Reloj de este navegador (ms) en su `turn_start` y su `turn_end`: el contador y el total de la pila. */
+  startedAt?: number
+  endedAt?: number
   reason?: string
   /** El `message` del `error` de su turno (código estable, §9). */
   error?: string
@@ -80,6 +88,9 @@ export function progressText(progress: TurnProgress): string {
 /** Las líneas de la conversación en vivo, en el orden en que llegan (el orden de `/events`). */
 export class ChatLog {
   lines: ChatLine[] = []
+  /** The one sentence for the screen reader when a turn ends (docs/ui/tool-stack.md §4); `announced` bumps. */
+  announcement = ''
+  announced = 0
 
   constructor(private conversationId: string) {}
 
@@ -157,6 +168,8 @@ export class ChatLog {
           at,
           origin: m.origin === 'push' ? 'push' : 'user',
           state: 'streaming',
+          steps: [],
+          startedAt: Date.parse(at),
           ...(other ? { otherConversation: other } : {}),
         })
         return true
@@ -177,6 +190,12 @@ export class ChatLog {
         line.progress = { phase: m.phase, tool: typeof m.tool === 'string' ? m.tool : null }
         return true
       }
+      case 'turn_step': {
+        const m = msg as Extract<ServerMessage, { type: 'turn_step' }>
+        const line = this.turn(m.turn_id)
+        if (!line?.steps || line.state !== 'streaming') return false
+        return applyStep(line.steps, m, Date.parse(at))
+      }
       case 'error': {
         const m = msg as Extract<ServerMessage, { type: 'error' }>
         const line = m.turn_id ? this.turn(m.turn_id) : undefined
@@ -191,6 +210,14 @@ export class ChatLog {
         line.state = 'ended'
         line.reason = m.reason ?? 'done'
         line.progress = null
+        line.endedAt = Date.parse(at)
+        const said = endAnnouncement(line.steps ?? [], line.reason, line.startedAt == null ? null : (line.endedAt - line.startedAt) / 1000)
+        if (said) {
+          // Why it did not finish goes in the same sentence: its notice is not read again (MensajeVivo).
+          const why = endReasonText(line)
+          this.announcement = why ? `${said} ${why}` : said
+          this.announced += 1
+        }
         return true
       }
       default:
@@ -205,8 +232,17 @@ export class ChatLog {
         line.state = 'ended'
         line.reason = 'closed'
         line.progress = null
+        line.endedAt = Date.now()
       }
     }
+  }
+
+  /** A resolved approval becomes a row of the open turn's stack; `false` with no open turn (it stays a receipt). */
+  addApproval(approval: Pick<Approval, 'id' | 'title' | 'outcome' | 'by'>): boolean {
+    const line = this.ownOpenTurn()
+    if (!line?.steps || !approval.outcome || line.steps.some((r) => r.kind === 'approval' && r.id === approval.id)) return false
+    line.steps.push(approvalRow(approval))
+    return true
   }
 
   get turnOpen(): boolean {
@@ -234,7 +270,9 @@ export class ChatLog {
       this.lines.splice(this.lines.indexOf(open), 0, message)
       return
     }
+    // The turn goes on in `rest`, and so does its stack (its steps keep arriving there).
     const rest: ChatLine = { ...open, key: `${open.key}+${message.key}`, text: '', at: message.at, progress: null }
+    open.steps = undefined
     open.state = 'ended'
     open.reason = 'done'
     open.progress = null

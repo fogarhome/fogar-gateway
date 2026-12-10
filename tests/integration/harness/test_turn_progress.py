@@ -232,3 +232,19 @@ async def test_agent_events_of_other_streams_neither_open_nor_close_a_push(harne
     assert [m["type"] for m in msgs if isinstance(m, dict)][-1] == "turn_end"
     assert of_type(msgs, "turn_end")[0]["reason"] == "done"
     assert_turns_paired(msgs)
+
+
+async def test_steps_arrive_numbered_with_their_duration(harness, no_rate_cap):
+    """5.9: `turn_step`, inside the turn, only for `status` clients, name only."""
+    client, msgs = await _turn(harness, "progress")
+    steps = of_type(msgs, "turn_step")
+    assert [(m["step"], m["name"], m["state"]) for m in steps] == [
+        (1, "ha_call_service", "running"), (1, "ha_call_service", "done"),
+    ]
+    assert steps[0]["ms"] is None and isinstance(steps[1]["ms"], int)
+    assert set(steps[0]) == {"type", "turn_id", "step", "name", "state", "ms"}
+    kinds = [m["type"] for m in msgs if isinstance(m, dict)]
+    assert kinds.index("turn_start") < kinds.index("turn_step") < kinds.index("turn_end")
+    assert not [raw for raw in client.raw_texts if '"turn_step"' in raw and "SECRET" in raw]
+    _, plain = await _turn(harness, "progress", output_mode=("text",))
+    assert not of_type(plain, "turn_step")

@@ -1,18 +1,16 @@
 <script setup lang="ts">
 // A closed approval in the chat history: one quiet line under the turn that asked for it
-// («✓ Ejecutar un comando · Aprobado por Ana.»). The pending card lives above the message box.
+// («Ejecutar un comando · Aprobado por Ana.», no mark: docs/ui/status-marks.md). The pending card lives above the message box.
 import { computed } from 'vue'
 import { outcomeText, type Approval } from '@/lib/approvals'
 
 const props = defineProps<{ approval: Approval }>()
 // Not closed but past its time plus the grace: OpenClaw's result was lost; it expired.
 const outcome = computed(() => props.approval.outcome ?? 'expired')
-const MARK = { approved: '✓', denied: '✕', expired: '·', resolved: '·' } as const
 </script>
 
 <template>
   <p class="recibo fg-meta" :class="outcome">
-    <span class="marca" aria-hidden="true">{{ MARK[outcome] }}</span>
     <span class="que">{{ approval.title }}</span>
     <span aria-hidden="true">·</span>
     <span>{{ outcomeText({ outcome, by: approval.by }) }}</span>
@@ -35,15 +33,5 @@ const MARK = { approved: '✓', denied: '✕', expired: '·', resolved: '·' } a
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
-}
-.marca {
-  flex: none;
-  font-weight: 600;
-}
-.approved .marca {
-  color: var(--correcto);
-}
-.denied .marca {
-  color: var(--error);
 }
 </style>

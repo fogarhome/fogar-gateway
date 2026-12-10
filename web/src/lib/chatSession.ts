@@ -99,7 +99,11 @@ export function createChatSession(conversationId: string, deps: ChatDeps) {
       // Once closed it hangs from the turn that asked for it (or the last line when it arrived).
       const turn = state.log.openTurnId
       const anchor = turn ? `t-${turn}` : (state.log.lines.at(-1)?.key ?? null)
-      state.approvals.apply(event, anchor)
+      // Resolved while a turn of this conversation is open: a row of that turn's stack (tool-stack.md §5).
+      if (state.approvals.apply(event, anchor) && event.type === 'approval_resolved') {
+        const approval = state.approvals.items.find((a) => a.id === event.id)
+        if (approval) state.log.addApproval(approval)
+      }
       return
     }
     if (!state.loaded) {
@@ -129,6 +133,7 @@ export function createChatSession(conversationId: string, deps: ChatDeps) {
       if (live.turn) {
         state.log.apply({ ...live.turn, type: 'turn_start' } as ServerMessage)
         if (live.turn.text) state.log.apply({ type: 'token', turn_id: live.turn.turn_id, text: live.turn.text })
+        for (const step of live.turn.steps ?? []) state.log.apply(step as ServerMessage)
       }
       state.loaded = true
       const pending = held

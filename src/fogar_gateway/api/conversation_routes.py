@@ -327,7 +327,10 @@ async def get_conversation(
             turn = None  # como por /events: un aviso que este aparato no recibe
     live_turn = None
     if turn is not None and turn.cancel_reason is None:
-        live_turn = {**ev.turn_payload(turn, me), "text": turn.text}
+        live_turn = {
+            **ev.turn_payload(turn, me), "text": turn.text,
+            "steps": [step.message(turn.id) for step in turn.steps.snapshot()],
+        }
     pending = [ev.message_payload(m, me) for m in channel.pending_messages()] if channel else []
     return ConversationLive(
         **base.model_dump(), turn=live_turn, pending=pending, as_of=ev.current_id()

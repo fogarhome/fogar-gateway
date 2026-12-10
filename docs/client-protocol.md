@@ -603,6 +603,36 @@ Reglas:
 
 > **Cambio aditivo — #254.** Mensaje nuevo, solo para clientes con `"status"` en `output_mode`; nada de lo que ya llegaba cambia. Un cliente que ignora los `type` que no conoce no tiene que hacer nada.
 
+### `turn_step`: los pasos del turno (nuevo, 5.9)
+
+Solo con `"status"` en `output_mode`, como `turn_progress`. Es un registro, no un estado: cada herramienta que usa el agente es un paso con su número, y cada cambio de un paso llega una vez. Con ellos el cliente pinta la lista de pasos de una respuesta (en el panel, la pila plegable encima del texto):
+
+```json
+{ "type": "turn_step", "turn_id": "t-1", "step": 1, "name": "web_search", "state": "running", "ms": null }
+{ "type": "turn_step", "turn_id": "t-1", "step": 2, "name": "web_fetch", "state": "running", "ms": null }
+{ "type": "turn_step", "turn_id": "t-1", "step": 1, "name": "web_search", "state": "done", "ms": 1840 }
+{ "type": "turn_step", "turn_id": "t-1", "step": 2, "name": "web_fetch", "state": "failed", "ms": 2310 }
+```
+
+| Campo | Descripción |
+|-------|-------------|
+| `turn_id` | El turno (el de su `turn_start`) |
+| `step` | El número del paso dentro del turno, desde 1, por orden de inicio. Un mensaje con un `step` ya visto actualiza ese paso |
+| `name` | El **nombre** de la herramienta, con la misma regla que el `tool` de `turn_progress`; `null` si no es un identificador: es «una herramienta externa». Nunca lleva argumentos ni resultado |
+| `state` | `"running"` (empezó), `"done"` (terminó) o `"failed"` (terminó con error) |
+| `ms` | Lo que tardó, en milisegundos, medido por el gateway del inicio al resultado; solo con `done`/`failed`, `null` mientras corre |
+
+Reglas:
+
+- **Solo dentro de su turno**, en el orden total de la sesión. Dos pasos pueden correr a la vez (cada uno con su número).
+- **Un paso que sigue `running` al llegar el `turn_end`** no terminó (turno cancelado, error, orquestador caído): enséñalo sin estado final y sin duración.
+- **Quien se une a mitad de turno** recibe, justo después del `turn_start`, un `turn_step` por cada paso hasta ese momento, con su estado actual.
+- **Como mucho 200 pasos por turno**; los que pasen de ahí no llegan.
+- **Independiente de `tool_calls_enabled`**, como `turn_progress`. Sigue llegando `turn_progress` para quien solo quiera el estado actual.
+- **En el historial** (`GET /conversations/{id}/messages`, §16), cada respuesta del asistente trae sus pasos sin duraciones, porque el orquestador no las guarda: `steps: [{"name", "state"}]`, con `state` `done` o `failed`.
+
+> **Cambio aditivo — 5.9.** Mensaje nuevo solo para clientes con `"status"`, y un campo nuevo, `steps`, en el historial; nada de lo que ya llegaba cambia.
+
 ### Pseudocódigo de recepción
 
 ```python
@@ -1012,6 +1042,7 @@ El cliente escribe; el gateway sintetiza audio con el texto de la respuesta.
 | `turn_end` | `{"type":"turn_end","turn_id":"t-N","reason":"done"\|"error"\|"cancelled"\|"interrupted"\|"replaced"\|"timeout"\|"closed","message_id"?:"…"}` | Fin de cada turno (§5); `message_id`, el de la respuesta en el historial, si se conoce (#465) |
 | `tool_call` | `{"type":"tool_call","turn_id":"t-N","phase":"start"\|"result","name":"...","tool_call_id":"...","args":{...}\|null,"result":"..."\|null,"is_error":bool\|null}` | Solo si `tool_calls_enabled=True` para el cliente — uso de herramientas del agente |
 | `turn_progress` | `{"type":"turn_progress","turn_id":"t-N","phase":"preparing"\|"thinking"\|"tool","tool":"..."\|null}` | Solo con `"status"` en `output_mode`: en qué está el turno mientras no llega texto (§5). Nuevo en #254 |
+| `turn_step` | `{"type":"turn_step","turn_id":"t-N","step":1,"name":"..."\|null,"state":"running"\|"done"\|"failed","ms":1840\|null}` | Solo con `"status"` en `output_mode`: cada paso (herramienta) del turno y su cambio (§5). Nuevo en 5.9 |
 | `transcription_partial` | `{"type":"transcription_partial","text":"..."}` | `input_mode="audio"` — parciales en tiempo real |
 | `transcription` | `{"type":"transcription","text":"..."}` | `input_mode="audio"` — transcripción final, espera `send`. Si el transcriptor se reconecta a mitad de frase (o la frase entera cae mientras se reabre tras la anterior), esa final no llega y en su lugar llega `status` `transcriber` `degraded` con `code: "phrase_interrupted"` (§8) |
 | `status` | `{"type":"status","service":"...","state":"..."}` | Cambio de estado de un microservicio |
@@ -1229,10 +1260,10 @@ data: {"type":"turn_start","turn_id":"9f3c…","conversation":"c1","origin":"use
 `GET /conversations/{id}` devuelve la conversación (los campos de la lista) y su estado en vivo:
 
 ```json
-{"id": "c1", "...": "...", "turn": {"type":"turn_start","turn_id":"9f3c…","conversation":"c1","origin":"push","by":null,"text":"Lo que lleva"}, "pending": [{"type":"message","id":"run-2","state":"pending","...":"..."}], "as_of": 1795689600000003}
+{"id": "c1", "...": "...", "turn": {"type":"turn_start","turn_id":"9f3c…","conversation":"c1","origin":"push","by":null,"text":"Lo que lleva","steps":[{"type":"turn_step","turn_id":"9f3c…","step":1,"name":"web_search","state":"done","ms":1800}]}, "pending": [{"type":"message","id":"run-2","state":"pending","...":"..."}], "as_of": 1795689600000003}
 ```
 
-`turn` es el turno en curso con el texto que lleva (o `null`); `pending`, sus mensajes pendientes; `as_of`, el id del último evento que incluye. **Descarta los eventos de esa conversación con `id` ≤ `as_of`**: ni duplicados ni huecos. El historial terminado: `GET /conversations/{id}/messages` (cada mensaje con su `id` estable; `?before=<id>&limit=N` pagina hacia atrás dentro de los últimos 1000).
+`turn` es el turno en curso con el texto que lleva y, en `steps`, los `turn_step` que lleva, tal cual (5.9; o `null`); `pending`, sus mensajes pendientes; `as_of`, el id del último evento que incluye. **Descarta los eventos de esa conversación con `id` ≤ `as_of`**: ni duplicados ni huecos. El historial terminado: `GET /conversations/{id}/messages` (cada mensaje con su `id` estable; `?before=<id>&limit=N` pagina hacia atrás dentro de los últimos 1000).
 
 ### Escribir, quitar y parar
 

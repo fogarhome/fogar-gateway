@@ -282,6 +282,8 @@ class _Adapter:
                 return
         self._started.add(turn.id)
         self._device.publish(turn_payload(turn, self.client.id))
+        for step in turn.steps.snapshot():  # llega a mitad de turno: los pasos que lleva (5.9)
+            self._device.publish({**step.message(turn.id), "conversation": turn.conversation_id})
         if turn.text:  # llega a mitad de turno: lo que lleva, en un solo token (como el WS)
             self._token(turn, turn.text)
         else:
@@ -327,6 +329,8 @@ class _Adapter:
             # arguments), so a client of /events sees "using X" instead of a silent wait.
             tools = self._tools.setdefault(turn.id, TurnProgress())
             self._progress(turn, tools.tool(event.tool_call), base)
+            if event.step is not None and turn.cancel_reason is None:
+                self._device.publish({**event.step.message(turn.id), **base})
         elif isinstance(event, ChannelProgress):
             self._progress(turn, event.progress, base)
         elif isinstance(event, ChannelError):

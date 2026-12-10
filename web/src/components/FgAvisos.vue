@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { onBeforeUnmount, watch } from 'vue'
-import { dismissToast, toasts, type ToastTone } from '@/lib/toasts'
-import FgEstado, { type EstadoTono } from './FgEstado.vue'
+import { dismissToast, toasts } from '@/lib/toasts'
+import FgEstado from './FgEstado.vue'
 import FgIcono from './FgIcono.vue'
 
 // Avisos breves (copiado, guardado, error al guardar). Se van solos a los 5 s; los de error se quedan
-// hasta cerrarlos. Se anuncian por una región viva educada.
-const TONO: Record<ToastTone, EstadoTono> = { ok: 'ok', warn: 'warn', bad: 'bad' }
+// hasta cerrarlos. Se anuncian por una región viva educada. Solo el de error lleva marca (el arco roto) y un
+// filete: lo normal no se dibuja (docs/ui/status-marks.md).
 const timers = new Map<number, ReturnType<typeof setTimeout>>()
 
 watch(
@@ -24,8 +24,8 @@ onBeforeUnmount(() => timers.forEach(clearTimeout))
 <template>
   <div class="avisos" role="status" aria-live="polite">
     <TransitionGroup name="aviso">
-      <div v-for="t in toasts" :key="t.id" class="aviso">
-        <FgEstado :tono="TONO[t.tone]" />
+      <div v-for="t in toasts" :key="t.id" class="aviso" :class="{ bad: t.tone === 'bad' }">
+        <FgEstado v-if="t.tone === 'bad'" tono="bad" />
         <div class="texto">
           <p class="titulo">{{ t.title }}</p>
           <p v-if="t.body" class="cuerpo">{{ t.body }}</p>
@@ -60,6 +60,12 @@ onBeforeUnmount(() => timers.forEach(clearTimeout))
   border-radius: var(--radio-nodo);
   background: var(--piedra-alta);
   box-shadow: inset 0 0 0 1px var(--veta), 0 18px 40px -20px rgb(0 0 0 / 0.7);
+}
+.aviso:not(.bad) {
+  grid-template-columns: 1fr auto;
+}
+.aviso.bad {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--error) 55%, transparent), 0 18px 40px -20px rgb(0 0 0 / 0.7);
 }
 .aviso :deep(.estado) {
   padding-top: 3px;

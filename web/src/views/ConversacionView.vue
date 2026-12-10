@@ -20,10 +20,10 @@ import FgIcono from '@/components/FgIcono.vue'
 import MensajeConversacion from '@/components/MensajeConversacion.vue'
 import MensajeVivo from '@/components/MensajeVivo.vue'
 import { isOpen, type Approval } from '@/lib/approvals'
-import { progressText } from '@/lib/chat'
 import { createChatSession, type ChatSession } from '@/lib/chatSession'
 import { conversationTitle, historyAuthor } from '@/lib/conversations'
 import { formatClock, formatRelative } from '@/lib/format'
+import { historyRows } from '@/lib/toolStack'
 import { useConversationsStore } from '@/stores/conversations'
 import { useEventsStore } from '@/stores/events'
 import { useSessionStore } from '@/stores/session'
@@ -140,23 +140,41 @@ const meta = computed(() => {
 })
 
 const pasados = computed(() =>
-  (historia.value?.messages ?? []).map((m, i) => ({
-    key: `h-${i}`,
-    props: {
-      quien: historyAuthor(m.role, conv.value, session.user?.id),
-      propio: m.role === 'user',
-      texto: m.text,
-      hora: m.timestamp ? formatClock(m.timestamp, ahora.value) : null,
-    },
-  })),
+  (historia.value?.messages ?? []).map((m, i) => {
+    const pasos = m.role === 'assistant' ? historyRows(m.steps) : []
+    return {
+      key: `h-${i}`,
+      props: {
+        quien: historyAuthor(m.role, conv.value, session.user?.id),
+        propio: m.role === 'user',
+        texto: m.text,
+        hora: m.timestamp ? formatClock(m.timestamp, ahora.value) : null,
+        pila: pasos.length ? { rows: pasos, modo: 'history' as const } : null,
+      },
+    }
+  }),
 )
 // Las líneas en vivo, tal cual: cada MensajeVivo calcula lo suyo.
 const vivos = computed(() => chat.value?.state.log.lines ?? [])
-// En qué está Fogar ahora, para el lector de pantalla: lo anuncia una sola región viva (fuera de `.vivos`).
-const progresoVivo = computed(() => {
-  const p = vivos.value.filter((x) => x.state === 'streaming' && x.progress).at(-1)?.progress
-  return p ? progressText(p) : ''
-})
+// One sentence for the screen reader when a turn ends (tool-stack.md §4), ~60 ms after its
+// `turn_end`, in one region outside `.vivos`; nothing during the turn.
+const avisoFin = ref('')
+const avisoFinN = ref(0)
+let avisoTimer: ReturnType<typeof setTimeout> | undefined
+watch(
+  () => chat.value?.state.log.announced ?? 0,
+  (n, antes) => {
+    if (!n || n === antes) return
+    const texto = chat.value!.state.log.announcement
+    clearTimeout(avisoTimer)
+    avisoTimer = setTimeout(() => {
+      avisoFin.value = texto
+      avisoFinN.value += 1
+      avisoTimer = setTimeout(() => (avisoFin.value = ''), 5000)
+    }, 60)
+  },
+)
+onBeforeUnmount(() => clearTimeout(avisoTimer))
 const vacia = computed(() => historia.value && !pasados.value.length && !vivos.value.length)
 
 // Approvals (§20): their cards, one live region for what changes, and a one-second clock only while
@@ -179,8 +197,10 @@ const recibos = computed(() => {
   const porLinea = new Map<string, Approval[]>()
   const sueltos: Approval[] = []
   const claves = new Set(vivos.value.map((l) => l.key))
+  // Resolved during its turn: a row of that turn's stack, not a receipt.
+  const enPila = new Set(vivos.value.flatMap((l) => (l.steps ?? []).flatMap((r) => (r.kind === 'approval' ? [r.id] : []))))
   for (const a of aprobaciones.value) {
-    if (isOpen(a, segundo.value)) continue
+    if (isOpen(a, segundo.value) || enPila.has(a.id)) continue
     if (a.anchor && claves.has(a.anchor)) porLinea.set(a.anchor, [...(porLinea.get(a.anchor) ?? []), a])
     else sueltos.push(a) // pending on entering, or its line was folded into what was said
   }
@@ -224,6 +244,7 @@ async function enviar(): Promise<void> {
   const escrito = texto.value
   if (await chat.value.send(escrito)) {
     if (texto.value === escrito) texto.value = ''
+    alFinal = true // what you just sent, and its answer, stay in view
   }
 }
 function alTeclear(e: KeyboardEvent): void {
@@ -295,8 +316,9 @@ watch(firma, () => {
       </div>
       <p v-else-if="!historia && cargando" class="fg-meta">Leyendo lo que se dijo…</p>
       <p v-else-if="vacia" class="vacia">Todavía no habéis hablado. Escribe abajo para empezar.</p>
-      <!-- Siempre en el DOM y solo cambia su texto: una región creada con su texto ya puesto no se anuncia. -->
-      <span class="fg-solo-lector" aria-live="polite">{{ progresoVivo }}</span>
+      <!-- Siempre en el DOM: una región creada con su texto ya puesto no se anuncia. The inner span is
+           re-created on each end of turn, so the same sentence twice is read twice. -->
+      <span class="fg-solo-lector" aria-live="polite"><span :key="avisoFinN">{{ avisoFin }}</span></span>
       <!-- The inner span is re-created on each announcement, so the same sentence twice is read twice. -->
       <span class="fg-solo-lector" aria-live="assertive"><span :key="avisoN">{{ avisoAprobacion }}</span></span>
       <!-- Results are read here, once, when their line appears (the urgent region only announces requests). -->
@@ -332,7 +354,7 @@ watch(firma, () => {
         <FgEstado tono="bad" :texto="estado.notice ?? 'El chat se ha parado.'" />
         <FgBoton @click="reintentar">Reintentar</FgBoton>
       </section>
-      <form v-else class="redactar" @submit.prevent="enviar">
+      <form v-else class="redactar" :class="{ parando: turnoAbierto }" @submit.prevent="enviar">
         <label for="mensaje" class="fg-solo-lector">Mensaje para Fogar</label>
         <textarea
           id="mensaje"
@@ -342,13 +364,12 @@ watch(firma, () => {
           placeholder="Escribe a Fogar"
           @keydown="alTeclear"
         />
-        <FgBoton v-if="turnoAbierto" icono="parar" @click="chat?.cancel()">Parar</FgBoton>
+        <FgBoton v-if="turnoAbierto" icono="parar" @click="chat?.cancel()"><span class="rotulo">Parar</span></FgBoton>
         <!-- mousedown.prevent: el botón no se lleva el foco, así la caja lo conserva y el teclado del móvil no se cierra -->
-        <FgBoton type="submit" variante="principal" icono="enviar" :disabled="!puedeEscribir || !texto.trim()" @mousedown.prevent>Enviar</FgBoton>
+        <FgBoton type="submit" variante="principal" icono="enviar" :disabled="!puedeEscribir || !texto.trim()" @mousedown.prevent><span class="rotulo">Enviar</span></FgBoton>
       </form>
-      <!-- Live is a quiet pulsing dot: the brand's "ok" square with a tick read as a checkbox. -->
-      <p v-if="lineaEstado?.tono === 'ok'" class="linea en-vivo fg-meta"><span class="punto" aria-hidden="true" />{{ lineaEstado.texto }}</p>
-      <FgEstado v-else-if="lineaEstado" class="linea fg-meta" :tono="lineaEstado.tono" :texto="lineaEstado.texto" :tam="12" />
+      <!-- Live says nothing you can see (docs/ui/status-marks.md); the line keeps its height so the box never jumps. -->
+      <p class="linea fg-meta"><FgEstado v-if="lineaEstado" :tono="lineaEstado.tono" :texto="lineaEstado.texto" :tam="12" callado /></p>
     </div>
   </div>
 </template>
@@ -451,6 +472,22 @@ textarea {
   resize: none;
   outline: none;
 }
+/* Estrecho y con «Parar» a la vista: los dos botones se quedan en su icono, así la caja no corta
+   «Escribe a Fogar». El rótulo sigue ahí para el lector de pantalla. */
+@media (max-width: 480px) {
+  .redactar.parando :deep(.boton) {
+    width: 44px;
+    padding: 0;
+  }
+  .redactar.parando .rotulo {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
 .banner {
   display: flex;
   flex-wrap: wrap;
@@ -461,39 +498,16 @@ textarea {
   background: var(--piedra-alta);
 }
 .linea {
+  display: flex;
+  align-items: center;
+  min-height: 20px;
+  margin: 0;
   padding-left: 16px;
 }
 .vacia {
   margin: 0;
   font-size: 15px;
   color: var(--hueso-suave);
-}
-.en-vivo {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-}
-.punto {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--contra);
-  animation: latir 2.4s var(--ease-out) infinite;
-}
-@keyframes latir {
-  0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--contra) 45%, transparent);
-  }
-  70%,
-  100% {
-    box-shadow: 0 0 0 6px color-mix(in srgb, var(--contra) 0%, transparent);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .punto {
-    animation: none;
-  }
 }
 @media (max-width: 760px) {
   .conversacion {

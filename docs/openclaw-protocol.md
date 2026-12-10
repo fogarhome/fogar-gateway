@@ -996,6 +996,19 @@ also allows the four `PLUGIN_METHODS` (`fogar.*`, `operator.write`; see "The Fog
   display-normalised by OpenClaw (directive tags, tool-call XML and silent `NO_REPLY` rows
   stripped). Other roles appear (`custom` notices like the failed run above, tool rows): the
   gateway keeps only `user`/`assistant` with text, as `{role, text, timestamp}`.
+- **Tool rows (read in the openclaw 2026.12.5 package, 2026-12-09; not yet checked live).** They are
+  kept, not stripped: an assistant row carries `{"type":"toolCall","id","name","arguments"}` parts
+  (the type also spelled `tool_call`/`toolUse`/`tool_use`) and a separate row
+  `{"role":"toolResult","toolCallId","toolName","isError","content","details","timestamp"}` follows
+  (role also `tool_result`/`tool`/`function`); `timestamp` is when the result was emitted, and there
+  is no reliable start time, so the history has no step durations. Rows with `display: false` are
+  hidden. Newer servers also send a top-level `activity: [{messageId, items: [{toolCallId, name,
+  status, title, meta, …}]}]`, already paired; `title`/`meta` may carry argument-derived text. There
+  is no param to include or exclude tools (`toolResultMaxChars` only truncates). Since 5.9 the gateway
+  reads the `messages` path only (`history_messages`): each assistant reply gets
+  `steps: [{name, state}]`, with `name` through `safe_tool_name` and `failed` when its result has
+  `isError: true`; arguments and results are never read. Still to check live: that the 2026.6.11
+  minimum has the same rows, and that an assistant row with only `toolCall` parts is not dropped.
 - **A key with no session is not an error:** `ok:true` with `messages: []`, `totalMessages: 0` and
   a `sessionInfo` for that key (`updatedAt: null`). An unknown conversation is the gateway's 404,
   never OpenClaw's.

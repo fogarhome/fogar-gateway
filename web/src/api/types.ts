@@ -126,6 +126,9 @@ export interface ClientResponse {
   /** Lo que sabe hacer (lo manda el propio aparato); solo se enseña. */
   capabilities?: string[] | null
   last_seen_at?: string | null
+  /** #473: tiene alguna conexión viva ahora (/ws/stream, /ws/ha o /events) y desde cuándo. */
+  connected?: boolean
+  connected_since?: string | null
   stt_language: string
   stt_vad_thold: number
   tts_voice: string
@@ -333,12 +336,14 @@ export interface ConversationMessage {
   role: 'user' | 'assistant'
   text: string
   timestamp: string | null
+  /** Solo en las del asistente (5.9): las herramientas que usó, sin duraciones (la pila reabierta). */
+  steps?: Array<{ name: string | null; state: 'done' | 'failed' }>
 }
 
 /** `GET /conversations/{id}` (5.0): la conversación con su estado en vivo. */
 export interface ConversationLive extends Conversation {
   /** El turno en curso (su `turn_start` de /events más el texto que lleva), o null. */
-  turn: ({ turn_id: string; origin?: 'user' | 'push'; text: string; [key: string]: unknown }) | null
+  turn: ({ turn_id: string; origin?: 'user' | 'push'; text: string; steps?: Array<Record<string, unknown>>; [key: string]: unknown }) | null
   /** Sus mensajes pendientes, como los `message` de /events. */
   pending: Array<Record<string, unknown>>
   /** El último id de /events que incluye: lo que llegue con id ≤ as_of ya está aquí. */

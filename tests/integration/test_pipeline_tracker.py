@@ -123,17 +123,21 @@ async def test_turn_e2e_ms_computes_correctly():
     assert tracker.turn_e2e_ms() >= 40
 
 
-async def test_turn_e2e_pairs_each_turn_with_the_final_that_triggered_it():
+async def test_turn_e2e_pairs_each_turn_with_the_final_that_triggered_it(monkeypatch):
     """Regression #250: the final of turn 2 was paired with turn 1's tts_done (negative)."""
+    # A fake clock: a real sleep can stall on a busy CI runner (one took 507 ms) and fail the bound.
+    now = [1000.0]
+    monkeypatch.setattr("fogar_gateway.services.pipeline_tracker.time.monotonic", lambda: now[0])
     tracker, _, _ = _make_tracker()
     for _ in range(2):
         await tracker.record("transcription_final")
         tracker.start_turn()
-        await asyncio.sleep(0.05)
+        now[0] += 0.05
         await tracker.record("tts_done")
-        await asyncio.sleep(0.05)
+        now[0] += 0.05
     latencies = tracker.turn_e2e_latencies()
     assert set(latencies) == {1, 2}
+    # 50 each; a wrong pairing gives -50 or 150.
     assert all(40 <= ms < 100 for ms in latencies.values())
     assert tracker.turn_e2e_ms() == latencies[2]
 

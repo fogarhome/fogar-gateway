@@ -145,3 +145,59 @@ class TurnProgress:
                 return wait
         self._sent, self._sent_at = latest, now
         return latest
+
+
+# ── Pasos del turno: el mensaje `turn_step` (5.9) ───────────────────────────
+
+StepState = Literal["running", "done", "failed"]
+MAX_STEPS = 200  # por turno; los que pasen no se cuentan (client-protocol §5)
+
+
+@dataclass(frozen=True)
+class Step:
+    """Un paso (una herramienta) de un turno: solo número, nombre seguro, estado y duración."""
+
+    n: int
+    name: str | None  # `safe_tool_name`: None = «una herramienta externa»
+    state: StepState
+    ms: int | None = None  # solo al terminar
+
+    def message(self, turn_id: str) -> dict:
+        return {
+            "type": "turn_step", "turn_id": turn_id, "step": self.n,
+            "name": self.name, "state": self.state, "ms": self.ms,
+        }
+
+
+class TurnSteps:
+    """Los pasos de un turno del canal, compartidos por todos sus suscriptores (misma duración
+    para todos, y quien se une a mitad recibe los que lleva). Sin E/S."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._steps: list[Step] = []
+        self._open: dict[str | int, tuple[int, float]] = {}  # toolCallId → (número, inicio)
+
+    def apply(self, tool_call: ToolCallEvent) -> Step | None:
+        """El paso que cambia con este evento de herramienta, o None (repetido, sin pareja o
+        pasado el tope)."""
+        call_id = _call_id(tool_call.tool_call_id)
+        if tool_call.phase == "start":
+            if len(self._steps) >= MAX_STEPS or (call_id is not None and call_id in self._open):
+                return None
+            step = Step(len(self._steps) + 1, safe_tool_name(tool_call.name), "running")
+            self._steps.append(step)
+            if call_id is not None:  # sin id no se puede emparejar con su result
+                self._open[call_id] = (step.n, self._clock())
+            return step
+        opened = self._open.pop(call_id, None) if call_id is not None else None
+        if opened is None:
+            return None
+        n, started = opened
+        state: StepState = "failed" if tool_call.is_error else "done"
+        step = Step(n, self._steps[n - 1].name, state, round((self._clock() - started) * 1000))
+        self._steps[n - 1] = step
+        return step
+
+    def snapshot(self) -> list[Step]:
+        return list(self._steps)

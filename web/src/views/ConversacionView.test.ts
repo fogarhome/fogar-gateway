@@ -80,6 +80,33 @@ describe('ConversacionView: following the end', () => {
     expect(scrolls).toHaveLength(1) // no longer dragged to the end
   })
 
+  it('after stopping at a long reply, sending a message follows the end again', async () => {
+    admin.postMessage.mockResolvedValue({ message_id: 'm1' } as never)
+    const el = await mount()
+    let scrolls = layout(5000, 300)
+    emit({ type: 'token', conversation: 'conv1', turn_id: 't1', text: 'una respuesta larga' })
+    await flush()
+    await frame()
+    emit({ type: 'turn_end', conversation: 'conv1', turn_id: 't1', reason: 'done' } as GatewayEvent)
+    await flush()
+
+    const caja = el.querySelector('textarea')!
+    caja.value = 'otra pregunta'
+    caja.dispatchEvent(new Event('input'))
+    await flush()
+    el.querySelector('form.redactar')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    expect(admin.postMessage).toHaveBeenCalled()
+
+    vi.restoreAllMocks()
+    scrolls = layout(900, 600) // the new reply fits
+    emit({ type: 'turn_start', conversation: 'conv1', turn_id: 't2', turn_seq: 2, origin: 'user', by: null } as GatewayEvent)
+    emit({ type: 'token', conversation: 'conv1', turn_id: 't2', text: 'corta' })
+    await flush()
+    await frame()
+    expect(scrolls.at(-1)).toBe(900)
+  })
+
   it('a reply that fits keeps following the end', async () => {
     await mount()
     const scrolls = layout(900, 600) // reply from 600 to 900: shorter than the viewport
@@ -115,6 +142,20 @@ describe('ConversacionView: approvals (§20)', () => {
     emit({ type: 'approval_resolved', conversation: 'conv1', id: 'a1', decision: 'approved', by: 'Ana' })
     await flush()
     expect(el.querySelector('.pie .aprobaciones')).toBeNull()
+    // Its turn is still open: a row of that turn's stack, not a receipt (tool-stack.md §5).
+    expect(el.querySelector('.vivos .recibo')).toBeNull()
+    const fila = el.querySelector('.vivos .pila li.permiso')!
+    expect(fila.querySelector('.fr')?.textContent).toBe('Permiso para ejecutar un comando')
+    expect(fila.querySelector('.sub')?.textContent).toBe('Aprobado por Ana')
+  })
+
+  it('resolved with no open turn, it stays one line under the turn that asked for it', async () => {
+    const el = await mount()
+    emit(requested)
+    emit({ type: 'turn_end', conversation: 'conv1', turn_id: 't1', reason: 'done' })
+    emit({ type: 'approval_resolved', conversation: 'conv1', id: 'a1', decision: 'approved', by: 'Ana' })
+    await flush()
+    expect(el.querySelector('.vivos .pila li.permiso')).toBeNull()
     const recibo = el.querySelector('.vivos .recibo')!
     expect(recibo.textContent).toContain('Ejecutar un comando')
     expect(recibo.textContent).toContain('Aprobado por Ana.')
@@ -162,24 +203,51 @@ describe('ConversacionView: approvals (§20)', () => {
 })
 
 describe('ConversacionView: regiones vivas (C7)', () => {
-  it('no anida regiones aria-live y anuncia el progreso una sola vez', async () => {
+  // What the screen reader reads of a region: its text without the `aria-hidden` parts.
+  const leido = (r: Element) => {
+    const copia = r.cloneNode(true) as Element
+    copia.querySelectorAll('[aria-hidden="true"]').forEach((n) => n.remove())
+    return copia.textContent ?? ''
+  }
+
+  it('no anida regiones activas, nada se anuncia durante el turno y su final una sola vez (tool-stack.md §4)', async () => {
     const el = await mount()
     emit({ type: 'turn_progress', conversation: 'conv1', turn_id: 't1', phase: 'tool', tool: 'ha_call_service' })
+    emit({ type: 'turn_step', conversation: 'conv1', turn_id: 't1', step: 1, name: 'ha_call_service', state: 'running', ms: null })
     await flush()
 
-    const vivas = [...el.querySelectorAll('[aria-live]')]
-    expect(vivas.length).toBeGreaterThan(1)
-    for (const region of vivas) expect(region.parentElement!.closest('[aria-live]')).toBeNull()
+    // The stack inside `.vivos` is marked `aria-live="off"`: only active regions count as nested.
+    const activas = () => [...el.querySelectorAll('[aria-live]:not([aria-live="off"])')]
+    expect(activas().length).toBeGreaterThan(1)
+    for (const region of activas()) expect(region.parentElement!.closest('[aria-live]:not([aria-live="off"])')).toBeNull()
+    expect(el.querySelector('.vivos .pila')?.getAttribute('aria-live')).toBe('off')
+    const fuera = activas().filter((r) => !r.closest('.vivos'))
+    expect(fuera.map(leido).join('')).not.toMatch(/Usando|Fogar ha/)
 
-    // Lo que lee el lector: el texto sin lo `aria-hidden` (la línea visual del progreso).
-    const leido = (r: Element) => {
-      const copia = r.cloneNode(true) as Element
-      copia.querySelectorAll('[aria-hidden="true"]').forEach((n) => n.remove())
-      return copia.textContent ?? ''
-    }
-    const anuncios = vivas.filter((r) => leido(r).includes('Usando la casa…'))
+    emit({ type: 'turn_step', conversation: 'conv1', turn_id: 't1', step: 1, name: 'ha_call_service', state: 'failed', ms: 900 })
+    emit({ type: 'turn_end', conversation: 'conv1', turn_id: 't1', reason: 'done' })
+    await flush()
+    expect(fuera.map(leido).join('')).not.toContain('Fogar ha') // ~60 ms after turn_end, not at once
+    await new Promise((r) => setTimeout(r, 80))
+    await flush()
+    const anuncios = activas().filter((r) => /Fogar ha terminado/.test(leido(r)))
     expect(anuncios).toHaveLength(1)
     expect(anuncios[0]!.closest('.vivos')).toBeNull()
+    expect(leido(anuncios[0]!)).toMatch(/^Fogar ha terminado: 1 paso en .+ segundos?, 1 de ellos ha fallado\.$/)
+  })
+
+  it('el historial no anuncia nada', async () => {
+    admin.getConversationLive.mockResolvedValue({ as_of: 0, pending: [], turn: null } as never)
+    admin.getConversationMessages.mockResolvedValue({
+      conversation_id: 'conv1',
+      has_more: false,
+      messages: [{ role: 'assistant', text: 'Hecho', timestamp: null, steps: [{ name: 'exec', state: 'done' }] }],
+    })
+    const el = await mount()
+    await new Promise((r) => setTimeout(r, 80))
+    expect(el.querySelector('.pila .linea')?.textContent).toContain('1 paso')
+    const fuera = [...el.querySelectorAll('[aria-live]:not([aria-live="off"])')].filter((r) => !r.closest('.vivos'))
+    expect(fuera.map(leido).join('')).toBe('')
   })
 
   it('la respuesta en streaming sigue dentro de una región viva que anuncia el texto', async () => {
