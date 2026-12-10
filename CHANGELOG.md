@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.9.0](https://github.com/fogarhome/fogar-gateway/compare/v5.8.1...v5.9.0) (2026-12-10)
+
+### Features
+
+* **web:** pasos de cada respuesta, marcas de estado nuevas y arreglos para móvil ([#535](https://github.com/fogarhome/fogar-gateway/issues/535)) ([e989b96](https://github.com/fogarhome/fogar-gateway/commit/e989b96c7791553f7f747e76cdc3fdcca6215cea))
+
 ## [5.8.1](https://github.com/fogarhome/fogar-gateway/compare/v5.8.0...v5.8.1) (2026-12-09)
 
 ### Bug Fixes
