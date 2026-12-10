@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.10.1](https://github.com/fogarhome/fogar-gateway/compare/v5.10.0...v5.10.1) (2026-12-10)
+
+### Bug Fixes
+
+* **chat:** los pasos vuelven del historial y la línea en vivo dice qué se hace ([#537](https://github.com/fogarhome/fogar-gateway/issues/537)) ([c0fe76d](https://github.com/fogarhome/fogar-gateway/commit/c0fe76dec1d2922dd1b7ae268724062fc7826c0e))
+
 ## [5.10.0](https://github.com/fogarhome/fogar-gateway/compare/v5.9.0...v5.10.0) (2026-12-10)
 
 ### Features
