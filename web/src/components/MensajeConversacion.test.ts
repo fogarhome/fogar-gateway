@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createApp, h, nextTick, reactive } from 'vue'
+import type { StackRow, StepRow } from '@/lib/toolStack'
 import MensajeConversacion, { type Pila } from './MensajeConversacion.vue'
 
 // Montado a mano (sin @vue/test-utils): lo que importa es el DOM que lee el lector de pantalla.
@@ -11,6 +12,7 @@ interface Props {
   progreso?: string | null
   aviso?: string | null
   avisoCallado?: boolean
+  pila?: Pila | null
 }
 
 function mount(props: Partial<Props>) {
@@ -114,9 +116,48 @@ describe('MensajeConversacion: the tool stack', () => {
 
   it('history: a stack only with steps, and nothing moves in on mount', () => {
     expect(mountPila({ texto: 'Hecho' }).el.querySelector('.pila')).toBeNull()
-    const { el } = mountPila({ texto: 'Hecho', pila: { rows: [{ kind: 'step', key: 's1', step: 1, name: 'exec', state: 'done', ms: null, since: 0 }], modo: 'history' } })
-    expect(el.querySelector('.pila .linea')?.textContent).toContain('1 paso')
+    const { el } = mountPila({ texto: 'Hecho', pila: { rows: [{ kind: 'step', key: 's1', step: 1, name: 'exec', state: 'done', ms: null, since: 0, detail: null, input: null, output: null, at: 0 }], modo: 'history' } })
+    expect(el.querySelector('.pila .linea')?.textContent).toContain('Ejecutando un comando')
     expect(el.querySelector('.llega, .fin')).toBeNull()
+  })
+})
+
+describe('MensajeConversacion: each stack in its place', () => {
+  const row = (key: string, place: number, state: StepRow['state'] = 'done'): StackRow =>
+    ({ kind: 'step', key, step: Number(key.slice(1)), name: 'exec', state, ms: 500, since: 0, detail: null, input: null, output: null, at: place }) as StackRow
+  /** The message as a strip: «T» for text, «S» for a stack, in document order. */
+  const strip = (el: Element) =>
+    [...el.querySelector('.mensaje')!.children].flatMap((c) => (c.classList.contains('pila') ? ['S'] : c.classList.contains('texto') ? ['T'] : []))
+
+  it('steps before the reply go above it, steps after it below, in between at their place', () => {
+    const texto = 'Miro la copia.\n\nYa está: falló anoche.'
+    const pila = (rows: StackRow[]) => ({ rows, modo: 'history' as const })
+    expect(strip(mount({ texto, pila: pila([row('s1', 0)]) }).el)).toEqual(['S', 'T'])
+    expect(strip(mount({ texto, pila: pila([row('s1', texto.length)]) }).el)).toEqual(['T', 'S'])
+    const mid = mount({ texto, pila: pila([row('s1', 0), row('s2', 14), row('s3', texto.length)]) }).el
+    expect(strip(mid)).toEqual(['S', 'T', 'S', 'T', 'S'])
+    expect([...mid.querySelectorAll('.texto')].map((t) => t.textContent?.trim())).toEqual(['Miro la copia.', 'Ya está: falló anoche.'])
+  })
+
+  it('live: «Pensando» becomes the first step in the same stack; one with text after it is done, the caret on the last text', async () => {
+    const { el, state } = mount({ escribiendo: true, pila: { rows: [], modo: 'live', startedAt: Date.now() } })
+    const first = el.querySelector('.pila')
+    expect(first?.textContent).toContain('Pensando')
+    state.pila = { rows: [row('s1', 0, 'running')], modo: 'live', startedAt: Date.now() }
+    await nextTick()
+    expect(el.querySelector('.pila')).toBe(first)
+    expect(first?.classList).toContain('vivo')
+    state.pila = { rows: [row('s1', 0)], modo: 'live', startedAt: Date.now() }
+    state.texto = 'Listo.'
+    await nextTick()
+    expect(strip(el)).toEqual(['S', 'T'])
+    expect(first?.classList).not.toContain('vivo')
+    expect(el.querySelector('.texto')?.classList).toContain('escribiendo')
+    state.pila = { rows: [row('s1', 0), row('s2', 6, 'running')], modo: 'live', startedAt: Date.now() }
+    await nextTick()
+    expect(strip(el)).toEqual(['S', 'T', 'S'])
+    expect(el.querySelectorAll('.pila')[1]?.classList).toContain('vivo')
+    expect(el.querySelector('.texto.escribiendo')).toBeNull() // a step runs after the text: its line says it
   })
 })
 

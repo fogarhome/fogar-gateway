@@ -605,22 +605,25 @@ Reglas:
 
 ### `turn_step`: los pasos del turno (nuevo, 5.9)
 
-Solo con `"status"` en `output_mode`, como `turn_progress`. Es un registro, no un estado: cada herramienta que usa el agente es un paso con su número, y cada cambio de un paso llega una vez. Con ellos el cliente pinta la lista de pasos de una respuesta (en el panel, la pila plegable encima del texto):
+Solo con `"status"` en `output_mode`, como `turn_progress`. Es un registro, no un estado: cada herramienta que usa el agente es un paso con su número, y cada cambio de un paso llega una vez. Con ellos el cliente pinta los pasos de una respuesta (en el panel, cada grupo de pasos en el punto del texto donde ocurrió, plegado, y cada paso se abre para ver su entrada y su salida):
 
 ```json
-{ "type": "turn_step", "turn_id": "t-1", "step": 1, "name": "web_search", "state": "running", "ms": null }
-{ "type": "turn_step", "turn_id": "t-1", "step": 2, "name": "web_fetch", "state": "running", "ms": null }
-{ "type": "turn_step", "turn_id": "t-1", "step": 1, "name": "web_search", "state": "done", "ms": 1840 }
-{ "type": "turn_step", "turn_id": "t-1", "step": 2, "name": "web_fetch", "state": "failed", "ms": 2310 }
+{ "type": "turn_step", "turn_id": "t-1", "step": 1, "name": "web_search", "state": "running", "ms": null, "detail": "tiempo en Madrid", "input": "{\n  \"query\": \"tiempo en Madrid\"\n}", "output": null }
+{ "type": "turn_step", "turn_id": "t-1", "step": 2, "name": "exec", "state": "running", "ms": null, "detail": "ls -la", "input": "ls -la", "output": null }
+{ "type": "turn_step", "turn_id": "t-1", "step": 1, "name": "web_search", "state": "done", "ms": 1840, "detail": "tiempo en Madrid", "input": "{\n  \"query\": \"tiempo en Madrid\"\n}", "output": "Madrid: 12 °C, despejado…" }
+{ "type": "turn_step", "turn_id": "t-1", "step": 2, "name": "exec", "state": "failed", "ms": 2310, "detail": "ls -la", "input": "ls -la", "output": "ls: no such file or directory" }
 ```
 
 | Campo | Descripción |
 |-------|-------------|
 | `turn_id` | El turno (el de su `turn_start`) |
 | `step` | El número del paso dentro del turno, desde 1, por orden de inicio. Un mensaje con un `step` ya visto actualiza ese paso |
-| `name` | El **nombre** de la herramienta, con la misma regla que el `tool` de `turn_progress`; `null` si no es un identificador: es «una herramienta externa». Nunca lleva argumentos ni resultado |
+| `name` | El **nombre** de la herramienta, con la misma regla que el `tool` de `turn_progress`; `null` si no es un identificador (el panel dice «Usando una herramienta») |
 | `state` | `"running"` (empezó), `"done"` (terminó) o `"failed"` (terminó con error) |
 | `ms` | Lo que tardó, en milisegundos, medido por el gateway del inicio al resultado; solo con `done`/`failed`, `null` mientras corre |
+| `detail` | Nuevo en 5.10. Lo que hizo la llamada en una línea: el primer texto de sus argumentos por orden de preferencia (`command`, `cmd`, `query`, `q`, `url`, `path`, `file_path`, …), sin saltos de línea y como mucho 200 caracteres; o `null` |
+| `input` | Nuevo en 5.10. Sus argumentos: el comando tal cual si solo lleva eso (más `workdir`/`cwd`/`timeout`), si no JSON con sangría de 2; como mucho 4000 caracteres (cortado con «…»); `null` sin argumentos |
+| `output` | Nuevo en 5.10. El texto de su resultado (el error, si falló), como mucho 8000 caracteres; `null` mientras corre o si no trae texto. Llega con `done`/`failed` |
 
 Reglas:
 
@@ -628,10 +631,14 @@ Reglas:
 - **Un paso que sigue `running` al llegar el `turn_end`** no terminó (turno cancelado, error, orquestador caído): enséñalo sin estado final y sin duración.
 - **Quien se une a mitad de turno** recibe, justo después del `turn_start`, un `turn_step` por cada paso hasta ese momento, con su estado actual.
 - **Como mucho 200 pasos por turno**; los que pasen de ahí no llegan.
-- **Independiente de `tool_calls_enabled`**, como `turn_progress`. Sigue llegando `turn_progress` para quien solo quiera el estado actual.
-- **En el historial** (`GET /conversations/{id}/messages`, §16), cada respuesta del asistente trae sus pasos sin duraciones, porque el orquestador no las guarda: `steps: [{"name", "state"}]`, con `state` `done` o `failed`.
+- **Independiente de `tool_calls_enabled`**, como `turn_progress`: solo llega a quien puede ver la conversación, igual que su texto. Ese flag sigue gobernando el `tool_call` crudo (con `tool_call_id`, `args` como objeto y `result` entero). Sigue llegando `turn_progress` (solo el nombre) para quien solo quiera el estado actual.
+- **Dónde va cada paso** lo decide el cliente: el largo del texto del turno cuando llegó el paso por primera vez (`String.length`). El orquestador vuelca el texto pendiente antes de anunciar una herramienta, así que ese punto es el corte entre lo que dijo antes y lo que dijo después.
+- **En el historial** (`GET /conversations/{id}/messages`, §16), cada respuesta del asistente trae sus pasos sin duraciones, porque el orquestador no las guarda: `steps: [{"name", "state", "detail", "input", "output", "at"}]`, con `state` `done` o `failed` y los mismos límites. `at` es dónde ocurrió: el largo, en unidades UTF-16 (el `String.length` de JavaScript), del texto de esa respuesta que había antes; 0 si fue antes de todo el texto.
+- **Nada de esto va a un log**: argumentos y resultados solo viajan al cliente.
 
 > **Cambio aditivo — 5.9.** Mensaje nuevo solo para clientes con `"status"`, y un campo nuevo, `steps`, en el historial; nada de lo que ya llegaba cambia.
+>
+> **Cambio aditivo — 5.10.** `detail`, `input` y `output` en `turn_step` y en los `steps` del historial, y `at` en estos. Quien no los conoce los ignora.
 
 ### Pseudocódigo de recepción
 
@@ -1042,7 +1049,7 @@ El cliente escribe; el gateway sintetiza audio con el texto de la respuesta.
 | `turn_end` | `{"type":"turn_end","turn_id":"t-N","reason":"done"\|"error"\|"cancelled"\|"interrupted"\|"replaced"\|"timeout"\|"closed","message_id"?:"…"}` | Fin de cada turno (§5); `message_id`, el de la respuesta en el historial, si se conoce (#465) |
 | `tool_call` | `{"type":"tool_call","turn_id":"t-N","phase":"start"\|"result","name":"...","tool_call_id":"...","args":{...}\|null,"result":"..."\|null,"is_error":bool\|null}` | Solo si `tool_calls_enabled=True` para el cliente — uso de herramientas del agente |
 | `turn_progress` | `{"type":"turn_progress","turn_id":"t-N","phase":"preparing"\|"thinking"\|"tool","tool":"..."\|null}` | Solo con `"status"` en `output_mode`: en qué está el turno mientras no llega texto (§5). Nuevo en #254 |
-| `turn_step` | `{"type":"turn_step","turn_id":"t-N","step":1,"name":"..."\|null,"state":"running"\|"done"\|"failed","ms":1840\|null}` | Solo con `"status"` en `output_mode`: cada paso (herramienta) del turno y su cambio (§5). Nuevo en 5.9 |
+| `turn_step` | `{"type":"turn_step","turn_id":"t-N","step":1,"name":"..."\|null,"state":"running"\|"done"\|"failed","ms":1840\|null,"detail":"..."\|null,"input":"..."\|null,"output":"..."\|null}` | Solo con `"status"` en `output_mode`: cada paso (herramienta) del turno, su cambio, lo que hizo y lo que devolvió (§5). Nuevo en 5.9; `detail`/`input`/`output` en 5.10 |
 | `transcription_partial` | `{"type":"transcription_partial","text":"..."}` | `input_mode="audio"` — parciales en tiempo real |
 | `transcription` | `{"type":"transcription","text":"..."}` | `input_mode="audio"` — transcripción final, espera `send`. Si el transcriptor se reconecta a mitad de frase (o la frase entera cae mientras se reabre tras la anterior), esa final no llega y en su lugar llega `status` `transcriber` `degraded` con `code: "phrase_interrupted"` (§8) |
 | `status` | `{"type":"status","service":"...","state":"..."}` | Cambio de estado de un microservicio |

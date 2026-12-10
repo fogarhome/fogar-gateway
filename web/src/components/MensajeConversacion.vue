@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // Un mensaje de una conversación: quién, cuándo y el texto (nunca HTML). Lo de la persona va tal cual
-// en un bloque de piedra; lo de Fogar, en Markdown sobre la noche (`MarkdownTexto`). Una respuesta que
-// llega lleva el cursor al final; una que no terminó bien dice por qué debajo.
-import { ref, watch } from 'vue'
-import type { StackMode, StackRow } from '@/lib/toolStack'
+// en un bloque de piedra; lo de Fogar, en Markdown sobre la noche (`MarkdownTexto`), con sus pasos donde
+// ocurrieron (los de antes del texto, encima; los de después, debajo). Una respuesta que llega lleva el
+// cursor al final; una que no terminó bien dice por qué debajo.
+import { computed, ref, watch } from 'vue'
+import { replyPieces, type StackMode, type StackRow } from '@/lib/toolStack'
 import MarkdownTexto from './MarkdownTexto'
 import ToolStack from './ToolStack.vue'
 
@@ -34,6 +35,27 @@ const props = defineProps<{
 // Once live: the time and the reply's first words fade in when they appear (never on a history mount).
 const fueVivo = ref(props.pila?.modo === 'live')
 watch(() => props.pila?.modo, (m) => m === 'live' && (fueVivo.value = true))
+// Each group of steps is its own stack at its place in the text. It stays live while nothing follows it
+// (or one of its steps still runs); one group alone keeps the turn's times, several each their own span.
+// With no steps, a live turn ends in an empty stack («Pensando»), the same `g0` its first step fills.
+const piezas = computed(() => {
+  const p = props.pila
+  if (props.propio || !p) return null
+  const pieces = replyPieces(props.texto, p.rows).filter((x) => x.kind === 'steps' || x.text.trim())
+  if (!p.rows.length) pieces.push({ kind: 'steps', key: 'g0', rows: [], at: props.texto.length })
+  const grupos = pieces.filter((x) => x.kind === 'steps').length
+  return pieces.map((x, i) => {
+    if (x.kind === 'text') return { ...x, ultimo: i === pieces.length - 1 }
+    const vivo = p.modo === 'live' && (i === pieces.length - 1 || x.rows.some((r) => r.kind === 'step' && r.state === 'running'))
+    const modo: StackMode = p.modo === 'live' ? (vivo ? 'live' : 'done') : p.modo
+    if (grupos === 1) return { ...x, pila: { rows: x.rows, modo, startedAt: p.startedAt, endedAt: p.endedAt } }
+    const pasos = x.rows.flatMap((r) => (r.kind === 'step' ? [r] : []))
+    const desde = pasos.length ? Math.min(...pasos.map((r) => r.since)) : null
+    const fins = pasos.map((r) => (r.ms == null ? null : r.since + r.ms))
+    const hasta = fins.length && fins.every((f) => f != null) ? Math.max(...(fins as number[])) : null
+    return { ...x, pila: { rows: x.rows, modo, startedAt: desde, endedAt: hasta } }
+  })
+})
 const articulo = ref<HTMLElement | null>(null)
 const guardarFoco = (el: Element) => el.contains(document.activeElement) && articulo.value?.focus()
 </script>
@@ -43,18 +65,29 @@ const guardarFoco = (el: Element) => el.contains(document.activeElement) && arti
     <p class="cab fg-meta">
       <span class="quien">{{ quien }}</span><template v-if="push"> · sin que le preguntaras</template><span v-if="hora" class="hora" :class="{ llega: fueVivo, oculta: pila?.modo === 'live' }"> · <time>{{ hora }}</time></span>
     </p>
-    <MarkdownTexto v-if="!propio && texto" class="texto" :class="{ escribiendo, llega: pila?.modo === 'live' }" :text="texto" :tarjetas="!escribiendo" />
+    <template v-if="piezas">
+      <template v-for="pz in piezas" :key="pz.key">
+        <!-- An empty stack is only for a live turn: one that ends without steps closes it, then it leaves. -->
+        <Transition v-if="pz.kind === 'steps'" name="pila" @before-leave="guardarFoco">
+          <ToolStack v-if="pz.rows.length || pz.pila.modo === 'live'" v-bind="pz.pila" />
+        </Transition>
+        <MarkdownTexto
+          v-else
+          class="texto"
+          :class="{ escribiendo: escribiendo && pz.ultimo, llega: pila?.modo === 'live' }"
+          :text="pz.text"
+          :tarjetas="!escribiendo"
+        />
+      </template>
+      <p v-if="!texto && !aviso && !escribiendo" class="texto fg-tenue">(sin texto)</p>
+    </template>
+    <MarkdownTexto v-else-if="!propio && texto" class="texto" :class="{ escribiendo, llega: pila?.modo === 'live' }" :text="texto" :tarjetas="!escribiendo" />
     <!-- No text yet: what it is doing IS the message (no lone caret block above a tiny line); with a
          stack, its line says it. -->
     <p v-else-if="escribiendo && !propio && !pila" class="trabajando" aria-hidden="true">{{ progreso || 'Pensando…' }}</p>
     <p v-else-if="texto || (escribiendo && !pila)" class="texto" :class="{ escribiendo }">{{ texto }}</p>
     <p v-else-if="!aviso && !escribiendo" class="texto fg-tenue">(sin texto)</p>
     <p v-if="escribiendo && progreso && texto && !pila" class="progreso fg-meta" aria-hidden="true">{{ progreso }}</p>
-    <!-- Below the reply, live and done: the text never moves when the line changes, ends or leaves
-         (a turn without steps removes it, closing first). -->
-    <Transition name="pila" @before-leave="guardarFoco">
-      <ToolStack v-if="pila && (pila.modo === 'live' || pila.rows.length)" v-bind="pila" />
-    </Transition>
     <!-- Sin región viva propia: el progreso lo anuncia ConversacionView en una sola, fuera de `.vivos`
          (regiones anidadas se anuncian dos veces). -->
     <p v-if="aviso" class="aviso" :aria-live="avisoCallado ? 'off' : undefined">{{ aviso }}</p>

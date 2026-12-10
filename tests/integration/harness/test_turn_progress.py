@@ -102,10 +102,12 @@ async def test_tool_progress_carries_the_name_only(harness, db_engine, no_rate_c
 
 
 async def test_without_tool_calls_enabled_nothing_of_the_tool_but_its_name(harness, no_rate_cap):
+    """The progress line says the name only and no raw `tool_call` goes out; what the call did
+    travels only in its `turn_step` (5.10)."""
     client, msgs = await _turn(harness, "progress")
     assert ("tool", "ha_call_service") in progress(msgs)
     assert not of_type(msgs, "tool_call")
-    assert not [raw for raw in client.raw_texts if "SECRET" in raw]
+    assert not [raw for raw in client.raw_texts if "SECRET" in raw and '"turn_step"' not in raw]
 
 
 async def test_unknown_phase_and_unsafe_tool_name_are_not_forwarded(harness, no_rate_cap):
@@ -235,16 +237,16 @@ async def test_agent_events_of_other_streams_neither_open_nor_close_a_push(harne
 
 
 async def test_steps_arrive_numbered_with_their_duration(harness, no_rate_cap):
-    """5.9: `turn_step`, inside the turn, only for `status` clients, name only."""
+    """5.9: `turn_step`, inside the turn, only for `status` clients. 5.10: with what the call did."""
     client, msgs = await _turn(harness, "progress")
     steps = of_type(msgs, "turn_step")
     assert [(m["step"], m["name"], m["state"]) for m in steps] == [
         (1, "ha_call_service", "running"), (1, "ha_call_service", "done"),
     ]
     assert steps[0]["ms"] is None and isinstance(steps[1]["ms"], int)
-    assert set(steps[0]) == {"type", "turn_id", "step", "name", "state", "ms"}
+    assert set(steps[0]) == {"type", "turn_id", "step", "name", "state", "ms", "detail", "input", "output"}
+    assert steps[0]["detail"] == "SECRET-ARG" and steps[1]["output"] == "SECRET-RESULT"
     kinds = [m["type"] for m in msgs if isinstance(m, dict)]
     assert kinds.index("turn_start") < kinds.index("turn_step") < kinds.index("turn_end")
-    assert not [raw for raw in client.raw_texts if '"turn_step"' in raw and "SECRET" in raw]
     _, plain = await _turn(harness, "progress", output_mode=("text",))
     assert not of_type(plain, "turn_step")

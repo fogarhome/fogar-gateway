@@ -207,9 +207,10 @@ async def test_events_without_audio_never_takes_the_push_from_its_websocket(sess
     assert texts(tv_ws) == ["suena"]
 
 
-async def test_steps_arrive_as_turn_step_with_only_name_state_and_duration(hub, events):
+async def test_steps_arrive_as_turn_step_with_what_the_call_did(hub, events):
     """5.9: each tool is a numbered step; its end carries a duration; a device that opens its
-    stream mid-turn gets the steps so far right after its `turn_start`."""
+    stream mid-turn gets the steps so far right after its `turn_start`. 5.10: the step shows the
+    call (detail, input, output), like the reply itself, whatever `tool_calls_enabled` says."""
     device = events.open(_client(), ClientConfig())  # tool_calls_enabled: off
     channel = await push(hub, HOME, end=False)
     tool = {"name": "exec", "toolCallId": "tc-1", "args": {"command": "gh pr list --secret"}}
@@ -222,7 +223,9 @@ async def test_steps_arrive_as_turn_step_with_only_name_state_and_duration(hub, 
     assert [(e["step"], e["name"], e["state"]) for e in steps] == [(1, "exec", "running"), (1, "exec", "failed")]
     assert steps[0]["ms"] is None and isinstance(steps[1]["ms"], int)
     assert all(e["conversation"] == "conv-home" for e in steps)
-    assert "secret" not in json.dumps(_events(device))
+    assert (steps[0]["detail"], steps[0]["input"], steps[0]["output"]) == ("gh pr list --secret",) * 2 + (None,)
+    assert steps[1]["output"] == "secret"
+    assert not any(e["type"] == "tool_call" for _, e in _events(device))
     late = events.open(_client("late"), ClientConfig())
     kinds = [(e["type"], e.get("state")) for _, e in _events(late)]
     assert kinds[kinds.index(("turn_start", None)) + 1] == ("turn_step", "failed")
@@ -253,5 +256,5 @@ async def test_a_tool_call_says_using_it_with_only_its_name(hub, events):
     progress = [e for _, e in _events(device) if e["type"] == "turn_progress"]
     assert [(p["phase"], p["tool"]) for p in progress] == [("tool", "exec"), ("thinking", None)]
     assert all(p["conversation"] == "conv-home" for p in progress)
-    assert "secret" not in json.dumps(_events(device))
+    assert "secret" not in json.dumps(progress)  # the progress line: the name only
     assert not any(e["type"] == "tool_call" for _, e in _events(device))

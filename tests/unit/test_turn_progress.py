@@ -4,13 +4,19 @@ import pytest
 
 from fogar_gateway.services.openclaw.models import ToolCallEvent
 from fogar_gateway.services.turn_progress import (
+    DETAIL_MAX,
+    INPUT_MAX,
     MAX_STEPS,
+    OUTPUT_MAX,
     Progress,
     Step,
     TurnProgress,
     TurnSteps,
     chat_status_phase,
     safe_tool_name,
+    step_detail,
+    step_input,
+    step_output,
 )
 
 # ChatRunStartupPhaseSchema de OpenClaw 2026.10.5, en su orden.
@@ -213,7 +219,30 @@ def test_repeats_unpaired_results_and_unsafe_names():
     assert steps.apply(_tool("start", "x", name="rm -rf /")).name is None
     assert Step(3, None, "running").message("t-1") == {
         "type": "turn_step", "turn_id": "t-1", "step": 3, "name": None, "state": "running", "ms": None,
+        "detail": None, "input": None, "output": None,
     }
+
+
+def test_a_step_shows_what_the_call_did():
+    """5.10: the step carries a one-line detail and the call's input; its end adds the output."""
+    steps = TurnSteps()
+    start = ToolCallEvent("start", "exec", "c1", args={"command": "git  status\n-s", "workdir": "/repo"})
+    running = steps.apply(start)
+    assert (running.detail, running.input, running.output) == ("git status -s", "git  status\n-s", None)
+    done = steps.apply(ToolCallEvent("result", "exec", "c1", result="M a.py", is_error=False))
+    assert (done.state, done.detail, done.input, done.output) == ("done", "git status -s", "git  status\n-s", "M a.py")
+
+
+def test_detail_input_and_output_are_bounded():
+    assert step_detail({"limit": 3, "path": "notas/hoy.md"}) == "notas/hoy.md"
+    assert step_detail({"zz": "otra"}) == "otra"  # no known key: the first text
+    assert step_detail({"n": 1}) is None and step_detail(None) is None
+    assert len(step_detail({"query": "x" * 999})) == DETAIL_MAX
+    assert step_input({"path": "a.md"}) == '{\n  "path": "a.md"\n}'
+    assert step_input({}) is None and step_input("  ") is None
+    big = step_input({"text": "x" * 9999})
+    assert len(big) == INPUT_MAX and big.endswith("…")
+    assert len(step_output("y" * 99999)) == OUTPUT_MAX and step_output("") is None
 
 
 def test_steps_stop_at_the_cap():

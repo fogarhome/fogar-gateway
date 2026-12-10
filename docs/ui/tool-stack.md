@@ -8,6 +8,31 @@ Margen, Cronograma (round 1); Desde el renglón, Mínimo (motion). Decision note
 (no new tokens). "Must" is normative; every string in «» is exact. **The marks (✓, ▲, rings) in this
 document were replaced on 2026-12-09 by [`status-marks.md`](status-marks.md)**, which wins where they differ.
 
+> **Changed 2026-12-10 (5.10, Sito after testing on green-house), wins over the rest of this document:**
+>
+> 1. **Each stack in its place.** The steps go where they happened in the reply: those before any
+>    text above it, those after it below, those in between at their point (`replyPieces` in
+>    `lib/toolStack.ts`; live, a step's place is the reply's length when it first arrives; in the
+>    history, the step's `at`). Steps at the same point make one stack; stacks are keyed `g0`, `g1`…
+>    by order. A stack is live while nothing follows it or one of its steps still runs; with several
+>    stacks each shows its own span (first start → last end), one alone the turn's times. With no
+>    steps, a live turn ends in the empty «Pensando» stack, the same `g0` its first step fills.
+>    Joining mid-turn, the steps so far go after the text so far (the snapshot has no places).
+> 2. **Real names, never «una herramienta externa».** A known tool keeps its phrase (§4); `tv_*`
+>    and `ha_*` as before; a server tool (`<server>__<tool>`, `mcp__` dropped) reads «Usando
+>    <Server>» (underscores and dashes as spaces, first letter up) with its own tool name on the
+>    second line; any other name reads «Usando <name>» (cut at a word ~40); `null` reads «Usando una
+>    herramienta». Type: the known one, else the server or the name in lowercase; `null` «herramientas».
+> 3. **What the call did.** The second line is the tool's own name (server tools) and the call's
+>    `detail` (the command, the query, the path…) joined by « · », cut at a word ~80 with `title`
+>    and `dir="auto"`; the screen reader hears it after the row's sentence.
+> 4. **Rows open.** A step with `input` or `output` is a `<button>` (`aria-expanded`,
+>    `aria-controls`, a 12 px chevron in a fifth column) that unfolds, with the same Cortina motion,
+>    «Entrada» and «Salida» («Error» in `--error` for a failed step): monospace 12.5 px, `pre-wrap`,
+>    at most 240 px tall and scrolling inside (`tabindex="0"`, labelled by its title), as text, never
+>    HTML. Sito reversed «ni argumentos ni resultados» (2026-12-08) for this.
+> 5. **One step alone** says what it did on the line («Buscando herramientas · 1,2 s»), not «1 paso».
+
 ## 1. Purpose
 
 Show what Fogar did to produce a reply (tools used, failures, approvals, time) in one quiet line

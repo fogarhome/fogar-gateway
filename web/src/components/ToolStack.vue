@@ -66,6 +66,14 @@ watch(
     }
   },
 )
+// A step that says what it did (input or output) opens in place to show it, like a terminal.
+const abiertos = reactive(new Set<string>())
+const conDetalle = (row: StackRow) => row.kind === 'step' && (row.input !== null || row.output !== null)
+function abrirPaso(key: string): void {
+  if (abiertos.has(key)) abiertos.delete(key)
+  else abiertos.add(key)
+}
+
 // The finished summary fades in from 0.4 only after a live turn (never on a history mount).
 const fueVivo = ref(props.modo === 'live')
 watch(() => props.modo, (m) => m === 'live' && (fueVivo.value = true))
@@ -138,16 +146,46 @@ Icono.props = ['tipo']
               tabindex="-1"
             >
               <div class="paso-in">
-                <div class="paso-c" aria-hidden="true">
+                <component
+                  :is="conDetalle(row) ? 'button' : 'div'"
+                  :type="conDetalle(row) ? 'button' : undefined"
+                  class="paso-c"
+                  :class="{ abre: conDetalle(row) }"
+                  :aria-expanded="conDetalle(row) ? abiertos.has(row.key) : undefined"
+                  :aria-controls="conDetalle(row) ? `${id}-${row.key}` : undefined"
+                  @click="conDetalle(row) && abrirPaso(row.key)"
+                >
                   <Icono :key="view.icon" :tipo="view.icon" />
-                  <span class="fr" :title="view.phrase">{{ view.phrase }}</span>
-                  <span class="cola">
+                  <span class="fr" :title="view.phrase" aria-hidden="true">{{ view.phrase }}</span>
+                  <span class="cola" aria-hidden="true">
                     <span v-if="view.word" :key="view.state" class="est" :class="view.state">{{ view.word }}</span>
                     <span v-if="view.duration !== null" class="dur">{{ view.duration }}</span>
                   </span>
-                  <span v-if="view.sub" class="sub" :title="view.sub.title" dir="auto">{{ view.sub.text }}</span>
+                  <FgIcono v-if="conDetalle(row)" nombre="derecha" :tam="12" class="ch" aria-hidden="true" />
+                  <span v-if="view.sub" class="sub" :title="view.sub.title" dir="auto" aria-hidden="true">{{ view.sub.text }}</span>
+                  <span class="fg-solo-lector">{{ view.spoken }}</span>
+                </component>
+                <div
+                  v-if="row.kind === 'step' && conDetalle(row)"
+                  :id="`${id}-${row.key}`"
+                  class="io"
+                  :class="{ abierto: abiertos.has(row.key) }"
+                >
+                  <div class="io-dentro">
+                    <template v-for="[titulo, texto] in [['Entrada', row.input], [row.state === 'failed' ? 'Error' : 'Salida', row.output]] as const" :key="titulo">
+                      <div v-if="texto !== null" class="io-b">
+                        <span :id="`${id}-${row.key}-${titulo}`" class="io-t">{{ titulo }}</span>
+                        <pre
+                          class="io-pre"
+                          :class="{ error: titulo === 'Error' }"
+                          tabindex="0"
+                          dir="auto"
+                          :aria-labelledby="`${id}-${row.key}-${titulo}`"
+                        >{{ texto }}</pre>
+                      </div>
+                    </template>
+                  </div>
                 </div>
-                <span class="fg-solo-lector">{{ view.spoken }}</span>
               </div>
             </li>
           </ol>
@@ -357,13 +395,47 @@ Icono.props = ['tipo']
 }
 .paso-c {
   display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) auto auto;
+  grid-template-columns: 16px minmax(0, 1fr) auto auto 12px;
   column-gap: 10px;
   align-items: center;
   padding: 5px 0;
   font-size: 13.5px;
   line-height: 20px;
   color: var(--hueso-suave);
+}
+/* A step that opens: the whole row is its button; the chevron says it. */
+button.paso-c {
+  width: 100%;
+  margin: 0 -6px;
+  padding: 5px 6px;
+  box-sizing: content-box;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    color var(--t-rapido) ease,
+    background-color var(--t-rapido) ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  button.paso-c:hover {
+    color: var(--hueso);
+    background: var(--velo);
+  }
+}
+.ch {
+  grid-column: 5;
+  grid-row: 1;
+  align-self: center;
+  color: var(--hueso-tenue);
+  transition: transform 160ms var(--ease-out);
+}
+.paso-c[aria-expanded='true'] .ch {
+  transform: rotate(90deg);
 }
 .paso-c > .ico {
   grid-column: 1;
@@ -402,6 +474,58 @@ Icono.props = ['tipo']
 }
 .dos .paso-c > .ico {
   margin-top: 3px;
+}
+/* What the call got and gave back: monospace, scrolls inside its own box, never widens the list. */
+.io {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition:
+    grid-template-rows 160ms var(--ease-out),
+    visibility 0s linear 160ms;
+}
+.io.abierto {
+  grid-template-rows: 1fr;
+  visibility: visible;
+  transition:
+    grid-template-rows 220ms var(--ease-out),
+    visibility 0s;
+}
+.io-dentro {
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 0 8px 26px;
+  margin: 0 -4px;
+  padding-inline-end: 4px;
+}
+.io-b {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.io-t {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--hueso-tenue);
+}
+.io-pre {
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--velo);
+  color: var(--hueso-suave);
+  font: 400 12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.io-pre.error {
+  color: var(--error);
 }
 /* Long things (a clean name, an approval) never widen the list: cut or wrapped inside it. */
 .sub {
@@ -449,7 +573,13 @@ Icono.props = ['tipo']
     row-gap: 0;
   }
   .paso-c {
-    grid-template-columns: 16px minmax(0, 1fr);
+    grid-template-columns: 16px minmax(0, 1fr) 12px;
+  }
+  .ch {
+    grid-column: 3;
+  }
+  .io-dentro {
+    padding-left: 0;
   }
   .paso:not(.permiso) .fr {
     white-space: normal;
@@ -512,6 +642,9 @@ Icono.props = ['tipo']
   /* The space opens and closes at once; opening and a new step only fade; no rotation, no scale. */
   .plegable,
   .abierta .plegable,
+  .io,
+  .io.abierto,
+  .ch,
   .chev,
   .dentro,
   .pila-leave-active {

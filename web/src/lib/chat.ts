@@ -1,7 +1,7 @@
 import { NOT_IN_OPENCLAW, ownText, TOOL_PROGRESS, TURN_PROGRESS, turnErrorText } from './labels'
 import type { Approval } from './approvals'
 import { reconnectClass, type Reconnect } from './closeCodes'
-import { applyStep, approvalRow, endAnnouncement, type StackRow } from './toolStack'
+import { applyStep, approvalRow, endAnnouncement, stepPhrase, type StackRow } from './toolStack'
 
 // El chat del panel (docs/client-protocol.md §16): lo que llega por `/events`, cómo queda en pantalla y
 // qué hacer cuando algo se corta. Sin Vue ni red: lo usa `chatSession.ts` y se prueba solo.
@@ -20,7 +20,7 @@ export type ServerMessage =
     }
   | { type: 'token'; turn_id: string; text: string }
   | { type: 'turn_progress'; turn_id: string; phase: string; tool?: string | null }
-  | { type: 'turn_step'; turn_id: string; step: number; name: string | null; state: string; ms: number | null }
+  | { type: 'turn_step'; turn_id: string; step: number; name: string | null; state: string; ms: number | null; detail?: string | null; input?: string | null; output?: string | null }
   | { type: 'turn_end'; turn_id: string; reason?: string }
   | { type: 'error'; code: string; message: string; fatal: boolean; turn_id?: string }
   | { type: 'status'; service: string; state: string }
@@ -80,7 +80,7 @@ export function progressText(progress: TurnProgress): string {
     if (!progress.tool) return 'Usando una herramienta…'
     if (progress.tool.startsWith('tv_')) return 'Usando la tele…'
     if (progress.tool.startsWith('ha_')) return 'Usando la casa…'
-    return ownText(TOOL_PROGRESS, progress.tool) ?? `Usando ${progress.tool}…`
+    return ownText(TOOL_PROGRESS, progress.tool) ?? `${stepPhrase(progress.tool)}…`
   }
   return ownText(TURN_PROGRESS, progress.phase) ?? 'Trabajando…'
 }
@@ -194,7 +194,7 @@ export class ChatLog {
         const m = msg as Extract<ServerMessage, { type: 'turn_step' }>
         const line = this.turn(m.turn_id)
         if (!line?.steps || line.state !== 'streaming') return false
-        return applyStep(line.steps, m, Date.parse(at))
+        return applyStep(line.steps, m, Date.parse(at), line.text.length)
       }
       case 'error': {
         const m = msg as Extract<ServerMessage, { type: 'error' }>
@@ -241,7 +241,7 @@ export class ChatLog {
   addApproval(approval: Pick<Approval, 'id' | 'title' | 'outcome' | 'by'>): boolean {
     const line = this.ownOpenTurn()
     if (!line?.steps || !approval.outcome || line.steps.some((r) => r.kind === 'approval' && r.id === approval.id)) return false
-    line.steps.push(approvalRow(approval))
+    line.steps.push(approvalRow(approval, line.text.length))
     return true
   }
 
@@ -271,7 +271,8 @@ export class ChatLog {
       return
     }
     // The turn goes on in `rest`, and so does its stack (its steps keep arriving there).
-    const rest: ChatLine = { ...open, key: `${open.key}+${message.key}`, text: '', at: message.at, progress: null }
+    // Its steps so far go to the top of `rest`: they happened before the text that follows.
+    const rest: ChatLine = { ...open, key: `${open.key}+${message.key}`, text: '', at: message.at, progress: null, steps: open.steps?.map((r) => ({ ...r, at: 0 })) }
     open.steps = undefined
     open.state = 'ended'
     open.reason = 'done'
