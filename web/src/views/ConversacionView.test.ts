@@ -245,7 +245,7 @@ describe('ConversacionView: regiones vivas (C7)', () => {
     })
     const el = await mount()
     await new Promise((r) => setTimeout(r, 80))
-    expect(el.querySelector('.pila .linea')?.textContent).toContain('1 paso')
+    expect(el.querySelector('.pila .linea')?.textContent).toContain('Ejecutando un comando')
     const fuera = [...el.querySelectorAll('[aria-live]:not([aria-live="off"])')].filter((r) => !r.closest('.vivos'))
     expect(fuera.map(leido).join('')).toBe('')
   })

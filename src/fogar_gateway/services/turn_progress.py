@@ -14,11 +14,12 @@ uno cada `PROGRESS_MIN_INTERVAL_S`; lo que llega antes se aplaza y sale solo el 
 El envío, siempre entre `turn_start` y `turn_end`, es de `services/turns.py`.
 """
 
+import json
 import logging
 import re
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from fogar_gateway.services.openclaw.models import ToolCallEvent
@@ -153,19 +154,74 @@ StepState = Literal["running", "done", "failed"]
 MAX_STEPS = 200  # por turno; los que pasen no se cuentan (client-protocol §5)
 
 
+# Lo que un paso enseña de su herramienta (5.10, decisión de Sito del 10 dic: como Claude Code). Va a
+# quien ve la conversación, como el texto de la respuesta; nunca a un log ni a `gateway_stats`.
+DETAIL_MAX = 200  # la línea corta: el comando, la búsqueda, la ruta…
+INPUT_MAX = 4000
+OUTPUT_MAX = 8000
+# Los argumentos que dicen qué hace una herramienta, por orden de preferencia.
+_DETAIL_KEYS = (
+    "command", "cmd", "query", "q", "url", "path", "file_path", "filePath", "file",
+    "pattern", "entity_id", "name", "title", "prompt", "text",
+)
+
+
+def clip(text: str, limit: int) -> str:
+    """`text` recortado a `limit` caracteres, con «…» si se cortó."""
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def step_detail(args: object) -> str | None:
+    """Una línea que dice qué hace la llamada (el comando, la búsqueda, la ruta…); None sin nada."""
+    if not isinstance(args, dict):
+        return None
+    keys = [k for k in _DETAIL_KEYS if k in args] + [k for k in args if k not in _DETAIL_KEYS]
+    for key in keys:
+        value = args[key]
+        if isinstance(value, str) and value.strip():
+            return clip(" ".join(value.split()), DETAIL_MAX)
+    return None
+
+
+def step_input(args: object) -> str | None:
+    """La entrada de la llamada: el comando tal cual si es solo eso, si no sus argumentos en JSON."""
+    if isinstance(args, str):
+        return clip(args, INPUT_MAX) if args.strip() else None
+    if not isinstance(args, dict) or not args:
+        return None
+    command = args.get("command")
+    if isinstance(command, str) and set(args) <= {"command", "workdir", "cwd", "timeout"}:
+        return clip(command, INPUT_MAX)
+    try:
+        text = json.dumps(args, ensure_ascii=False, indent=2, default=str)
+    except (TypeError, ValueError):  # p. ej. una referencia circular: sin entrada
+        return None
+    return clip(text, INPUT_MAX)
+
+
+def step_output(result: object) -> str | None:
+    """La salida de la llamada (su texto), recortada."""
+    return clip(result, OUTPUT_MAX) if isinstance(result, str) and result.strip() else None
+
+
 @dataclass(frozen=True)
 class Step:
-    """Un paso (una herramienta) de un turno: solo número, nombre seguro, estado y duración."""
+    """Un paso (una herramienta) de un turno: número, nombre seguro, estado, duración y lo que
+    se ve de la llamada (`detail`, `input`, `output`, recortados)."""
 
     n: int
-    name: str | None  # `safe_tool_name`: None = «una herramienta externa»
+    name: str | None  # `safe_tool_name`: None = sin nombre válido
     state: StepState
     ms: int | None = None  # solo al terminar
+    detail: str | None = None
+    input: str | None = None
+    output: str | None = None  # solo al terminar
 
     def message(self, turn_id: str) -> dict:
         return {
             "type": "turn_step", "turn_id": turn_id, "step": self.n,
             "name": self.name, "state": self.state, "ms": self.ms,
+            "detail": self.detail, "input": self.input, "output": self.output,
         }
 
 
@@ -185,7 +241,10 @@ class TurnSteps:
         if tool_call.phase == "start":
             if len(self._steps) >= MAX_STEPS or (call_id is not None and call_id in self._open):
                 return None
-            step = Step(len(self._steps) + 1, safe_tool_name(tool_call.name), "running")
+            step = Step(
+                len(self._steps) + 1, safe_tool_name(tool_call.name), "running",
+                detail=step_detail(tool_call.args), input=step_input(tool_call.args),
+            )
             self._steps.append(step)
             if call_id is not None:  # sin id no se puede emparejar con su result
                 self._open[call_id] = (step.n, self._clock())
@@ -195,7 +254,10 @@ class TurnSteps:
             return None
         n, started = opened
         state: StepState = "failed" if tool_call.is_error else "done"
-        step = Step(n, self._steps[n - 1].name, state, round((self._clock() - started) * 1000))
+        step = replace(
+            self._steps[n - 1], state=state, ms=round((self._clock() - started) * 1000),
+            output=step_output(tool_call.result),
+        )
         self._steps[n - 1] = step
         return step
 

@@ -16,6 +16,12 @@ export interface StepRow {
   ms: number | null
   /** Client clock (ms) when this browser first saw it: the live counter of a running step. */
   since: number
+  /** What the call did (5.10): one line (the command, the query, the path…), its input and its output. */
+  detail: string | null
+  input: string | null
+  output: string | null
+  /** Where it happened in the reply's text (its length then, UTF-16 units): the stack goes there. */
+  at: number
 }
 export interface ApprovalRow {
   kind: 'approval'
@@ -24,6 +30,7 @@ export interface ApprovalRow {
   title: string
   decision: ApprovalOutcome
   by: string | null
+  at: number
 }
 export type StackRow = StepRow | ApprovalRow
 /** `live`: the turn is open; `done`: it ended here; `history`: reopened (no times at all). */
@@ -35,31 +42,66 @@ export const ROW_CAP = 10
 
 const STATES = new Set<string>(['running', 'done', 'failed'])
 
-/** Applies a `turn_step` to a turn's rows: a repeated `step` updates its row in place. */
-export function applyStep(rows: StackRow[], msg: Record<string, unknown>, now: number): boolean {
+const text = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
+const offset = (v: unknown): number => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : 0)
+
+/** Applies a `turn_step` to a turn's rows: a repeated `step` updates its row in place. A new one is
+ * placed at `textLength`, how much of the reply had arrived when it started. */
+export function applyStep(rows: StackRow[], msg: Record<string, unknown>, now: number, textLength = 0): boolean {
   const { step, state } = msg
   if (typeof step !== 'number' || !Number.isInteger(step) || step < 1 || typeof state !== 'string' || !STATES.has(state)) return false
   const name = typeof msg.name === 'string' ? msg.name : null
   const ms = typeof msg.ms === 'number' && Number.isFinite(msg.ms) && msg.ms >= 0 ? msg.ms : null
   const row = rows.find((r): r is StepRow => r.kind === 'step' && r.step === step)
-  if (row) Object.assign(row, { name, state, ms })
-  else rows.push({ kind: 'step', key: `s${step}`, step, name, state: state as StepState, ms, since: now })
+  const call = { detail: text(msg.detail) ?? row?.detail ?? null, input: text(msg.input) ?? row?.input ?? null, output: text(msg.output) ?? row?.output ?? null }
+  if (row) Object.assign(row, { name, state, ms, ...call })
+  else rows.push({ kind: 'step', key: `s${step}`, step, name, state: state as StepState, ms, since: now, ...call, at: textLength })
   return true
 }
 
-/** The rows of a history message (`steps: [{name, state}]`, `done`/`failed` only). */
+/** The rows of a history message (`steps: [{name, state, detail, input, output, at}]`, `done`/`failed` only). */
 export function historyRows(steps: unknown): StepRow[] {
   if (!Array.isArray(steps)) return []
-  return steps.flatMap((s: { name?: unknown; state?: unknown } | null, i) =>
+  return steps.flatMap((s: Record<string, unknown> | null, i) =>
     s && (s.state === 'done' || s.state === 'failed')
-      ? [{ kind: 'step' as const, key: `s${i + 1}`, step: i + 1, name: typeof s.name === 'string' ? s.name : null, state: s.state, ms: null, since: 0 }]
+      ? [{
+          kind: 'step' as const, key: `s${i + 1}`, step: i + 1, name: text(s.name), state: s.state, ms: null, since: 0,
+          detail: text(s.detail), input: text(s.input), output: text(s.output), at: offset(s.at),
+        }]
       : [],
   )
 }
 
-/** A resolved approval as a row of the open turn's stack. */
-export function approvalRow(a: Pick<Approval, 'id' | 'title' | 'outcome' | 'by'>): ApprovalRow {
-  return { kind: 'approval', key: `a-${a.id}`, id: a.id, title: a.title, decision: a.outcome ?? 'resolved', by: a.by }
+/** A resolved approval as a row of the open turn's stack, at `textLength` of the reply. */
+export function approvalRow(a: Pick<Approval, 'id' | 'title' | 'outcome' | 'by'>, textLength = 0): ApprovalRow {
+  return { kind: 'approval', key: `a-${a.id}`, id: a.id, title: a.title, decision: a.outcome ?? 'resolved', by: a.by, at: textLength }
+}
+
+/** A piece of a reply, in order: its text, or a stack of the steps that happened at that point. */
+export type ReplyPiece = { kind: 'text'; key: string; text: string } | { kind: 'steps'; key: string; rows: StackRow[]; at: number }
+
+/**
+ * The reply cut where its steps happened (5.10): steps before any text go above it, steps after it
+ * below, and those in between at their place. Steps at the same point make one stack. Stacks are keyed
+ * by their order (`g0`, `g1`…): steps only ever arrive further on, so a stack keeps its key.
+ */
+export function replyPieces(text: string, rows: StackRow[]): ReplyPiece[] {
+  const groups = new Map<number, StackRow[]>()
+  for (const r of rows) {
+    const at = Math.min(r.at, text.length)
+    groups.set(at, [...(groups.get(at) ?? []), r])
+  }
+  const pieces: ReplyPiece[] = []
+  let from = 0
+  for (const at of [...groups.keys()].sort((a, b) => a - b)) {
+    const chunk = text.slice(from, at)
+    if (chunk.trim()) pieces.push({ kind: 'text', key: `x${from}`, text: chunk })
+    pieces.push({ kind: 'steps', key: `g${pieces.filter((p) => p.kind === 'steps').length}`, rows: groups.get(at)!, at })
+    from = at
+  }
+  const rest = text.slice(from)
+  if (rest.trim() || !pieces.length) pieces.push({ kind: 'text', key: `x${from}`, text: rest })
+  return pieces
 }
 
 export function rowState(row: StackRow, mode: StackMode): RowState {
@@ -69,32 +111,41 @@ export function rowState(row: StackRow, mode: StackMode): RowState {
 
 // ── Names ─────────────────────────────────────────────────────────────────
 
-const EXTERNAL = 'Usando una herramienta externa'
+const lookup = (texts: Record<string, string>, name: string) => ownText(texts, name) ?? ownText(texts, name.toLowerCase())
 
-function known(name: string | null): boolean {
-  return name != null && (name.startsWith('tv_') || name.startsWith('ha_') || ownText(TOOL_STEP, name) !== undefined)
+/** A tool of a server (`<server>__<tool>`, also `mcp__<server>__<tool>`): its server, readable, and
+ * the tool's own name; `null` for a plain name. */
+export function serverTool(name: string | null): { server: string; tool: string } | null {
+  const parts = name?.split('__').filter(Boolean) ?? []
+  if (parts.length < 2) return null
+  const tool = parts.pop()!
+  if (parts.length > 1 && parts[0]!.toLowerCase() === 'mcp') parts.shift()
+  const server = parts.join(' ').replace(/[_-]+/g, ' ').trim()
+  return { server: server.charAt(0).toUpperCase() + server.slice(1), tool }
 }
 
-/** The step's phrase, the same gerund live and finished («Buscando en la web»). */
+/** The step's phrase, the same gerund live and finished: «Buscando en la web», «Usando Obsidian»,
+ * «Usando toolsearch». Never «una herramienta externa»: a tool always says its name. */
 export function stepPhrase(name: string | null): string {
   if (name?.startsWith('tv_')) return 'Usando la tele'
   if (name?.startsWith('ha_')) return 'Usando la casa'
-  return (name != null && ownText(TOOL_STEP, name)) || EXTERNAL
+  if (name == null) return 'Usando una herramienta'
+  return lookup(TOOL_STEP, name) ?? `Usando ${cutAtWord(serverTool(name)?.server ?? name, 40)}`
 }
 
-/** The step's kind in the summary («memoria», «tele»). */
+/** The step's kind in the summary («memoria», «tele», «obsidian»). */
 export function stepType(name: string | null): string {
   if (name?.startsWith('tv_')) return 'tele'
   if (name?.startsWith('ha_')) return 'casa'
-  return (name != null && ownText(TOOL_TYPE, name)) || 'herramientas externas'
+  if (name == null) return 'herramientas'
+  return lookup(TOOL_TYPE, name) ?? (serverTool(name)?.server ?? name).toLowerCase()
 }
 
-/** An unknown tool's clean name for its second line (`short`, cut at a word) and `title` (`full`);
- * `null` for a known tool or when nothing is left (never a fallback). */
-export function externalName(name: string | null): { short: string; full: string } | null {
-  if (name == null || known(name)) return null
-  const full = name.split('__').pop()!.replace(/[^\p{L}\p{N}]+/gu, ' ').trim().toLowerCase()
-  return full ? { full, short: cutAtWord(full, 40) } : null
+/** The step's second line: a server tool's own name and what the call did («vault_read · notas/hoy.md»);
+ * `null` when there is nothing to add. `full` is the uncut text (`title`). */
+export function stepSub(row: Pick<StepRow, 'name' | 'detail'>): { short: string; full: string } | null {
+  const full = [serverTool(row.name)?.tool, row.detail].filter(Boolean).join(' · ')
+  return full ? { full, short: cutAtWord(full, 80) } : null
 }
 
 function cutAtWord(text: string, max: number): string {
@@ -238,10 +289,13 @@ export function lineView(rows: StackRow[], mode: StackMode, startedAt: number | 
     pieces.push({ text, tone })
     spoken.push(said)
   }
-  if (t.steps) add(pasos(t.steps), 'count')
+  // One step alone says what it did («Buscando herramientas»), not «1 paso».
+  const only = rows.length === 1 && rows[0]!.kind === 'step' ? rows[0]! : null
+  if (only) add(stepPhrase(only.name), 'count')
+  else if (t.steps) add(pasos(t.steps), 'count')
   for (const p of approvalPieces(t, true)) add(p, 'approvals')
   if (t.failed) add(fallidos(t.failed), 'failed')
-  if (t.types.length && t.types.length <= 3) add(listJoin(t.types), 'types')
+  if (!only && t.types.length && t.types.length <= 3) add(listJoin(t.types), 'types')
   if (mode === 'done' && startedAt != null && endedAt != null) {
     const s = (endedAt - startedAt) / 1000
     if (valid(s)) add(durationText(s), 'time', durationSpoken(s))
@@ -260,7 +314,7 @@ export interface RowView {
   word: string
   /** `null`: no duration cell at all (history, unfinished, approvals). */
   duration: string | null
-  /** The second line: an approval's result, or an unknown tool's clean name (`title` = full). */
+  /** The second line: an approval's result, or a server tool's name and what the call did (`title` = full). */
   sub: { text: string; title?: string } | null
   spoken: string
 }
@@ -282,7 +336,7 @@ export function rowView(row: StackRow, mode: StackMode, now: number): RowView {
   }
   const state = rowState(row, mode) as StepState | 'unfinished'
   const phrase = stepPhrase(row.name)
-  const ext = externalName(row.name)
+  const ext = stepSub(row)
   const finished = state === 'done' || state === 'failed'
   const seconds = row.ms == null ? null : row.ms / 1000
   let duration: string | null = null
@@ -297,7 +351,7 @@ export function rowView(row: StackRow, mode: StackMode, now: number): RowView {
     word: state === 'failed' ? 'Falló' : state === 'running' ? 'En curso' : state === 'unfinished' ? 'Sin terminar' : '',
     duration,
     sub: ext ? { text: ext.short, title: ext.full } : null,
-    spoken: `${phrase}: ${SAID[state]}${said ? `, ${said}` : ''}${ext ? `. Nombre: ${ext.short}` : ''}`,
+    spoken: `${phrase}: ${SAID[state]}${said ? `, ${said}` : ''}${ext ? `. ${ext.short}` : ''}`,
   }
 }
 

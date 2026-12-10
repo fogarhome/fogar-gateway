@@ -19,6 +19,7 @@ Nada de esto guarda ni registra texto del usuario.
 
 import asyncio
 import dataclasses
+import json
 import logging
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Iterator
@@ -36,7 +37,13 @@ from fogar_gateway.db.models import DEFAULT_HOME_ID, ClientRecord, ConversationR
 from fogar_gateway.services.openclaw.chat_text import extract_message_text
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.teardown import Teardown
-from fogar_gateway.services.turn_progress import MAX_STEPS, safe_tool_name
+from fogar_gateway.services.turn_progress import (
+    MAX_STEPS,
+    safe_tool_name,
+    step_detail,
+    step_input,
+    step_output,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -453,17 +460,46 @@ _TOOL_CALL_TYPES = frozenset({"toolCall", "tool_call", "toolUse", "tool_use"})
 _TOOL_RESULT_ROLES = frozenset({"toolResult", "tool_result", "tool", "function"})
 
 
+def _u16(text: str) -> int:
+    """Su largo en unidades UTF-16: el que cuenta la web (`String.length`) para cortar el texto."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _call_args(part: dict) -> object:
+    """Los argumentos de una parte `toolCall` (`arguments`, o `input` en la grafía antigua); un
+    texto JSON se lee, y si no se puede se queda como texto."""
+    args = part.get("arguments", part.get("input"))
+    if isinstance(args, str):
+        try:
+            return json.loads(args)
+        except ValueError:
+            return args
+    return args
+
+
+def _result_text(content: object) -> str | None:
+    """El texto de una fila `toolResult` (un texto, o bloques `{type: "text", text}`)."""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return None
+    texts = [b["text"] for b in content if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)]
+    return "\n".join(t for t in texts if t) or None
+
+
 def history_messages(raw: object) -> list[dict]:
     """Los mensajes de `chat.history` normalizados a `{id, role, text, timestamp}`: solo `user` y
     `assistant` con texto (sin avisos ni filas vacías), del más antiguo al último.
     `id` es el de OpenClaw (`__openclaw.id`, el mismo que su `session.message`; 5.0).
 
     Cada respuesta del asistente lleva además `steps`: las herramientas usadas desde el mensaje
-    anterior (`toolCall` del asistente; un `toolResult` con `isError` la marca `failed`), solo
-    `{name, state}`: nombre seguro, nunca argumentos ni resultado; sin duraciones, OpenClaw no
-    guarda cuándo empezó cada una (5.9)."""
+    anterior (`toolCall` del asistente; un `toolResult` con `isError` la marca `failed`), con
+    `{name, state, detail, input, output, at}`: nombre seguro, lo que se ve de la llamada recortado
+    como en vivo (`turn_progress.step_*`, 5.10) y `at`, dónde va en el texto de su respuesta (en
+    unidades UTF-16: 0 = antes del texto; las de filas sin texto anteriores van en 0). Sin
+    duraciones: OpenClaw no guarda cuándo empezó cada una (5.9)."""
     out: list[dict] = []
-    steps: list[dict] = []  # los pasos que esperan a su respuesta con texto
+    steps: list[dict] = []  # los de filas sin texto, que esperan a su respuesta con texto
     by_call: dict[str, dict] = {}
     for message in raw if isinstance(raw, list) else []:
         if not isinstance(message, dict) or message.get("display") is False:
@@ -476,31 +512,52 @@ def history_messages(raw: object) -> list[dict]:
         elif role in _TOOL_RESULT_ROLES:
             call_id = message.get("toolCallId")
             step = by_call.get(call_id) if isinstance(call_id, str) else None
-            if step is not None and message.get("isError") is True:
-                step["state"] = "failed"
+            if step is not None:
+                if message.get("isError") is True:
+                    step["state"] = "failed"
+                step["output"] = step_output(_result_text(message.get("content")))
             continue
         if role not in ("user", "assistant"):
             continue
+        full = extract_message_text(message)
+        text = full.strip()
+        row: list[dict] = []
         if role == "assistant":
+            lead = len(full) - len(full.lstrip())
+            before = ""  # el texto de la fila antes de cada herramienta
             content = message.get("content")
             for part in content if isinstance(content, list) else []:
-                if isinstance(part, dict) and part.get("type") in _TOOL_CALL_TYPES and len(steps) < MAX_STEPS:
-                    step = {"name": safe_tool_name(part.get("name")), "state": "done"}
-                    steps.append(step)
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") == "text" and isinstance(part.get("text"), str):
+                    before += part["text"]
+                elif part.get("type") in _TOOL_CALL_TYPES and len(steps) + len(row) < MAX_STEPS:
+                    args = _call_args(part)
+                    step = {
+                        "name": safe_tool_name(part.get("name")), "state": "done",
+                        "detail": step_detail(args), "input": step_input(args), "output": None,
+                        "at": _u16(text[: max(0, len(before) - lead)]),
+                    }
+                    row.append(step)
                     if isinstance(part.get("id"), str):
                         by_call[part["id"]] = step
-        text = extract_message_text(message).strip()
-        if text:
-            timestamp = _ms_to_datetime(message.get("timestamp"))
-            meta = message.get("__openclaw")
-            oc_id = meta.get("id") if isinstance(meta, dict) else None
-            item = {
-                "id": oc_id if isinstance(oc_id, str) else None,
-                "role": role, "text": text, "timestamp": timestamp,
-            }
-            if role == "assistant":
-                item["steps"], steps, by_call = steps, [], {}
-            out.append(item)
+        if not text:
+            for step in row:
+                step["at"] = 0
+            steps += row
+            continue
+        timestamp = _ms_to_datetime(message.get("timestamp"))
+        meta = message.get("__openclaw")
+        oc_id = meta.get("id") if isinstance(meta, dict) else None
+        item = {
+            "id": oc_id if isinstance(oc_id, str) else None,
+            "role": role, "text": text, "timestamp": timestamp,
+        }
+        if role == "assistant":
+            for step in steps:
+                step["at"] = 0
+            item["steps"], steps = steps + row, []
+        out.append(item)
     return out
 
 

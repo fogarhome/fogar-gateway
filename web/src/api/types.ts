@@ -337,7 +337,7 @@ export interface ConversationMessage {
   text: string
   timestamp: string | null
   /** Solo en las del asistente (5.9): las herramientas que usó, sin duraciones (la pila reabierta). */
-  steps?: Array<{ name: string | null; state: 'done' | 'failed' }>
+  steps?: Array<{ name: string | null; state: 'done' | 'failed'; detail?: string | null; input?: string | null; output?: string | null; at?: number }>
 }
 
 /** `GET /conversations/{id}` (5.0): la conversación con su estado en vivo. */

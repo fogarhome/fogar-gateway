@@ -277,6 +277,16 @@ describe('ChatLog: the tool stack (turn_step, tool-stack.md §5)', () => {
     expect(log.apply(stepMsg('t-9', 1, 'running'), T(3))).toBe(false)
   })
 
+  it('a step keeps what it did and its place: how much of the reply had arrived when it started', () => {
+    const log = new ChatLog('c1')
+    log.apply(start('t-1'), T(0))
+    log.apply({ type: 'token', turn_id: 't-1', text: 'Miro.' }, T(1))
+    log.apply({ ...stepMsg('t-1', 1, 'running'), detail: 'ls', input: 'ls', output: null }, T(1))
+    log.apply({ type: 'token', turn_id: 't-1', text: ' Listo.' }, T(2))
+    log.apply({ ...stepMsg('t-1', 1, 'done', 'exec', 40), detail: 'ls', input: 'ls', output: 'a' }, T(2))
+    expect(log.lines[0]!.steps![0]).toMatchObject({ at: 5, detail: 'ls', input: 'ls', output: 'a' })
+  })
+
   it('turn_end keeps a running step as it is (shown unfinished), stops the clock and announces once', () => {
     const log = new ChatLog('c1')
     log.apply(start('t-1'), T(0))

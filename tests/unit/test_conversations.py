@@ -367,7 +367,9 @@ def test_history_is_normalised_to_role_text_and_time():
         {"id": "m-1", "role": "user", "text": "hola",
          "timestamp": datetime.fromtimestamp(1_794_665_071.19, UTC)},
         {"id": None, "role": "assistant", "text": "¿qué tal?",
-         "timestamp": datetime.fromtimestamp(0.001, UTC), "steps": [{"name": "x", "state": "done"}]},
+         "timestamp": datetime.fromtimestamp(0.001, UTC),
+         # after its text: `at` = its length (9); the one of the row without text is dropped
+         "steps": [{"name": "x", "state": "done", "detail": None, "input": None, "output": None, "at": 9}]},
     ]
     assert history_messages(None) == []
 
@@ -391,10 +393,33 @@ def test_history_steps_belong_to_the_reply_that_follows_them():
     ]
     replies = [m for m in history_messages(raw) if m["role"] == "assistant"]
     assert [m["steps"] for m in replies] == [
-        [{"name": "web_search", "state": "done"}, {"name": None, "state": "failed"}],
+        # 5.10: before the text (`at` 0), with what the call did, as live
+        [{"name": "web_search", "state": "done", "detail": "SECRET", "input": '{\n  "q": "SECRET"\n}',
+          "output": None, "at": 0},
+         {"name": None, "state": "failed", "detail": None, "input": None, "output": "SECRET", "at": 0}],
         [],
     ]
-    assert "SECRET" not in repr(history_messages(raw))
+
+
+def test_history_steps_keep_their_place_in_the_text():
+    """5.10: `at` is where the step happened in its reply's text, in UTF-16 units (the web's
+    `String.length`), past the leading spaces the text loses; JSON arguments in a string are read."""
+    raw = [
+        {"role": "assistant", "content": [
+            {"type": "text", "text": "  Miro 🔎. "},
+            {"type": "toolCall", "id": "a", "name": "exec", "arguments": '{"command": "ls"}'},
+            {"type": "text", "text": "Hecho."},
+            {"type": "toolCall", "id": "b", "name": "read", "arguments": "no es json"},
+        ]},
+        {"role": "toolResult", "toolCallId": "a", "content": "a.md\nb.md"},
+    ]
+    [reply] = history_messages(raw)
+    assert reply["text"] == "Miro 🔎. Hecho."
+    first, second = reply["steps"]
+    assert reply["text"].encode("utf-16-le")[: first["at"] * 2].decode("utf-16-le") == "Miro 🔎. "
+    assert (first["detail"], first["input"], first["output"]) == ("ls", "ls", "a.md\nb.md")
+    assert second["at"] == len(reply["text"]) + 1  # the emoji is two UTF-16 units
+    assert (second["input"], second["output"]) == ("no es json", None)
 
 
 def test_title_prefers_the_derived_one():

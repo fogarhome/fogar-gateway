@@ -126,6 +126,16 @@ export const TOOL_PROGRESS: Record<string, string> = {
   tts: 'Preparando la voz…',
   cron: 'Programando una tarea…',
   message: 'Enviando un mensaje…',
+  toolsearch: 'Buscando herramientas…',
+  tool_search: 'Buscando herramientas…',
+  sessions_list: 'Mirando otras conversaciones…',
+  sessions_history: 'Leyendo otra conversación…',
+  sessions_send: 'Escribiendo a otra conversación…',
+  session_status: 'Mirando el estado de la conversación…',
+  agents_list: 'Mirando los agentes…',
+  canvas: 'Usando el lienzo…',
+  nodes: 'Usando un dispositivo…',
+  gateway: 'Ajustando OpenClaw…',
 }
 
 /** A step of the tool stack (`turn_step`, docs/ui/tool-stack.md §4): the same gerund also once
@@ -148,6 +158,16 @@ export const TOOL_STEP: Record<string, string> = {
   tts: 'Preparando la voz',
   cron: 'Programando una tarea',
   message: 'Enviando un mensaje',
+  toolsearch: 'Buscando herramientas',
+  tool_search: 'Buscando herramientas',
+  sessions_list: 'Mirando otras conversaciones',
+  sessions_history: 'Leyendo otra conversación',
+  sessions_send: 'Escribiendo a otra conversación',
+  session_status: 'Mirando el estado de la conversación',
+  agents_list: 'Mirando los agentes',
+  canvas: 'Usando el lienzo',
+  nodes: 'Usando un dispositivo',
+  gateway: 'Ajustando OpenClaw',
 }
 
 /** The kind of a step, for the stack's summary («memoria, tele y casa»). User-facing (es). */
@@ -169,6 +189,16 @@ export const TOOL_TYPE: Record<string, string> = {
   tts: 'voz',
   cron: 'tareas',
   message: 'mensajes',
+  toolsearch: 'herramientas',
+  tool_search: 'herramientas',
+  sessions_list: 'conversaciones',
+  sessions_history: 'conversaciones',
+  sessions_send: 'conversaciones',
+  session_status: 'conversaciones',
+  agents_list: 'agentes',
+  canvas: 'lienzo',
+  nodes: 'dispositivos',
+  gateway: 'OpenClaw',
 }
 
 /** Modos de entrada y salida de una sesión. */

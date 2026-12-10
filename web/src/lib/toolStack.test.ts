@@ -5,13 +5,15 @@ import {
   durationSpoken,
   durationText,
   endAnnouncement,
-  externalName,
   historyRows,
   lineView,
   liveDuration,
   moreLabel,
   rowView,
+  replyPieces,
+  serverTool,
   stepPhrase,
+  stepSub,
   stepType,
   visibleRows,
   type ApprovalRow,
@@ -25,7 +27,7 @@ const at = (s: number) => T0 + s * 1000
 let n = 0
 function step(name: string | null, state: StepRow['state'] = 'done', ms: number | null = 1000, since = T0): StepRow {
   n += 1
-  return { kind: 'step', key: `s${n}`, step: n, name, state, ms, since }
+  return { kind: 'step', key: `s${n}`, step: n, name, state, ms, since, detail: null, input: null, output: null, at: 0 }
 }
 const approval = (decision: ApprovalRow['decision'], by: string | null = 'Sito', title = 'Ejecutar un comando'): ApprovalRow =>
   approvalRow({ id: `a${++n}`, title, outcome: decision, by })
@@ -90,44 +92,55 @@ describe('tool names (§4)', () => {
   ])('%s → «%s» (%s), no second line', (name, phrase, type) => {
     expect(stepPhrase(name)).toBe(phrase)
     expect(stepType(name)).toBe(type)
-    expect(externalName(name)).toBeNull()
+    expect(stepSub({ name, detail: null })).toBeNull()
     expect(phrase).not.toContain('…')
   })
 
-  it('null: external, no second line', () => {
-    expect(stepPhrase(null)).toBe('Usando una herramienta externa')
-    expect(stepType(null)).toBe('herramientas externas')
-    expect(externalName(null)).toBeNull()
+  it('null: «Usando una herramienta», never «desconocida»', () => {
+    expect(stepPhrase(null)).toBe('Usando una herramienta')
+    expect(stepType(null)).toBe('herramientas')
+    expect(stepSub({ name: null, detail: null })).toBeNull()
   })
 
-  it('an unknown tool: external + its clean name (MCP prefix dropped)', () => {
+  it('a server tool: «Usando <servidor>», its own name on the second line', () => {
     const name = 'mcp__github__list_pull_requests'
-    expect(stepPhrase(name)).toBe('Usando una herramienta externa')
-    expect(stepType(name)).toBe('herramientas externas')
-    expect(externalName(name)).toEqual({ short: 'list pull requests', full: 'list pull requests' })
+    expect(serverTool(name)).toEqual({ server: 'Github', tool: 'list_pull_requests' })
+    expect(stepPhrase(name)).toBe('Usando Github')
+    expect(stepType(name)).toBe('github')
+    expect(stepSub({ name, detail: null })).toEqual({ short: 'list_pull_requests', full: 'list_pull_requests' })
+    expect(stepPhrase('Obsidian_Jota_Project__vault_read')).toBe('Usando Obsidian Jota Project')
+    expect(stepSub({ name: 'Obsidian_Jota_Project__vault_read', detail: 'Diario/hoy.md' })?.full).toBe('vault_read · Diario/hoy.md')
+  })
+
+  it('an unknown plain tool says its own name; what the call did goes below', () => {
+    expect(stepPhrase('search_query')).toBe('Usando search_query')
+    expect(stepType('search_query')).toBe('search_query')
+    expect(stepSub({ name: 'search_query', detail: 'tiempo en Madrid' })?.full).toBe('tiempo en Madrid')
+    expect(stepSub({ name: 'exec', detail: 'ls -la' })?.full).toBe('ls -la')
+  })
+
+  it('known by case too: «ToolSearch» is «Buscando herramientas»', () => {
+    expect(stepPhrase('ToolSearch')).toBe('Buscando herramientas')
+    expect(stepPhrase('toolsearch')).toBe('Buscando herramientas')
   })
 
   it('prototype keys are not tool names (own-property lookups)', () => {
-    expect(stepPhrase('constructor')).toBe('Usando una herramienta externa')
-    expect(stepType('constructor')).toBe('herramientas externas')
-    expect(externalName('constructor')?.short).toBe('constructor')
-    expect(stepPhrase('__proto__')).toBe('Usando una herramienta externa')
-    expect(externalName('__proto__')).toBeNull() // nothing left after the last `__`
+    expect(stepPhrase('constructor')).toBe('Usando constructor')
+    expect(stepType('constructor')).toBe('constructor')
+    expect(stepPhrase('__proto__')).toBe('Usando __proto__')
+    expect(serverTool('__proto__')).toBeNull()
+    expect(serverTool('a__')).toBeNull()
   })
 
-  it('nothing left after cleaning: no second line, never a fallback', () => {
-    expect(externalName('///')).toBeNull()
-    expect(externalName('a__')).toBeNull()
-  })
-
-  it('a long name is cut at a word, at most ~40 characters, with «…»', () => {
-    const name = `Knowledge_reconcile-evidence ${'across many sources '.repeat(9)}`.slice(0, 200)
-    const clean = externalName(name)!
-    expect(clean.full.startsWith('knowledge reconcile evidence across')).toBe(true)
-    expect(clean.short.endsWith('…')).toBe(true)
-    expect(clean.short.length).toBeLessThanOrEqual(41)
-    expect(clean.full.startsWith(clean.short.slice(0, -1))).toBe(true)
-    expect(clean.full[clean.short.length - 1]).toBe(' ') // the cut falls on a word boundary
+  it('a long name or detail is cut at a word, with «…» and the whole text kept', () => {
+    const name = `Knowledge reconcile evidence ${'across many sources '.repeat(9)}`.slice(0, 200)
+    expect(stepPhrase(name).length).toBeLessThanOrEqual(48)
+    expect(stepPhrase(name).endsWith('…')).toBe(true)
+    const sub = stepSub({ name: 'exec', detail: name })!
+    expect(sub.full).toBe(name)
+    expect(sub.short.endsWith('…')).toBe(true)
+    expect(sub.short.length).toBeLessThanOrEqual(81)
+    expect(name[sub.short.length - 1]).toBe(' ') // the cut falls on a word boundary
   })
 })
 
@@ -199,7 +212,7 @@ describe('the line (§3)', () => {
   })
 
   it('state 3: done, one tool', () => {
-    expect(text(lineView([step('web_search', 'done', 1800)], 'done', T0, at(2.9), 0))).toBe('1 paso · web · 2,9 s')
+    expect(text(lineView([step('web_search', 'done', 1800)], 'done', T0, at(2.9), 0))).toBe('Buscando en la web · 2,9 s') // one step alone says what it did
   })
 
   it('state 5: a step failed', () => {
@@ -317,11 +330,12 @@ describe('rows (§3, §4)', () => {
     expect(rows.map((r) => [r.name, r.state, r.ms])).toEqual([[null, 'done', null]])
   })
 
-  it('an unknown tool: «Nombre: …» after its sentence, the clean name on its second line', () => {
-    const v = rowView(step('mcp__brain__knowledge_reconcile_evidence_across_all_sources', 'done', 1800), 'done', 0)
-    expect(v.phrase).toBe('Usando una herramienta externa')
-    expect(v.sub).toEqual({ text: 'knowledge reconcile evidence across all…', title: 'knowledge reconcile evidence across all sources' })
-    expect(v.spoken).toBe('Usando una herramienta externa: hecho, 1,8 segundos. Nombre: knowledge reconcile evidence across all…')
+  it('a server tool: its server in the sentence, its name and what it did on the second line', () => {
+    const row = { ...step('mcp__brain__knowledge_reconcile', 'done', 1800), detail: 'facturas de octubre' }
+    const v = rowView(row, 'done', 0)
+    expect(v.phrase).toBe('Usando Brain')
+    expect(v.sub).toEqual({ text: 'knowledge_reconcile · facturas de octubre', title: 'knowledge_reconcile · facturas de octubre' })
+    expect(v.spoken).toBe('Usando Brain: hecho, 1,8 segundos. knowledge_reconcile · facturas de octubre')
     expect(rowView(step(null), 'done', 0).sub).toBeNull()
   })
 
@@ -352,6 +366,53 @@ describe('applyStep', () => {
     }
     applyStep(rows, { step: 2, name: 7, state: 'done', ms: -4 }, 0)
     expect(rows[1]).toMatchObject({ name: null, ms: null })
+  })
+
+  it('keeps what the call did; the result fills in its output; the place is where it started', () => {
+    const rows: StackRow[] = []
+    applyStep(rows, { step: 1, name: 'exec', state: 'running', detail: 'ls', input: 'ls', output: null }, at(0), 12)
+    applyStep(rows, { step: 1, name: 'exec', state: 'done', ms: 40, detail: null, input: null, output: 'a\nb' }, at(1), 30)
+    expect(rows[0]).toMatchObject({ detail: 'ls', input: 'ls', output: 'a\nb', at: 12 })
+    applyStep(rows, { step: 2, name: 'exec', state: 'done', detail: '', input: 7 }, at(2))
+    expect(rows[1]).toMatchObject({ detail: null, input: null, output: null, at: 0 })
+  })
+
+  it('history rows carry the call and its place; a bad place is the start', () => {
+    const [a, b] = historyRows([
+      { name: 'exec', state: 'done', detail: 'ls', input: 'ls', output: 'x', at: 5 },
+      { name: 'exec', state: 'failed', at: -1 },
+    ])
+    expect(a).toMatchObject({ detail: 'ls', input: 'ls', output: 'x', at: 5 })
+    expect(b).toMatchObject({ detail: null, input: null, output: null, at: 0 })
+    expect(historyRows([{ name: 'exec', state: 'done', at: 1.5 }])[0]!.at).toBe(0)
+  })
+})
+
+describe('replyPieces (each stack in its place)', () => {
+  const placed = (key: string, place: number): StackRow => ({ ...step('exec'), key, at: place })
+  const shape = (text: string, rows: StackRow[]) =>
+    replyPieces(text, rows).map((p) => (p.kind === 'text' ? p.text : `[${p.rows.map((r) => r.key).join(',')}]`))
+
+  it('steps before the text go above it, after it below, between at their place', () => {
+    expect(shape('Hola', [placed('a', 0)])).toEqual(['[a]', 'Hola'])
+    expect(shape('Hola', [placed('a', 4)])).toEqual(['Hola', '[a]'])
+    expect(shape('Miro.\n\nListo.', [placed('a', 0), placed('b', 5), placed('c', 5), placed('d', 99)])).toEqual(
+      ['[a]', 'Miro.', '[b,c]', '\n\nListo.', '[d]'],
+    )
+  })
+
+  it('no rows or no text: one text piece, or just the stack; blank text between stacks is dropped', () => {
+    expect(shape('Hola', [])).toEqual(['Hola'])
+    expect(shape('', [])).toEqual([''])
+    expect(shape('', [placed('a', 3)])).toEqual(['[a]'])
+    expect(shape('  \n', [placed('a', 0), placed('b', 2)])).toEqual(['[a]', '[b]'])
+  })
+
+  it('keys stay put as text streams in', () => {
+    const rows = [placed('a', 4)]
+    const keys = (t: string) => replyPieces(t, rows).map((p) => p.key)
+    expect(keys('Hola')).toEqual(['x0', 'g0'])
+    expect(keys('Hola, ¿qué tal?')).toEqual(['x0', 'g0', 'x4'])
   })
 })
 

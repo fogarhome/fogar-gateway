@@ -159,7 +159,7 @@ def test_live_state_hides_a_push_the_device_does_not_get(
         session_key=None, cancel_reason=None, text="aviso", steps=TurnSteps(clock=lambda: 0.0),
     )
     turn.steps.apply(SimpleNamespace(
-        phase="start", tool_call_id="c1", name="web_search", is_error=False
+        phase="start", tool_call_id="c1", name="web_search", is_error=False, args={"query": "q"}
     ))
     channel = SimpleNamespace(current_turn=turn, pending_messages=lambda: [])
     monkeypatch.setattr(client.app.state.channel_hub, "get", lambda key: channel)
@@ -168,7 +168,7 @@ def test_live_state_hides_a_push_the_device_does_not_get(
     if shown:  # quien abre a mitad de turno recibe también los pasos que lleva
         assert body["turn"]["steps"] == [{
             "type": "turn_step", "turn_id": "t1", "step": 1, "name": "web_search",
-            "state": "running", "ms": None,
+            "state": "running", "ms": None, "detail": "q", "input": '{\n  "query": "q"\n}', "output": None,
         }]
 
 

@@ -1007,8 +1007,15 @@ also allows the four `PLUGIN_METHODS` (`fogar.*`, `operator.write`; see "The Fog
   is no param to include or exclude tools (`toolResultMaxChars` only truncates). Since 5.9 the gateway
   reads the `messages` path only (`history_messages`): each assistant reply gets
   `steps: [{name, state}]`, with `name` through `safe_tool_name` and `failed` when its result has
-  `isError: true`; arguments and results are never read. Still to check live: that the 2026.6.11
-  minimum has the same rows, and that an assistant row with only `toolCall` parts is not dropped.
+  `isError: true`. **Since 5.10 (2026-12-10) it also reads what each call did**: `arguments` (or
+  `input` in the old spelling; a JSON string is parsed, any other string kept as text) give `detail`
+  and `input`, and the text blocks of the `toolResult` `content` give `output`, clipped by the gateway
+  (200/4000/8000 characters; `toolResultMaxChars` is not sent, the minimum server may not know it);
+  `at` is how much of the row's text came before the `toolCall` part (UTF-16 units), and the steps of
+  a row with no text move to the next row that has some, at 0. They go to the client only, never to a
+  log. Still to check live: that the 2026.6.11 minimum has the same rows, that an assistant row with
+  only `toolCall` parts is not dropped, and that the text parts and `toolCall` parts of a row come in
+  the order they were produced.
 - **A key with no session is not an error:** `ok:true` with `messages: []`, `totalMessages: 0` and
   a `sessionInfo` for that key (`updatedAt: null`). An unknown conversation is the gateway's 404,
   never OpenClaw's.

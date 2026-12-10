@@ -111,7 +111,7 @@ describe('ToolStack: rows', () => {
     expect(li.querySelector('.est')?.textContent).toBe('Sin terminar')
     expect(li.querySelector('.dur')).toBeNull()
     expect(li.querySelector('.fg-solo-lector')?.textContent).toBe('Leyendo una página: sin terminar')
-    expect(visible(el)).toBe('1 paso · páginas · 3 s')
+    expect(visible(el)).toBe('Leyendo una página · 3 s')
   })
 
   it('history: no times anywhere, no duration column', () => {
@@ -121,15 +121,52 @@ describe('ToolStack: rows', () => {
     expect(visible(el)).toBe('2 pasos · 1 fallido · web y tele')
   })
 
-  it('an unknown tool: its clean name on a dim second line, with title and dir="auto"', () => {
-    const { el } = mount({ rows: historyRows([{ name: 'mcp__github__list_pull_requests', state: 'done' }, { name: '___', state: 'done' }]), modo: 'history' })
-    const [known, empty] = el.querySelectorAll('li')
-    expect(known!.querySelector('.fr')?.textContent).toBe('Usando una herramienta externa')
+  it('a server tool: «Usando <servidor>», its own name and what it did on a dim second line', () => {
+    const { el } = mount({
+      rows: historyRows([{ name: 'mcp__github__list_pull_requests', state: 'done', detail: 'fogar-gateway' }, { name: 'exec', state: 'done' }]),
+      modo: 'history',
+    })
+    const [known, plain] = el.querySelectorAll('li')
+    expect(known!.querySelector('.fr')?.textContent).toBe('Usando Github')
     const sub = known!.querySelector('.sub')!
-    expect(sub.textContent).toBe('list pull requests')
-    expect(sub.getAttribute('title')).toBe('list pull requests')
+    expect(sub.textContent).toBe('list_pull_requests · fogar-gateway')
+    expect(sub.getAttribute('title')).toBe('list_pull_requests · fogar-gateway')
     expect(sub.getAttribute('dir')).toBe('auto')
-    expect(empty!.querySelector('.sub')).toBeNull()
+    expect(plain!.querySelector('.sub')).toBeNull()
+  })
+
+  it('a step with its input and output opens in place: Entrada and Salida, as text', async () => {
+    const { el } = mount({
+      rows: historyRows([
+        { name: 'exec', state: 'done', detail: 'ls', input: 'ls', output: '<b>a</b>\nb' },
+        { name: 'exec', state: 'failed', input: 'rm x', output: 'no such file' },
+        { name: 'exec', state: 'done' },
+      ]),
+      modo: 'history',
+    })
+    const [ok, bad, bare] = [...el.querySelectorAll('li')]
+    const btn = ok!.querySelector<HTMLButtonElement>('button.paso-c')!
+    expect(btn.getAttribute('type')).toBe('button')
+    expect(btn.getAttribute('aria-expanded')).toBe('false')
+    expect(btn.textContent).toContain('Ejecutando un comando: hecho')
+    const panel = document.getElementById(btn.getAttribute('aria-controls')!)!
+    expect(panel.classList).not.toContain('abierto')
+    btn.click()
+    await nextTick()
+    expect(btn.getAttribute('aria-expanded')).toBe('true')
+    expect(panel.classList).toContain('abierto')
+    const blocks = [...panel.querySelectorAll('.io-b')].map((b) => [b.querySelector('.io-t')!.textContent, b.querySelector('pre')!.textContent])
+    expect(blocks).toEqual([['Entrada', 'ls'], ['Salida', '<b>a</b>\nb']])
+    expect(panel.querySelector('b')).toBeNull()
+    const pre = panel.querySelector('pre')!
+    expect(pre.getAttribute('tabindex')).toBe('0')
+    expect(document.getElementById(pre.getAttribute('aria-labelledby')!)?.textContent).toBe('Entrada')
+    btn.click()
+    await nextTick()
+    expect(btn.getAttribute('aria-expanded')).toBe('false')
+    expect(bad!.querySelector('.io-pre.error')?.textContent).toBe('no such file')
+    expect(bad!.querySelectorAll('.io-t')[1]?.textContent).toBe('Error')
+    expect(bare!.querySelector('button, .io')).toBeNull()
   })
 
   it('an approval: two lines, the result in text (never HTML)', () => {
