@@ -44,7 +44,7 @@ class FogarSttProvider:
             client_id=client.id,
             callbacks=callbacks,
             params=params,
-            token=s.TRANSCRIBER_TOKEN,
+            token=s.TRANSCRIBER_TOKEN.get_secret_value(),
             initial_backoff=s.TRANSCRIBER_RECONNECT_INITIAL_BACKOFF,
             max_backoff=s.TRANSCRIBER_RECONNECT_MAX_BACKOFF,
             max_duration=s.TRANSCRIBER_RECONNECT_MAX_DURATION,

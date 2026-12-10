@@ -167,7 +167,11 @@ class FogarBridge:
             # quedarse sin destinatario.
             self.transcriber = self._stt.open_session(
                 client=self.client,
-                params=SttParams(self.config.stt_language, self.config.stt_vad_thold),
+                params=SttParams(
+                    self.config.stt_language,
+                    self.config.stt_vad_thold,
+                    settings.STT_ENDPOINTING_MS or None,
+                ),
                 callbacks=SttCallbacks(
                     on_transcription=self._on_transcription,
                     on_warning=self._on_transcriber_warning,
@@ -883,6 +887,8 @@ class FogarBridge:
         the client's `send`, which joins the conversation's queue like any message.
         All client_ws sends are guarded — the client may disconnect at any time.
         """
+        if not text:
+            return  # an empty final only closes the utterance (fogar v2): nothing to show
         if self._silence_warned:
             # #423: la transcripción volvió tras el aviso de silencio: se anuncia su fin.
             self._silence_warned = False

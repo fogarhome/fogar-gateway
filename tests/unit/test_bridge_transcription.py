@@ -217,6 +217,14 @@ async def test_final_sends_transcription_to_client(bridge):
     assert await sent(bridge) == [{"type": "transcription", "text": "hola mundo"}]
 
 
+async def test_empty_final_is_not_forwarded(bridge):
+    """D-G3: fogar v2 answers every commit with a final, empty if nothing was said."""
+    await bridge._on_transcription("", True)
+    await asyncio.sleep(0)
+
+    assert await sent(bridge) == []
+
+
 async def test_final_transcription_is_not_logged_at_info(bridge, caplog):
     """#106: the bridge's own final-transcription log moved from INFO to DEBUG.
 

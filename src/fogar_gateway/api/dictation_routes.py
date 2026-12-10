@@ -152,7 +152,8 @@ async def dictation(websocket: WebSocket) -> None:
     async def on_transcription(text: str, is_final: bool) -> None:
         nonlocal pending
         pending = not is_final
-        await send({"type": "transcription" if is_final else "transcription_partial", "text": text})
+        if text:  # an empty final only closes the utterance (fogar v2): nothing to show
+            await send({"type": "transcription" if is_final else "transcription_partial", "text": text})
         if is_final and ended:
             final.set()
 
