@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.10.0](https://github.com/fogarhome/fogar-gateway/compare/v5.9.0...v5.10.0) (2026-12-10)
+
+### Features
+
+* **chat:** cada paso con su nombre, su entrada y su salida, y en su sitio de la respuesta ([#536](https://github.com/fogarhome/fogar-gateway/issues/536)) ([5982655](https://github.com/fogarhome/fogar-gateway/commit/59826559211037a4566e50f29d74608a5a5dbbdb))
+
 ## [5.9.0](https://github.com/fogarhome/fogar-gateway/compare/v5.8.1...v5.9.0) (2026-12-10)
 
 ### Features
