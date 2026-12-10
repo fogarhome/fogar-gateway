@@ -199,16 +199,27 @@ describe('the line (§3)', () => {
 
   it('state 2: two running at once read «y 1 más», the counter is the whole turn', () => {
     const rows = [step('web_search', 'done', 3100), step('web_fetch', 'running', null, at(4)), step('exec', 'running', null, at(4))]
-    expect(text(lineView(rows, 'live', T0, null, at(6.2)))).toBe('Leyendo una página y 1 más · 6 s')
+    expect(text(lineView(rows, 'live', T0, null, at(6.2)))).toBe('Leyendo una página y 1 más · 3 pasos · 6 s')
     expect(rowView(rows[1]!, 'live', at(6.2))).toMatchObject({ phrase: 'Leyendo una página', word: 'En curso', duration: '2 s' })
   })
 
   it('live, a failure is counted: «… · 1 fallido · 12 s», and in its accessible name', () => {
     const rows = [step('tv_x', 'failed', 5000), step('web_fetch', 'running', null), step('exec', 'running', null)]
     const v = lineView(rows, 'live', T0, null, at(12.3))
-    expect(text(v)).toBe('Leyendo una página y 1 más · 1 fallido · 12 s')
+    expect(text(v)).toBe('Leyendo una página y 1 más · 3 pasos · 1 fallido · 12 s')
     expect(v.icon).toBe('failed') // the only mark, already while live
-    expect(v.spoken).toBe('Pasos de esta respuesta. En curso: Leyendo una página y 1 más, 1 fallido')
+    expect(v.spoken).toBe('Pasos de esta respuesta. En curso: Leyendo una página y 1 más, 3 pasos, 1 fallido')
+  })
+
+  it('live, what the step does goes next to it, and the line follows the last step', () => {
+    const rows = [{ ...step('exec', 'done', 900), detail: 'git status' }, { ...step('mcp__obsidian__vault_read', 'running', null), detail: 'Diario/hoy.md' }]
+    const v = lineView(rows, 'live', T0, null, at(3.2))
+    expect(v.pieces.map((p) => [p.text, p.tone])).toEqual([
+      ['Usando Obsidian', 'live'], ['vault_read · Diario/hoy.md', 'detail'], ['2 pasos', 'count'], ['3 s', 'time'],
+    ])
+    expect(v.spoken).toBe('Pasos de esta respuesta. En curso: Usando Obsidian, vault_read · Diario/hoy.md, 2 pasos')
+    rows[1]!.state = 'done'
+    expect(text(lineView(rows, 'live', T0, null, at(4)))).toBe('Usando Obsidian · vault_read · Diario/hoy.md · 2 pasos · 4 s')
   })
 
   it('state 3: done, one tool', () => {
@@ -246,7 +257,7 @@ describe('the line (§3)', () => {
     expect(text(lineView(rows, 'history', null, null, 0))).toBe('1 paso · 2 permisos · 2 permisos rechazados · 1 permiso sin respuesta · comandos')
   })
 
-  it('state 9, each phase: «Pensando» → the tool → «4 pasos» → done', () => {
+  it('state 9, each phase: «Pensando» → the tool → the last one stays → done', () => {
     const rows: StackRow[] = []
     expect(text(lineView(rows, 'live', T0, null, at(0.6)))).toBe('Pensando')
     const msg = (stepN: number, name: string, state: string, ms: number | null = null) => ({ step: stepN, name, state, ms })
@@ -254,14 +265,14 @@ describe('the line (§3)', () => {
     expect(text(lineView(rows, 'live', T0, null, at(1.2)))).toBe('Ejecutando un comando · 1 s')
     applyStep(rows, msg(1, 'exec', 'done', 1100), at(1.3))
     applyStep(rows, msg(2, 'web_search', 'running'), at(1.4))
-    expect(text(lineView(rows, 'live', T0, null, at(2.5)))).toBe('Buscando en la web · 2 s')
+    expect(text(lineView(rows, 'live', T0, null, at(2.5)))).toBe('Buscando en la web · 2 pasos · 2 s')
     applyStep(rows, msg(2, 'web_search', 'done', 1500), at(2.9))
     applyStep(rows, msg(3, 'web_fetch', 'running'), at(3))
     applyStep(rows, msg(4, 'exec', 'running'), at(3))
-    expect(text(lineView(rows, 'live', T0, null, at(4)))).toBe('Leyendo una página y 1 más · 4 s')
+    expect(text(lineView(rows, 'live', T0, null, at(4)))).toBe('Leyendo una página y 1 más · 4 pasos · 4 s')
     applyStep(rows, msg(3, 'web_fetch', 'done', 2000), at(5))
     applyStep(rows, msg(4, 'exec', 'done', 3000), at(6))
-    expect(text(lineView(rows, 'live', T0, null, at(8.3)))).toBe('4 pasos · 8 s') // nothing running, text arriving
+    expect(text(lineView(rows, 'live', T0, null, at(8.3)))).toBe('Ejecutando un comando · 4 pasos · 8 s') // nothing running: the last thing done stays
     expect(text(lineView(rows, 'done', T0, at(9), 0))).toBe('4 pasos · comandos, web y páginas · 9 s')
   })
 

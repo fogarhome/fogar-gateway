@@ -399,11 +399,23 @@ class ConversationAgents(BaseModel):
     default: str | None
 
 
+class HistoryStep(BaseModel):
+    """Un paso de una respuesta del historial (`history_messages`, 5.9/5.10)."""
+
+    name: str | None
+    state: Literal["done", "failed"]
+    detail: str | None = None
+    input: str | None = None
+    output: str | None = None
+    at: int = 0  # dónde va en el texto de la respuesta, en unidades UTF-16
+
+
 class ConversationMessage(BaseModel):
     id: str | None = None  # el de OpenClaw (`__openclaw.id`), estable; 5.0
     role: Literal["user", "assistant"]
     text: str
     timestamp: datetime | None
+    steps: list[HistoryStep] | None = None  # solo las respuestas del asistente; sin él se perdían
 
 
 class ConversationMessages(BaseModel):

@@ -640,6 +640,8 @@ Reglas:
 >
 > **Cambio aditivo — 5.10.** `detail`, `input` y `output` en `turn_step` y en los `steps` del historial, y `at` en estos. Quien no los conoce los ignora.
 
+> **Corrección — 5.10.1.** Hasta la 5.10.0 `GET /conversations/{id}/messages` perdía los `steps` por el camino (el modelo de la respuesta no los tenía) y el historial llegaba sin pasos. Desde la 5.10.1 llegan; los mensajes del usuario traen `steps: null`.
+
 ### Pseudocódigo de recepción
 
 ```python

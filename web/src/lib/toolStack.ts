@@ -258,7 +258,7 @@ function approvalPieces(t: ReturnType<typeof tally>, withPlain: boolean): string
 
 const listJoin = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} y ${xs.at(-1)}`)
 
-export type PieceTone = 'live' | 'count' | 'approvals' | 'failed' | 'types' | 'time'
+export type PieceTone = 'live' | 'detail' | 'count' | 'approvals' | 'failed' | 'types' | 'time'
 export interface LineView {
   icon: 'running' | 'done' | 'failed'
   /** Visible, after the icon, joined by «·». */
@@ -267,21 +267,23 @@ export interface LineView {
   spoken: string
 }
 
-/** The summary line: what runs and the counter while live; counts, kinds and total once done. */
+/** The summary line: what runs (or ran last), what it does, the steps and the counter while live; counts, kinds and total once done. */
 export function lineView(rows: StackRow[], mode: StackMode, startedAt: number | null, endedAt: number | null, now: number): LineView {
   const t = tally(rows)
   if (mode === 'live') {
-    const first = t.running[0]
-    const label = first
-      ? stepPhrase(first.name) + (t.running.length > 1 ? ` y ${t.running.length - 1} más` : '')
-      : t.steps
-        ? pasos(t.steps)
-        : 'Pensando'
+    // What runs now, or else the last thing done, with what it does: the line follows the turn.
+    const steps = rows.filter((r): r is StepRow => r.kind === 'step')
+    const current = t.running[0] ?? steps.at(-1)
+    const label = current ? stepPhrase(current.name) + (t.running.length > 1 ? ` y ${t.running.length - 1} más` : '') : 'Pensando'
+    const sub = current ? stepSub(current) : null
     const pieces: LineView['pieces'] = [{ text: label, tone: 'live' }]
+    if (sub) pieces.push({ text: sub.short, tone: 'detail' })
+    if (t.steps > 1) pieces.push({ text: pasos(t.steps), tone: 'count' })
     if (t.failed) pieces.push({ text: fallidos(t.failed), tone: 'failed' })
     const counter = startedAt == null ? '' : liveDuration((now - startedAt) / 1000)
     if (counter) pieces.push({ text: counter, tone: 'time' })
-    return { icon: t.failed ? 'failed' : 'running', pieces, spoken: `Pasos de esta respuesta. En curso: ${label}${t.failed ? `, ${fallidos(t.failed)}` : ''}` }
+    const said = [label, sub?.short, t.steps > 1 ? pasos(t.steps) : '', t.failed ? fallidos(t.failed) : ''].filter(Boolean).join(', ')
+    return { icon: t.failed ? 'failed' : 'running', pieces, spoken: `Pasos de esta respuesta. En curso: ${said}` }
   }
   const pieces: LineView['pieces'] = []
   const spoken: string[] = []
