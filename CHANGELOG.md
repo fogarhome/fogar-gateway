@@ -1,5 +1,24 @@
 # Changelog
 
+## [5.11.0](https://github.com/fogarhome/fogar-gateway/compare/v5.10.1...v5.11.0) (2026-12-13)
+
+### Features
+
+* **speech:** fogar-transcriber protocol 2 as an STT provider ([#544](https://github.com/fogarhome/fogar-gateway/issues/544)) ([6375c22](https://github.com/fogarhome/fogar-gateway/commit/6375c2240d8f27f6f9db4da1a19991892e61db9b)), references [#540](https://github.com/fogarhome/fogar-gateway/issues/540) [#540](https://github.com/fogarhome/fogar-gateway/issues/540) [#541](https://github.com/fogarhome/fogar-gateway/issues/541)
+* **speech:** optional per-session STT fallback to ElevenLabs ([7030fe8](https://github.com/fogarhome/fogar-gateway/commit/7030fe8d47fac30a4d55469684da30d60afbfc0e))
+* **speech:** optional per-session STT fallback to ElevenLabs ([#541](https://github.com/fogarhome/fogar-gateway/issues/541)) ([b666941](https://github.com/fogarhome/fogar-gateway/commit/b6669419bdea02158567ce0969b13cc37a0fe100))
+* **speech:** prepare the STT port for fogar-transcriber v2 ([e5677f3](https://github.com/fogarhome/fogar-gateway/commit/e5677f34c48fd34db5b349ee5ae075b3c34f30fc))
+* **speech:** prepare the STT port for fogar-transcriber v2 ([#539](https://github.com/fogarhome/fogar-gateway/issues/539)) ([b8803e6](https://github.com/fogarhome/fogar-gateway/commit/b8803e6d9d1937ab3fe0aef94f79db89da1c13e0))
+* **speech:** speak fogar-transcriber protocol 2 ([b234e75](https://github.com/fogarhome/fogar-gateway/commit/b234e751d3f4f5b813704ad3330f0dd70f933e77))
+* **speech:** speak fogar-transcriber protocol 2 ([#540](https://github.com/fogarhome/fogar-gateway/issues/540)) ([33616c5](https://github.com/fogarhome/fogar-gateway/commit/33616c5754109b5a8b3b28f4408f64e7dd43f0e4)), references [#539](https://github.com/fogarhome/fogar-gateway/issues/539)
+
+### Bug Fixes
+
+* **speech:** fall back only when it helps (review) ([0578d65](https://github.com/fogarhome/fogar-gateway/commit/0578d6578f9fcfc5c37b0fbe6d5440a4b74576e1))
+* **speech:** review round 1 on the protocol 2 adapter ([056cc7f](https://github.com/fogarhome/fogar-gateway/commit/056cc7f52452f7b55f07f71cbf83ebe25537db81))
+* **speech:** review round 2 on the protocol 2 adapter ([caa392e](https://github.com/fogarhome/fogar-gateway/commit/caa392ea2601be2c5c4c26b549c684eefd65c14e))
+* **speech:** tell the transcriber's idle close by what we last sent ([afed7e9](https://github.com/fogarhome/fogar-gateway/commit/afed7e964b820e58e4fe14e2e32c53471021b282))
+
 ## [5.10.1](https://github.com/fogarhome/fogar-gateway/compare/v5.10.0...v5.10.1) (2026-12-10)
 
 ### Bug Fixes
