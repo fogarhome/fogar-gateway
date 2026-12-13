@@ -125,6 +125,14 @@ class Settings(BaseSettings):
     # fogar nunca la usa.
     STT_AUDIO_GATE: Literal["off", "energy"] = "energy"
 
+    @field_validator("STT_ENDPOINTING_MS")
+    @classmethod
+    def _endpointing_range(cls, v: int) -> int:
+        # fogar-transcriber answers anything else with INVALID_CONFIG and no `ready`: fail at startup.
+        if v != 0 and not 200 <= v <= 10000:
+            raise ValueError("STT_ENDPOINTING_MS must be 0 (off) or 200-10000")
+        return v
+
     @field_validator("STT_AUDIO_GATE", mode="before")
     @classmethod
     def _retired_auto_gate(cls, v: object) -> object:

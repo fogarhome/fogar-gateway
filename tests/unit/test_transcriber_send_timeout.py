@@ -52,7 +52,7 @@ async def hung_transcriber():
             b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
             b"Sec-WebSocket-Accept: " + accept_key(key).encode() + b"\r\n\r\n"
         )
-        ready = json.dumps({"type": "ready", "session_id": "s1"}).encode()
+        ready = json.dumps({"type": "ready", "protocol": 2, "session_id": "s1"}).encode()
         writer.write(bytes([0x81, len(ready)]) + ready)  # trama de texto sin máscara
         writer.transport.pause_reading()  # ni siquiera lee la config: nadie lee nada más
         await release.wait()
