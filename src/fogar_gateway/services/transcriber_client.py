@@ -33,6 +33,10 @@ PROTOCOL = 2
 # A transcriber that stops reading for this long is hung: the socket is aborted and reconnected
 # (E-r6-1). A healthy one takes a 20 ms frame at once; this only bounds the session's input loop.
 SEND_TIMEOUT_S = 5.0
+# Same limit as the server's own (1 MB per message): a 30 min utterance's final fits easily.
+MAX_FRAME_BYTES = 1 << 20
+# A final with one of these reasons was ended by the server, not answering one of our commits.
+_SERVER_ENDED = frozenset({"endpointing", "silence_timeout"})
 
 
 class TranscriberHandshakeError(RuntimeError):
@@ -64,17 +68,22 @@ class TranscriberClient:
         self._last_transcription_at: float | None = None
         self._confirmed = ""  # segments of the open utterance
         self._last_partial: str | None = None
-        self.flow_paused = 0  # `flow_control pause` seen (informational only)
+        # Commits whose final has not come yet. Here, not in the wrapper: only this loop sees a
+        # final's `reason`, and a server-ended final must not settle one of our commits.
+        self._pending_finals = 0
+        self.last_final_server_ended = False  # the last final was endpointing/silence_timeout
 
     async def connect(
         self, language: str = "es", token: str = "", endpointing_ms: int | None = None
     ) -> None:
         """Opens the socket and sends `start`. The frame carries the token: never logged."""
         ok = False
-        self._confirmed, self._last_partial = "", None
+        self._confirmed, self._last_partial, self._pending_finals = "", None, 0
         try:
             # E-r8-1: close_timeout=1 (not the default 10 s) when closing after a failed connect.
-            self.ws = await websockets.connect(f"ws://{self.url}/", close_timeout=1)
+            self.ws = await websockets.connect(
+                f"ws://{self.url}/", close_timeout=1, max_size=MAX_FRAME_BYTES
+            )
 
             start: dict[str, object] = {
                 "type": "start", "protocol": PROTOCOL, "language": language, "partials": True,
@@ -136,12 +145,15 @@ class TranscriberClient:
         new audio (D-G3). True if it went out."""
         if not self._is_ready or not self.ws:
             return False
+        # Before the send: the final may be read while the send is still draining.
+        self._pending_finals += 1
         try:
             await send_or_abort(
                 self.ws, json.dumps({"type": "commit"}), SEND_TIMEOUT_S, f"[{self.client_id}] transcriber"
             )
             return True
         except ConnectionClosed:
+            self._pending_finals -= 1
             self._is_ready = False
             return False
 
@@ -163,11 +175,17 @@ class TranscriberClient:
 
         try:
             async for message in self.ws:
+                if isinstance(message, bytes):  # the server only sends text frames
+                    logger.warning(f"[{self.client_id}] Transcriber sent a binary frame, dropped")
+                    continue
                 try:
-                    t_msg = TranscriberMessage(**json.loads(message))
-                except json.JSONDecodeError:
+                    data = json.loads(message)
+                except (ValueError, RecursionError):
+                    # Not JSON, or nested too deep (`[[[[…`): one bad frame must not end STT.
                     logger.warning(f"[{self.client_id}] Transcriber sent a non-JSON frame")
                     continue
+                try:
+                    t_msg = TranscriberMessage(**data)
                 except (ValidationError, TypeError) as e:
                     # Valid JSON with an unexpected shape (#131): skip it, keep listening.
                     logger.warning(
@@ -190,6 +208,9 @@ class TranscriberClient:
                 elif t_msg.type == "final":
                     text = (t_msg.text or "").strip()
                     self._confirmed, self._last_partial = "", None
+                    self.last_final_server_ended = t_msg.reason in _SERVER_ENDED
+                    if not self.last_final_server_ended:
+                        self._pending_finals = max(0, self._pending_finals - 1)
                     if text:
                         self._last_transcription_at = time.monotonic()
                     if t_msg.complete is False:
@@ -209,13 +230,6 @@ class TranscriberClient:
                     logger.warning(f"[{self.client_id}] Transcriber warning [{code}]")
                     if on_warning_callback:
                         await on_warning_callback(code, t_msg.message)
-
-                elif t_msg.type == "flow_control":
-                    # Informational: the server drops audio over its limit either way, and the
-                    # loss shows up as `warning buffer_full` and a `complete:false` final.
-                    if t_msg.action == "pause":
-                        self.flow_paused += 1
-                    logger.debug(f"[{self.client_id}] Transcriber flow_control [{safe_code(t_msg.action)}]")
 
                 elif t_msg.type == "error":
                     logger.error(f"[{self.client_id}] Transcriber error [{safe_code(t_msg.code)}]")

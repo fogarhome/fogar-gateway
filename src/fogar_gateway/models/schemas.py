@@ -135,7 +135,7 @@ class HaHandshake(BaseModel):
 
 class TranscriberMessage(BaseModel):
     """A fogar-transcriber protocol 2 frame: "ready", "segment", "partial", "final",
-    "status", "flow_control", "warning" or "error". Unused fields are ignored."""
+    "status", "warning" or "error" ("flow_control" and unknown types are ignored)."""
 
     type: str
     protocol: int | None = None  # in "ready": must be 2
@@ -146,4 +146,3 @@ class TranscriberMessage(BaseModel):
     state: str | None = None  # "busy"/"ok" in "status" (capacity, #143)
     reason: str | None = None  # in "status" busy and in "final" (endpointing, queue_full...)
     complete: bool | None = None  # False in a final that lost audio
-    action: str | None = None  # "pause"/"resume" in "flow_control"

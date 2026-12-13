@@ -207,12 +207,13 @@ async def test_status_flow_control_warning_and_junk_do_not_end_the_session(caplo
             await conn.send({"type": "error", "code": "AUDIO_ERROR", "message": "SECRET-TEXT"})
             await conn.send({"type": "mystery", "text": "SECRET-TEXT"})
             await conn.ws.send("{SECRET-TEXT")
+            await conn.ws.send("[" * 100_000)  # RecursionError in json.loads
+            await conn.ws.send(b"\xff\xfeSECRET-TEXT")  # binary, not UTF-8
             await conn.send({"type": "flow_control", "action": "resume"})
             await conn.send({"type": "status", "state": "ok"})
             await _until(lambda: r.cb.on_status.await_count == 2)
         assert r.cb.on_status.await_args_list == [call("busy", "gpu_saturated"), call("ok", None)]
         r.cb.on_warning.assert_awaited_once_with("buffer_full", "SECRET-TEXT")
-        assert r.s._client.flow_paused == 1
         assert r.s.state == ConnectionState.CONNECTED
         assert "SECRET-TEXT" not in caplog.text
 
@@ -245,6 +246,60 @@ async def test_drop_mid_utterance_withholds_it_and_resumes(code):
         await _until(lambda: r.transcriptions())
         assert r.transcriptions() == [("apaga la tele", True)]
         assert r.cb.on_warning.await_count == 1
+
+
+async def test_server_ended_final_does_not_settle_a_pending_commit():
+    """Review round 1, finding 1: utterance A is ended by a pause while the client commits B;
+    A's final must not count as B's answer, so a drop before B's final still reports B."""
+    async with FakeTranscriberV2() as fake, _Running(_session(fake, endpointing_ms=1000)) as r:
+        conn = await fake.next_conn()
+        await r.s.send_audio(FRAME)
+        await r.s.send_end()  # B's commit, crossing A's server-ended final
+        await conn.wait_for(lambda c: c.commits == 1)
+        await conn.final(1, "apaga la luz", reason="endpointing")
+        await _until(lambda: r.transcriptions())
+        await conn.close(1011)  # before B's final
+        await fake.next_conn()
+        await _until(lambda: r.cb.on_warning.await_count)
+        r.cb.on_warning.assert_awaited_once_with("phrase_interrupted", None)
+        assert r.transcriptions() == [("apaga la luz", True)]
+
+
+async def test_rejected_handshake_backs_off_to_degraded(monkeypatch):
+    """C2: AUTH_FAILED on every attempt -> growing waits, then DEGRADED (no hot loop)."""
+    from fogar_gateway.services import reconnection
+
+    waits: list[float] = []
+
+    async def fake_sleep(d):
+        waits.append(d)
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(reconnection, "_sleep", fake_sleep)
+    reply = {"type": "error", "code": "AUTH_FAILED", "message": "x"}
+    async with FakeTranscriberV2(handshake=reply) as fake:
+        s = _session(fake, initial_backoff=0.1, max_backoff=0.4, max_duration=0.5)
+        await s.start()
+        await asyncio.wait_for(s.run(), 5)
+        assert s.state == ConnectionState.DEGRADED
+        assert s.status().last_error == "transcriber_handshake_failed[AUTH_FAILED]"
+        assert waits and waits == sorted(waits) and waits[0] == 0.1
+        await s.close()
+
+
+async def test_failed_quiet_reopen_takes_the_backoff_path(monkeypatch):
+    monkeypatch.setattr(transcriber_reconnecting, "IDLE_GAP_S", 0.1)
+    async with FakeTranscriberV2() as fake:
+        s = _session(fake)
+        states: list = []
+        async with _Running(s):
+            s.on_state_change = states.append
+            conn = await fake.next_conn()
+            await asyncio.sleep(0.2)
+            fake.handshake = {"type": "error", "code": "QUEUE_FULL", "message": "x"}
+            await conn.close(1000)
+            await _until(lambda: states)
+            assert states[0] == ConnectionState.RECONNECTING
 
 
 async def test_drop_after_commit_reports_the_utterance_at_once():

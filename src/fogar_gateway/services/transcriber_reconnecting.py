@@ -60,8 +60,9 @@ class ReconnectingTranscriberClient:
         self._endpointing_ms = params.endpointing_ms
         self._token = token
         # E-r3-1: a drop mid-utterance loses its head; its tail must not pass as an order.
-        self._phrase_open = False  # audio sent since the last commit or final
-        self._pending_finals = 0  # commits whose final has not come yet
+        # Audio sent since the last commit or server-ended final. Commits awaiting their final
+        # are counted by the inner client (`_pending_finals`), which sees each final's reason.
+        self._phrase_open = False
         self._lost = False  # this utterance lost audio: its final (and partials) are withheld
         self._last_sent = time.monotonic()  # last frame we sent, or the last connect
 
@@ -108,7 +109,6 @@ class ReconnectingTranscriberClient:
     async def send_end(self) -> None:
         self._last_sent = time.monotonic()
         if await self._client.send_end():
-            self._pending_finals += 1
             self._phrase_open = False
         elif self._phrase_open:
             await self._phrase_lost()  # this end was dropped: no final will ever come
@@ -128,10 +128,10 @@ class ReconnectingTranscriberClient:
         await self._callbacks.on_warning(PHRASE_INTERRUPTED, None)
 
     async def _on_transcription(self, text: str, is_final: bool) -> None:
-        if is_final:
-            self._pending_finals = max(0, self._pending_finals - 1)
-            if not self._pending_finals:  # server-side end (endpointing, silence_timeout)
-                self._phrase_open = False
+        if is_final and self._client.last_final_server_ended:
+            # The server closed the utterance in flight. shortcut: audio already sent for the
+            # next one is not tracked until more arrives (one frame with continuous streaming).
+            self._phrase_open = False
         if self._lost:
             if is_final:
                 await self._phrase_lost()
@@ -187,15 +187,17 @@ class ReconnectingTranscriberClient:
 
             if self._closed or not self._client._dropped_unexpectedly:
                 return  # our own close(): not a failure, don't reconnect
-            if self._pending_finals:  # committed utterances whose final will never come
-                self._pending_finals = 0
+            # Committed utterances whose final will never come (connect() resets the count).
+            warned = self._client._pending_finals > 0
+            if warned:
                 await self._warn_lost()
             if time.monotonic() - self._last_sent >= IDLE_GAP_S:
-                # The server's idle timeout: the client went quiet (silence frames since the
-                # last final included). Only an utterance with text is lost; reopen without
-                # telling the client. A failed reopen takes the normal path with its backoff.
-                # Not a flap: nothing was sent for IDLE_GAP_S since the last connect either.
-                if self._client._last_partial is not None:
+                # The server's idle timeout (30 s with no frame; pings do not count): the client
+                # went quiet, silence frames after the last final included. Only an utterance
+                # with text is lost; reopen without telling the client. A failed reopen takes the
+                # normal path with its backoff. Not a flap: nothing was sent since the connect
+                # either. Cost: a session that never streams reopens every 30 s (info logs).
+                if self._client._last_partial is not None and not warned:
                     await self._warn_lost()
                 self._phrase_open = self._lost = False
                 if await self._quiet_reopen():
@@ -213,7 +215,6 @@ class ReconnectingTranscriberClient:
             logger.info("[%s] transcriber: quiet reopen failed (%s)", self._client_id, describe_error(e))
             return False
         self._health.mark_connected()  # measures this connection's life (E-r2-1)
-        self._health.flap_backoff = 0.0
         return True
 
     async def _reconnect_loop(self) -> bool:
