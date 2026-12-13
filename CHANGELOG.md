@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.12.0](https://github.com/fogarhome/fogar-gateway/compare/v5.11.0...v5.12.0) (2026-12-13)
+
+### Features
+
+* **cli:** make switching the STT to fogar-transcriber easy ([e75bf0c](https://github.com/fogarhome/fogar-gateway/commit/e75bf0c172c861594e3e070909561a9b7688cbaf))
+* **cli:** make switching the STT to fogar-transcriber easy ([#545](https://github.com/fogarhome/fogar-gateway/issues/545)) ([0941ac0](https://github.com/fogarhome/fogar-gateway/commit/0941ac025debd14a9db6c7f0bbad275a6327f3fe))
+
 ## [5.11.0](https://github.com/fogarhome/fogar-gateway/compare/v5.10.1...v5.11.0) (2026-12-13)
 
 ### Features
