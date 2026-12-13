@@ -146,15 +146,17 @@ class TranscriberClient:
         if not self._is_ready or not self.ws:
             return False
         # Before the send: the final may be read while the send is still draining.
+        ws = self.ws
         self._pending_finals += 1
         try:
             await send_or_abort(
-                self.ws, json.dumps({"type": "commit"}), SEND_TIMEOUT_S, f"[{self.client_id}] transcriber"
+                ws, json.dumps({"type": "commit"}), SEND_TIMEOUT_S, f"[{self.client_id}] transcriber"
             )
             return True
         except ConnectionClosed:
-            self._pending_finals -= 1
-            self._is_ready = False
+            if self.ws is ws:  # a reconnect in between already reset the count
+                self._pending_finals = max(0, self._pending_finals - 1)
+                self._is_ready = False
             return False
 
     async def listen_loop(
@@ -208,6 +210,10 @@ class TranscriberClient:
                 elif t_msg.type == "final":
                     text = (t_msg.text or "").strip()
                     self._confirmed, self._last_partial = "", None
+                    # shortcut: a server-ended utterance that also lost audio carries the loss
+                    # reason instead (buffer_full...) and settles one of our commits early; a
+                    # drop before that commit's final then loses it silently. Exact fix: match
+                    # finals by `utterance`. Needs back-pressure + a crossed commit + a drop.
                     self.last_final_server_ended = t_msg.reason in _SERVER_ENDED
                     if not self.last_final_server_ended:
                         self._pending_finals = max(0, self._pending_finals - 1)

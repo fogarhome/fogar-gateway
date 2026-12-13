@@ -20,7 +20,8 @@ logger = logging.getLogger(__name__)
 # Warning code sent to the client when a reconnect cut the utterance in flight (E-r3-1).
 PHRASE_INTERRUPTED = "phrase_interrupted"
 # fogar-transcriber closes a connection that sent no frame for 30 s (SESSION_TIMEOUT_SEC; WebSocket
-# pings do not count). A drop after this long without sending anything is that timeout.
+# pings do not count). A drop after this long without sending anything is that timeout. Tied to
+# the server's setting: below 25 s there, idle closes take the RECONNECTING path (no loss).
 IDLE_GAP_S = 25.0
 
 
@@ -188,6 +189,8 @@ class ReconnectingTranscriberClient:
             if self._closed or not self._client._dropped_unexpectedly:
                 return  # our own close(): not a failure, don't reconnect
             # Committed utterances whose final will never come (connect() resets the count).
+            # shortcut: a commit that crossed an endpointing final only had an empty final
+            # left to come, so this can ask to repeat text already delivered (safe side).
             warned = self._client._pending_finals > 0
             if warned:
                 await self._warn_lost()

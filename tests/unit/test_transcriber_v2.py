@@ -265,6 +265,26 @@ async def test_server_ended_final_does_not_settle_a_pending_commit():
         assert r.transcriptions() == [("apaga la luz", True)]
 
 
+async def test_commit_failing_after_a_reconnect_keeps_the_count(monkeypatch):
+    """Round 2, minor 1: the reconnect reset the count before the failed commit's except
+    ran; the stale failure must not push it below zero (it would hide the next commit)."""
+    from fogar_gateway.services.transcriber_client import TranscriberClient
+
+    c = TranscriberClient(url="x", client_id="c1")
+    old, new = AsyncMock(), AsyncMock()
+    c.ws, c._is_ready = old, True
+
+    async def send_then_reconnect(*_a, **_k):
+        c.ws, c._pending_finals = new, 0  # what connect() does meanwhile
+        from websockets.exceptions import ConnectionClosed
+
+        raise ConnectionClosed(None, None)
+
+    monkeypatch.setattr("fogar_gateway.services.transcriber_client.send_or_abort", send_then_reconnect)
+    assert await c.send_end() is False
+    assert c._pending_finals == 0 and c._is_ready
+
+
 async def test_rejected_handshake_backs_off_to_degraded(monkeypatch):
     """C2: AUTH_FAILED on every attempt -> growing waits, then DEGRADED (no hot loop)."""
     from fogar_gateway.services import reconnection
@@ -328,7 +348,7 @@ async def test_idle_close_reopens_quietly(monkeypatch):
             conn = await fake.next_conn()
             await s.send_audio(FRAME)
             await conn.wait_for(lambda c: c.frames == 1)
-            await conn.final(1, "")  # closed by a pause, nothing said
+            await conn.final(1, "", reason="endpointing")  # closed by a pause, nothing said
             await _until(lambda: r.transcriptions())
             await s.send_audio(FRAME)  # silence after the final
             await conn.wait_for(lambda c: c.frames == 2)
