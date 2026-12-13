@@ -464,7 +464,7 @@ def test_interactive_full_flow(gw, tty):
     ]
     tty.queue.extend([
         OC_TOKEN,                                   # token (OpenClaw detectado: sin dirección)
-        "fogar", "localhost:9000", False,            # STT propio, sin clave → falla
+        "fogar", "127.0.0.1:8003", "", True,        # STT propio, sin clave (confirmado) → falla
         "change", "elevenlabs", EL_KEY,             # cambiar respuestas → ElevenLabs
         "elevenlabs",                               # TTS: misma clave, ya verificada → falla
         "off",                                      # «ahora no»
@@ -482,7 +482,8 @@ def test_interactive_full_flow(gw, tty):
         "TTS_PROVIDER": "off",
     }
     assert ("verify_elevenlabs", "tts", EL_KEY) in gw.calls
-    assert [k for k, _, _ in tty.asked].count("password") == 2  # la clave de ElevenLabs, una vez
+    # OpenClaw, the transcriber's key and ElevenLabs' (once)
+    assert [k for k, _, _ in tty.asked].count("password") == 3
     assert [c for c in gw.api.calls if c[0] == "POST"] == []  # el primer cliente, en la web
     assert "Conectado: ya puedes seguir en el dashboard." in r.output
     assert installs(gw) == ["install"]
@@ -644,22 +645,22 @@ def test_interactive_defaults_and_labels(gw, tty):
     gw.env.write_text(f"ADMIN_TOKEN={ADMIN}\n")
     tty.queue.extend([
         DEFAULT, DEFAULT, OC_TOKEN,                 # OpenClaw no detectado: host y puerto
-        "fogar", DEFAULT, DEFAULT,                   # STT propio, dirección y «¿usa clave?»
-        "fogar", DEFAULT, DEFAULT,                   # TTS igual
+        "fogar", DEFAULT, "", True,                  # STT propio, dirección, sin clave (confirmado)
+        "fogar", DEFAULT, DEFAULT,                   # TTS: dirección y «¿usa clave?»
     ])
     r = run("onboard")
     assert r.exit_code == 0, r.output
     assert [kw["default"] for kw in asked(tty, "text", "OpenClaw")] == ["127.0.0.1", "18789"]
     assert [kw["default"] for kw in asked(tty, "text", "Dirección")] == [
-        "localhost:9000", "localhost:8005"]
-    assert [kw["default"] for kw in asked(tty, "confirm", "¿Usa clave?")] == [False, False]
+        "127.0.0.1:8003", "127.0.0.1:8005"]
+    assert [kw["default"] for kw in asked(tty, "confirm", "¿Usa clave?")] == [False]  # el TTS
     for kw in asked(tty, "select", "¿qué servicio?"):
         assert titles(kw) == ["servicio propio", "elevenlabs", "ahora no"]
     assert ("verify_openclaw", "127.0.0.1", 18789, OC_TOKEN) in gw.calls
-    assert ("verify_fogar_stt", "localhost:9000", "") in gw.calls
-    assert ("verify_fogar_tts", "localhost:8005", "") in gw.calls
+    assert ("verify_fogar_stt", "127.0.0.1:8003", "") in gw.calls
+    assert ("verify_fogar_tts", "127.0.0.1:8005", "") in gw.calls
     env = dotenv_values(gw.env)
-    assert env["TRANSCRIBER_WS_URL"] == "localhost:9000" and env["TTS_WS_URL"] == "localhost:8005"
+    assert env["TRANSCRIBER_WS_URL"] == "127.0.0.1:8003" and env["TTS_WS_URL"] == "127.0.0.1:8005"
     assert r.output.count("Recomendado: deja este servicio accesible solo desde el gateway.") == 2
 
 
@@ -667,7 +668,7 @@ def test_answers_fogar_without_url_writes_the_default(gw, tmp_path):
     r = onboard(write_answers(tmp_path, stt={"provider": "fogar"}, tts={"provider": "fogar"}))
     assert r.exit_code == 0, r.output
     env = dotenv_values(gw.env)
-    assert env["TRANSCRIBER_WS_URL"] == "localhost:9000" and env["TTS_WS_URL"] == "localhost:8005"
+    assert env["TRANSCRIBER_WS_URL"] == "127.0.0.1:8003" and env["TTS_WS_URL"] == "127.0.0.1:8005"
     assert env["TRANSCRIBER_TOKEN"] == "" and env["TTS_TOKEN"] == ""
 
 
@@ -1267,3 +1268,238 @@ def test_unit_of_another_base_is_refused_before_asking(gw, tty, tmp_path, unit_h
     for r in (run("onboard"), onboard(write_answers(tmp_path))):
         assert r.exit_code == 1 and "otra base" in r.output and "--no-service" in r.output
     assert gw.calls == [] and tty.asked == [] and not gw.env.exists()
+
+
+# --- --only voz y el transcriptor de Fogar (JGW 2026-12-13, C1-C5) ---------------------------
+
+VOICE_BASE = f"ADMIN_TOKEN={ADMIN}\nOPENCLAW_TOKEN={OC_TOKEN}\n"
+
+
+def _voice_answers(tmp_path, **data):
+    path = tmp_path / "voice.json"
+    path.write_text(json.dumps(data))
+    path.chmod(0o600)
+    return path
+
+
+def _installed(gw, env=VOICE_BASE):
+    gw.env.write_text(env)
+    service.unit_path().parent.mkdir(parents=True)
+    own_unit()
+
+
+def _only(*args):
+    return run("onboard", "--only", "voz", *args)
+
+
+# --- C1 --------------------------------------------------------------------------------------
+
+def test_only_voice_runs_just_the_voice_steps_and_restarts_once(gw, tty):
+    _installed(gw)
+    tty.queue.extend(["fogar", "127.0.0.1:8003", STT_TOKEN,   # STT
+                      "off",                                 # TTS
+                      True])                                 # reiniciar
+    r = _only()
+    assert r.exit_code == 0, r.output
+    env = dotenv_values(gw.env)
+    assert env["STT_PROVIDER"] == "fogar" and env["TRANSCRIBER_TOKEN"] == STT_TOKEN
+    assert env["OPENCLAW_TOKEN"] == OC_TOKEN  # untouched
+    assert not any(c[0] == "verify_openclaw" for c in gw.calls if isinstance(c, tuple))
+    assert gw.access == [] and installs(gw) == ["restart"]
+    assert ("GET", "/home/users") not in [c[:2] for c in gw.api.calls]  # no owner/dashboard
+    assert STT_TOKEN not in r.output
+
+
+def test_only_voice_without_changes_does_not_restart(gw, tty):
+    _installed(gw, VOICE_BASE + "STT_PROVIDER=off\nTTS_PROVIDER=off\n")
+    tty.queue.extend(["keep", "keep"])
+    r = _only()
+    assert r.exit_code == 0, r.output
+    assert installs(gw) == [] and "sin reiniciar" in r.output
+
+
+def test_only_voice_with_answers(gw, tmp_path):
+    _installed(gw)
+    path = _voice_answers(tmp_path, stt={"provider": "fogar", "token": STT_TOKEN},
+                          tts={"provider": "off"})
+    r = _only("--answers", str(path))
+    assert r.exit_code == 0, r.output
+    env = dotenv_values(gw.env)
+    assert env["TRANSCRIBER_WS_URL"] == "127.0.0.1:8003" and env["STT_PROVIDER"] == "fogar"
+    assert installs(gw) == ["restart"]
+
+
+def test_only_voice_answers_reject_the_other_steps(gw, tmp_path):
+    _installed(gw)
+    path = _voice_answers(tmp_path, stt={"provider": "off"}, tts={"provider": "off"},
+                          openclaw_token=OC_TOKEN)
+    r = _only("--answers", str(path))
+    assert r.exit_code == 2 and "openclaw_token" in r.output
+
+
+def test_only_voice_needs_an_existing_base(gw, tty):
+    r = _only()
+    assert r.exit_code == 1 and "fogar-gw onboard" in r.output
+    assert tty.asked == [] and not gw.env.exists()
+
+
+# --- C2, C3 ----------------------------------------------------------------------------------
+
+def test_stt_key_is_asked_with_its_origin_and_empty_needs_confirming(gw, tty):
+    _installed(gw)
+    tty.queue.extend(["fogar", "127.0.0.1:8003",
+                      "", False,             # empty, not confirmed: asked again
+                      STT_TOKEN,
+                      "off", True])
+    r = _only()
+    assert r.exit_code == 0, r.output
+    assert "AUTH_TOKEN" in r.output and ".env" in r.output
+    assert asked(tty, "confirm", "¿Usa clave?") == []  # no longer asked for the STT
+    assert len(asked(tty, "password", "AUTH_TOKEN")) == 2
+    assert ("verify_fogar_stt", "127.0.0.1:8003", STT_TOKEN) in gw.calls
+    assert STT_TOKEN not in r.output
+
+
+def test_stt_default_address_is_ipv4_and_the_docker_port(gw, tty):
+    _installed(gw)
+    tty.queue.extend(["fogar", None])  # Ctrl+C at the key: only the address matters here
+    _only()
+    assert [kw["default"] for kw in asked(tty, "text", "Dirección")] == ["127.0.0.1:8003"]
+
+
+# --- C4 --------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("yes", [True, False])
+def test_fallback_is_offered_with_a_saved_elevenlabs_key(gw, tty, yes):
+    _installed(gw, VOICE_BASE + f"ELEVENLABS_API_KEY={EL_KEY}\nTTS_PROVIDER=elevenlabs\n")
+    tty.queue.extend(["fogar", "127.0.0.1:8003", STT_TOKEN, "keep", yes, True])
+    r = _only()
+    assert r.exit_code == 0, r.output
+    (kw,) = asked(tty, "confirm", "ElevenLabs")
+    assert kw["default"] is False  # billed: off unless chosen
+    assert dotenv_values(gw.env).get("STT_FALLBACK") == ("elevenlabs" if yes else None)
+    assert EL_KEY not in r.output
+
+
+def test_fallback_is_not_offered_without_a_key(gw, tty):
+    _installed(gw)
+    tty.queue.extend(["fogar", "127.0.0.1:8003", STT_TOKEN, "off", True])
+    assert _only().exit_code == 0
+    assert asked(tty, "confirm", "ElevenLabs") == []
+
+
+def test_fallback_from_answers(gw, tmp_path):
+    _installed(gw)
+    path = _voice_answers(tmp_path, stt={"provider": "fogar", "token": STT_TOKEN},
+                          tts={"provider": "elevenlabs", "api_key": EL_KEY},
+                          stt_fallback="elevenlabs")
+    r = _only("--answers", str(path))
+    assert r.exit_code == 0, r.output
+    assert dotenv_values(gw.env)["STT_FALLBACK"] == "elevenlabs"
+
+
+def test_fallback_is_offered_when_the_stt_is_kept_on_fogar(gw, tty):
+    _installed(gw, VOICE_BASE + f"STT_PROVIDER=fogar\nSTT_FALLBACK=elevenlabs\n"
+               f"ELEVENLABS_API_KEY={EL_KEY}\nTTS_PROVIDER=off\n")
+    tty.queue.extend(["keep", "keep", DEFAULT])
+    r = _only()
+    assert r.exit_code == 0, r.output
+    (kw,) = asked(tty, "confirm", "ElevenLabs")
+    assert kw["default"] is True  # the saved value
+    assert installs(gw) == []  # nothing changed
+
+
+def test_fallback_from_answers_with_a_saved_key(gw, tmp_path):
+    _installed(gw, VOICE_BASE + f"ELEVENLABS_API_KEY={EL_KEY}\n")
+    path = _voice_answers(tmp_path, stt={"provider": "fogar", "token": STT_TOKEN},
+                          tts={"provider": "off"}, stt_fallback="elevenlabs")
+    assert _only("--answers", str(path)).exit_code == 0
+    assert dotenv_values(gw.env)["STT_FALLBACK"] == "elevenlabs"
+
+
+def test_leaving_fogar_clears_a_stale_fallback(gw, tty):
+    """Round 1, m2: STT_FALLBACK=elevenlabs with a non-fogar STT only warns at every start."""
+    _installed(gw, VOICE_BASE + f"STT_PROVIDER=fogar\nSTT_FALLBACK=elevenlabs\n"
+               f"ELEVENLABS_API_KEY={EL_KEY}\nTTS_PROVIDER=off\n")
+    tty.queue.extend(["elevenlabs", EL_KEY, "keep", True])
+    r = _only()
+    assert r.exit_code == 0, r.output
+    env = dotenv_values(gw.env)
+    assert env["STT_PROVIDER"] == "elevenlabs" and env["STT_FALLBACK"] == "off"
+    assert asked(tty, "confirm", "ElevenLabs") == []
+
+
+def test_only_voice_never_starts_a_stopped_service_without_changes(gw, tmp_path):
+    """Round 1, m1: no change in config.env -> no restart, even with the service stopped."""
+    _installed(gw, VOICE_BASE + "STT_PROVIDER=off\nTTS_PROVIDER=off\n")
+    gw.active = False
+    path = _voice_answers(tmp_path, stt={"provider": "off"}, tts={"provider": "off"})
+    r = _only("--answers", str(path))
+    assert r.exit_code == 0, r.output
+    assert installs(gw) == []
+
+
+def test_only_voice_refuses_another_bases_unit_with_the_no_service_hint(gw, tty, tmp_path):
+    gw.env.write_text(VOICE_BASE)
+    service.unit_path().parent.mkdir(parents=True)
+    own_unit(tmp_path / "produccion")
+    r = _only()
+    assert r.exit_code == 1 and "otra base" in r.output and "--no-service" in r.output
+    assert tty.asked == []
+
+
+def test_saved_fallback_without_a_key_does_not_fail_a_rerun(gw, tmp_path):
+    """Round 2: the answers leave stt_fallback out; a hand-edited saved value is left alone."""
+    _installed(gw, VOICE_BASE + "STT_FALLBACK=elevenlabs\n")
+    path = _voice_answers(tmp_path, stt={"provider": "fogar", "token": STT_TOKEN},
+                          tts={"provider": "off"})
+    r = _only("--answers", str(path))
+    assert r.exit_code == 0, r.output
+    assert dotenv_values(gw.env)["STT_FALLBACK"] == "elevenlabs"
+
+
+def test_fallback_answers_without_a_key_fail(gw, tmp_path):
+    _installed(gw)
+    path = _voice_answers(tmp_path, stt={"provider": "fogar", "token": STT_TOKEN},
+                          tts={"provider": "off"}, stt_fallback="elevenlabs")
+    r = _only("--answers", str(path))
+    assert r.exit_code == 1 and "ELEVENLABS_API_KEY" in r.output
+    assert "STT_FALLBACK" not in dotenv_values(gw.env)
+
+
+def test_fallback_answers_need_a_fogar_stt(gw, tmp_path):
+    _installed(gw)
+    path = _voice_answers(tmp_path, stt={"provider": "off"}, tts={"provider": "off"},
+                          stt_fallback="elevenlabs")
+    r = _only("--answers", str(path))
+    assert r.exit_code == 2 and "stt_fallback" in r.output
+
+
+# --- C5 --------------------------------------------------------------------------------------
+
+def test_failed_check_keeps_a_working_provider_by_default(gw, tty):
+    """What Sito hit: STT on ElevenLabs, tries fogar at the old default, the check fails and
+    the way out was «Ahora no» (off). Now the way out, and its default, is «Dejar como está»."""
+    _installed(gw, VOICE_BASE + f"ELEVENLABS_API_KEY={EL_KEY}\nSTT_PROVIDER=elevenlabs\n"
+               "TTS_PROVIDER=off\n")
+    gw.verdicts["verify_fogar_stt"] = Verdict(False, "unreachable", "El servicio de STT no responde.")
+    tty.queue.extend(["fogar", "127.0.0.1:8003", STT_TOKEN, "keep",   # fails -> keep
+                      "keep"])                                        # TTS
+    r = _only()
+    assert r.exit_code == 0, r.output
+    (menu,) = asked(tty, "select", "¿Qué hago?")
+    assert titles(menu)[-1].startswith("dejar como está") and menu["default"] == "keep"
+    env = dotenv_values(gw.env)
+    assert env["STT_PROVIDER"] == "elevenlabs" and "TRANSCRIBER_TOKEN" not in env
+    assert installs(gw) == []  # nothing changed
+
+
+def test_failed_check_on_a_new_base_still_offers_off(gw, tty):
+    _installed(gw)
+    gw.verdicts["verify_fogar_stt"] = Verdict(False, "unreachable", "El servicio de STT no responde.")
+    tty.queue.extend(["fogar", "127.0.0.1:8003", STT_TOKEN, "off", "off", True])
+    r = _only()
+    assert r.exit_code == 0, r.output
+    (menu,) = asked(tty, "select", "¿Qué hago?")
+    assert titles(menu)[-1] == "ahora no" and menu.get("default") is None
+    assert dotenv_values(gw.env)["STT_PROVIDER"] == "off"

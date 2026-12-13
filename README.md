@@ -182,7 +182,7 @@ Los campos de un cliente (`POST`/`PATCH /home/devices`) están en `src/fogar_gat
 ```bash
 fogar-gw                        # en una terminal: menú interactivo; en un script: la ayuda
 fogar-gw init                   # instalación nueva: <base>, config.env con ADMIN_TOKEN aleatorio y la BD
-fogar-gw onboard [--answers FICHERO] [--no-service]   # asistente: OpenClaw, voz, servicio y dashboard
+fogar-gw onboard [--answers FICHERO] [--no-service] [--only voz]   # asistente: OpenClaw, voz, servicio y dashboard
 fogar-gw token                  # el token de la máquina (ADMIN_TOKEN: la CLI y la recuperación), solo en una terminal
 fogar-gw access                 # por dónde entrar: la URL del panel, verificada, con la vía recomendada
 fogar-gw access setup           # activa HTTPS (Tailscale en el primer puerto libre de 8444, 8445, 9443, 10443, 18443, o tu dominio) y después lista las vías
@@ -296,7 +296,7 @@ En una terminal con color empieza con la línea viva de Fogar escribiendo su nom
 
 1. Si falta `config.env` o la BD, prepara `<base>` como `fogar-gw init` (no toca lo que ya exista).
 2. OpenClaw: lo busca en este equipo y, si lo encuentra, lee su token él solo con `openclaw gateway auth-token --show` (busca el binario en el `PATH`, en `~/.npm-global/bin` y en `~/.openclaw/bin`; el token no se muestra). Si no encuentra OpenClaw en este equipo, pregunta host y puerto. Si no puede leer el token o el token no pasa la verificación, lo pide: ejecuta `openclaw gateway auth-token --show` en una terminal de la máquina de OpenClaw y pega el resultado (`openclaw config get gateway.auth.token` lo enseña siempre redactado). Con `--answers` el token va siempre en el fichero. Verifica siempre el token, sea leído o pegado (aunque el gateway ya tenga un token de dispositivo) y dice con qué acceso queda («Conectado a OpenClaw … con permisos de administración»). Solo en loopback: para un OpenClaw de otra máquina, un túnel SSH (`ssh -L 18789:127.0.0.1:18789 …`) o, a mano, `fogar-gw config set OPENCLAW_HOST` y aprobar el gateway en OpenClaw (ver [Conexión con OpenClaw](#conexión-con-openclaw)). Sin OpenClaw verificado no sigue.
-3. STT y TTS: servicio propio (`host:puerto` y, si la usa, su clave), ElevenLabs (una sola clave para los dos) o «ahora no» (`off`: sin STT no hay transcripción y sin TTS las respuestas llegan solo en texto).
+3. STT y TTS: servicio propio (`host:puerto` y su clave), ElevenLabs (una sola clave para los dos) o «ahora no» (`off`: sin STT no hay transcripción y sin TTS las respuestas llegan solo en texto). Para el STT propio la clave se pide siempre (es el `AUTH_TOKEN` de fogar-transcriber); vacía, solo si confirmas que no usa. Con el STT propio y una clave de ElevenLabs (la de este paso o la ya guardada) pregunta si usarla de reserva (`STT_FALLBACK`). Si una verificación falla y el paso ya estaba configurado, la salida (y la opción por defecto) es «Dejar como está»: nunca lo apaga sin que lo elijas.
 4. «¿Desde dónde vas a entrar a Fogar?»: una sola elección entre «Desde casa», «Casa y Tailscale», «Casa y mi dominio» y «Casa, Tailscale y mi dominio». El paso acaba diciendo qué ha quedado listo:
    - **Con Tailscale:** activa HTTPS con `tailscale serve` en el **primer puerto libre** de 8444, 8445, 9443, 10443 y 18443 (`https://<equipo>.ts.net:8444/`; nunca el 443, que suele ser de OpenClaw, ni el 8443, del mando de la TV, ni el del gateway); si todos están ocupados, lo explica y no toca nada. El gateway sigue en el 8004, así que su HTTP sigue respondiendo por la tailnet (si `GATEWAY_HOST` escucha en todas las interfaces). Si `tailscale serve` ya lleva al gateway, en el puerto que sea (443, 8443, uno de la lista o el 8004), te da su `https://…` («Ya está») y no toca nada. **El 8004 (#470, 5.2.1):** `tailscaled` solo ocupa el puerto en la IP de la tailnet y el gateway escucha en `0.0.0.0:8004`, así que normalmente conviven. Un serve nuestro en el 8004 con el gateway escuchando es «Ya está» **solo si responde por HTTPS** (se verifica con la identidad del gateway); si no responde (por ejemplo `tailscaled` solo coge el 8004 por IPv6 y por IPv4 `https://<equipo>:8004` llega al gateway en HTTP plano: error TLS), es un serve roto. Es un conflicto o un serve roto si el del 8004 es **ajeno** (nunca se toca: se avisa de que puede impedir que el gateway arranque), si es nuestro y no responde por HTTPS, o si es nuestro y no se puede comprobar que el gateway escucha (la CLI con el gateway parado): entonces `access setup` lo explica y, con confirmación, lo mueve (activa el nuevo y apaga `tailscale serve --https=8004 off`); sin terminal solo lo explica, y `fogar-gw status` avisa («`tailscale serve` del 8004 no responde por HTTPS: `fogar-gw access setup` lo mueve»). Lo mismo si la mudanza queda a medias (el nuevo activo y el viejo sin apagar y el gateway sin responder): ofrece solo apagar el del 8004. «El gateway escucha» se sabe porque en `/system/access` es el propio proceso que responde y en la CLI porque el gateway contesta en su URL. Si Tailscale pide permiso, te enseña `sudo tailscale set --operator=$USER` y lo ejecuta solo si eliges «Ejecutarlo ahora» (y reintenta una vez); si la tailnet no tiene HTTPS, te da el enlace para activarlo. Sin Tailscale te da los comandos oficiales para instalarlo (`curl -fsSL https://tailscale.com/install.sh | sh` y `sudo tailscale up`) y vuelve a mirar cuando quieras, o sigues sin él: nunca lo instala por ti.
    - **Con mi propio dominio:** una URL `https://` (sin ruta, parámetros ni usuario) que tu proxy haga llegar a `http://localhost:8004`; se añade a `PUBLIC_URLS` sin quitar las que ya hay.
@@ -334,7 +334,29 @@ Si lo cortas a medias, `config.env` queda como estaba más lo ya verificado, y v
 }
 ```
 
-`stt` y `tts`: `{"provider": "fogar", "url"?, "token"?}` (por defecto `localhost:9000` / `localhost:8005`, sin clave), `{"provider": "elevenlabs", "api_key"}` (la misma en los dos; si el TTS de `config.env` ya usa ElevenLabs con otra clave, la nueva del STT se verifica también para el TTS antes de guardarla, salvo con `"tts": {"provider": "off"}`) o `{"provider": "off"}`. `first_client` (opcional): `{"name", "type"}` (`ha`, `esp32`, `web`, `app` o `screen`) crea ese cliente si aún no hay ninguno; sin él o con `null`, no crea ninguno. `access` (opcional): `tailscale_serve` (por defecto `false`) activa `tailscale serve` como arriba pero sin preguntar (si hace falta permiso o HTTPS, solo lo explica y sigue: nunca ejecuta sudo) y `public_urls` (por defecto `[]`) añade esas URLs a `PUBLIC_URLS`; una URL que no valga sale con 2. Sin `access`, el paso no se ejecuta. Con `--answers` no espera al dashboard ni escribe el token. Un campo que sobre, u otro que falte, es un error.
+`stt` y `tts`: `{"provider": "fogar", "url"?, "token"?}` (por defecto `127.0.0.1:8003` / `127.0.0.1:8005`, sin clave), `{"provider": "elevenlabs", "api_key"}` (la misma en los dos; si el TTS de `config.env` ya usa ElevenLabs con otra clave, la nueva del STT se verifica también para el TTS antes de guardarla, salvo con `"tts": {"provider": "off"}`) o `{"provider": "off"}`. `first_client` (opcional): `{"name", "type"}` (`ha`, `esp32`, `web`, `app` o `screen`) crea ese cliente si aún no hay ninguno; sin él o con `null`, no crea ninguno. `access` (opcional): `tailscale_serve` (por defecto `false`) activa `tailscale serve` como arriba pero sin preguntar (si hace falta permiso o HTTPS, solo lo explica y sigue: nunca ejecuta sudo) y `public_urls` (por defecto `[]`) añade esas URLs a `PUBLIC_URLS`; una URL que no valga sale con 2. Sin `access`, el paso no se ejecuta. `stt_fallback` (opcional): `"elevenlabs"` u `"off"` escribe `STT_FALLBACK`. `"elevenlabs"` solo vale con `stt` en `fogar` y una clave de ElevenLabs (del fichero o ya guardada); si el STT no queda en `fogar`, la reserva se deja en `off`. Con `--answers` no espera al dashboard ni escribe el token. Un campo que sobre, u otro que falte, es un error.
+
+#### Usar el transcriptor de Fogar
+
+Para pasar el STT a fogar-transcriber (o cambiar solo la voz) en un gateway ya instalado, sin repetir el asistente entero:
+
+```bash
+fogar-gw onboard --only voz
+```
+
+Solo hace los pasos de STT y TTS (no toca OpenClaw, el acceso, la cuenta ni el dashboard) y reinicia el servicio solo si algo cambia: sin cambios, ni lo reinicia ni lo arranca. En «Servicio propio» deja la dirección por defecto, `127.0.0.1:8003` (el puerto del Docker del transcriptor; mejor la IP que `localhost`, que puede ir a IPv6), y pega su clave: el `AUTH_TOKEN` del `.env` de fogar-transcriber (`grep '^AUTH_TOKEN=' .env` en su carpeta). Con `--answers` el fichero lleva solo `stt`, `tts` y, si quieres, `stt_fallback` y `service`.
+
+Sin el asistente, lo mismo a mano. La clave entra por stdin, sin pasar por el historial ni por la pantalla; si el `.env` la tiene entre comillas, quítaselas. Los `config set` que escribes en la terminal preguntan si reinician: contesta que no y reinicia una vez al final.
+
+```bash
+grep '^AUTH_TOKEN=' <carpeta de fogar-transcriber>/.env | cut -d= -f2- | fogar-gw config set TRANSCRIBER_TOKEN -
+fogar-gw config set TRANSCRIBER_WS_URL 127.0.0.1:8003
+fogar-gw config set STT_PROVIDER fogar
+fogar-gw config set STT_FALLBACK elevenlabs   # opcional: reserva si el transcriptor no está listo
+fogar-gw restart
+```
+
+Si `grep` no encuentra la línea, la clave queda vacía: `fogar-gw config show` la enseña como «vacío».
 
 #### Emparejar Home Assistant
 
