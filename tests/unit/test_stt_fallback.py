@@ -135,8 +135,35 @@ async def test_probe_is_cached_and_bounded(monkeypatch):
     loop = asyncio.get_running_loop()
     t0 = loop.time()
     await _open(p2)
-    assert loop.time() - t0 < 1.0  # 0.5 s budget, then fallback
-    assert p2.counters()["stt_fallback_sessions"] == 1
+    assert loop.time() - t0 < 1.0  # 0.5 s budget
+    # A slow probe is no answer: fogar's start() decides (it connected) and nothing is cached.
+    assert slow.sessions and p2.counters()["stt_fallback_sessions"] == 0
+    assert p2._probe is None
+
+
+@pytest.mark.parametrize("fogar_ready", [True, False])
+async def test_dead_fallback_keeps_the_fogar_session(fogar_ready):
+    """ElevenLabs degraded for good (bad key, quota): the session stays with fogar and its
+    backoff (today's behaviour) instead of a session that drops all audio."""
+    fogar = _Provider("fogar", ready=fogar_ready, connects=False)
+    eleven = _Provider("elevenlabs")
+    eleven.state = ConnectionState.DEGRADED
+    p = FallbackSttProvider(fogar, eleven)
+    s = await _open(p)
+    assert not eleven.sessions and fogar.sessions and not fogar.sessions[0].closed
+    assert s.state == ConnectionState.RECONNECTING
+    assert p.counters()["stt_fallback_sessions"] == 0
+
+
+async def test_close_during_a_failed_fogar_start_opens_no_fallback():
+    fogar, eleven = _Provider("fogar", ready=False, probe_s=0.1), _Provider("elevenlabs")
+    p = FallbackSttProvider(fogar, eleven)
+    s = p.open_session(client=CLIENT, params=PARAMS, callbacks=CBS)
+    starting = asyncio.create_task(s.start())
+    await asyncio.sleep(0.01)
+    await s.close()
+    await starting
+    assert not eleven.sessions and p.counters()["stt_fallback_sessions"] == 0
 
 
 async def test_state_and_status_stay_fogars():

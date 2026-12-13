@@ -75,8 +75,9 @@ class FallbackSttProvider:
         try:
             return await asyncio.wait_for(self.probe(), PROBE_BUDGET_S)
         except TimeoutError:
-            self._probe = (time.monotonic(), False)
-            return False
+            # A slow probe is no answer: not cached, and fogar's start() decides. Caching it
+            # as False would send every session of the next 10 s to the paid provider.
+            return True
 
     def status(self) -> ServiceStatus:
         return self.primary.status()
@@ -135,16 +136,22 @@ class _FallbackSession:
     async def start(self) -> None:
         """Never raises (port contract): both inner start()s never raise either."""
         why = "unready"
-        if await self._p.primary_ready():
+        # A fallback that is dead for good (bad key, quota) would drop the audio for the whole
+        # session: stay with fogar, whose backoff recovers when it comes back (today's path).
+        fallback_dead = self._p.fallback.state == ConnectionState.DEGRADED
+        if fallback_dead or await self._p.primary_ready():
             inner = self._open(self._p.primary)
+            inner.on_state_change = self._hook
             await inner.start()
-            if inner.state == ConnectionState.CONNECTED:
+            if inner.state == ConnectionState.CONNECTED or fallback_dead or self._closed:
                 self._inner = inner
                 return await self._close_if_closed()
             # Only the stable code (e.g. transcriber_handshake_failed[QUEUE_FULL]), never text.
             status = getattr(inner, "status", None)
             why = (status().last_error if callable(status) else None) or "start_failed"
             await inner.close()
+        if self._closed:  # close() came during the probe: open nothing
+            return
         self._p.fallback_sessions += 1
         logger.info("[%s] STT fallback[%s]: this session uses %s", self._client_id, why, self._p.fallback.name)
         self._inner = self._open(self._p.fallback)
