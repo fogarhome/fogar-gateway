@@ -63,8 +63,8 @@ async def test_flapping_server_gets_growing_waits(code, hold):
     a flap, since the bar is STABLE_CONNECTION_S, not initial_backoff."""
 
     async def handler(ws, _n):
-        await ws.recv()  # config handshake
-        await ws.send(json.dumps({"type": "ready", "session_id": "s"}))
+        await ws.recv()  # start handshake
+        await ws.send(json.dumps({"type": "ready", "protocol": 2, "session_id": "s"}))
         await asyncio.sleep(hold)
         await ws.close(code)
 
@@ -84,7 +84,7 @@ async def test_connection_that_lasts_reconnects_at_once(monkeypatch):
 
     async def handler(ws, n):
         await ws.recv()
-        await ws.send(json.dumps({"type": "ready", "session_id": f"s{n}"}))
+        await ws.send(json.dumps({"type": "ready", "protocol": 2, "session_id": f"s{n}"}))
         if n == 1:
             await asyncio.sleep(0.4)  # outlives STABLE_CONNECTION_S
             closed_at.append(time.monotonic())
@@ -208,52 +208,55 @@ async def _until(cond, timeout=3.0):
 
 
 def _fogar_handler(script):
-    """fogar-transcriber: `ready`, a partial on the first audio, and on `end` the final + close
-    1000. `script(n)` says how connection n behaves: "cut_on_audio", "cut_on_end",
-    "cut_idle" (closes 1011 right after `ready`), "slow_ready" (`ready` after 0.3 s),
-    "incomplete" (final with complete=false) or None (normal)."""
-    state = {"conns": 0, "audio": {}, "connected_at": [], "cut_at": []}
+    """fogar-transcriber (protocol 2): `ready`, a partial on the first audio, and on every
+    `commit` one final, keeping the connection open. `script(n)` says how connection n
+    behaves: "cut_on_audio", "cut_on_commit", "cut_after_commit" (cuts on the first audio
+    after a commit), "cut_idle" (closes 1011 right after `ready`), "slow_ready" (`ready` after
+    0.3 s), "incomplete" (first final with complete=false) or None (normal)."""
+    state = {"conns": 0, "audio": {}, "commits": {}, "connected_at": [], "cut_at": []}
 
     async def handler(ws):
         state["conns"] += 1
         n = state["conns"]
         state["connected_at"].append(time.monotonic())
         state["audio"][n] = 0
-        await ws.recv()  # config handshake
+        state["commits"][n] = 0
+        await ws.recv()  # start handshake
         if script(n) == "slow_ready":
             await asyncio.sleep(0.3)
-        await ws.send(json.dumps({"type": "ready", "session_id": f"s{n}"}))
+        await ws.send(json.dumps({"type": "ready", "protocol": 2, "session_id": f"s{n}"}))
         if script(n) == "cut_idle":
             await asyncio.sleep(0.05)
             await ws.close(1011)
             return
         async for msg in ws:
             if isinstance(msg, bytes):
-                if script(n) == "cut_on_audio":
+                if script(n) == "cut_on_audio" or (
+                    script(n) == "cut_after_commit" and state["commits"][n]
+                ):
                     state["cut_at"].append(time.monotonic())
                     await ws.close(1011)  # transient server error mid-phrase
                     return
                 state["audio"][n] += 1
                 if state["audio"][n] == 1:
                     await ws.send(json.dumps(
-                        {"type": "transcription", "text": "parcial", "is_final": False}
+                        {"type": "partial", "utterance": 1, "text": "parcial"}
                     ))
-            elif json.loads(msg).get("type") == "end":
-                if script(n) == "cut_on_end":
+            elif json.loads(msg).get("type") == "commit":
+                state["commits"][n] += 1
+                if script(n) == "cut_on_commit":
                     await ws.close(1011)
                     return
-                final = {"type": "transcription", "text": f"frase {n}", "is_final": True}
-                if script(n) == "incomplete":
+                final = {"type": "final", "utterance": 1, "text": f"frase {n}", "complete": True}
+                if script(n) == "incomplete" and state["commits"][n] == 1:
                     final |= {"complete": False, "reason": "gpu_saturated"}
-                await ws.send(json.dumps(final))
-                await ws.close(1000)
-                return
+                await ws.send(json.dumps(final))  # the connection stays open
 
     return handler, state
 
 
 async def _phrase(w, frames: int) -> None:
-    for _ in range(frames):  # 20 ms frames, then end
+    for _ in range(frames):  # 20 ms frames, then commit
         await w.send_audio(b"\0" * 640)
         await asyncio.sleep(0.02)
     await w.send_end()
@@ -282,20 +285,20 @@ async def test_cut_mid_phrase_withholds_the_truncated_final():
             assert st["audio"][2] >= 20  # the reconnect did not wait: the tail got through
             w._callbacks.on_transcription.assert_not_awaited()  # nor its partials
 
-            await _until(lambda: st["conns"] == 3 and w._client._is_ready)  # quiet reopen
-            await _phrase(w, 5)
+            await _phrase(w, 5)  # same connection: protocol 2 does not reopen between phrases
             await _until(lambda: _finals(w))
-            assert _finals(w) == ["frase 3"]
+            assert _finals(w) == ["frase 2"]
+            assert st["conns"] == 2
             assert w._callbacks.on_warning.await_count == 1
         finally:
             await w.close()
             await asyncio.wait([run], timeout=2.0)
 
 
-async def test_cut_after_end_reports_the_phrase_at_once():
-    """Cut after our `end`, before the final: nothing of the phrase reaches the new connection,
+async def test_cut_after_commit_reports_the_phrase_at_once():
+    """Cut after our `commit`, before the final: nothing of the phrase reaches the new connection,
     so the warning goes out right away and the next phrase is not withheld."""
-    handler, st = _fogar_handler(lambda n: "cut_on_end" if n == 1 else None)
+    handler, st = _fogar_handler(lambda n: "cut_on_commit" if n == 1 else None)
     async with websockets.serve(handler, "127.0.0.1", 0) as server:
         w = _wrap(server.sockets[0].getsockname()[1])
         await w.start()
@@ -314,10 +317,10 @@ async def test_cut_after_end_reports_the_phrase_at_once():
 
 
 
-async def test_end_dropped_in_the_gap_closes_the_phrase():
+async def test_commit_dropped_in_the_gap_closes_the_phrase():
     """Review 2, case 1: send_audio sees the dead socket before the listen loop does and the
-    `end` lands in that gap. The `end` is dropped, so the warning goes out at once and nothing
-    is left armed: the next good phrase is delivered."""
+    `commit` lands in that gap. The `commit` is dropped, so the warning goes out at once and
+    nothing is left armed: the next good phrase is delivered."""
     handler, st = _fogar_handler(lambda n: "cut_on_audio" if n == 1 else None)
     async with websockets.serve(handler, "127.0.0.1", 0) as server:
         w = _wrap(server.sockets[0].getsockname()[1])
@@ -325,7 +328,7 @@ async def test_end_dropped_in_the_gap_closes_the_phrase():
         await w.send_audio(b"\0" * 640)  # the server cuts on it
         await _until(lambda: w._client.ws.state.name == "CLOSED")
         await w.send_audio(b"\0" * 640)  # sees the dead socket first
-        await w.send_end()  # before run() notices the drop
+        await w.send_end()  # the commit; before run() notices the drop
         w._callbacks.on_warning.assert_awaited_once_with("phrase_interrupted", None)
         run = asyncio.create_task(w.run())
         try:
@@ -356,19 +359,21 @@ async def test_reconnect_landing_mid_phrase_withholds_its_final():
             assert st["audio"][2] >= 5  # part of the phrase did reach the new connection
             w._callbacks.on_transcription.assert_not_awaited()
 
-            await _until(lambda: st["conns"] == 3 and w._client._is_ready)
-            await _phrase(w, 5)
+            await _phrase(w, 5)  # same connection
             await _until(lambda: _finals(w))
-            assert _finals(w) == ["frase 3"]
+            assert _finals(w) == ["frase 2"]
         finally:
             await w.close()
             await asyncio.wait([run], timeout=2.0)
 
 
-async def test_lone_cuts_between_normal_phrases_do_not_add_up():
-    """Review point 2: cut -> normal phrase (closed 1000 after our end) -> cut. The phrase in
-    between resets the flap backoff, so the second cut also reconnects at once (1 s before)."""
-    handler, st = _fogar_handler(lambda n: "cut_on_audio" if n in (1, 3) else None)
+async def test_lone_cuts_between_normal_phrases_do_not_add_up(monkeypatch):
+    """Review point 2: cut -> normal phrase -> cut. The connection that carried the phrase
+    outlived STABLE_CONNECTION_S, so it is not a flap and the second cut also reconnects at
+    once (1 s before). In protocol 2 it is the connection's age that resets the backoff, not
+    a reopen per phrase."""
+    monkeypatch.setattr("fogar_gateway.services.reconnection.STABLE_CONNECTION_S", 0.3)
+    handler, st = _fogar_handler({1: "cut_on_audio", 2: "cut_after_commit"}.get)
     async with websockets.serve(handler, "127.0.0.1", 0) as server:
         w = _wrap(server.sockets[0].getsockname()[1])
         await w.start()
@@ -376,11 +381,12 @@ async def test_lone_cuts_between_normal_phrases_do_not_add_up():
         try:
             await w.send_audio(b"\0" * 640)  # cut 1
             await _until(lambda: st["conns"] == 2 and w.state == ConnectionState.CONNECTED)
-            await _phrase(w, 3)  # its final is withheld (truncated), then the quiet reopen
-            await _until(lambda: st["conns"] == 3)
+            await _phrase(w, 3)  # its final is withheld (truncated)
+            await _until(lambda: w._callbacks.on_warning.await_count)
+            await asyncio.sleep(0.35)  # the connection outlives STABLE_CONNECTION_S
             await w.send_audio(b"\0" * 640)  # cut 2
-            await _until(lambda: st["conns"] == 4)
-            assert st["connected_at"][3] - st["cut_at"][1] < 0.5
+            await _until(lambda: st["conns"] == 3)
+            assert st["connected_at"][2] - st["cut_at"][1] < 0.5
         finally:
             await w.close()
             await asyncio.wait([run], timeout=2.0)
@@ -392,7 +398,7 @@ async def test_server_closing_after_ready_still_backs_off():
 
     async def handler(ws, _n):
         await ws.recv()
-        await ws.send(json.dumps({"type": "ready", "session_id": "s"}))
+        await ws.send(json.dumps({"type": "ready", "protocol": 2, "session_id": "s"}))
         await asyncio.sleep(0.1)
         await ws.close(1011)
 

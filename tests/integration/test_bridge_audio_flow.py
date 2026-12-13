@@ -2,7 +2,7 @@
 Tests para FogarBridge en modo audio.
 
 input_mode=audio: el bridge conecta al transcriber WS, manda PCM,
-recibe transcripción is_final, llama al orchestrator, devuelve tokens al cliente.
+recibe la transcripción final, llama al orchestrator, devuelve tokens al cliente.
 """
 
 import asyncio
@@ -51,32 +51,33 @@ def _start_fake_transcriber():
     _fake_transcriber_started = True
 
     async def handler(ws):
-        # Handshake: recibe config, responde ready
+        # Handshake (protocol 2): receives `start`, answers `ready`
         raw = await ws.recv()
         msg = json.loads(raw)
-        assert msg["type"] == "config"
+        assert msg["type"] == "start"
+        assert msg["protocol"] == 2
         await ws.send(
             json.dumps(
                 {
                     "type": "ready",
-                    "protocol_version": 1,
+                    "protocol": 2,
                     "session_id": "test-audio-session",
                 }
             )
         )
-        # Espera audio, responde con transcripción final
+        # Waits for audio, answers with a final; the connection stays open
         async for chunk in ws:
             if isinstance(chunk, bytes) and len(chunk) > 0:
                 await ws.send(
                     json.dumps(
                         {
-                            "type": "transcription",
+                            "type": "final",
+                            "utterance": 1,
                             "text": "hola desde audio",
-                            "is_final": True,
+                            "complete": True,
                         }
                     )
                 )
-                break
 
     loop = asyncio.new_event_loop()
 
@@ -115,7 +116,7 @@ def start_fake_transcriber():
 def test_audio_chunk_transcribed_and_forwarded_to_orchestrator(
     mock_services, seed_client, monkeypatch
 ):
-    """PCM → transcriber fake emite is_final → cliente recibe transcripción
+    """PCM → transcriber fake emite `final` → cliente recibe transcripción
     → cliente envía {"type":"send"} → orchestrator llamado con el texto."""
     from tests.fakes.orchestrator import OrchestratorEvent
 
@@ -191,9 +192,11 @@ def test_transcriber_connect_uses_stt_language_from_config(mock_services, db_eng
         "fogar_gateway.services.transcriber_client", fromlist=["TranscriberClient"]
     ).TranscriberClient.connect
 
-    async def spy_connect(self, language="es", token="", vad_thold=0.0):
+    async def spy_connect(self, language="es", token="", endpointing_ms=None):
         connect_calls.append({"language": language, "token": token})
-        await original_connect(self, language=language, token=token, vad_thold=vad_thold)
+        await original_connect(
+            self, language=language, token=token, endpointing_ms=endpointing_ms
+        )
 
     with patch("fogar_gateway.services.transcriber_client.TranscriberClient.connect", spy_connect):
         with TestClient(app) as client:

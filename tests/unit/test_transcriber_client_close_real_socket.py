@@ -18,8 +18,8 @@ async def test_close_closes_real_socket_and_server_sees_it():
     closed = asyncio.Event()
 
     async def handler(ws):
-        await ws.recv()  # config handshake
-        await ws.send(json.dumps({"type": "ready", "session_id": "s1"}))
+        await ws.recv()  # start handshake
+        await ws.send(json.dumps({"type": "ready", "protocol": 2, "session_id": "s1"}))
         try:
             async for _ in ws:
                 pass
@@ -72,7 +72,7 @@ async def test_close_cancelled_on_a_peer_that_does_not_read_aborts_the_socket():
             b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
             b"Sec-WebSocket-Accept: " + accept_key(key).encode() + b"\r\n\r\n"
         )
-        ready = json.dumps({"type": "ready", "session_id": "s1"}).encode()
+        ready = json.dumps({"type": "ready", "protocol": 2, "session_id": "s1"}).encode()
         writer.write(bytes([0x81, len(ready)]) + ready)
         writer.transport.pause_reading()  # no lee ni contesta al Close
         await release.wait()

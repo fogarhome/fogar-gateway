@@ -20,7 +20,7 @@ async def make_ws(*messages):
 
 async def test_listen_loop_passes_text_and_is_final_true(client):
     """Final transcription forwarded as (text, True)."""
-    msg = json.dumps({"type": "transcription", "text": "hola", "is_final": True})
+    msg = json.dumps({"type": "final", "utterance": 1, "text": "hola", "complete": True})
     client.ws = make_ws(msg)
 
     received = []
@@ -35,7 +35,7 @@ async def test_listen_loop_passes_text_and_is_final_true(client):
 
 async def test_listen_loop_passes_text_and_is_final_false(client):
     """Partial transcription forwarded as (text, False)."""
-    msg = json.dumps({"type": "transcription", "text": "ho", "is_final": False})
+    msg = json.dumps({"type": "partial", "utterance": 1, "text": "ho"})
     client.ws = make_ws(msg)
 
     received = []
@@ -48,10 +48,14 @@ async def test_listen_loop_passes_text_and_is_final_false(client):
     assert received == [("ho", False)]
 
 
-async def test_listen_loop_passes_is_final_none_as_false(client):
-    """is_final=None (absent) is coerced to False."""
-    msg = json.dumps({"type": "transcription", "text": "partial"})  # no is_final key
-    client.ws = make_ws(msg)
+async def test_listen_loop_partials_carry_the_confirmed_segments(client):
+    """A `segment` confirms text; later partials are prefixed with it and the final resets it (v2)."""
+    client.ws = make_ws(
+        json.dumps({"type": "segment", "utterance": 1, "text": "hola"}),
+        json.dumps({"type": "partial", "utterance": 1, "text": "que"}),
+        json.dumps({"type": "final", "utterance": 1, "text": "hola que tal", "complete": True}),
+        json.dumps({"type": "partial", "utterance": 2, "text": "otra"}),
+    )
 
     received = []
 
@@ -60,7 +64,12 @@ async def test_listen_loop_passes_is_final_none_as_false(client):
 
     await client.listen_loop(on_transcription_callback=callback)
 
-    assert received == [("partial", False)]
+    assert received == [
+        ("hola", False),
+        ("hola que", False),
+        ("hola que tal", True),
+        ("otra", False),
+    ]
 
 
 async def test_listen_loop_ignores_non_transcription_messages(client):
@@ -81,10 +90,12 @@ async def test_listen_loop_ignores_non_transcription_messages(client):
     assert received == []
 
 
-async def test_listen_loop_ignores_empty_text(client):
-    """Transcription with empty text does not invoke the callback."""
-    msg = json.dumps({"type": "transcription", "text": "", "is_final": True})
-    client.ws = make_ws(msg)
+async def test_listen_loop_drops_empty_partials_but_delivers_empty_finals(client):
+    """An empty partial is noise; an empty final closes the utterance and IS delivered (D-G3)."""
+    client.ws = make_ws(
+        json.dumps({"type": "partial", "utterance": 1, "text": ""}),
+        json.dumps({"type": "final", "utterance": 1, "text": "", "complete": True}),
+    )
 
     received = []
 
@@ -93,7 +104,7 @@ async def test_listen_loop_ignores_empty_text(client):
 
     await client.listen_loop(on_transcription_callback=callback)
 
-    assert received == []
+    assert received == [("", True)]
 
 
 async def test_listen_loop_returns_immediately_when_ws_is_none(client):
@@ -114,7 +125,7 @@ async def test_listen_loop_survives_malformed_frames(client):
     """#131: un frame JSON válido pero con esquema inesperado no mata el bucle."""
     bad_type = json.dumps({"type": 123})
     not_an_object = json.dumps([1, 2, 3])
-    good = json.dumps({"type": "transcription", "text": "hola", "is_final": True})
+    good = json.dumps({"type": "final", "utterance": 1, "text": "hola", "complete": True})
     client.ws = make_ws(bad_type, not_an_object, good)
 
     received = []
@@ -166,9 +177,9 @@ async def test_incomplete_final_is_logged_with_reason_and_still_delivered(client
     client.ws = make_ws(
         json.dumps(
             {
-                "type": "transcription",
+                "type": "final",
+                "utterance": 1,
                 "text": text,
-                "is_final": True,
                 "complete": False,
                 "reason": "gpu_saturated_timeout",
             }
@@ -196,9 +207,9 @@ async def test_incomplete_final_is_logged_with_reason_and_still_delivered(client
 
 async def test_complete_final_and_partials_do_not_report_incomplete(client):
     client.ws = make_ws(
-        json.dumps({"type": "transcription", "text": "a", "is_final": True, "complete": True}),
-        json.dumps({"type": "transcription", "text": "b", "is_final": True}),
-        json.dumps({"type": "transcription", "text": "c", "is_final": False, "complete": False}),
+        json.dumps({"type": "final", "utterance": 1, "text": "a", "complete": True}),
+        json.dumps({"type": "final", "utterance": 2, "text": "b"}),
+        json.dumps({"type": "partial", "utterance": 3, "text": "c", "complete": False}),
     )
     incomplete = []
 
@@ -224,7 +235,7 @@ async def test_provider_codes_are_sanitized_in_logs_and_callbacks(client, caplog
         json.dumps({"type": "error", "code": marker}),
         json.dumps({"type": "status", "state": marker, "reason": marker}),
         json.dumps(
-            {"type": "transcription", "text": "hola", "is_final": True, "complete": False,
+            {"type": "final", "utterance": 1, "text": "hola", "complete": False,
              "reason": marker}
         ),
         json.dumps({"type": "warning", "code": "buffer_full", "message": "m"}),

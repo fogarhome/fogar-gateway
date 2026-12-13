@@ -34,7 +34,7 @@ HANDSHAKE_AUDIO = {
 
 # ---------------------------------------------------------------------------
 # Fake transcriber WS server: sends a final transcription on the first audio
-# chunk, then a long partial (is_final=False) on the second chunk.
+# chunk, then a long partial on the second chunk (protocol 2 frames).
 # ---------------------------------------------------------------------------
 
 _FAKE_TRANSCRIBER_PORT = 0  # puerto libre que asigna el SO al arrancar (#266)
@@ -50,12 +50,13 @@ def _start_fake_transcriber():
     async def handler(ws):
         raw = await ws.recv()
         msg = json.loads(raw)
-        assert msg["type"] == "config"
+        assert msg["type"] == "start"
+        assert msg["protocol"] == 2
         await ws.send(
             json.dumps(
                 {
                     "type": "ready",
-                    "protocol_version": 1,
+                    "protocol": 2,
                     "session_id": "test-transcription-session",
                 }
             )
@@ -68,9 +69,10 @@ def _start_fake_transcriber():
                     await ws.send(
                         json.dumps(
                             {
-                                "type": "transcription",
+                                "type": "final",
+                                "utterance": 1,
                                 "text": "hola audio",
-                                "is_final": True,
+                                "complete": True,
                             }
                         )
                     )
@@ -78,13 +80,12 @@ def _start_fake_transcriber():
                     await ws.send(
                         json.dumps(
                             {
-                                "type": "transcription",
+                                "type": "partial",
+                                "utterance": 2,
                                 "text": "esto es una interrupcion larga",
-                                "is_final": False,
                             }
                         )
                     )
-                    break
 
     loop = asyncio.new_event_loop()
 

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 import respx
 from httpx import Response
+from pydantic import SecretStr
 
 from fogar_gateway.core.config import settings
 from fogar_gateway.models.schemas import Client
@@ -37,11 +38,19 @@ def _session(params=None, callbacks=None):
 
 @pytest.mark.asyncio
 async def test_fogar_session_start_sends_service_token_not_client_key(monkeypatch):
-    monkeypatch.setattr(settings, "TRANSCRIBER_TOKEN", "svc-token")
+    monkeypatch.setattr(settings, "TRANSCRIBER_TOKEN", SecretStr("svc-token"))
     session, _ = _session()
     session._client.connect = AsyncMock()
     await session.start()
-    session._client.connect.assert_awaited_once_with(language="en", token="svc-token", vad_thold=0.4)
+    # Protocol 2 has no vad_thold; endpointing is None unless SttParams asks for it.
+    session._client.connect.assert_awaited_once_with(
+        language="en", token="svc-token", endpointing_ms=None
+    )
+
+
+def test_transcriber_token_is_not_in_the_settings_repr(monkeypatch):
+    monkeypatch.setattr(settings, "TRANSCRIBER_TOKEN", SecretStr("svc-token-sentinel"))
+    assert "svc-token-sentinel" not in repr(settings)
 
 
 @pytest.mark.asyncio

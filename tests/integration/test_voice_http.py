@@ -6,6 +6,7 @@ import base64
 import json
 import math
 import struct
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -29,9 +30,10 @@ HELLO = {"protocol": 5, "token": VALID_KEY}
 
 
 class FakeSttSession:
-    def __init__(self, callbacks, answer=True):
+    def __init__(self, callbacks, answer=True, final_text="hola"):
         self.callbacks = callbacks
         self.answer = answer
+        self.final_text = final_text
         self.audio = 0
         self.closed = False
 
@@ -44,7 +46,7 @@ class FakeSttSession:
 
     async def send_end(self):
         if self.answer:
-            await self.callbacks.on_transcription("hola", True)
+            await self.callbacks.on_transcription(self.final_text, True)
 
     async def run(self):
         pass
@@ -54,13 +56,16 @@ class FakeSttSession:
 
 
 class FakeStt:
-    def __init__(self, name="fake", answer=True):
+    def __init__(self, name="fake", answer=True, final_text="hola"):
         self.name = name
         self.answer = answer
+        self.final_text = final_text
         self.sessions = []
+        self.params = []
 
     def open_session(self, *, client, params, callbacks):
-        session = FakeSttSession(callbacks, self.answer)
+        self.params.append(params)
+        session = FakeSttSession(callbacks, self.answer, self.final_text)
         self.sessions.append(session)
         return session
 
@@ -89,6 +94,24 @@ def test_dictation_partials_final_and_close_1000(voice):
             ws.receive_text()
     assert exc.value.code == 1000
     assert voice.stt.sessions[0].audio == 64 and voice.stt.sessions[0].closed
+    assert voice.stt.params[0].endpointing_ms is None  # dictation: the speaker ends it (D-G14)
+
+
+def test_dictation_empty_final_after_a_partial_closes_1000_at_once(voice, monkeypatch):
+    """D-G3/C11: fogar v2 answers `end` with an empty final when the only chunk was dropped:
+    no `transcription`, and the take closes without waiting FINAL_S for a final."""
+    monkeypatch.setattr(dictation_routes, "FINAL_S", 30.0)
+    voice.client.app.state.speech = SimpleNamespace(stt=FakeStt(final_text=""), tts=voice.tts)
+    with voice.client.websocket_connect("/speech/dictation") as ws:
+        ws.send_json(HELLO)
+        ws.send_bytes(b"\x00" * 8)
+        assert ws.receive_json()["type"] == "transcription_partial"
+        started = time.monotonic()
+        ws.send_json({"type": "end"})
+        with pytest.raises(WebSocketDisconnect) as exc:
+            ws.receive_text()
+    assert exc.value.code == 1000
+    assert time.monotonic() - started < 5.0
 
 
 def test_dictation_with_stt_off_is_4901(voice):

@@ -80,7 +80,9 @@ async def test_connect_succeeds_when_ready_arrives_in_time(monkeypatch):
     from fogar_gateway.core.config import settings
 
     monkeypatch.setattr(settings, "TRANSCRIBER_READY_TIMEOUT_S", 1.0)
-    fake_ws = FakeSocket(recv_payloads=[json.dumps({"type": "ready", "session_id": "s1"})])
+    fake_ws = FakeSocket(
+        recv_payloads=[json.dumps({"type": "ready", "protocol": 2, "session_id": "s1"})]
+    )
 
     with patch("websockets.connect", side_effect=lambda url, **k: fake_ws):
         client = TranscriberClient(url="test:1", client_id="c1")

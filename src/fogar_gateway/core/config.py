@@ -99,8 +99,9 @@ class Settings(BaseSettings):
 
     # Servicios externos
     TRANSCRIBER_WS_URL: str = "localhost:9000"
-    # Token de servicio para el transcriber (su AUTH_TOKEN). Nunca la client_key (#218).
-    TRANSCRIBER_TOKEN: str = ""
+    # Service token for the transcriber (its AUTH_TOKEN), never the client_key (#218).
+    # SecretStr so it never shows up in a repr or a config dump.
+    TRANSCRIBER_TOKEN: SecretStr = SecretStr("")
     TTS_WS_URL: str = "localhost:8005"
     # Vacío = el servicio TTS no usa clave (como TRANSCRIBER_TOKEN).
     TTS_TOKEN: str = ""
@@ -109,6 +110,14 @@ class Settings(BaseSettings):
     # "off" = como con el servicio caído: STT off, solo entra texto; TTS off, respuestas en texto.
     STT_PROVIDER: Literal["fogar", "elevenlabs", "off"] = "fogar"
     TTS_PROVIDER: Literal["fogar", "elevenlabs", "off"] = "fogar"
+    # Pause (ms) after which fogar-transcriber v2 ends an utterance by itself in voice
+    # conversations (/ws/stream). Dictation never asks for it: the speaker decides the end.
+    # 0 = off. ElevenLabs ignores it (it keeps its own 1 s VAD).
+    STT_ENDPOINTING_MS: int = Field(default=1000, ge=0)
+    # With STT_PROVIDER=fogar: a session that opens while fogar-transcriber is not ready goes
+    # to ElevenLabs instead (needs ELEVENLABS_API_KEY). Sends audio to a third party and is
+    # billed, so it is off unless set.
+    STT_FALLBACK: Literal["elevenlabs", "off"] = "off"
     ELEVENLABS_API_KEY: SecretStr | None = None
     ELEVENLABS_BASE_URL: str = "wss://api.elevenlabs.io"
     # Resto de ajustes de ElevenLabs: constantes en src/fogar_gateway/services/speech/elevenlabs/ (#264).
@@ -119,6 +128,14 @@ class Settings(BaseSettings):
     # Puerta de energía hacia el STT de ElevenLabs (solo se envía audio mientras se habla).
     # fogar nunca la usa.
     STT_AUDIO_GATE: Literal["off", "energy"] = "energy"
+
+    @field_validator("STT_ENDPOINTING_MS")
+    @classmethod
+    def _endpointing_range(cls, v: int) -> int:
+        # fogar-transcriber answers anything else with INVALID_CONFIG and no `ready`: fail at startup.
+        if v != 0 and not 200 <= v <= 10000:
+            raise ValueError("STT_ENDPOINTING_MS must be 0 (off) or 200-10000")
+        return v
 
     @field_validator("STT_AUDIO_GATE", mode="before")
     @classmethod

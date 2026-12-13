@@ -67,12 +67,13 @@ async def test_voice_turn_transcribes_and_speaks_the_reply(harness):
 
 
 async def test_two_phrases_in_a_row_each_get_their_final(harness):
-    """A-r5-1: el transcriber cierra 1000 tras cada final (como el real); el gateway reabre y
-    la segunda frase recibe su propia final, no `phrase_interrupted`."""
+    """A-r5-1: protocol 2 keeps one connection for every phrase (the server answers each
+    `commit` with a final and does not close); the second phrase gets its own final, not
+    `phrase_interrupted`."""
     harness.transcriber.on_end = [("enciende la luz", True)]
     client = await harness.connect(input_mode="audio", output_mode=("text",))
+    await _until(lambda: len(harness.transcriber.configs) == 1)  # its connection already has `ready`
     for n in (1, 2):
-        await _until(lambda n=n: len(harness.transcriber.configs) == n)  # su conexión ya tiene `ready`
         for _ in range(4):
             await client.send_audio(AUDIO_FRAME)
             await asyncio.sleep(0.05)
@@ -81,6 +82,7 @@ async def test_two_phrases_in_a_row_each_get_their_final(harness):
 
     assert [t["text"] for t in of_type(client.messages, "transcription")] == ["enciende la luz"] * 2
     assert of_type(client.messages, "status") == []  # ningún phrase_interrupted
+    assert len(harness.transcriber.configs) == 1  # both phrases rode the same connection
 
 
 async def _until(cond, timeout: float = 5.0) -> None:
