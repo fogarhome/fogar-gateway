@@ -133,30 +133,16 @@ class HaHandshake(BaseModel):
 # =====================================================================
 
 
-class TranscriberConfig(BaseModel):
-    """
-    Mensaje de handshake inicial requerido por el servidor de transcripción (C++)
-    antes de aceptar recibir ráfagas de audio PCM float32.
-    """
-
-    type: Literal["config"] = "config"
-    language: str = "es"
-    token: str = ""
-    vad_thold: float = 0.0
-
-
 class TranscriberMessage(BaseModel):
-    """
-    Formato de salida proveniente del Transcriptor C++.
-    Tipos posibles: "transcription", "ready", "warning", "error", "status".
-    """
+    """A fogar-transcriber protocol 2 frame: "ready", "segment", "partial", "final",
+    "status", "warning" or "error" ("flow_control" and unknown types are ignored)."""
 
     type: str
+    protocol: int | None = None  # in "ready": must be 2
     text: str | None = None
-    is_final: bool | None = None
-    message: str | None = None  # descripción legible en warning/error
-    code: str | None = None  # código de error/warning: AUTH_FAILED, buffer_full, etc.
-    session_id: str | None = None  # presente en el mensaje "ready"
-    state: str | None = None  # "busy"/"ok" en mensajes type="status" (capacidad, #143)
-    reason: str | None = None  # motivo en status busy / final con complete=false
-    complete: bool | None = None  # False en un final truncado por saturación de GPU
+    message: str | None = None  # human-readable text in warning/error: never logged
+    code: str | None = None  # warning/error code: AUTH_FAILED, buffer_full, etc.
+    session_id: str | None = None  # in "ready"
+    state: str | None = None  # "busy"/"ok" in "status" (capacity, #143)
+    reason: str | None = None  # in "status" busy and in "final" (endpointing, queue_full...)
+    complete: bool | None = None  # False in a final that lost audio

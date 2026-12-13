@@ -42,7 +42,10 @@ async def test_fogar_session_start_sends_service_token_not_client_key(monkeypatc
     session, _ = _session()
     session._client.connect = AsyncMock()
     await session.start()
-    session._client.connect.assert_awaited_once_with(language="en", token="svc-token", vad_thold=0.4)
+    # Protocol 2 has no vad_thold; endpointing is None unless SttParams asks for it.
+    session._client.connect.assert_awaited_once_with(
+        language="en", token="svc-token", endpointing_ms=None
+    )
 
 
 def test_transcriber_token_is_not_in_the_settings_repr(monkeypatch):

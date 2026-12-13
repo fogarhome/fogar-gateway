@@ -1,7 +1,7 @@
 """Upstreams fogar falsos (transcriber y TTS) en el puerto 0, para la batería de contrato.
 
-Hablan el protocolo real mínimo: transcriber `config` -> `ready`, audio binario,
-`transcription{text,is_final}`, `end`; TTS `auth` -> `auth_ok`, `token`*, `end` ->
+Hablan el protocolo real mínimo: transcriber (protocolo 2) `start` -> `ready`, audio
+binario, `partial`/`final`, `commit` -> `final` (sin cerrar); TTS `auth` -> `auth_ok`, `token`*, `end` ->
 binarios PCM16 + `done`.
 """
 
@@ -24,8 +24,9 @@ def _ready_ok(connection, request):
 class FakeTranscriber:
     def __init__(self, token: str | None = None) -> None:
         self.token = token  # si no es None, exige este token, como fogar-transcriber con auth
-        self.on_audio: list[tuple[str, bool]] = []  # emitido tras el primer frame de audio
-        self.on_end: list[tuple[str, bool]] = []  # emitido al recibir {"type":"end"}
+        # (text, is_final): False -> `partial`, True -> `final`
+        self.on_audio: list[tuple[str, bool]] = []  # sent after the first audio frame
+        self.on_end: list[tuple[str, bool]] = []  # sent on `commit` (a final always closes it)
         self.configs: list[dict] = []
         self.audio_frames = 0
         self._server = None
@@ -39,27 +40,26 @@ class FakeTranscriber:
             await ws.send(json.dumps({"type": "error", "message": "Invalid token", "code": "AUTH_FAILED"}))
             await ws.close(1008)
             return
-        await ws.send(json.dumps({"type": "ready", "protocol_version": 1, "session_id": "s"}))
+        await ws.send(json.dumps({"type": "ready", "protocol": 2, "session_id": "s"}))
         sent_audio = False
+
+        async def emit(items, *, close: bool) -> None:
+            for text, final in items:
+                kind = "final" if final else "partial"
+                await ws.send(json.dumps({"type": kind, "utterance": 1, "text": text, "complete": True}))
+            if close and not any(final for _, final in items):
+                await ws.send(json.dumps({"type": "final", "utterance": 1, "text": "", "complete": True}))
+
         try:
             async for msg in ws:
                 if isinstance(msg, bytes):
                     self.audio_frames += 1
                     if not sent_audio:
                         sent_audio = True
-                        for text, final in self.on_audio:
-                            await ws.send(
-                                json.dumps({"type": "transcription", "text": text, "is_final": final})
-                            )
-                elif json.loads(msg).get("type") == "end":
-                    # Como el real (StreamingSession::handleEnd): deja de leer, manda la final y
-                    # cierra 1000; la frase siguiente va por una conexión nueva.
-                    for text, final in self.on_end:
-                        await ws.send(
-                            json.dumps({"type": "transcription", "text": text, "is_final": final})
-                        )
-                    await ws.close(1000)
-                    return
+                        await emit(self.on_audio, close=False)
+                elif json.loads(msg).get("type") == "commit":
+                    # As the real one: every commit gets one final and the connection stays open.
+                    await emit(self.on_end, close=True)
         except websockets.ConnectionClosed:
             pass
 

@@ -71,8 +71,8 @@ async def test_tts_close_failure_is_logged_not_raised(caplog):
 @pytest.mark.parametrize(("code", "dropped"), [(1011, True), (1001, True), (1000, True)])
 async def test_transcriber_listen_loop_flags_only_an_unexpected_drop(code, dropped):
     async def handler(ws):
-        await ws.recv()  # config handshake
-        await ws.send(json.dumps({"type": "ready", "session_id": "s1"}))
+        await ws.recv()  # start handshake
+        await ws.send(json.dumps({"type": "ready", "protocol": 2, "session_id": "s1"}))
         await ws.close(code)
 
     async def on_transcription(text, is_final):
@@ -92,8 +92,8 @@ async def test_transcriber_send_on_a_closed_socket_marks_it_not_ready():
     gone = asyncio.Event()
 
     async def handler(ws):
-        await ws.recv()  # config handshake
-        await ws.send(json.dumps({"type": "ready", "session_id": "s1"}))
+        await ws.recv()  # start handshake
+        await ws.send(json.dumps({"type": "ready", "protocol": 2, "session_id": "s1"}))
         await ws.close(1011)
         gone.set()
 

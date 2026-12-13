@@ -45,8 +45,8 @@ async def test_server_clean_close_reconnects(code):
     async def handler(ws):
         nonlocal conns
         conns += 1
-        await ws.recv()  # config handshake
-        await ws.send(json.dumps({"type": "ready", "session_id": f"s{conns}"}))
+        await ws.recv()  # start handshake
+        await ws.send(json.dumps({"type": "ready", "protocol": 2, "session_id": f"s{conns}"}))
         if conns == 1:
             await ws.close(code)
         else:
@@ -74,7 +74,7 @@ async def test_own_close_does_not_reconnect():
         nonlocal conns
         conns += 1
         await ws.recv()
-        await ws.send(json.dumps({"type": "ready", "session_id": "s1"}))
+        await ws.send(json.dumps({"type": "ready", "protocol": 2, "session_id": "s1"}))
         await ws.wait_closed()
 
     async with websockets.serve(handler, "127.0.0.1", 0) as server:
@@ -100,7 +100,7 @@ async def test_bridge_does_not_close_session_on_clean_transcriber_drop(make_brid
         conns += 1
         await ws.recv()
         if conns == 1:
-            await ws.send(json.dumps({"type": "ready", "session_id": "s1"}))
+            await ws.send(json.dumps({"type": "ready", "protocol": 2, "session_id": "s1"}))
         await ws.close(1001)  # the restart: later attempts fail until it is back
 
     async with websockets.serve(handler, "127.0.0.1", 0) as server:
@@ -138,7 +138,7 @@ async def test_drop_seen_first_by_send_audio_still_reconnects():
     the listen loop resumes. That must not pass for our own close()."""
     async def handler(ws):
         await ws.recv()
-        await ws.send(json.dumps({"type": "ready", "session_id": "s1"}))
+        await ws.send(json.dumps({"type": "ready", "protocol": 2, "session_id": "s1"}))
         await ws.close(1001)
 
     async with websockets.serve(handler, "127.0.0.1", 0) as server:
@@ -151,21 +151,21 @@ async def test_drop_seen_first_by_send_audio_still_reconnects():
     assert client._dropped_unexpectedly
 
 
-async def test_close_after_end_reopens_quietly_each_utterance():
-    # fogar-transcriber cierra con 1000 tras la final de cada `end` (fin de frase): se reabre
-    # sin pasar por RECONNECTING, así el cliente no ve reconnecting/restored tras cada frase.
+async def test_many_commits_share_one_connection():
+    # Protocol 2: every `commit` gets one final and the server keeps the connection open, so
+    # many utterances ride one connection: no reopen, no reconnecting/restored between them.
     conns = 0
 
     async def handler(ws):
         nonlocal conns
         conns += 1
         await ws.recv()
-        await ws.send(json.dumps({"type": "ready", "session_id": f"s{conns}"}))
+        await ws.send(json.dumps({"type": "ready", "protocol": 2, "session_id": f"s{conns}"}))
         async for msg in ws:
-            if isinstance(msg, str) and json.loads(msg).get("type") == "end":
-                await ws.send(json.dumps({"type": "transcription", "text": "hola", "is_final": True}))
-                await ws.close(1000)
-                return
+            if isinstance(msg, str) and json.loads(msg).get("type") == "commit":
+                await ws.send(
+                    json.dumps({"type": "final", "utterance": 1, "text": "hola", "complete": True})
+                )
 
     async with websockets.serve(handler, "127.0.0.1", 0) as server:
         w = _wrap(server.sockets[0].getsockname()[1])
@@ -173,14 +173,12 @@ async def test_close_after_end_reopens_quietly_each_utterance():
         seen = []
         w.on_state_change = seen.append
         run = asyncio.create_task(w.run())
-        first_connect = w._health.connected_mono
         for i in range(3):
-            await _until(lambda n=i + 1: w._client._is_ready and conns == n)
+            await w.send_audio(b"\0" * 640)
             await w.send_end()
-        await _until(lambda: conns == 4 and w._client._is_ready)
+            await _until(lambda n=i + 1: w._callbacks.on_transcription.await_count == n)
+        assert conns == 1
         assert seen == []
-        # E-r2-1: each reopen restarts the clock that tells a flap from a lasting connection.
-        await _until(lambda: w._health.connected_mono > first_connect)
-        assert w._callbacks.on_transcription.await_count == 3
+        assert w.state == ConnectionState.CONNECTED
         await w.close()
         run.cancel()

@@ -1,3 +1,11 @@
+"""WebSocket client for fogar-transcriber, protocol 2 (`clients/API_GUIDE.md` in that repo).
+
+One connection carries many utterances: `start` -> `ready`, binary audio, `commit` per
+utterance. The server answers each utterance with confirmed `segment`s, provisional
+`partial`s (open chunk only) and exactly one `final`. This client turns those into the
+gateway's `on_transcription(text, is_final)`, with partials carrying the whole utterance so far.
+"""
+
 import asyncio
 import json
 import logging
@@ -11,7 +19,7 @@ from websockets.exceptions import ConnectionClosed
 from websockets.protocol import State
 
 from fogar_gateway.core.config import settings
-from fogar_gateway.models.schemas import TranscriberConfig, TranscriberMessage
+from fogar_gateway.models.schemas import TranscriberMessage
 from fogar_gateway.services.reconnection import (
     describe_error,
     ping_ready,
@@ -21,99 +29,135 @@ from fogar_gateway.services.reconnection import (
 
 logger = logging.getLogger(__name__)
 
+PROTOCOL = 2
 # A transcriber that stops reading for this long is hung: the socket is aborted and reconnected
 # (E-r6-1). A healthy one takes a 20 ms frame at once; this only bounds the session's input loop.
 SEND_TIMEOUT_S = 5.0
+# Same limit as the server's own (1 MB per message): a 30 min utterance's final fits easily.
+MAX_FRAME_BYTES = 1 << 20
+# A final with one of these reasons was ended by the server, not answering one of our commits.
+_SERVER_ENDED = frozenset({"endpointing", "silence_timeout"})
 
 
 class TranscriberHandshakeError(RuntimeError):
-    """El handshake con el transcriber falló. `stable_code` lleva solo el código del
-    frame (saneado), nunca su `message` (#238); describe_error lo usa en logs y last_error."""
+    """The handshake failed. `stable_code` carries only the frame's (sanitised) code, never
+    its `message` (#238); describe_error uses it in logs and last_error."""
 
     def __init__(self, code: object) -> None:
-        self.code = safe_code(code)  # p. ej. AUTH_FAILED: `fogar-gw onboard` separa los de auth
+        self.code = safe_code(code)  # e.g. AUTH_FAILED: `fogar-gw onboard` tells auth apart
         self.stable_code = f"transcriber_handshake_failed[{self.code}]"
         super().__init__(self.stable_code)
 
 
+def _join(*parts: str) -> str:
+    """Same rule as fogar-agent's `join`: trimmed pieces, one space, no empties."""
+    return " ".join(p.strip() for p in parts if p and p.strip())
+
+
 class TranscriberClient:
-    """
-    Maneja la conexión asíncrona hacia el servicio FogarTranscriber (C++).
-    Realiza el Handshake (config) y manda/recibe audio bidireccionalmente.
-    """
+    """One WebSocket connection to fogar-transcriber (protocol 2)."""
 
     def __init__(self, url: str, client_id: str):
         self.url = url
         self.client_id = client_id
         self.ws: ClientConnection | None = None
         self._is_ready = False
-        self._session_id: str | None = None  # recibido en el mensaje "ready"
+        self._session_id: str | None = None  # from `ready`
         self._dropped_unexpectedly: bool = False
-        # fogar-transcriber cierra con 1000 tras la final de cada `end`: es fin de frase, no caída.
-        self._end_sent = False
-        self.closed_after_end = False
-        self._closing = False  # solo close(): send_audio también baja _is_ready al ver el socket cerrado
+        self._closing = False  # only close(): send_audio also lowers _is_ready on a closed socket
         self._last_transcription_at: float | None = None
+        self._confirmed = ""  # segments of the open utterance
+        self._last_partial: str | None = None
+        # Commits whose final has not come yet. Here, not in the wrapper: only this loop sees a
+        # final's `reason`, and a server-ended final must not settle one of our commits.
+        self._pending_finals = 0
+        self.last_final_server_ended = False  # the last final was endpointing/silence_timeout
 
-    async def connect(self, language: str = "es", token: str = "", vad_thold: float = 0.0):
-        """Abre el socket y manda el Handshake inicial de config."""
+    async def connect(
+        self, language: str = "es", token: str = "", endpointing_ms: int | None = None
+    ) -> None:
+        """Opens the socket and sends `start`. The frame carries the token: never logged."""
         ok = False
-        self.closed_after_end = False  # _end_sent baja con el `ready`: hasta entonces se retiene el audio
+        self._confirmed, self._last_partial, self._pending_finals = "", None, 0
         try:
-            # E-r8-1: close_timeout=1 (no los 10 s por defecto) en el cierre tras un connect fallido.
-            self.ws = await websockets.connect(f"ws://{self.url}/api/stt", close_timeout=1)
-
-            config = TranscriberConfig(language=language, token=token, vad_thold=vad_thold)
-            logger.info(
-                f"[{self.client_id}] Conectando a Transcriber (ws://{self.url}/api/stt) lang={language!r} vad={vad_thold}"
+            # E-r8-1: close_timeout=1 (not the default 10 s) when closing after a failed connect.
+            self.ws = await websockets.connect(
+                f"ws://{self.url}/", close_timeout=1, max_size=MAX_FRAME_BYTES
             )
-            await self.ws.send(config.model_dump_json())
+
+            start: dict[str, object] = {
+                "type": "start", "protocol": PROTOCOL, "language": language, "partials": True,
+            }
+            if token:
+                start["token"] = token
+            if endpointing_ms:
+                start["endpointing"] = {"silence_ms": endpointing_ms}
+            logger.info(
+                f"[{self.client_id}] Connecting to the transcriber (ws://{self.url}/) "
+                f"lang={language!r} endpointing_ms={endpointing_ms}"
+            )
+            await self.ws.send(json.dumps(start))
 
             # Bounded (#134): a transcriber that accepts the upgrade but never sends
             # `ready` would otherwise wedge connect() — and _reconnect_loop with it.
             response = await asyncio.wait_for(
                 self.ws.recv(), timeout=settings.TRANSCRIBER_READY_TIMEOUT_S
             )
-            data = json.loads(response)
-            msg = TranscriberMessage(**data)
+            msg = TranscriberMessage(**json.loads(response))
 
-            if msg.type == "ready":
-                self._is_ready, self._end_sent = True, False
+            if msg.type == "ready" and msg.protocol == PROTOCOL:
+                self._is_ready = True
                 self._session_id = msg.session_id
-                logger.info(
-                    f"[{self.client_id}] Transcriber listo. session_id={self._session_id!r}"
-                )
+                logger.info(f"[{self.client_id}] Transcriber ready. session_id={self._session_id!r}")
                 ok = True
             elif msg.type == "error":
-                # Solo el código: el `message` del transcriber no sale a logs ni a last_error (#238).
+                # Only the code: the transcriber's `message` never reaches logs or last_error (#238).
                 raise TranscriberHandshakeError(msg.code)
-            else:
+            else:  # a protocol 1 server answers `ready` without `protocol: 2`
                 raise TranscriberHandshakeError("unexpected_frame")
 
         except Exception as e:
-            logger.error(f"[{self.client_id}] Error conectando a Transcriber: {describe_error(e)}")
+            logger.error(f"[{self.client_id}] Transcriber connect failed: {describe_error(e)}")
             raise
         finally:
-            # También si cancelan connect() (#221): el socket abierto no se queda sin dueño.
+            # Also when connect() is cancelled (#221): the open socket is not left ownerless.
             if not ok and self.ws is not None:
                 try:
                     await self.ws.close()
-                except Exception as e:  # noqa: BLE001 — limpieza tras un connect fallido
+                except Exception as e:  # noqa: BLE001 — cleanup after a failed connect
                     logger.debug(
-                        f"[{self.client_id}] Cierre del socket tras connect fallido: {describe_error(e)}"
+                        f"[{self.client_id}] Closing the socket after a failed connect: {describe_error(e)}"
                     )
                 self.ws = None
 
     async def send_audio(self, audio_bytes: bytes):
-        """Envía ráfagas PCM crudas al transcriptor si está habilitado."""
+        """Sends a raw float32 PCM frame."""
         if not self._is_ready or not self.ws:
             return
-
         try:
             await send_or_abort(self.ws, audio_bytes, SEND_TIMEOUT_S, f"[{self.client_id}] transcriber")
         except ConnectionClosed:
             self._is_ready = False
-            logger.warning(f"[{self.client_id}] Intento de enviar audio a Transcriber cerrado.")
+            logger.warning(f"[{self.client_id}] Audio sent to a closed transcriber socket.")
+
+    async def send_end(self) -> bool:
+        """`commit`: ends the utterance. Always answered with a `final`, empty if there was no
+        new audio (D-G3). True if it went out."""
+        if not self._is_ready or not self.ws:
+            return False
+        # Before the send: the final may be read while the send is still draining.
+        ws = self.ws
+        self._pending_finals += 1
+        try:
+            await send_or_abort(
+                ws, json.dumps({"type": "commit"}), SEND_TIMEOUT_S, f"[{self.client_id}] transcriber"
+            )
+            return True
+        except ConnectionClosed:
+            if self.ws is ws:  # a reconnect in between already reset the count
+                self._pending_finals = max(0, self._pending_finals - 1)
+                self._is_ready = False
+            return False
 
     async def listen_loop(
         self,
@@ -122,52 +166,65 @@ class TranscriberClient:
         on_status_callback: Callable[[str, str | None], Awaitable[None]] | None = None,
         on_incomplete_callback: Callable[[str | None], Awaitable[None]] | None = None,
     ):
-        """
-        Bucle que escucha mensajes del transcriber.
+        """Reads server frames until the socket closes.
 
-        Args:
-            on_transcription_callback: llamado con (text, is_final) en cada transcripción.
-            on_warning_callback: llamado con (code, message) cuando llega un warning.
-                                 Si es None, los warnings solo se loguean.
-            on_status_callback: llamado con (state, reason) en cada frame type="status"
-                                (capacidad del transcriber: busy/ok, #143).
-            on_incomplete_callback: llamado con (reason) antes de entregar un final con
-                                    complete=false (truncado por saturación, #143).
+        segment -> confirmed text grows, partial (whole utterance so far); partial -> confirmed
+        + the open chunk's guess; final -> (text, True), also when empty. `complete:false`
+        reports on_incomplete(reason) first. Frame contents are never logged (#216).
         """
         if not self.ws:
             return
 
         try:
             async for message in self.ws:
+                if isinstance(message, bytes):  # the server only sends text frames
+                    logger.warning(f"[{self.client_id}] Transcriber sent a binary frame, dropped")
+                    continue
                 try:
                     data = json.loads(message)
-                    t_msg = TranscriberMessage(**data)
-                except json.JSONDecodeError:
-                    # G-40 (#216): never the frame content (may carry transcript text).
-                    logger.warning(f"[{self.client_id}] Transcriber mandó un frame non-JSON")
+                except (ValueError, RecursionError):
+                    # Not JSON, or nested too deep (`[[[[…`): one bad frame must not end STT.
+                    logger.warning(f"[{self.client_id}] Transcriber sent a non-JSON frame")
                     continue
+                try:
+                    t_msg = TranscriberMessage(**data)
                 except (ValidationError, TypeError) as e:
-                    # Valid JSON with an unexpected shape (#131): skip the frame, keep
-                    # listening. Never log the payload (may carry transcript text).
+                    # Valid JSON with an unexpected shape (#131): skip it, keep listening.
                     logger.warning(
-                        f"[{self.client_id}] Transcriber frame con esquema inválido descartado "
+                        f"[{self.client_id}] Transcriber frame with an invalid schema dropped "
                         f"({type(e).__name__})"
                     )
                     continue
 
-                if t_msg.type == "transcription" and t_msg.text:
-                    self._last_transcription_at = time.monotonic()
-                    logger.debug(
-                        f"[{self.client_id}] Transcripción: is_final={t_msg.is_final!r} text='{t_msg.text[:40]}'"
-                    )
-                    if t_msg.is_final and t_msg.complete is False:
+                if t_msg.type in ("segment", "partial"):
+                    if t_msg.type == "segment":
+                        self._confirmed = _join(self._confirmed, t_msg.text or "")
+                        text = self._confirmed
+                    else:
+                        text = _join(self._confirmed, t_msg.text or "")
+                    if text and text != self._last_partial:
+                        self._last_partial = text
+                        self._last_transcription_at = time.monotonic()
+                        await on_transcription_callback(text, False)
+
+                elif t_msg.type == "final":
+                    text = (t_msg.text or "").strip()
+                    self._confirmed, self._last_partial = "", None
+                    # shortcut: a server-ended utterance that also lost audio carries the loss
+                    # reason instead (buffer_full...) and settles one of our commits early; a
+                    # drop before that commit's final then loses it silently. Exact fix: match
+                    # finals by `utterance`. Needs back-pressure + a crossed commit + a drop.
+                    self.last_final_server_ended = t_msg.reason in _SERVER_ENDED
+                    if not self.last_final_server_ended:
+                        self._pending_finals = max(0, self._pending_finals - 1)
+                    if text:
+                        self._last_transcription_at = time.monotonic()
+                    if t_msg.complete is False:
                         reason = safe_code(t_msg.reason) if t_msg.reason is not None else None
-                        logger.warning(
-                            f"[{self.client_id}] Transcripción final incompleta (reason={reason!r})"
-                        )
+                        logger.warning(f"[{self.client_id}] Incomplete final (reason={reason!r})")
                         if on_incomplete_callback:
                             await on_incomplete_callback(reason)
-                    await on_transcription_callback(t_msg.text, bool(t_msg.is_final))
+                    await on_transcription_callback(text, True)
 
                 elif t_msg.type == "status":
                     if on_status_callback and t_msg.state:
@@ -183,47 +240,31 @@ class TranscriberClient:
                 elif t_msg.type == "error":
                     logger.error(f"[{self.client_id}] Transcriber error [{safe_code(t_msg.code)}]")
         except ConnectionClosed:
-            pass  # 1000/1001 (ConnectionClosedOK) ni llegan aquí: el `async for` termina sin más
-        # Si el socket se cerró sin un close() nuestro, el transcriber se ha ido, con el
-        # código que sea (fogar manda 1001 al reiniciar): reconectar.
+            pass  # 1000/1001 (ConnectionClosedOK) don't even get here: `async for` just ends
+        # Any close we did not ask for is a drop, whatever the code (an idle close is 1006/1000).
         if not self._closing:
             self._dropped_unexpectedly = True
-            self.closed_after_end = self._end_sent and getattr(self.ws, "close_code", None) == 1000
         self._is_ready = False
         logger.info(
-            f"[{self.client_id}] Loop de escucha del Transcriber finalizado (code={getattr(self.ws, 'close_code', None)})."
+            f"[{self.client_id}] Transcriber listen loop ended (code={getattr(self.ws, 'close_code', None)})."
         )
 
-    async def send_end(self):
-        """Señaliza al transcriber que el audio terminó, disparando la transcripción final."""
-        if not self._is_ready or not self.ws:
-            return
-        # Antes del send: websockets escribe la trama y luego puede ceder en drain, y el audio
-        # que llegue en ese hueco ya es de la frase siguiente (lo retiene el wrapper).
-        self._end_sent = True
-        try:
-            await send_or_abort(
-                self.ws, json.dumps({"type": "end"}), SEND_TIMEOUT_S, f"[{self.client_id}] transcriber"
-            )
-        except ConnectionClosed:
-            self._is_ready = self._end_sent = False
-
-    ping = staticmethod(ping_ready)  # GET /ready (503 "busy" con la GPU saturada)
+    ping = staticmethod(ping_ready)  # GET /ready (503 "busy" with the GPU saturated)
 
     async def close(self):
         self._closing = True
         self._is_ready = False
-        ws = self.ws  # E-r8-2: un connect cancelado lo pone a None mientras se espera
+        ws = self.ws  # E-r8-2: a cancelled connect sets it to None while we wait
         if ws:
             # `websockets.asyncio` has no `.closed` (G-01, #214): close() is idempotent,
             # so no state check is needed. A failure is logged (type only), never swallowed.
             try:
                 await ws.close()
-            except Exception as e:  # noqa: BLE001 — limpieza: el fallo se registra
+            except Exception as e:  # noqa: BLE001 — cleanup: the failure is logged
                 logger.warning(
-                    f"[{self.client_id}] Transcriber close falló ({type(e).__name__})"
+                    f"[{self.client_id}] Transcriber close failed ({type(e).__name__})"
                 )
             finally:
-                # A-r7-1: cancelado esperando a un peer que no lee, el socket no queda abierto.
+                # A-r7-1: cancelled while waiting on a peer that does not read: abort the socket.
                 if ws.state is not State.CLOSED:
                     ws.transport.abort()
