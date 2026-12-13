@@ -114,6 +114,10 @@ class Settings(BaseSettings):
     # conversations (/ws/stream). Dictation never asks for it: the speaker decides the end.
     # 0 = off. ElevenLabs ignores it (it keeps its own 1 s VAD).
     STT_ENDPOINTING_MS: int = Field(default=1000, ge=0)
+    # With STT_PROVIDER=fogar: a session that opens while fogar-transcriber is not ready goes
+    # to ElevenLabs instead (needs ELEVENLABS_API_KEY). Sends audio to a third party and is
+    # billed, so it is off unless set.
+    STT_FALLBACK: Literal["elevenlabs", "off"] = "off"
     ELEVENLABS_API_KEY: SecretStr | None = None
     ELEVENLABS_BASE_URL: str = "wss://api.elevenlabs.io"
     # Resto de ajustes de ElevenLabs: constantes en src/fogar_gateway/services/speech/elevenlabs/ (#264).

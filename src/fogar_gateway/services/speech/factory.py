@@ -4,9 +4,12 @@
 proveedores falsos con `monkeypatch.setitem`.
 """
 
+import logging
 from collections.abc import Callable
 
 from fogar_gateway.services.speech.ports import SpeechToTextProvider, TextToSpeechProvider
+
+logger = logging.getLogger(__name__)
 
 
 def _build_fogar_stt(settings) -> SpeechToTextProvider:
@@ -65,7 +68,19 @@ def _build(kind: str, setting: str, settings, name: str | None):
 
 
 def build_stt_provider(settings, name: str | None = None) -> SpeechToTextProvider:
-    return _build("stt", "STT_PROVIDER", settings, name)
+    provider = _build("stt", "STT_PROVIDER", settings, name)
+    if getattr(settings, "STT_FALLBACK", "off") == "off":
+        return provider
+    # D-G4: only fogar falls back, and only with an ElevenLabs key; otherwise it stays off.
+    key = settings.ELEVENLABS_API_KEY
+    if provider.name != "fogar" or key is None or not key.get_secret_value().strip():
+        logger.warning(
+            "STT_FALLBACK=elevenlabs needs STT_PROVIDER=fogar and ELEVENLABS_API_KEY: fallback off"
+        )
+        return provider
+    from fogar_gateway.services.speech.fallback import FallbackSttProvider
+
+    return FallbackSttProvider(provider, _build("stt", "STT_PROVIDER", settings, "elevenlabs"))
 
 
 def build_tts_provider(settings, name: str | None = None) -> TextToSpeechProvider:
