@@ -260,26 +260,64 @@ async def test_drop_after_commit_reports_the_utterance_at_once():
         r.cb.on_incomplete.assert_awaited_once_with("phrase_interrupted")
 
 
-async def test_idle_close_of_a_lasting_connection_reopens_quietly(monkeypatch):
-    """The server closes a connection with no frame for 30 s (SESSION_TIMEOUT_SEC). With
-    nothing in flight it reopens without warnings or state changes."""
-    monkeypatch.setattr(transcriber_reconnecting, "STABLE_CONNECTION_S", 0.0)
+async def test_idle_close_reopens_quietly(monkeypatch):
+    """The server closes a connection with no frame for 30 s (SESSION_TIMEOUT_SEC). Silence
+    sent after the last final (a client that streams all the time) is not an utterance in
+    flight: it reopens without warnings or state changes. Found against the real v5.1.0."""
+    monkeypatch.setattr(transcriber_reconnecting, "IDLE_GAP_S", 0.2)
     async with FakeTranscriberV2() as fake:
         s = _session(fake)
         states: list = []
         async with _Running(s) as r:
             s.on_state_change = states.append
             conn = await fake.next_conn()
+            await s.send_audio(FRAME)
+            await conn.wait_for(lambda c: c.frames == 1)
+            await conn.final(1, "")  # closed by a pause, nothing said
+            await _until(lambda: r.transcriptions())
+            await s.send_audio(FRAME)  # silence after the final
+            await conn.wait_for(lambda c: c.frames == 2)
+            await asyncio.sleep(0.3)  # then the client goes quiet
             await conn.close(1000)  # the real one shuts the socket down (1006 here)
             conn2 = await fake.next_conn()
             await _until(lambda: s._client._is_ready)
             await s.send_audio(FRAME)
             await conn2.wait_for(lambda c: c.frames == 1)
             await conn2.final(1, "hola")
-            await _until(lambda: r.transcriptions())
-            assert r.transcriptions() == [("hola", True)]
+            await _until(lambda: len(r.transcriptions()) == 2)
+            assert r.transcriptions() == [("", True), ("hola", True)]
             r.cb.on_warning.assert_not_awaited()
         assert states == []
+
+
+async def test_idle_close_with_unfinished_text_reports_it_once(monkeypatch):
+    """The client stopped sending mid-utterance: its partial text never got a final."""
+    monkeypatch.setattr(transcriber_reconnecting, "IDLE_GAP_S", 0.2)
+    async with FakeTranscriberV2() as fake, _Running(_session(fake)) as r:
+        conn = await fake.next_conn()
+        await r.s.send_audio(FRAME)
+        await conn.send({"type": "partial", "utterance": 1, "text": "enciende"})
+        await _until(lambda: r.transcriptions())
+        await asyncio.sleep(0.3)
+        await conn.close(1000)
+        await fake.next_conn()
+        await _until(lambda: r.s._client._is_ready)
+        r.cb.on_warning.assert_awaited_once_with("phrase_interrupted", None)
+        assert r.s.state == ConnectionState.CONNECTED
+
+
+async def test_early_drop_with_nothing_sent_is_not_an_idle_close():
+    """A server that closes soon after `ready` takes the backoff path (flap protection)."""
+    async with FakeTranscriberV2() as fake:
+        s = _session(fake)
+        states: list = []
+        async with _Running(s):
+            s.on_state_change = states.append
+            conn = await fake.next_conn()
+            await conn.close(1011)
+            await fake.next_conn()
+            await _until(lambda: s.state == ConnectionState.CONNECTED and states)
+        assert states[0] == ConnectionState.RECONNECTING
 
 
 @pytest.mark.parametrize(

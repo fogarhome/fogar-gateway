@@ -3,7 +3,6 @@ import logging
 import time
 
 from fogar_gateway.services.reconnection import (
-    STABLE_CONNECTION_S,
     ConnectionState,
     ServiceHealth,
     ServiceStatus,
@@ -20,6 +19,9 @@ logger = logging.getLogger(__name__)
 
 # Warning code sent to the client when a reconnect cut the utterance in flight (E-r3-1).
 PHRASE_INTERRUPTED = "phrase_interrupted"
+# fogar-transcriber closes a connection that sent no frame for 30 s (SESSION_TIMEOUT_SEC; WebSocket
+# pings do not count). A drop after this long without sending anything is that timeout.
+IDLE_GAP_S = 25.0
 
 
 class ReconnectingTranscriberClient:
@@ -61,6 +63,7 @@ class ReconnectingTranscriberClient:
         self._phrase_open = False  # audio sent since the last commit or final
         self._pending_finals = 0  # commits whose final has not come yet
         self._lost = False  # this utterance lost audio: its final (and partials) are withheld
+        self._last_sent = time.monotonic()  # last frame we sent, or the last connect
 
     @property
     def last_transcript_at(self) -> float | None:
@@ -73,6 +76,7 @@ class ReconnectingTranscriberClient:
         await self._client.connect(
             language=self._language, token=self._token, endpointing_ms=self._endpointing_ms
         )
+        self._last_sent = time.monotonic()
 
     async def start(self) -> None:
         """Attempts the initial connection. Never raises: on failure this
@@ -96,11 +100,13 @@ class ReconnectingTranscriberClient:
     async def send_audio(self, audio_bytes: bytes) -> None:
         if self.state != ConnectionState.DEGRADED:  # E-r4-3: `unavailable` already told them
             self._phrase_open = True
+        self._last_sent = time.monotonic()
         await self._client.send_audio(audio_bytes)
         if self._phrase_open and not self._client._is_ready:  # the inner client dropped it
             self._lost = True
 
     async def send_end(self) -> None:
+        self._last_sent = time.monotonic()
         if await self._client.send_end():
             self._pending_finals += 1
             self._phrase_open = False
@@ -184,19 +190,19 @@ class ReconnectingTranscriberClient:
             if self._pending_finals:  # committed utterances whose final will never come
                 self._pending_finals = 0
                 await self._warn_lost()
-            if self._phrase_open:  # the rest goes to the new connection, without its head
-                self._lost = True
-            elif self._lasted():
-                # Nothing in flight on a connection that lasted: the server's idle timeout
-                # (30 s without a frame) or a restart. Reopen without telling the client;
-                # if that fails it is a drop and takes the normal path with its backoff.
+            if time.monotonic() - self._last_sent >= IDLE_GAP_S:
+                # The server's idle timeout: the client went quiet (silence frames since the
+                # last final included). Only an utterance with text is lost; reopen without
+                # telling the client. A failed reopen takes the normal path with its backoff.
+                # Not a flap: nothing was sent for IDLE_GAP_S since the last connect either.
+                if self._client._last_partial is not None:
+                    await self._warn_lost()
+                self._phrase_open = self._lost = False
                 if await self._quiet_reopen():
                     continue
+            elif self._phrase_open:  # the rest goes to the new connection, without its head
+                self._lost = True
             self._set_state(ConnectionState.RECONNECTING)
-
-    def _lasted(self) -> bool:
-        since = self._health.connected_mono
-        return since is not None and time.monotonic() - since >= STABLE_CONNECTION_S
 
     async def _quiet_reopen(self) -> bool:
         try:
