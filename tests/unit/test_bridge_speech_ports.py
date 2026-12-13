@@ -91,8 +91,18 @@ async def test_bridge_uses_injected_stt_provider(make_ports_bridge):
     assert client is bridge.client
     assert params.language == bridge.config.stt_language == "en"
     assert params.vad_threshold == 0.3
+    assert params.endpointing_ms == 1000  # STT_ENDPOINTING_MS default (D-G14)
     assert stt.session.started is True
     assert bridge.transcriber is stt.session
+
+
+async def test_endpointing_zero_is_not_requested(make_ports_bridge, monkeypatch):
+    from fogar_gateway.core.config import settings
+
+    monkeypatch.setattr(settings, "STT_ENDPOINTING_MS", 0)
+    stt = FakeStt()
+    await make_ports_bridge(stt).connect_internal_services()
+    assert stt.opened[0][1].endpointing_ms is None
 
 
 async def test_stt_callbacks_available_before_run(make_ports_bridge):
