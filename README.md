@@ -509,7 +509,7 @@ Pide escribir la ruta de `<base>` para confirmar (`--yes` lo salta en scripts) y
    ```
    y **nada más** (ni `fogar-gw init`, ni `fogar-gw onboard`, ni `fogar-gw install`: `migrate` se niega si `<base>` ya tiene `config.env`, BD o restos de SQLite). El instalador acaba con «Configúralo con `fogar-gw onboard` o, si vienes de Docker, …»: tú sigues la vía de Docker, con `migrate` en el paso 3 e `install` en el 5. `<N>` es la versión de Docker sin la `v`: `fogar-gw version` da la nativa y `docker exec fogar_gateway fogar-gw version` la de Docker. El instalador ya deja linger activado.
 2. **Ventana sin sesiones.** `docker exec fogar_gateway fogar-gw status` debe mostrar 0 sesiones.
-3. **Parar, copiar y migrar.** `docker compose stop` (sin `down`), copia de seguridad de la BD y migra (usa un usuario que pueda leer `<carpeta>/data` y su `gateway.lock`):
+3. **Parar, copiar y migrar.** `docker compose stop` (sin `down`), copia de seguridad de la BD y migra (usa un usuario que pueda leer `DIR/data` y su `gateway.lock`):
    ```bash
    cp -a <carpeta de compose>/data/gateway.db* <destino de la copia>/
    fogar-gw migrate --from-docker <carpeta de compose>

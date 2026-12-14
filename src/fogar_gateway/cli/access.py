@@ -82,7 +82,7 @@ def disable_serve(port: int, exe: str = "tailscale", timeout: float = 15) -> tup
 
 
 # Route `detail` codes of `access.verify` that read better in Spanish; the others (tls, dns, ...) are shown as is.
-DETAIL_ES = {"network": "red", "not_fogar": "no es Fogar", "gateway_stopped": "gateway parado"}
+DETAIL_ES = {"network": "red", "not_fogar": "no es Fogar"}
 
 
 def _status_text(r: Any) -> str:

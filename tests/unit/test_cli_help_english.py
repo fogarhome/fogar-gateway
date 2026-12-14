@@ -6,7 +6,7 @@ from click.testing import CliRunner
 
 from fogar_gateway.cli.app import cli
 
-SPANISH_PLACEHOLDERS = ("FICHERO", "CAMPO", "TEXTO", "NOMBRE", "CARPETA", "<puerto>", "<carpeta>")
+SPANISH_PLACEHOLDERS = ("FICHERO", "CAMPO", "TEXTO", "NOMBRE", "USUARIO", "CARPETA", "<puerto>", "<carpeta>")
 
 
 def _paths(cmd: click.Command, ctx: click.Context, prefix: tuple[str, ...] = ()):
