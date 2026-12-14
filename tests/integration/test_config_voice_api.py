@@ -142,6 +142,10 @@ def _rows(db_engine, action: str | None = None) -> list[AuditEventRecord]:
         return list(s.exec(query).all())
 
 
+def _writes(db_engine) -> list[AuditEventRecord]:
+    return _rows(db_engine, WRITE)
+
+
 def _no_leak(*texts: str) -> None:
     for text in texts:
         for secret in SECRETS:
@@ -450,6 +454,24 @@ def test_c7_a_change_during_the_verification_is_caught_before_the_write(env, own
     r = _put(env, owner, {"stt": {"provider": "fogar", "url": "127.0.0.1:9003", "token": NEW_STT}})
     assert r.status_code == 409 and r.json()["detail"] == {"code": "config_changed"}
     assert "9003" not in env.path.read_text() and env.path.read_text().endswith("# CLI\n")
+
+
+def test_s5_a_late_409_leaves_no_applied_row(env, owner, db_engine):
+    env.probes.during = lambda: env.path.write_text(env.path.read_text() + "# CLI\n")
+    r = _put(env, owner, {"stt": {"provider": "fogar", "token": NEW_STT}})
+    assert r.status_code == 409
+    assert [row.outcome for row in _writes(db_engine)] == []  # no row claims a write that never happened
+
+
+def test_s5_a_failing_write_is_a_500_without_text_and_a_write_failed_row(env, owner, db_engine, monkeypatch):
+    def boom(edits):
+        raise OSError(28, f"No space left on device: {env.path}")
+
+    monkeypatch.setattr(cfg, "write_edits", boom)
+    r = _put(env, owner, {"stt_endpointing_ms": 300})
+    assert r.status_code == 500 and r.json() == {"detail": {"code": "write_failed"}}
+    assert str(env.path) not in r.text and "space" not in r.text
+    assert [row.outcome for row in _writes(db_engine)] == ["applied", "write_failed"]
 
 
 def test_c7_without_if_match_it_is_428(env, owner):

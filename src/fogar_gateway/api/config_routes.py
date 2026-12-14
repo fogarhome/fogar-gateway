@@ -460,18 +460,22 @@ async def put_voice(
             return _reply({"ok": False, "results": results}, status=422)
         if not keys:
             return _reply({**_view(state, file_hash(), saved), "changed": []}, etag=file_hash())
-        # Nothing is written without its audit row; the etag is checked again right before the
-        # write (the verification above took time and the CLI may have saved meanwhile).
+        # The etag is checked again (the verification above took time and the CLI may have saved
+        # meanwhile) BEFORE the `applied` rows, so a late 409 leaves none; and nothing is written
+        # without its rows.
+        if not _same_etag(if_match, file_hash()):
+            raise _config_changed()
         for chunk in chunks:
             await audit_required(actor, decision, resource_type="config", resource_id="voice",
                                  outcome="applied", target=chunk)
-        if not _same_etag(if_match, file_hash()):
-            raise _config_changed()
         try:
             cfg.write_edits({k: proposed[k] for k in keys})
-        except ApiError as e:
+        except (ApiError, OSError) as e:
             await audit(actor, decision, resource_type="config", resource_id="voice",
                         outcome="write_failed", target=chunks[0])
+            if isinstance(e, OSError):  # a full disk, a permission: never its text (it has the path)
+                logger.error("config: voice settings not saved (%s)", type(e).__name__)
+                raise HTTPException(500, detail={"code": "write_failed"}) from None
             return _reply({"ok": False, "results": [_invalid("config", e.message)]}, status=422)
         logger.info("config: voice settings saved keys=%s", ",".join(keys))
         etag = file_hash()
