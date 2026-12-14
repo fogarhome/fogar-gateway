@@ -828,7 +828,7 @@ def restart_calls(monkeypatch):
     monkeypatch.setattr(supervisor, "subprocess", SimpleNamespace(run=run, TimeoutExpired=TimeoutError))
     monkeypatch.setattr(supervisor, "shutil", SimpleNamespace(which=lambda name: f"/usr/bin/{name}"))
     monkeypatch.setattr(supervisor, "os", SimpleNamespace(
-        environ={}, kill=lambda pid, sig: calls.signals.append((pid, sig)), getpid=lambda: 4242))
+        kill=lambda pid, sig: calls.signals.append((pid, sig)), getpid=lambda: 4242))
     return calls
 
 

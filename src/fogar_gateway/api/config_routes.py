@@ -278,7 +278,7 @@ def _rules(settings: Any, saved: dict[str, str], proposed: dict[str, str],
             bad.append(_invalid(_PART[key], e.message))
     for kind, (provider_key, url_key, _) in KINDS.items():  # config.env stores host:port
         if proposed[provider_key] == "fogar" and proposed[url_key] != saved[url_key] \
-                and verify._bad_url(proposed[url_key]):
+                and verify.bad_url(proposed[url_key]):
             bad.append(_invalid(kind, f"La dirección del servicio de {kind.upper()} es host:puerto, sin ws://."))
     if body.stt_fallback == "elevenlabs":  # only what the body asks: a saved one never blocks others
         if proposed[STT_PROVIDER] != "fogar":
@@ -560,7 +560,8 @@ async def put_voice(
             await _audit_chunks(actor, decision, f"verify_failed:{reasons}", chunks)
             return _reply({"ok": False, "results": results}, status=422)
         if not keys:
-            return _reply({**_view(state, file_hash(), saved), "changed": []}, etag=file_hash())
+            etag = file_hash()
+            return _reply({**_view(state, etag, saved), "changed": []}, etag=etag)
         # The etag is checked again (the verification above took time and the CLI may have saved
         # meanwhile) BEFORE the `applied` rows, so a late 409 leaves none; and nothing is written
         # without its rows.
