@@ -657,7 +657,8 @@ def test_interactive_defaults_and_labels(gw, tty):
     stt, tts = asked(tty, "select", "¿qué servicio?")
     assert titles(stt) == ["fogar transcriber", "elevenlabs", "ahora no"]
     assert titles(tts) == ["fogar speaker", "elevenlabs", "ahora no"]
-    assert "otros servicios no son compatibles" in r.output  # the hint under each choice
+    assert r.output.count("otros servicios no son compatibles") == 2  # one hint per choice
+    assert "fogar-speaker (Docker, por defecto 127.0.0.1:8005)" in r.output
     assert ("verify_openclaw", "127.0.0.1", 18789, OC_TOKEN) in gw.calls
     assert ("verify_fogar_stt", "127.0.0.1:8003", "") in gw.calls
     assert ("verify_fogar_tts", "127.0.0.1:8005", "") in gw.calls

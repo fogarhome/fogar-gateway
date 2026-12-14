@@ -227,7 +227,8 @@ def _on_other_key(kind: str, key: str) -> bool:
 
 def _voice_step(out: Out, kind: Literal["stt", "tts"], answer: Any,
                 verified: dict[str, str], other_stays: bool = True) -> None:
-    """STT o TTS: Fogar Transcriber / Fogar Speaker (`fogar`), ElevenLabs u «ahora no» (`off`), o con terminal «Dejar como
+    """STT o TTS: Fogar Transcriber / Fogar Speaker (`fogar`), ElevenLabs u «ahora no»
+    (`off`), o con terminal «Dejar como
     está» si config.env ya lo tiene. Una sola clave de ElevenLabs para los dos: la verificada en
     el STT se reutiliza (y se verifica) en el TTS. `other_stays`: el otro servicio podría seguir
     en ElevenLabs tras esta ejecución (el STT, ya resuelto, siempre; el TTS, salvo --answers con
