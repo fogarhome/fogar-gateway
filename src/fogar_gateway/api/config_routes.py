@@ -282,7 +282,16 @@ async def _verify(saved: dict[str, str], proposed: dict[str, str],
         provider_key, url_key, token_key = KINDS[kind]
         sent = getattr(body, kind) is not None
         provider = proposed[provider_key]
+        service = getattr(body, kind)
         if provider == "fogar" and sent:
+            if isinstance(service, _Fogar) and service.url is not None \
+                    and service.url != saved[url_key] and service.token is None:
+                # A saved secret only ever goes to the address it was saved for.
+                results.append(_result(
+                    kind, False, "token_required_for_new_url",
+                    f"Para una dirección nueva del servicio de {kind.upper()} envía también su "
+                    "clave: la guardada solo se usa con su dirección."))
+                continue
             fogar = verify.verify_fogar_stt if kind == "stt" else verify.verify_fogar_tts
             probes.append((kind, fogar(proposed[url_key], proposed[token_key])))
         elif provider == "elevenlabs" and (sent or key_is_new):

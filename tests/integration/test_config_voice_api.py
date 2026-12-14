@@ -277,13 +277,32 @@ def test_c5_nothing_to_change_is_a_200_without_a_row_or_a_write(env, owner, db_e
     assert env.path.read_bytes() == before and _rows(db_engine, WRITE) == []
 
 
-def test_c6_an_omitted_secret_is_the_saved_one(env, owner):
-    r = _put(env, owner, {"stt": {"provider": "fogar", "url": "127.0.0.1:9003"}})
-    assert r.status_code == 200
-    assert env.probes.calls == [("stt", ("127.0.0.1:9003", OLD_STT))]  # verified with the saved key
-    text = env.path.read_text()
-    assert f"TRANSCRIBER_TOKEN={OLD_STT}" in text and "TRANSCRIBER_WS_URL=127.0.0.1:9003" in text
-    assert r.json()["changed"] == ["TRANSCRIBER_WS_URL"]
+def test_c6_an_omitted_secret_is_the_saved_one_for_the_saved_address(env, owner):
+    r = _put(env, owner, {"stt": {"provider": "fogar", "url": "127.0.0.1:8003"}, "stt_endpointing_ms": 500})
+    assert r.status_code == 200, r.text
+    assert env.probes.calls == [("stt", ("127.0.0.1:8003", OLD_STT))]  # the saved key, its own address
+    assert f"TRANSCRIBER_TOKEN={OLD_STT}" in env.path.read_text()
+    assert r.json()["changed"] == ["STT_ENDPOINTING_MS"]
+
+
+@pytest.mark.parametrize("kind, body", [
+    ("stt", {"stt": {"provider": "fogar", "url": "127.0.0.1:9003"}}),
+    ("tts", {"tts": {"provider": "fogar", "url": "10.0.0.9:8005"}}),
+])
+def test_s1_a_saved_secret_never_goes_to_a_new_address(env, owner, kind, body):
+    before = env.path.read_bytes()
+    for r in (env.client.post(VERIFY, json=body, headers=owner), _put(env, owner, body)):
+        assert r.json()["ok"] is False
+        assert r.json()["results"] == [{"part": kind, "ok": False, "reason": "token_required_for_new_url",
+                                        "detail": r.json()["results"][0]["detail"]}]
+    assert env.probes.calls == [] and env.path.read_bytes() == before  # never probed, never saved
+    _no_leak(r.text)
+
+
+def test_s1_a_new_address_with_its_own_token_is_probed_with_that_token(env, owner):
+    body = {"stt": {"provider": "fogar", "url": "127.0.0.1:9003", "token": ""}}  # "" = no key, explicit
+    assert _put(env, owner, body).status_code == 200
+    assert env.probes.calls == [("stt", ("127.0.0.1:9003", ""))]
 
 
 def test_c6_a_new_secret_replaces_the_saved_one_and_is_verified_first(env, owner):
@@ -375,7 +394,7 @@ def test_c7_a_stale_etag_is_409_and_nothing_is_written(env, owner):
 
 def test_c7_a_change_during_the_verification_is_caught_before_the_write(env, owner):
     env.probes.during = lambda: env.path.write_text(env.path.read_text() + "# CLI\n")
-    r = _put(env, owner, {"stt": {"provider": "fogar", "url": "127.0.0.1:9003"}})
+    r = _put(env, owner, {"stt": {"provider": "fogar", "url": "127.0.0.1:9003", "token": NEW_STT}})
     assert r.status_code == 409 and r.json()["detail"] == {"code": "config_changed"}
     assert "9003" not in env.path.read_text() and env.path.read_text().endswith("# CLI\n")
 
