@@ -380,6 +380,57 @@ def test_s8_a_save_that_changes_no_provider_or_address_has_no_detail(env, owner,
     assert [row.detail for row in _writes(db_engine)] == [None]
 
 
+WHERE_THE_VOICE_GOES = [
+    ({"stt": {"provider": "elevenlabs"}, "elevenlabs": {"api_key": NEW_KEY}}, "STT_PROVIDER"),
+    ({"tts": {"provider": "off"}}, "TTS_PROVIDER"),
+    ({"stt_fallback": "elevenlabs", "elevenlabs": {"api_key": NEW_KEY}}, "STT_FALLBACK"),
+    ({"stt": {"provider": "fogar", "url": "10.0.0.7:9003", "token": NEW_STT}}, "TRANSCRIBER_WS_URL"),
+    ({"tts": {"provider": "fogar", "url": "10.0.0.7:9005", "token": ""}}, "TTS_WS_URL"),
+]
+WHAT_AN_ADMIN_MAY_CHANGE = [
+    {"stt": {"provider": "fogar", "token": NEW_STT}},
+    {"tts": {"provider": "fogar", "url": "127.0.0.1:8005", "token": NEW_TTS}},  # the same address
+    {"elevenlabs": {"api_key": NEW_KEY, "tts_voice": "voice123"}},
+    {"stt_endpointing_ms": 800},
+]
+
+
+@pytest.mark.parametrize("body, key", WHERE_THE_VOICE_GOES)
+def test_d_ui3b_an_admin_cannot_change_a_provider_or_an_address(env, admin, db_engine, body, key):
+    before = env.path.read_bytes()
+    for r in (env.client.post(VERIFY, json=body, headers=admin), _put(env, admin, body)):
+        assert r.status_code == 403 and r.json()["detail"] == "owner_required", r.text
+    assert env.probes.calls == [] and env.path.read_bytes() == before  # nothing probed, nothing written
+    rows = _rows(db_engine, outcome="owner_required")
+    assert len(rows) == 2 and {row.effect for row in rows} == {"deny"}  # audited, verify and PUT
+    assert all(key in row.target.split(",") for row in rows)
+    assert _probe_rows(db_engine) == [] and all(row.actor_kind == "person" for row in rows)
+    _no_leak(str(rows[0].model_dump()))
+
+
+@pytest.mark.parametrize("body, key", WHERE_THE_VOICE_GOES)
+@pytest.mark.parametrize("who", ["owner", "machine"])
+def test_d_ui3b_the_owner_and_the_machine_can(env, owner, who, body, key):
+    headers = owner if who == "owner" else MACHINE
+    assert env.client.post(VERIFY, json=body, headers=headers).status_code == 200
+    assert _put(env, headers, body).status_code == 200
+
+
+@pytest.mark.parametrize("body", WHAT_AN_ADMIN_MAY_CHANGE)
+def test_d_ui3b_an_admin_can_change_secrets_the_voice_and_endpointing(env, admin, body):
+    assert env.client.post(VERIFY, json=body, headers=admin).status_code == 200
+    r = _put(env, admin, body)
+    assert r.status_code == 200 and r.json()["changed"], r.text
+
+
+def test_d_ui3b_the_denial_comes_before_the_throttle_and_the_other_checks(env, admin, monkeypatch):
+    monkeypatch.setattr(config_routes, "RATE_LIMIT_S", 5.0)
+    body = {"tts": {"provider": "off"}}
+    for _ in range(3):  # never a 429: the denial does not use up the slot
+        assert env.client.post(VERIFY, json=body, headers=admin).status_code == 403
+    assert env.client.post(VERIFY, json={"stt_endpointing_ms": 500}, headers=admin).status_code == 200
+
+
 def test_c5_the_machine_can_save_too_and_is_audited_as_the_system(env, db_engine):
     r = _put(env, MACHINE, {"stt_endpointing_ms": 0})
     assert r.status_code == 200 and "STT_ENDPOINTING_MS=0" in env.path.read_text()

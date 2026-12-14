@@ -3,7 +3,10 @@ config_routes.py
 ~~~~~~~~~~~~~~~~
 The gateway's voice settings from the dashboard (phase 1: voice only) and the restart that applies
 them. Everything needs `home:admin` on the device plus the admin/owner role, or the machine
-(`manage` actions); a member or a household device gets 403 `missing_scope`.
+(`manage` actions); a member or a household device gets 403 `missing_scope`. Changing a provider
+(STT/TTS/fallback) or an address needs the owner or the machine: an admin gets 403
+`owner_required` (also from verify, which would connect to that address). A body with a secret
+needs a secure transport (403 `insecure_transport`).
 
   GET  /system/config/voice          — saved values, never a secret (`*_set` booleans), `etag`
   POST /system/config/voice/verify   — check a proposed change against the real services, writes
@@ -59,7 +62,7 @@ from fogar_gateway.core.startup_checks import SpeechConfigError, check_speech_se
 from fogar_gateway.services import supervisor
 from fogar_gateway.services.audit import audit, audit_required
 from fogar_gateway.services.auth import login_transport_ok
-from fogar_gateway.services.authz import Actor, Decision
+from fogar_gateway.services.authz import ACTIONS, Actor, Decision, Resource, safe_authorize
 from fogar_gateway.services.scopes import HOME_READ
 
 logger = logging.getLogger(__name__)
@@ -86,6 +89,9 @@ _PART: Final = {
     ELEVENLABS_KEY: "elevenlabs", ELEVENLABS_VOICE: "elevenlabs",
 }
 VOICE_KEYS: Final = tuple(_PART)
+# Where the voice goes (a provider, an address): the owner decides that, an admin changes the rest
+# (secrets, the voice, endpointing). Provisional rule D-UI3b.
+OWNER_KEYS: Final = (STT_PROVIDER, TTS_PROVIDER, FALLBACK, "TRANSCRIBER_WS_URL", "TTS_WS_URL")
 
 RATE_LIMIT_S: Final = 5.0  # one verify (and one save) per actor in this time
 RESTART_DELAY_S: Final = 1.0  # lets the 202 reach the dashboard before the process goes away
@@ -390,6 +396,24 @@ def _state(request: Request) -> ConfigState:
     return state
 
 
+async def _owner_for_where_the_voice_goes(actor: Actor, decision: Decision, saved: dict[str, str],
+                                          body: VoiceUpdate) -> None:
+    """403 `owner_required` (audited) when the body changes a provider or an address and the caller
+    is not the owner or the machine. The same rule as the engine's for touching an owner
+    (`authorize` with an owner resource), so there is one definition of «owner». Runs before any
+    probe: an admin cannot make the gateway connect to an address of their choosing either."""
+    proposed = _merge(saved, body)
+    keys = [k for k in OWNER_KEYS if proposed[k] != saved[k]]
+    if not keys:
+        return
+    verdict = safe_authorize(actor, ACTIONS[decision.action], Resource("device", "voice", owner=True))
+    if verdict.effect == "allow":
+        return
+    await audit(actor, verdict, resource_type="config", resource_id="voice",
+                outcome="owner_required", target=",".join(keys))
+    raise HTTPException(403, detail="owner_required")
+
+
 def _body_secrets(body: VoiceUpdate) -> tuple[str | None, ...]:
     """The secrets this body carries (None = not sent; "" = sent, a service without a key)."""
     return (getattr(body.stt, "token", None), getattr(body.tts, "token", None),
@@ -492,8 +516,9 @@ async def verify_voice(
     actor: Actor = Depends(current_actor),
 ) -> JSONResponse:
     _secrets_only_over_secure_transport(request, body)
-    _throttle(_state(request), actor, "verify")
     settings, saved = _load()
+    await _owner_for_where_the_voice_goes(actor, decision, saved, body)
+    _throttle(_state(request), actor, "verify")
     _, results = await _evaluate(settings, saved, body, _recorder(actor, decision))
     return _reply({"ok": all(r["ok"] for r in results), "results": results})
 
@@ -512,11 +537,13 @@ async def put_voice(
         raise HTTPException(428, detail={"code": "precondition_required"})
     if not paths.config_file().is_file():  # Docker: the config lives in compose's .env
         raise HTTPException(409, detail={"code": "config_file_missing"})
+    await _owner_for_where_the_voice_goes(actor, decision, _load()[1], body)
     _throttle(state, actor, "put")  # a request that cannot be saved does not use up the slot
     async with state.lock:  # one save at a time; a verification can take seconds
         if not _same_etag(if_match, file_hash()):
             raise _config_changed()
         settings, saved = _load()
+        await _owner_for_where_the_voice_goes(actor, decision, saved, body)  # the file may have changed
         proposed, results = await _evaluate(settings, saved, body, _recorder(actor, decision))
         keys = [k for k in VOICE_KEYS if proposed[k] != saved[k]]
         chunks = _key_chunks(keys) or [""]
