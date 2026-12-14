@@ -322,7 +322,10 @@ def _partials_step(out: Out, answers: Any) -> None:
     value as default and written only if it changes. `answers` without the field leaves it alone."""
     if _file().get("STT_PROVIDER") != "fogar":
         return
-    current: bool = cfg._load_or_fail(out)[0].TRANSCRIBER_PARTIALS
+    from pydantic import TypeAdapter
+
+    # From config.env, like the rest of the voice step (not the environment).
+    current = TypeAdapter(bool).validate_python(_file().get(PARTIALS_KEY) or "true")
     if answers is None:
         choice = _ask("confirm", "¿Mostrar subtítulos en vivo (parciales)?", default=current)
     elif answers.transcriber_partials is None:

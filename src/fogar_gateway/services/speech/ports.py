@@ -42,7 +42,8 @@ class SttSession(Protocol):
     @property
     def last_transcript_at(self) -> float | None: ...  # monotonic; solo lectura
     # The session streams partials while speech is in progress. False (fogar with
-    # TRANSCRIBER_PARTIALS=false): it only answers per chunk, a final after a pause or a forced cut.
+    # TRANSCRIBER_PARTIALS=false): it only answers per chunk (confirmed text after a pause or the
+    # 20 s cut), and the final at the end of the utterance.
     @property
     def partials(self) -> bool: ...
 

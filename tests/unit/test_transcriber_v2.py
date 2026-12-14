@@ -88,7 +88,7 @@ def test_the_fogar_provider_opens_sessions_with_the_setting():
     from fogar_gateway.core.config import Settings
     from fogar_gateway.services.speech.fogar import FogarSttProvider
 
-    assert Settings().TRANSCRIBER_PARTIALS is True
+    assert Settings.model_fields["TRANSCRIBER_PARTIALS"].default is True
     for value in (True, False):
         provider = FogarSttProvider(Settings(TRANSCRIBER_PARTIALS=value, TRANSCRIBER_TOKEN=SecretStr("")))
         session = provider.open_session(

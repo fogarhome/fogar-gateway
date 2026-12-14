@@ -103,7 +103,8 @@ class Settings(BaseSettings):
     # SecretStr so it never shows up in a repr or a config dump.
     TRANSCRIBER_TOKEN: SecretStr = SecretStr("")
     # fogar-transcriber streams partial transcripts (live captions) while speech is in progress.
-    # false = the start frame asks for none: clients only get finals, one per pause or 20 s cut.
+    # false = no live guesses: clients get the confirmed text per chunk (after a pause or the
+    # 20 s cut) and the final at the end of the utterance.
     # ElevenLabs ignores it.
     TRANSCRIBER_PARTIALS: bool = True
     TTS_WS_URL: str = "localhost:8005"

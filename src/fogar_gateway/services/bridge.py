@@ -45,8 +45,8 @@ logger = logging.getLogger(__name__)
 # Silence-watchdog poll interval (issue #129). A tick with no transcription for longer than
 # `silence_timeout_s` warns the client (`degraded`), once per stretch of silence (#394).
 _WATCHDOG_POLL_S = 2
-# Without partials fogar-transcriber answers per chunk: a final after a pause, or at its 20 s
-# forced cut. A talker who never pauses is not silent for the watchdog before that.
+# Without partials fogar-transcriber answers per chunk: confirmed text after a pause, or at its
+# 20 s forced cut (plus decode time). A talker who never pauses is not silent for the watchdog before that.
 NO_PARTIALS_SILENCE_S = 25.0
 # Tests swap this name for a virtual clock; patching asyncio.sleep would change it process-wide.
 _sleep = asyncio.sleep
