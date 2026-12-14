@@ -237,6 +237,22 @@ def test_c3_verify_checks_the_services_and_writes_nothing(env, owner):
     assert env.client.get(GET, headers=owner).json()["pending_restart"] is False
 
 
+def test_s4_details_do_not_echo_the_address_so_a_weak_saved_secret_cannot_be_probed(env, owner):
+    env.path.write_text(BASE_CONFIG.replace(OLD_STT, "a1"))  # a short, guessable saved secret
+    env.probes.verdicts["stt"] = verify.Verdict(False, "unreachable", "El servicio de STT no responde en a1.b2:1.")
+    body = {"stt": {"provider": "fogar", "url": "a1.b2:1", "token": NEW_STT}}
+    detail = env.client.post(VERIFY, json=body, headers=owner).json()["results"][0]["detail"]
+    assert detail == "El servicio de STT no responde."  # no address, and no mask that depends on a secret
+    assert "•" not in detail and "a1" not in detail
+
+
+def test_s4_only_the_secrets_of_this_body_are_masked(env, owner):
+    env.probes.verdicts["stt"] = verify.Verdict(False, "rejected", f"rechazó {NEW_STT} y {OLD_TTS}")
+    body = {"stt": {"provider": "fogar", "token": NEW_STT}}
+    detail = env.client.post(VERIFY, json=body, headers=owner).json()["results"][0]["detail"]
+    assert detail == f"rechazó •••• y {OLD_TTS}"
+
+
 def test_c3_a_failing_verify_answers_200_with_ok_false(env, owner):
     env.probes.verdicts["stt"] = verify.Verdict(False, "rejected", "El servicio de STT rechazó la clave.")
     r = env.client.post(VERIFY, json={"stt": {"provider": "fogar", "token": NEW_STT}}, headers=owner)

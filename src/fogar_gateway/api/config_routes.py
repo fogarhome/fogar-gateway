@@ -282,6 +282,7 @@ async def _verify(saved: dict[str, str], proposed: dict[str, str],
     key_is_new = key != saved[ELEVENLABS_KEY]
     probes: list[tuple[str, Awaitable[verify.Verdict]]] = []
     results: list[dict[str, Any]] = []
+    addresses: list[str] = []
     for kind in ("stt", "tts"):
         provider_key, url_key, token_key = KINDS[kind]
         sent = getattr(body, kind) is not None
@@ -298,6 +299,7 @@ async def _verify(saved: dict[str, str], proposed: dict[str, str],
                 continue
             fogar = verify.verify_fogar_stt if kind == "stt" else verify.verify_fogar_tts
             probes.append((kind, fogar(proposed[url_key], proposed[token_key])))
+            addresses.append(proposed[url_key])
         elif provider == "elevenlabs" and (sent or key_is_new):
             probes.append((kind, verify.verify_elevenlabs(kind, key)))
         elif provider == "off" and sent:
@@ -306,9 +308,15 @@ async def _verify(saved: dict[str, str], proposed: dict[str, str],
     if key_is_new and "elevenlabs" not in (proposed[STT_PROVIDER], proposed[TTS_PROVIDER]):
         probes.append(("elevenlabs", verify.verify_elevenlabs("stt", key)))
     checked = await asyncio.gather(*(_check(part, probe) for part, probe in probes))
-    secrets = [proposed[k] for k in SECRET_KEYS if proposed[k]]
+    # The Verdict texts carry no secret; belt and braces for the ones this body sent. Only those: a
+    # saved secret masked in a text that echoes a caller-chosen string would tell whether the string
+    # contains it. For the same reason the address is not echoed back.
+    sent = (getattr(body.stt, "token", None), getattr(body.tts, "token", None),
+            getattr(body.elevenlabs, "api_key", None))
     for result in [*results, *checked]:
-        for secret in secrets:  # belt and braces: the Verdict texts carry none
+        for address in filter(None, addresses):
+            result["detail"] = result["detail"].replace(f" en {address}", "").replace(address, "…")
+        for secret in filter(None, sent):
             result["detail"] = result["detail"].replace(secret, "••••")
     return sorted([*results, *checked], key=lambda r: r["part"])
 
