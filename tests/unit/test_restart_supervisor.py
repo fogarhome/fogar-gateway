@@ -1,0 +1,90 @@
+"""`services/supervisor.py`: who restarts the gateway and how, with `subprocess` and `os.kill`
+mocked (a real restart would take the test run, or the developer's service, down)."""
+
+import signal
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from fogar_gateway.services import supervisor
+
+SYSTEMD_CGROUP = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/fogar-gateway.service\n"
+SHELL_CGROUP = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-terminal.scope\n"
+
+
+@pytest.fixture
+def cgroup(tmp_path):
+    def make(text: str):
+        path = tmp_path / "cgroup"
+        path.write_text(text)
+        return path
+
+    return make
+
+
+@pytest.fixture
+def no_docker(tmp_path):
+    return str(tmp_path / "no-dockerenv")
+
+
+def test_systemd_needs_invocation_id_and_its_own_unit(cgroup, no_docker):
+    assert supervisor.detect({"INVOCATION_ID": "abc"}, cgroup(SYSTEMD_CGROUP), no_docker) == "systemd"
+    # a shell of a systemd session has an INVOCATION_ID too, but it is not our unit
+    assert supervisor.detect({"INVOCATION_ID": "abc"}, cgroup(SHELL_CGROUP), no_docker) is None
+    assert supervisor.detect({}, cgroup(SYSTEMD_CGROUP), no_docker) is None
+
+
+def test_unreadable_cgroup_is_not_systemd(tmp_path, no_docker):
+    assert supervisor.detect({"INVOCATION_ID": "abc"}, tmp_path / "missing", no_docker) is None
+
+
+def test_docker_by_dockerenv(tmp_path, cgroup):
+    marker = tmp_path / ".dockerenv"
+    marker.write_text("")
+    assert supervisor.detect({}, cgroup(SHELL_CGROUP), str(marker)) == "docker"
+
+
+def test_systemd_restart_runs_the_fixed_argv(monkeypatch):
+    seen = {}
+
+    def run(argv, **kwargs):
+        seen["argv"], seen["kwargs"] = argv, kwargs
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(supervisor.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(supervisor.subprocess, "run", run)
+    assert supervisor.restart("systemd") is True
+    assert seen["argv"] == ["/usr/bin/systemctl", "--user", "--no-block", "restart", "fogar-gateway.service"]
+    assert seen["kwargs"]["timeout"] == supervisor.SYSTEMCTL_TIMEOUT_S
+    assert not seen["kwargs"].get("shell")
+
+
+@pytest.mark.parametrize("failure", [
+    SimpleNamespace(returncode=1),
+    subprocess.TimeoutExpired("systemctl", 10),
+    OSError("boom"),
+])
+def test_systemd_failure_is_logged_not_raised(monkeypatch, caplog, failure):
+    def run(argv, **kwargs):
+        if isinstance(failure, Exception):
+            raise failure
+        return failure
+
+    monkeypatch.setattr(supervisor.shutil, "which", lambda name: "/usr/bin/systemctl")
+    monkeypatch.setattr(supervisor.subprocess, "run", run)
+    assert supervisor.restart("systemd") is False
+    assert "restart:" in caplog.text
+
+
+def test_missing_systemctl_is_logged(monkeypatch, caplog):
+    monkeypatch.setattr(supervisor.shutil, "which", lambda name: None)
+    assert supervisor.restart("systemd") is False
+    assert "systemctl not found" in caplog.text
+
+
+def test_docker_restart_signals_itself(monkeypatch):
+    sent = []
+    monkeypatch.setattr(supervisor.os, "kill", lambda pid, sig: sent.append((pid, sig)))
+    assert supervisor.restart("docker") is True
+    assert sent == [(supervisor.os.getpid(), signal.SIGTERM)]
