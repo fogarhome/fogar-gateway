@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, wa
 import type { GatewayState, LiveSession } from '@/api/types'
 import { formatDuration } from '@/lib/format'
 import { serviceTone } from '@/lib/health'
-import { label, PROVIDER } from '@/lib/labels'
+import { providerLabel } from '@/lib/labels'
 import type { LineaVivaState } from '@/lib/lineaViva'
 import FgEstado, { type EstadoTono } from './FgEstado.vue'
 import FondoVivo from './FondoVivo.vue'
@@ -60,7 +60,7 @@ const servicios = computed(() =>
     const snap = props.state.services[key]
     const tono = serviceTone(snap)
     const intentos = props.detalles[key]?.reconnect_attempts
-    const proveedor = 'provider' in snap ? label(PROVIDER, snap.provider) : 'Orquestador'
+    const proveedor = 'provider' in snap ? providerLabel(key, snap.provider) : 'Orquestador'
     const nombre = { orchestrator: 'OpenClaw', stt: 'Transcripción', tts: 'Voz' }[key]
     const n = intentos ? `, ${intentos} intentos` : ''
     const [antes, frase, despues] =
