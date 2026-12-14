@@ -29,6 +29,7 @@ class OffSttSession:
     def __init__(self) -> None:
         self.state = ConnectionState.DEGRADED
         self.on_state_change: Callable[[ConnectionState], None] | None = None
+        self.partials = True  # nothing to wait for either way
 
     @property
     def last_transcript_at(self) -> float | None:

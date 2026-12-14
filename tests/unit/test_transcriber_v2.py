@@ -69,6 +69,36 @@ async def test_start_frame_is_protocol_2(token, endpointing_ms):
     assert conn.start == expected
 
 
+async def test_partials_off_goes_in_the_start_frame_also_after_a_reconnect():
+    """TRANSCRIBER_PARTIALS=false: `partials: false` in the start frame, on every connection."""
+    async with FakeTranscriberV2() as fake, _Running(_session(fake, partials=False)) as r:
+        conn = await fake.next_conn()
+        assert conn.start["partials"] is False
+        assert r.s.partials is False
+        await conn.close(1011)
+        conn2 = await fake.next_conn()
+    assert conn2.start == conn.start
+
+
+def test_the_fogar_provider_opens_sessions_with_the_setting():
+    from types import SimpleNamespace
+
+    from pydantic import SecretStr
+
+    from fogar_gateway.core.config import Settings
+    from fogar_gateway.services.speech.fogar import FogarSttProvider
+
+    assert Settings.model_fields["TRANSCRIBER_PARTIALS"].default is True
+    for value in (True, False):
+        provider = FogarSttProvider(Settings(TRANSCRIBER_PARTIALS=value, TRANSCRIBER_TOKEN=SecretStr("")))
+        session = provider.open_session(
+            client=SimpleNamespace(id="c1"),
+            params=SttParams(language="es", vad_threshold=0.3),
+            callbacks=SttCallbacks(AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock()),
+        )
+        assert session.partials is value
+
+
 @pytest.mark.parametrize(
     "reply",
     [

@@ -79,6 +79,23 @@ async def test_watchdog_notifies_client_after_silence_timeout(make_wd_bridge):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("speech_s", "warns"), [(5, False), (bridge_module.NO_PARTIALS_SILENCE_S + 1, True)])
+async def test_session_without_partials_waits_longer_before_warning(make_wd_bridge, speech_s, warns):
+    """Without partials fogar only answers per chunk (a pause, or its 20 s cut): 5 s of speech
+    without a transcription is normal; NO_PARTIALS_SILENCE_S is not."""
+    bridge, ws, transcriber = make_wd_bridge(config=ClientConfig(silence_timeout_s=1))
+    transcriber.partials = False
+    bridge._audio_burst_start = time.monotonic() - speech_s
+    bridge._last_audio_at = float("inf")  # client streaming audio without gaps (#227)
+    bridge.close_all = AsyncMock()
+
+    with patch("fogar_gateway.services.bridge._sleep", new=_stop_after(transcriber, 3)):
+        await asyncio.wait_for(bridge._transcription_watchdog(), timeout=3.0)
+
+    assert len(_degraded(await sent(bridge))) == int(warns)
+
+
+@pytest.mark.asyncio
 async def test_watchdog_exits_if_transcriber_disconnects(make_wd_bridge):
     """Watchdog exits cleanly when transcriber goes offline."""
     bridge, ws, transcriber = make_wd_bridge()

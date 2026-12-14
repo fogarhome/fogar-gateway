@@ -13,7 +13,8 @@ quiere, lo envía con `POST /conversations/{id}/messages`.
 3. Tras `end`, cierre 1000 en cuanto no queda frase a medias: una final ya llegada antes de `end`
    no se repite, y una toma sin habla cierra 1000 sin `transcription`. Sin audio `IDLE_S`, o
    pasados `MAX_S`, la toma se termina como con `end`. STT `off`, o una frase a medias (con
-   parcial) sin su final en `FINAL_S`: 4901. Un fallo del STT: 1011.
+   parcial, o con audio sin final si la sesión no manda parciales) sin su final en `FINAL_S`:
+   4901. Un fallo del STT: 1011.
 4. Un dictado por aparato: uno nuevo cierra el anterior (4901). Retirar, desactivar o rotar la
    clave del aparato lo cierra ya con 4200 (`revoke`, desde `close_client_sessions`).
 
@@ -123,6 +124,7 @@ async def dictation(websocket: WebSocket) -> None:
     ended = False
     stopped: CloseFrame | None = None  # otro lo cerró (revocado o un dictado nuevo)
     pending = False  # una frase a medias: llegó una parcial y aún no su final
+    heard = False  # audio sent since the last final: an open phrase for a session without partials
     final = asyncio.Event()
     tasks: set[asyncio.Task] = set()
 
@@ -150,18 +152,21 @@ async def dictation(websocket: WebSocket) -> None:
             task.add_done_callback(tasks.discard)
 
     async def on_transcription(text: str, is_final: bool) -> None:
-        nonlocal pending
+        nonlocal pending, heard
         if not (text or is_final):
             return  # an empty partial says nothing
         pending = not is_final
+        if is_final:
+            heard = False
         if text:  # empty final (fogar v2): it only closes the utterance, nothing to show
             await send({"type": "transcription" if is_final else "transcription_partial", "text": text})
         if is_final and ended:
             final.set()
 
     async def on_incomplete(reason: str | None) -> None:
-        nonlocal pending
+        nonlocal pending, heard
         pending = False
+        heard = False
         if ended:
             final.set()  # la final truncada también cierra la toma
 
@@ -195,6 +200,7 @@ async def dictation(websocket: WebSocket) -> None:
                 return
             if message.get("bytes") is not None:
                 await session.send_audio(message["bytes"])
+                heard = True
             elif message.get("text") is not None:
                 try:
                     kind = json.loads(message["text"]).get("type")
@@ -207,11 +213,13 @@ async def dictation(websocket: WebSocket) -> None:
         ended = True
         await session.send_end()
         # Con una frase a medias se espera su final; sin ella, solo un momento por si el último
-        # audio (sin parcial aún) da una. Una final de antes de `end` no se repite.
+        # audio (sin parcial aún) da una. Una final de antes de `end` no se repite. Sin parciales
+        # (fogar), el audio sin final es la frase a medias: fogar contesta cada `end` con una final.
+        expect = pending or (not session.partials and heard)
         try:
-            await asyncio.wait_for(final.wait(), timeout=FINAL_S if pending else SETTLE_S)
+            await asyncio.wait_for(final.wait(), timeout=FINAL_S if expect else SETTLE_S)
         except TimeoutError:
-            if pending:
+            if expect:
                 close = Close.SPEECH_UNAVAILABLE  # el STT no cerró la frase
     except WebSocketDisconnect:
         return

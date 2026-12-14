@@ -127,6 +127,7 @@ class ElevenLabsSttSession:
         self._cb = callbacks
         self._health = ServiceHealth("transcriber", ConnectionState.CONNECTED)
         self.last_transcript_at: float | None = None
+        self.partials = True  # ElevenLabs always streams them
         self._gate = (
             EnergyGate(rms_dbfs=provider._settings.STT_GATE_RMS_DBFS)
             if provider.audio_gate == "energy"

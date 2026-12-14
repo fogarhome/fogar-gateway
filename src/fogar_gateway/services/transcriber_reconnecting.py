@@ -47,6 +47,7 @@ class ReconnectingTranscriberClient:
         initial_backoff: float = 1.0,
         max_backoff: float = 60.0,
         max_duration: float = 300.0,
+        partials: bool = True,
     ) -> None:
         self._client = TranscriberClient(url=url, client_id=client_id)
         self._client_id = client_id
@@ -60,6 +61,7 @@ class ReconnectingTranscriberClient:
         self._language = params.language
         self._endpointing_ms = params.endpointing_ms
         self._token = token
+        self.partials = partials  # SttSession: whether this session streams partials
         # E-r3-1: a drop mid-utterance loses its head; its tail must not pass as an order.
         # Audio sent since the last commit or server-ended final. Commits awaiting their final
         # are counted by the inner client (`_pending_finals`), which sees each final's reason.
@@ -76,7 +78,10 @@ class ReconnectingTranscriberClient:
 
     async def _connect(self) -> None:
         await self._client.connect(
-            language=self._language, token=self._token, endpointing_ms=self._endpointing_ms
+            language=self._language,
+            token=self._token,
+            endpointing_ms=self._endpointing_ms,
+            partials=self.partials,
         )
         self._last_sent = time.monotonic()
 
