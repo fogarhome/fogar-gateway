@@ -508,11 +508,11 @@ async def put_voice(
 ) -> JSONResponse:
     state = _state(request)
     _secrets_only_over_secure_transport(request, body)
-    _throttle(state, actor, "put")
     if if_match is None:
         raise HTTPException(428, detail={"code": "precondition_required"})
     if not paths.config_file().is_file():  # Docker: the config lives in compose's .env
         raise HTTPException(409, detail={"code": "config_file_missing"})
+    _throttle(state, actor, "put")  # a request that cannot be saved does not use up the slot
     async with state.lock:  # one save at a time; a verification can take seconds
         if not _same_etag(if_match, file_hash()):
             raise _config_changed()

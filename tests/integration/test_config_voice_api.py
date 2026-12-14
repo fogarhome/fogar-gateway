@@ -533,6 +533,18 @@ def test_s5_a_failing_write_is_a_500_without_text_and_a_write_failed_row(env, ow
     assert [row.outcome for row in _writes(db_engine)] == ["applied", "write_failed"]
 
 
+def test_r4_a_428_or_a_missing_file_does_not_use_up_the_put_slot(env, owner, monkeypatch):
+    monkeypatch.setattr(config_routes, "RATE_LIMIT_S", 5.0)
+    monkeypatch.setattr(config_routes, "_clock", lambda: 100.0)
+    assert env.client.put(PUT, json={"stt_endpointing_ms": 0}, headers=owner).status_code == 428
+    etag = _etag(env, owner)
+    env.path.unlink()
+    assert _put(env, owner, {"stt_endpointing_ms": 0}, etag=etag).status_code == 409
+    env.path.write_text(BASE_CONFIG)
+    assert _put(env, owner, {"stt_endpointing_ms": 0}, etag=_sha(env.path)).status_code == 200
+    assert _put(env, owner, {"stt_endpointing_ms": 300}, etag=_sha(env.path)).status_code == 429
+
+
 def test_c7_without_if_match_it_is_428(env, owner):
     r = env.client.put(PUT, json={"stt_endpointing_ms": 0}, headers=owner)
     assert r.status_code == 428 and r.json()["detail"] == {"code": "precondition_required"}
