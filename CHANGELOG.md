@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.13.0](https://github.com/fogarhome/fogar-gateway/compare/v5.12.0...v5.13.0) (2026-12-14)
+
+### Features
+
+* **cli:** `fogar-gw configure`, a menu to change one part of the setup ([2fe8f40](https://github.com/fogarhome/fogar-gateway/commit/2fe8f40354a5674d812e4924188c17964cf96dbe))
+* **cli:** fogar-gw configure, a menu to change one part of the setup ([#546](https://github.com/fogarhome/fogar-gateway/issues/546)) ([532cf21](https://github.com/fogarhome/fogar-gateway/commit/532cf21574d65bbeeb950c9e7c06ee9ad30eaec8))
+* **cli:** fogar-gw configure, an interactive configuration menu ([#547](https://github.com/fogarhome/fogar-gateway/issues/547)) ([47a9c1d](https://github.com/fogarhome/fogar-gateway/commit/47a9c1d941cd1babc07dfcb0d5ee0f2d09b58be8)), references [#546](https://github.com/fogarhome/fogar-gateway/issues/546) [#545](https://github.com/fogarhome/fogar-gateway/issues/545)
+
 ## [5.12.0](https://github.com/fogarhome/fogar-gateway/compare/v5.11.0...v5.12.0) (2026-12-13)
 
 ### Features
