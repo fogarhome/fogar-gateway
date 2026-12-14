@@ -134,16 +134,23 @@ def _put(env, headers, body, etag=None):
     return env.client.put(PUT, json=body, headers={**headers, "If-Match": etag or _etag(env, headers)})
 
 
-def _rows(db_engine, action: str | None = None) -> list[AuditEventRecord]:
+def _rows(db_engine, action: str | None = None, outcome: str | None = None) -> list[AuditEventRecord]:
     with Session(db_engine) as s:
         query = select(AuditEventRecord)
         if action:
             query = query.where(AuditEventRecord.action == action)
+        if outcome:
+            query = query.where(AuditEventRecord.outcome == outcome)
         return list(s.exec(query).all())
 
 
 def _writes(db_engine) -> list[AuditEventRecord]:
-    return _rows(db_engine, WRITE)
+    """The rows of what a save did (not the `verify` rows of the probes it ran)."""
+    return [row for row in _rows(db_engine, WRITE) if row.outcome != "verify"]
+
+
+def _probe_rows(db_engine) -> list[str]:
+    return [row.target for row in _rows(db_engine) if row.outcome == "verify"]
 
 
 def _no_leak(*texts: str) -> None:
@@ -257,6 +264,42 @@ def test_s4_only_the_secrets_of_this_body_are_masked(env, owner):
     assert detail == f"rechazó •••• y {OLD_TTS}"
 
 
+def test_s7_every_probe_is_audited_with_its_host_and_port_and_no_secret(env, owner, db_engine):
+    body = {"stt": {"provider": "fogar", "url": "user:pw@10.0.0.7:9003", "token": NEW_STT},
+            "tts": {"provider": "fogar", "url": "[2001:db8::5]:8005", "token": NEW_TTS},
+            "elevenlabs": {"api_key": NEW_KEY}}
+    assert env.client.post(VERIFY, json=body, headers=owner).status_code == 200
+    assert sorted(_probe_rows(db_engine)) == [
+        "elevenlabs:elevenlabs", "stt:10.0.0.7:9003", "tts:[2001:db8::5]:8005"]  # no userinfo
+    assert {row.action for row in _rows(db_engine, outcome="verify")} == {"system.config.read"}
+    _no_leak(*(str(row.model_dump()) for row in _rows(db_engine)))
+    assert "pw@" not in str([row.model_dump() for row in _rows(db_engine)])
+
+
+def test_s7_a_save_audits_its_probes_too(env, owner, db_engine):
+    assert _put(env, owner, {"tts": {"provider": "fogar", "token": NEW_TTS}}).status_code == 200
+    assert _probe_rows(db_engine) == ["tts:127.0.0.1:8005"]
+
+
+@pytest.mark.parametrize("address", [
+    "169.254.169.254:80", "169.254.0.1:8003", "[fe80::1]:8003", "[fd00:ec2::254]:80",
+    "[::ffff:169.254.169.254]:80", "2852039166:80", "0xa9fea9fe:80"])
+def test_s7_link_local_and_metadata_addresses_are_never_probed(env, owner, db_engine, address):
+    body = {"stt": {"provider": "fogar", "url": address, "token": ""}}
+    for r in (env.client.post(VERIFY, json=body, headers=owner), _put(env, owner, body)):
+        assert r.json()["results"][0]["part"] == "stt" and r.json()["results"][0]["reason"] == "invalid"
+        assert r.json()["ok"] is False
+    assert env.probes.calls == [] and _probe_rows(db_engine) == []
+    assert "169.254" not in env.path.read_text()
+
+
+@pytest.mark.parametrize("address", ["10.0.0.7:8003", "localhost:8003", "[2001:db8::1]:8003", "192.168.1.5:1"])
+def test_s7_other_addresses_are_probed(env, owner, address):
+    body = {"stt": {"provider": "fogar", "url": address, "token": ""}}
+    assert env.client.post(VERIFY, json=body, headers=owner).json()["ok"] is True
+    assert env.probes.calls == [("stt", (address, ""))]
+
+
 def test_c3_a_failing_verify_answers_200_with_ok_false(env, owner):
     env.probes.verdicts["stt"] = verify.Verdict(False, "rejected", "El servicio de STT rechazó la clave.")
     r = env.client.post(VERIFY, json={"stt": {"provider": "fogar", "token": NEW_STT}}, headers=owner)
@@ -275,7 +318,7 @@ def test_c4_a_failing_verification_is_a_422_and_the_file_is_untouched(env, owner
     assert r.json() == {"ok": False, "results": [
         {"part": "stt", "ok": False, "reason": "unreachable", "detail": "El servicio de STT no responde en x."}]}
     assert env.path.read_bytes() == before  # nothing at all, the endpointing included
-    rows = _rows(db_engine, WRITE)
+    rows = _writes(db_engine)
     assert len(rows) == 1 and rows[0].outcome == "verify_failed:stt:unreachable"
     assert rows[0].target == "TRANSCRIBER_WS_URL,TRANSCRIBER_TOKEN,STT_ENDPOINTING_MS"  # keys, not values
     _no_leak(r.text, str(rows[0].model_dump()))
@@ -314,7 +357,7 @@ def test_c5_a_passing_save_leaves_the_file_as_config_set_would(env, owner, db_en
     assert answer["etag"] == _sha(env.path) and answer["elevenlabs"] == {
         "api_key_set": True, "tts_voice": "voice123"}
     assert env.client.get(GET, headers=owner).json()["pending_restart"] is True
-    rows = _rows(db_engine, WRITE)
+    rows = _writes(db_engine)
     assert len(rows) == 1 and (rows[0].effect, rows[0].outcome, rows[0].actor_kind) == ("allow", "applied", "person")
     assert rows[0].target == ",".join(changes)  # the keys, never a value
     assert env.probes.names() == ["stt", "elevenlabs_stt"]  # the new key is verified once, nobody uses it yet
@@ -324,14 +367,14 @@ def test_c5_a_passing_save_leaves_the_file_as_config_set_would(env, owner, db_en
 def test_c5_the_machine_can_save_too_and_is_audited_as_the_system(env, db_engine):
     r = _put(env, MACHINE, {"stt_endpointing_ms": 0})
     assert r.status_code == 200 and "STT_ENDPOINTING_MS=0" in env.path.read_text()
-    assert [row.actor_kind for row in _rows(db_engine, WRITE)] == ["system"]
+    assert [row.actor_kind for row in _writes(db_engine)] == ["system"]
 
 
 def test_c5_nothing_to_change_is_a_200_without_a_row_or_a_write(env, owner, db_engine):
     before = env.path.read_bytes()
     r = _put(env, owner, {"stt_endpointing_ms": 1000, "stt_fallback": "off"})
     assert r.status_code == 200 and r.json()["changed"] == [] and r.json()["pending_restart"] is False
-    assert env.path.read_bytes() == before and _rows(db_engine, WRITE) == []
+    assert env.path.read_bytes() == before and _writes(db_engine) == []
 
 
 def test_c6_an_omitted_secret_is_the_saved_one_for_the_saved_address(env, owner):

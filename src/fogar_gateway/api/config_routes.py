@@ -34,12 +34,16 @@ field in `VoiceUpdate`, its line in `_merge` and in `_view`.
 
 import asyncio
 import hashlib
+import ipaddress
 import logging
 import math
+import socket
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Annotated, Any, Final, Literal
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -87,6 +91,7 @@ RATE_LIMIT_S: Final = 5.0  # one verify (and one save) per actor in this time
 RESTART_DELAY_S: Final = 1.0  # lets the 202 reach the dashboard before the process goes away
 RESTART_GAP_S: Final = 15.0  # between two accepted restarts, whoever asks (a restart cuts every session)
 _TARGET_MAX: Final = 128  # width of an audit text column (`services/audit.py`)
+_METADATA_V6: Final = ipaddress.ip_address("fd00:ec2::254")  # AWS IPv6 instance metadata
 _clock: Callable[[], float] = time.monotonic  # swappable in tests
 
 _SPEECH_ERRORS: Final = {
@@ -209,6 +214,42 @@ def _merge(saved: dict[str, str], body: VoiceUpdate) -> dict[str, str]:
     return proposed
 
 
+def _hostname(url: str) -> str:
+    try:
+        return urlsplit(f"//{url}").hostname or ""
+    except ValueError:
+        return ""
+
+
+def _host_port(url: str) -> str:
+    """The `host:port` of an address and nothing else (no userinfo): what an audit row may hold."""
+    try:
+        port = urlsplit(f"//{url}").port
+    except ValueError:
+        port = None
+    host = _hostname(url)
+    host = f"[{host}]" if ":" in host else host
+    return f"{host}:{port}" if port else host
+
+
+def _is_link_local(url: str) -> bool:
+    """Link-local (169.254.0.0/16, fe80::/10) and the IPv6 cloud metadata address: never a voice
+    service, and the usual target of a request forged through a probe. The forms the OS resolver
+    accepts for an IPv4 address (decimal, hex) count too. shortcut: a NAME that resolves to one is
+    not caught (no DNS lookup here); the verifiers connect to what the operator typed."""
+    host = _hostname(url).split("%")[0]
+    try:
+        ip: ipaddress.IPv4Address | ipaddress.IPv6Address = ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            ip = ipaddress.IPv4Address(socket.inet_aton(host))
+        except OSError:
+            return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip.is_link_local or ip == _METADATA_V6
+
+
 def _result(part: str, ok: bool, reason: str, detail: str) -> dict[str, Any]:
     return {"part": part, "ok": ok, "reason": reason, "detail": detail}
 
@@ -265,15 +306,17 @@ async def _check(part: str, probe: Awaitable[verify.Verdict]) -> dict[str, Any]:
     return _result(part, verdict.ok, verdict.reason, verdict.detail)
 
 
-async def _verify(saved: dict[str, str], proposed: dict[str, str],
-                  body: VoiceUpdate) -> list[dict[str, Any]]:
+async def _verify(saved: dict[str, str], proposed: dict[str, str], body: VoiceUpdate,
+                  record: Callable[[str], Awaitable[None]]) -> list[dict[str, Any]]:
     """Each part the body sends is checked with the real client (`cli/verify.py`, as the wizard
     does). A new ElevenLabs key is also checked for the other kind when that one already uses
     ElevenLabs (the gateway has a single key: it would start using it unverified), and at least
-    once when nobody uses it yet (a fallback): a new key is never saved unchecked."""
+    once when nobody uses it yet (a fallback): a new key is never saved unchecked. `record` is
+    awaited with `part:host:port` before each probe (the audit row of an outbound connection to an
+    address the caller picked); a link-local or metadata address is never probed."""
     key = proposed[ELEVENLABS_KEY]
     key_is_new = key != saved[ELEVENLABS_KEY]
-    probes: list[tuple[str, Awaitable[verify.Verdict]]] = []
+    probes: list[tuple[str, str, Callable[[], Awaitable[verify.Verdict]]]] = []  # part, target, call
     results: list[dict[str, Any]] = []
     addresses: list[str] = []
     for kind in ("stt", "tts"):
@@ -282,6 +325,10 @@ async def _verify(saved: dict[str, str], proposed: dict[str, str],
         provider = proposed[provider_key]
         service = getattr(body, kind)
         if provider == "fogar" and sent:
+            if _is_link_local(proposed[url_key]):
+                results.append(_invalid(kind, f"La dirección del servicio de {kind.upper()} no puede ser "
+                                        "una dirección local de enlace ni de metadatos."))
+                continue
             if isinstance(service, _Fogar) and service.url is not None \
                     and service.url != saved[url_key] and service.token is None:
                 # A saved secret only ever goes to the address it was saved for.
@@ -291,16 +338,19 @@ async def _verify(saved: dict[str, str], proposed: dict[str, str],
                     "clave: la guardada solo se usa con su dirección."))
                 continue
             fogar = verify.verify_fogar_stt if kind == "stt" else verify.verify_fogar_tts
-            probes.append((kind, fogar(proposed[url_key], proposed[token_key])))
+            probes.append((kind, _host_port(proposed[url_key]),
+                           partial(fogar, proposed[url_key], proposed[token_key])))
             addresses.append(proposed[url_key])
         elif provider == "elevenlabs" and (sent or key_is_new):
-            probes.append((kind, verify.verify_elevenlabs(kind, key)))
+            probes.append((kind, "elevenlabs", partial(verify.verify_elevenlabs, kind, key)))
         elif provider == "off" and sent:
             what = "transcripción" if kind == "stt" else "voz"
             results.append(_result(kind, True, "ok", f"{kind.upper()} desactivado: sin él no hay {what}."))
     if key_is_new and "elevenlabs" not in (proposed[STT_PROVIDER], proposed[TTS_PROVIDER]):
-        probes.append(("elevenlabs", verify.verify_elevenlabs("stt", key)))
-    checked = await asyncio.gather(*(_check(part, probe) for part, probe in probes))
+        probes.append(("elevenlabs", "elevenlabs", partial(verify.verify_elevenlabs, "stt", key)))
+    for part, target, _ in probes:
+        await record(f"{part}:{target}")
+    checked = await asyncio.gather(*(_check(part, call()) for part, _, call in probes))
     # The Verdict texts carry no secret; belt and braces for the ones this body sent. Only those: a
     # saved secret masked in a text that echoes a caller-chosen string would tell whether the string
     # contains it. For the same reason the address is not echoed back.
@@ -312,12 +362,22 @@ async def _verify(saved: dict[str, str], proposed: dict[str, str],
     return sorted([*results, *checked], key=lambda r: r["part"])
 
 
-async def _evaluate(settings: Any, saved: dict[str, str],
-                    body: VoiceUpdate) -> tuple[dict[str, str], list[dict[str, Any]]]:
+async def _evaluate(settings: Any, saved: dict[str, str], body: VoiceUpdate,
+                    record: Callable[[str], Awaitable[None]],
+                    ) -> tuple[dict[str, str], list[dict[str, Any]]]:
     """(the proposed values, the results): the rule failures alone if there are any (no point in
     calling services for a proposal that cannot be saved), else the verification."""
     proposed = _merge(saved, body)
-    return proposed, _rules(settings, saved, proposed, body) or await _verify(saved, proposed, body)
+    return proposed, _rules(settings, saved, proposed, body) \
+        or await _verify(saved, proposed, body, record)
+
+
+def _recorder(actor: Actor, decision: Decision) -> Callable[[str], Awaitable[None]]:
+    async def record(target: str) -> None:
+        await audit_required(actor, decision, resource_type="config", resource_id="voice",
+                             outcome="verify", target=target)
+
+    return record
 
 
 # ---------------------------------------------------------------------------
@@ -422,7 +482,7 @@ async def verify_voice(
     _secrets_only_over_secure_transport(request, body)
     _throttle(_state(request), actor, "verify")
     settings, saved = _load()
-    _, results = await _evaluate(settings, saved, body)
+    _, results = await _evaluate(settings, saved, body, _recorder(actor, decision))
     return _reply({"ok": all(r["ok"] for r in results), "results": results})
 
 
@@ -445,7 +505,7 @@ async def put_voice(
         if not _same_etag(if_match, file_hash()):
             raise _config_changed()
         settings, saved = _load()
-        proposed, results = await _evaluate(settings, saved, body)
+        proposed, results = await _evaluate(settings, saved, body, _recorder(actor, decision))
         keys = [k for k in VOICE_KEYS if proposed[k] != saved[k]]
         chunks = _key_chunks(keys) or [""]
         if not all(r["ok"] for r in results):
