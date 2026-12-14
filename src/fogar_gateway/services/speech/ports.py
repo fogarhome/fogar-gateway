@@ -41,6 +41,10 @@ class SttSession(Protocol):
     on_state_change: Callable[[ConnectionState], None] | None
     @property
     def last_transcript_at(self) -> float | None: ...  # monotonic; solo lectura
+    # The session streams partials while speech is in progress. False (fogar with
+    # TRANSCRIBER_PARTIALS=false): it only answers per chunk, a final after a pause or a forced cut.
+    @property
+    def partials(self) -> bool: ...
 
     async def start(self) -> None: ...  # nunca lanza
     async def send_audio(self, frame: bytes) -> None: ...  # Float32 LE 16 kHz mono

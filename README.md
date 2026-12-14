@@ -572,6 +572,7 @@ Variables de entorno o, si no, de `<base>/config.env` (instalación nativa). En 
 | `PUBLIC_URLS` | — | URLs `https://` propias por las que se llega al gateway (CSV, sin ruta, parámetros ni usuario), p. ej. `https://fogar.example.com`. Vacío = ninguna |
 | `MDNS_ANNOUNCE` | `auto` | Anuncio mDNS en la LAN (`_fogar-gateway._tcp.local.`) para que Home Assistant descubra el gateway (#472): `auto` sí salvo en Docker, `on` también en Docker (con `network_mode: host`), `off` nunca (p. ej. una VPS con red privada). Ver [Descubrimiento por mDNS](#descubrimiento-por-mdns) |
 | `TRANSCRIBER_WS_URL` | `localhost:9000` | fogar-transcriber |
+| `TRANSCRIBER_PARTIALS` | `true` | Live captions: fogar-transcriber streams partial transcripts (`transcription_partial`) while speech is in progress. `false` asks it for none: clients only get finals (one per pause or 20 s cut) and the silence warning waits 25 s. ElevenLabs ignores it. `fogar-gw configure` → Voice asks it when the STT is Fogar Transcriber |
 | `TTS_WS_URL` | `localhost:8005` | fogar-speaker |
 | `TTS_TOKEN` | — | Token de auth para fogar-speaker; vacío si el TTS no exige clave |
 | `OPENCLAW_HOST` | `127.0.0.1` | Host de OpenClaw |
