@@ -14,7 +14,7 @@ import json
 import os
 import re
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -424,10 +424,7 @@ def _resolve_name(name: str, *, retired: bool = False) -> str:
     return key
 
 
-def _apply(out: Out, key: str, value: str | None) -> bool:
-    """Valida KEY y escribe config.env por un temporal 600. False = sin cambios."""
-    from dotenv import dotenv_values
-
+def _config_path() -> Path:
     path = paths.config_file()
     if not path.is_file():
         from fogar_gateway.access import in_docker
@@ -436,6 +433,13 @@ def _apply(out: Out, key: str, value: str | None) -> bool:
             raise api.ApiError(f"No hay {path}: en Docker la configuración va en el .env de "
                                "docker-compose; edítalo y recrea el contenedor.", 1)
         raise api.ApiError(f"No hay {path}. Prepara la instalación con `fogar-gw init`.", 1)
+    return path
+
+
+def validate_value(key: str, value: str | None) -> None:
+    """Lo que `_apply` comprueba antes de escribir KEY=value (None = quitarlo); lanza `ApiError`
+    (campo y tipo de error, nunca el valor). No toca ningún fichero. También lo usa la API del
+    dashboard (`api/config_routes.py`)."""
     # Una sola línea de config.env: splitlines también corta en \x0b, \x0c, \x85, \u2028... y un
     # NUL no se puede pasar a os.environ (F-r8-1, F-r8-3). También para `onboard`.
     if value is not None and (value.splitlines() not in ([], [value]) or "\0" in value):
@@ -463,8 +467,16 @@ def _apply(out: Out, key: str, value: str | None) -> bool:
     # avisa _report y lo juzgan `config validate` y `doctor` (#359, F-r7-1).
     if value is not None and (errors := _own_errors(key, value)):
         raise api.ApiError(f"Valor no válido: {'; '.join(errors)}. No se ha escrito nada.", 1)
+def write_edits(edits: Mapping[str, str | None]) -> bool:
+    """Aplica todos los cambios (None = quitar) a config.env con UN solo reemplazo atómico por un
+    temporal 600: o entran todos o ninguno. False = sin cambios. No valida (`validate_value`)."""
+    from dotenv import dotenv_values
+
+    path = _config_path()
     old = path.read_text()
-    new = _edit(old, key, value)
+    new = old
+    for key, value in edits.items():
+        new = _edit(new, key, value)
     if new == old:
         return False
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
@@ -472,13 +484,22 @@ def _apply(out: Out, key: str, value: str | None) -> bool:
     try:
         with os.fdopen(fd, "w") as f:
             f.write(new)
-        if value is not None and dotenv_values(tmp).get(key) != value:
-            raise api.ApiError(f"El valor de {key} no se puede guardar en config.env tal cual "
-                               "(p. ej. contiene `${...}` o saltos de línea).", 1)
+        saved = dotenv_values(tmp)
+        for key, value in edits.items():
+            if value is not None and saved.get(key) != value:
+                raise api.ApiError(f"El valor de {key} no se puede guardar en config.env tal cual "
+                                   "(p. ej. contiene `${...}` o saltos de línea).", 1)
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
     return True
+
+
+def _apply(out: Out, key: str, value: str | None) -> bool:
+    """Valida KEY y escribe config.env por un temporal 600. False = sin cambios."""
+    _config_path()  # antes de validar: sin config.env no hay nada que escribir
+    validate_value(key, value)
+    return write_edits({key: value})
 
 
 def _offer_restart(ctx: click.Context, out: Out) -> bool:
