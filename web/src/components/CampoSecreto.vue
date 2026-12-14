@@ -31,7 +31,7 @@ function cancelar(): void {
     </template>
     <template v-else>
       <span class="nombre">{{ etiqueta }}: <span class="estado" data-testid="secreto-estado">{{ guardada ? 'guardada' : 'vacía' }}</span></span>
-      <FgBoton tam="sm" :disabled="props.disabled" :aria-describedby="motivo ? `${id}-m` : undefined" @click="editando = true">Cambiar</FgBoton>
+      <FgBoton tam="sm" :disabled="props.disabled" :aria-label="`Cambiar ${etiqueta}`" :aria-describedby="motivo ? `${id}-m` : undefined" @click="editando = true">Cambiar</FgBoton>
     </template>
     <p v-if="motivo && props.disabled" :id="`${id}-m`" class="nota">{{ motivo }}</p>
   </div>

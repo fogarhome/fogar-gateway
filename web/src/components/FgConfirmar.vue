@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, useTemplateRef } from 'vue'
+import { onBeforeUnmount, onMounted, useId, useTemplateRef } from 'vue'
 import FgBoton from './FgBoton.vue'
 
-// Confirmación modal de algo que corta o apaga: se monta con `v-if` al preguntar. El foco entra en
-// «Cancelar» (un Intro de más no confirma nada), Escape cancela, el Tab da la vuelta entre sus botones
-// y, al cerrar, el foco vuelve a donde estaba.
+// Modal confirmation of something that cuts or turns off: mounted with `v-if` when asking. Focus
+// enters on «Cancelar» (a stray Enter confirms nothing), Escape cancels, Tab cycles between its
+// buttons and, on closing, focus returns to where it was.
 defineProps<{ titulo: string; aceptar: string }>()
 const emit = defineEmits<{ aceptar: []; cancelar: [] }>()
+const id = useId()
 
 const dialogo = useTemplateRef<HTMLElement>('dialogo')
 const botonCancelar = useTemplateRef<HTMLElement>('botonCancelar')
@@ -35,9 +36,9 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="telon" @click.self="emit('cancelar')">
-    <div ref="dialogo" class="dialogo" role="alertdialog" aria-modal="true" aria-labelledby="h-confirmar" aria-describedby="p-confirmar">
-      <h2 id="h-confirmar" class="fg-h2">{{ titulo }}</h2>
-      <p id="p-confirmar" class="fg-suave"><slot /></p>
+    <div ref="dialogo" class="dialogo" role="alertdialog" aria-modal="true" :aria-labelledby="`${id}-h`" :aria-describedby="`${id}-p`">
+      <h2 :id="`${id}-h`" class="fg-h2">{{ titulo }}</h2>
+      <p :id="`${id}-p`" class="fg-suave"><slot /></p>
       <div class="dialogo-botones">
         <button ref="botonCancelar" type="button" class="cancelar" @click="emit('cancelar')">Cancelar</button>
         <FgBoton variante="principal" data-testid="aceptar" @click="emit('aceptar')">{{ aceptar }}</FgBoton>

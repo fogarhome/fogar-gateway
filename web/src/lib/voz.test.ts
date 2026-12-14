@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/api/http'
 import type { VoiceConfig } from '@/api/voice'
-import { buildUpdate, endpointingError, formFrom, formProblems, isCode, resultText, secureTransport, turnsOff, urlError, voiceError, waitForRestart } from './voz'
+import { applyChanges, buildUpdate, endpointingError, formFrom, formProblems, isCode, restartError, resultText, secureTransport, turnsOff, urlError, voiceError, waitForRestart } from './voz'
 
 const saved = (p: Partial<VoiceConfig> = {}): VoiceConfig => ({
   stt: { provider: 'fogar', url: '127.0.0.1:8003', token_set: true },
@@ -80,6 +80,26 @@ describe('buildUpdate: only what changed', () => {
     expect(buildUpdate(base, { ...formFrom(base), elevenlabsVoice: ' ' }, true)).toEqual({}) // cannot be emptied
   })
 
+  it('a key is trimmed; a blank one counts as not typed', () => {
+    const form = { ...formFrom(base), sttToken: '  S3CR3T\n', elevenlabsKey: ' K ' }
+    expect(buildUpdate(base, form, true)).toEqual({ stt: { provider: 'fogar', token: 'S3CR3T' }, elevenlabs: { api_key: 'K' } })
+    expect(buildUpdate(base, { ...formFrom(base), sttToken: '   ', ttsToken: '\n', elevenlabsKey: ' ' }, true)).toEqual({})
+  })
+
+  it('the pause counts for nothing while the transcription is off', () => {
+    expect(buildUpdate(base, { ...formFrom(base), sttProvider: 'off', endpointing: '0' }, true)).toEqual({ stt: { provider: 'off' } })
+    expect(formProblems({ ...formFrom(base), sttProvider: 'off', endpointing: '7' })).toEqual({})
+    expect(formProblems({ ...formFrom(base), endpointing: '7' })).toHaveProperty('endpointing')
+  })
+
+  it('applyChanges keeps the edits on top of another form and never touches a key', () => {
+    const edited = { ...formFrom(base), sttProvider: 'fogar' as const, sttUrl: 'otra:1', ttsProvider: 'off' as const, fallback: true, endpointing: '500', elevenlabsVoice: 'voz-2', sttToken: 'S3CR3T' }
+    const update = buildUpdate(base, edited, true)
+    const reloaded = formFrom(saved({ stt_endpointing_ms: 2000, elevenlabs: { api_key_set: true, tts_voice: 'voz-9' } }))
+    expect(applyChanges(reloaded, update)).toEqual({ ...reloaded, sttUrl: 'otra:1', ttsProvider: 'off', fallback: true, endpointing: '500', elevenlabsVoice: 'voz-2' })
+    expect(applyChanges(reloaded, {})).toEqual(reloaded)
+  })
+
   it('turnsOff lists only what was on', () => {
     const update = buildUpdate(base, { ...formFrom(base), sttProvider: 'off', ttsProvider: 'off' }, true)
     expect(turnsOff(base, update)).toEqual(['stt', 'tts'])
@@ -105,8 +125,12 @@ describe('texts', () => {
     const e = (status: number, message: string, detail?: Record<string, unknown>) => new ApiError('server', status, message, detail)
     expect(voiceError(e(403, 'owner_required'))).toBe('Solo el dueño puede cambiar el servicio o la dirección.')
     expect(voiceError(e(403, 'insecure_transport'))).toContain('entra por HTTPS (fogar-gw access setup)')
-    expect(voiceError(e(409, 'config_changed', { code: 'config_changed' }))).toContain('La he vuelto a cargar')
-    expect(voiceError(e(429, 'rate_limited', { code: 'rate_limited' }))).toContain('Espera')
+    expect(voiceError(e(409, 'config_changed', { code: 'config_changed' }))).toBe(
+      'Alguien cambió la configuración mientras editabas: la he recargado y he mantenido tus cambios; revísalos y guarda otra vez.',
+    )
+    expect(voiceError(e(429, 'rate_limited', { code: 'rate_limited' }))).toContain('Espera unos 5 segundos')
+    expect(restartError(e(429, 'rate_limited', { code: 'rate_limited' }))).toBe('Espera unos segundos antes de volver a reiniciar.')
+    expect(restartError(e(409, 'restart_unsupported', { code: 'restart_unsupported' }))).toContain('fogar-gw restart')
     expect(voiceError(e(409, 'restart_unsupported', { code: 'restart_unsupported' }))).toContain('fogar-gw restart')
     expect(voiceError(e(500, 'SECRETO'))).not.toContain('SECRETO')
     expect(voiceError(new ApiError('network', 0, 'x'))).toContain('No llego al gateway')
@@ -142,6 +166,12 @@ describe('waitForRestart', () => {
     const read = vi.fn<() => Promise<VoiceConfig>>().mockResolvedValue(saved({ pending_restart: true }))
     expect(await waitForRestart(read, { ...clock(), timeoutMs: 5000 })).toBeNull()
     expect(read).toHaveBeenCalledTimes(5)
+  })
+
+  it('stops and throws on a 401: the session is gone', async () => {
+    const read = vi.fn<() => Promise<VoiceConfig>>().mockRejectedValueOnce(new ApiError('network', 0, 'x')).mockRejectedValue(new ApiError('unauthorized', 401, 'x'))
+    await expect(waitForRestart(read, clock())).rejects.toMatchObject({ status: 401 })
+    expect(read).toHaveBeenCalledTimes(2)
   })
 
   it('stops when the screen is gone', async () => {

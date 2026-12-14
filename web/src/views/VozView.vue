@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { getVoice, restartGateway, saveVoice, verifyVoice } from '@/api/voice'
 import type { VoiceConfig, VoiceProvider, VoiceResult } from '@/api/voice'
 import CampoSecreto from '@/components/CampoSecreto.vue'
@@ -11,15 +12,18 @@ import FgIcono from '@/components/FgIcono.vue'
 import { providerLabel } from '@/lib/labels'
 import { toast } from '@/lib/toasts'
 import {
+  applyChanges,
   buildUpdate,
   formFrom,
   formProblems,
+  HTTPS_HINT,
+  isCode,
   partText,
+  restartError,
   resultText,
   secureTransport,
   turnsOff,
   voiceError,
-  isCode,
   waitForRestart,
   type VoiceForm,
 } from '@/lib/voz'
@@ -29,6 +33,7 @@ import { useSessionStore } from '@/stores/session'
 // their addresses and keys. The gateway never sends a key back; what is typed here goes up once and is
 // emptied after saving and on leaving. A change applies when the gateway restarts.
 const session = useSessionStore()
+const router = useRouter()
 
 const config = ref<VoiceConfig | null>(null)
 const form = ref<VoiceForm | null>(null)
@@ -39,7 +44,9 @@ const errorCarga = ref<string | null>(null)
 const esDueno = computed(() => session.user?.role === 'owner')
 // A key does not travel in clear over the LAN (the gateway refuses it too: 403 insecure_transport).
 const secretosOk = secureTransport(window.location)
-const MOTIVO_HTTPS = 'Para cambiar claves, entra por HTTPS (fogar-gw access setup).'
+const OWNER_NOTE_ID = 'voz-nota-dueno'
+// Owner-gated controls point at the note that says why they are disabled.
+const descDueno = computed(() => (esDueno.value ? undefined : OWNER_NOTE_ID))
 
 const editandoStt = ref(false)
 const editandoTts = ref(false)
@@ -68,18 +75,35 @@ function limpiarSecretos(): void {
   editandoStt.value = editandoTts.value = editandoEleven.value = false
 }
 
+function salir(): void {
+  session.signOut()
+  void router?.replace('/conectar')
+}
+
+/** The text of a failure; a 401 signs out instead (like Casa and Dispositivos) and has none. */
+function fallo(e: unknown, text: (e: unknown) => string = voiceError): string | null {
+  if (isCode(e, 'unauthorized')) {
+    salir()
+    return null
+  }
+  return text(e)
+}
+
 function poner(c: VoiceConfig): void {
   config.value = c
   form.value = formFrom(c)
   editandoStt.value = editandoTts.value = editandoEleven.value = false
 }
 
-async function cargar(): Promise<void> {
+/** `true` when the saved config was read and is on screen. */
+async function cargar(): Promise<boolean> {
   try {
     poner(await getVoice())
     errorCarga.value = null
+    return true
   } catch (e) {
-    errorCarga.value = voiceError(e)
+    errorCarga.value = fallo(e)
+    return false
   } finally {
     cargando.value = false
   }
@@ -103,7 +127,7 @@ async function comprobar(): Promise<void> {
     if (r.kind === 'results') resultados.value = { modo: 'comprobar', ok: r.ok, partes: r.results }
     else error.value = INVALIDO
   } catch (e) {
-    error.value = voiceError(e)
+    error.value = fallo(e)
   } finally {
     ocupado.value = null
   }
@@ -122,8 +146,9 @@ async function enviar(): Promise<void> {
   ocupado.value = 'guardar'
   error.value = null
   resultados.value = null
+  const mios = cambios.value // what this person changed, against the config they were looking at
   try {
-    const r = await saveVoice(cambios.value, c.etag)
+    const r = await saveVoice(mios, c.etag)
     if (r.kind === 'saved') {
       poner(r.config)
       if (r.changed.length) toast('ok', 'Cambios guardados', 'Se aplican al reiniciar el gateway.')
@@ -134,9 +159,9 @@ async function enviar(): Promise<void> {
       error.value = INVALIDO
     }
   } catch (e) {
-    // Someone else saved meanwhile: show what is there now before saying so.
-    if (isCode(e, 'config_changed')) await cargar()
-    error.value = voiceError(e)
+    // Someone else saved meanwhile: show what is there now, with this person's edits kept on top.
+    if (isCode(e, 'config_changed') && (await cargar()) && form.value) form.value = applyChanges(form.value, mios)
+    error.value = fallo(e)
   } finally {
     limpiarSecretos() // whatever happened, the keys that went up are not kept
     ocupado.value = null
@@ -151,7 +176,7 @@ async function reiniciar(): Promise<void> {
   try {
     await restartGateway()
   } catch (e) {
-    errorReinicio.value = voiceError(e)
+    errorReinicio.value = fallo(e, restartError)
     reiniciando.value = false
     return
   }
@@ -164,6 +189,8 @@ async function reiniciar(): Promise<void> {
     } else {
       errorReinicio.value = 'El gateway no ha vuelto; revisa «fogar-gw status».'
     }
+  } catch (e) {
+    errorReinicio.value = fallo(e) // only a 401 gets here: the session is gone
   } finally {
     reiniciando.value = false
   }
@@ -201,35 +228,38 @@ const resumen = computed(() => {
       </div>
       <p v-if="errorReinicio" class="error" role="alert" data-testid="error-reinicio">{{ errorReinicio }}</p>
 
-      <p v-if="!esDueno" class="nota" data-testid="nota-dueno">Solo el dueño puede cambiar el servicio o la dirección.</p>
+      <p v-if="!esDueno" :id="OWNER_NOTE_ID" class="nota" data-testid="nota-dueno">Solo el dueño puede cambiar el servicio o la dirección.</p>
       <p v-if="!secretosOk" class="nota" data-testid="nota-https">
-        Para cambiar claves, entra por HTTPS (<code>fogar-gw access setup</code>).
+        Para cambiar claves, entra por HTTPS (<code>fogar-gw access setup</code>) o entra por la dirección *.ts.net del tailnet.
       </p>
       <p v-if="sinArchivo" class="nota" data-testid="nota-archivo">
         Este gateway no tiene config.env (¿Docker?): la voz se cambia en el .env de compose.
       </p>
 
       <form class="ajustes" novalidate @submit.prevent="guardar">
-        <fieldset class="seccion" data-testid="seccion-stt" :disabled="reiniciando">
+        <fieldset class="seccion" data-testid="seccion-stt" :disabled="reiniciando || ocupado !== null">
           <legend class="fg-h2">Transcripción</legend>
           <div class="campo-select">
             <label for="voz-stt">Servicio</label>
-            <select id="voz-stt" v-model="form.sttProvider" :disabled="!esDueno">
+            <select id="voz-stt" v-model="form.sttProvider" :disabled="!esDueno" :aria-describedby="descDueno">
               <option v-for="p in PROVEEDORES" :key="p" :value="p">{{ proveedor('stt', p) }}</option>
             </select>
           </div>
           <template v-if="form.sttProvider === 'fogar'">
-            <FgCampo v-model="form.sttUrl" etiqueta="Dirección" pista="host:puerto, como 127.0.0.1:8003" :error="problemas.sttUrl" :disabled="!esDueno" data-testid="stt-url" />
+            <FgCampo v-model="form.sttUrl" etiqueta="Dirección" pista="host:puerto, como 127.0.0.1:8003" :error="problemas.sttUrl" :disabled="!esDueno" :describedby="descDueno" data-testid="stt-url" />
             <CampoSecreto
               v-model="form.sttToken"
               v-model:editando="editandoStt"
               etiqueta="Clave"
               :guardada="config.stt.token_set"
               :disabled="!secretosOk"
-              :motivo="MOTIVO_HTTPS"
+              :motivo="HTTPS_HINT"
               data-testid="stt-clave"
             />
           </template>
+          <p v-if="form.sttProvider === 'elevenlabs'" class="nota" data-testid="elevenlabs-stt-aviso">
+            Con ElevenLabs, el audio sale de casa y lo factura tu cuenta de ElevenLabs.
+          </p>
           <template v-if="form.sttProvider !== 'off'">
             <FgCampo
               v-model="form.endpointing"
@@ -242,7 +272,7 @@ const resumen = computed(() => {
           </template>
           <div v-if="form.sttProvider === 'fogar'" class="reserva">
             <label class="opcion">
-              <input v-model="form.fallback" type="checkbox" data-testid="reserva" :disabled="!esDueno" />Si falla, usar ElevenLabs
+              <input v-model="form.fallback" type="checkbox" data-testid="reserva" :disabled="!esDueno" :aria-describedby="descDueno" />Si falla, usar ElevenLabs
             </label>
             <p class="nota" data-testid="reserva-aviso">
               Con la reserva, el audio sale de casa hacia ElevenLabs y lo factura tu cuenta de ElevenLabs.
@@ -252,29 +282,32 @@ const resumen = computed(() => {
           <p class="nota" data-testid="partials-pendiente">Subtítulos en vivo: aún no se pueden cambiar desde aquí (de momento, con «fogar-gw config set TRANSCRIBER_PARTIALS»).</p>
         </fieldset>
 
-        <fieldset class="seccion" data-testid="seccion-tts" :disabled="reiniciando">
+        <fieldset class="seccion" data-testid="seccion-tts" :disabled="reiniciando || ocupado !== null">
           <legend class="fg-h2">Voz de Fogar</legend>
           <div class="campo-select">
             <label for="voz-tts">Servicio</label>
-            <select id="voz-tts" v-model="form.ttsProvider" :disabled="!esDueno">
+            <select id="voz-tts" v-model="form.ttsProvider" :disabled="!esDueno" :aria-describedby="descDueno">
               <option v-for="p in PROVEEDORES" :key="p" :value="p">{{ proveedor('tts', p) }}</option>
             </select>
           </div>
           <template v-if="form.ttsProvider === 'fogar'">
-            <FgCampo v-model="form.ttsUrl" etiqueta="Dirección" pista="host:puerto, como 127.0.0.1:8005" :error="problemas.ttsUrl" :disabled="!esDueno" data-testid="tts-url" />
+            <FgCampo v-model="form.ttsUrl" etiqueta="Dirección" pista="host:puerto, como 127.0.0.1:8005" :error="problemas.ttsUrl" :disabled="!esDueno" :describedby="descDueno" data-testid="tts-url" />
             <CampoSecreto
               v-model="form.ttsToken"
               v-model:editando="editandoTts"
               etiqueta="Clave"
               :guardada="config.tts.token_set"
               :disabled="!secretosOk"
-              :motivo="MOTIVO_HTTPS"
+              :motivo="HTTPS_HINT"
               data-testid="tts-clave"
             />
           </template>
+          <p v-if="form.ttsProvider === 'elevenlabs'" class="nota" data-testid="elevenlabs-tts-aviso">
+            Con ElevenLabs, lo que Fogar dice sale de casa y lo factura tu cuenta de ElevenLabs.
+          </p>
         </fieldset>
 
-        <fieldset class="seccion" data-testid="seccion-elevenlabs" :disabled="reiniciando">
+        <fieldset class="seccion" data-testid="seccion-elevenlabs" :disabled="reiniciando || ocupado !== null">
           <legend class="fg-h2">ElevenLabs</legend>
           <p class="nota">Una sola clave sirve para transcribir, para la voz y para la reserva.</p>
           <CampoSecreto
@@ -283,7 +316,7 @@ const resumen = computed(() => {
             etiqueta="Clave de API"
             :guardada="config.elevenlabs.api_key_set"
             :disabled="!secretosOk"
-            :motivo="MOTIVO_HTTPS"
+            :motivo="HTTPS_HINT"
             data-testid="el-clave"
           />
           <FgCampo v-model="form.elevenlabsVoice" etiqueta="Voz por defecto" pista="El identificador de la voz que usa Fogar para hablar." data-testid="el-voz" />
@@ -308,9 +341,9 @@ const resumen = computed(() => {
     </template>
 
     <FgConfirmar v-if="confirmar === 'apagar'" titulo="¿Desactivar la voz?" aceptar="Desactivar y guardar" @aceptar="enviar" @cancelar="confirmar = null">
-      <template v-if="apagados.includes('stt') && apagados.includes('tts')">Sin STT no hay transcripción y sin TTS Fogar no habla: solo quedará el texto.</template>
-      <template v-else-if="apagados.includes('stt')">Sin STT no hay transcripción: los aparatos no podrán hablarle a Fogar por voz.</template>
-      <template v-else>Sin TTS Fogar no habla: las respuestas saldrán solo en texto.</template>
+      <template v-if="apagados.includes('stt') && apagados.includes('tts')">Sin transcripción los aparatos no podrán hablarle a Fogar, y sin voz Fogar no habla: solo quedará el texto.</template>
+      <template v-else-if="apagados.includes('stt')">Sin transcripción, los aparatos no podrán hablarle a Fogar por voz.</template>
+      <template v-else>Sin voz, Fogar no habla: las respuestas saldrán solo en texto.</template>
     </FgConfirmar>
     <FgConfirmar v-if="confirmar === 'reiniciar'" titulo="¿Reiniciar el gateway?" aceptar="Reiniciar" @aceptar="reiniciar" @cancelar="confirmar = null">
       Se cortarán las conversaciones y la voz abiertas unos segundos.

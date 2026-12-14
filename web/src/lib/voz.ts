@@ -40,6 +40,9 @@ export const withoutSecrets = (form: VoiceForm): VoiceForm => ({ ...form, sttTok
 // Transport
 // ---------------------------------------------------------------------------
 
+/** Why the key fields are off, and how to turn them on. */
+export const HTTPS_HINT = 'Para cambiar claves, entra por HTTPS (fogar-gw access setup) o entra por la dirección *.ts.net del tailnet.'
+
 /**
  * Whether a secret may travel from this page: HTTPS, this machine or the tailnet. Mirrors the
  * gateway's `login_transport_ok` by the page's address; the gateway decides by the real connection
@@ -92,23 +95,46 @@ function service(saved: VoiceService, provider: VoiceProvider, url: string, toke
  */
 export function buildUpdate(saved: VoiceConfig, form: VoiceForm, secrets: boolean): VoiceUpdate {
   const update: VoiceUpdate = {}
-  const stt = service(saved.stt, form.sttProvider, form.sttUrl, secrets ? form.sttToken : '')
+  // A pasted key often carries a trailing newline or space: what goes up (and what counts as typed) is trimmed.
+  const secret = (value: string): string => (secrets ? value.trim() : '')
+  const stt = service(saved.stt, form.sttProvider, form.sttUrl, secret(form.sttToken))
   if (stt) update.stt = stt
-  const tts = service(saved.tts, form.ttsProvider, form.ttsUrl, secrets ? form.ttsToken : '')
+  const tts = service(saved.tts, form.ttsProvider, form.ttsUrl, secret(form.ttsToken))
   if (tts) update.tts = tts
   // The fallback only exists on top of the Fogar Transcriber; the gateway turns it off by itself otherwise.
   const fallback = form.fallback ? 'elevenlabs' : 'off'
   if (form.sttProvider === 'fogar' && fallback !== saved.stt_fallback) update.stt_fallback = fallback
-  if (!endpointingError(form.endpointing) && Number(form.endpointing) !== saved.stt_endpointing_ms) {
+  // The pause belongs to the transcription: with it off the field is not shown and counts for nothing.
+  if (form.sttProvider !== 'off' && !endpointingError(form.endpointing) && Number(form.endpointing) !== saved.stt_endpointing_ms) {
     update.stt_endpointing_ms = Number(form.endpointing)
   }
   const voice = form.elevenlabsVoice.trim()
   const elevenlabs = {
-    ...(secrets && form.elevenlabsKey ? { api_key: form.elevenlabsKey } : {}),
+    ...(secret(form.elevenlabsKey) ? { api_key: secret(form.elevenlabsKey) } : {}),
     ...(voice && voice !== saved.elevenlabs.tts_voice ? { tts_voice: voice } : {}),
   }
   if (Object.keys(elevenlabs).length) update.elevenlabs = elevenlabs
   return update
+}
+
+/**
+ * Puts a proposed change (from `buildUpdate`, so without secrets) on top of a form: what the person
+ * edited survives a reload of the saved config under it.
+ */
+export function applyChanges(form: VoiceForm, update: VoiceUpdate): VoiceForm {
+  const next = { ...form }
+  if (update.stt) {
+    next.sttProvider = update.stt.provider
+    if ('url' in update.stt && update.stt.url !== undefined) next.sttUrl = update.stt.url
+  }
+  if (update.tts) {
+    next.ttsProvider = update.tts.provider
+    if ('url' in update.tts && update.tts.url !== undefined) next.ttsUrl = update.tts.url
+  }
+  if (update.stt_fallback) next.fallback = update.stt_fallback === 'elevenlabs'
+  if (update.stt_endpointing_ms !== undefined) next.endpointing = String(update.stt_endpointing_ms)
+  if (update.elevenlabs?.tts_voice !== undefined) next.elevenlabsVoice = update.elevenlabs.tts_voice
+  return next
 }
 
 /** The services this change turns off (they were on): it asks first. */
@@ -121,7 +147,7 @@ export function formProblems(form: VoiceForm): { sttUrl?: string; ttsUrl?: strin
   return {
     ...(form.sttProvider === 'fogar' && urlError(form.sttUrl) ? { sttUrl: urlError(form.sttUrl)! } : {}),
     ...(form.ttsProvider === 'fogar' && urlError(form.ttsUrl) ? { ttsUrl: urlError(form.ttsUrl)! } : {}),
-    ...(endpointingError(form.endpointing) ? { endpointing: endpointingError(form.endpointing)! } : {}),
+    ...(form.sttProvider !== 'off' && endpointingError(form.endpointing) ? { endpointing: endpointingError(form.endpointing)! } : {}),
   }
 }
 
@@ -167,9 +193,9 @@ function codeOf(e: unknown): string {
 
 const ERROR: Record<string, string> = {
   owner_required: 'Solo el dueño puede cambiar el servicio o la dirección.',
-  insecure_transport: 'Para cambiar claves, entra por HTTPS (fogar-gw access setup).',
+  insecure_transport: HTTPS_HINT,
   missing_scope: 'Este aparato no tiene permiso para cambiar la voz.',
-  config_changed: 'La configuración ha cambiado desde que la abriste (otra pestaña o la terminal). La he vuelto a cargar: revisa tus cambios y guarda otra vez.',
+  config_changed: 'Alguien cambió la configuración mientras editabas: la he recargado y he mantenido tus cambios; revísalos y guarda otra vez.',
   precondition_required: 'Falta la versión de la configuración. Recarga la página.',
   config_file_missing: 'Este gateway no tiene config.env (¿Docker?): la voz se cambia en el .env de compose.',
   config_invalid: 'El config.env tiene errores. Míralo con «fogar-gw config validate».',
@@ -187,6 +213,9 @@ export function voiceError(e: unknown): string {
   const code = codeOf(e)
   return Object.hasOwn(ERROR, code) ? ERROR[code]! : 'No he podido hacerlo. Prueba otra vez en unos segundos.'
 }
+
+/** The text of a failed restart: its 429 is about restarting too soon, not about verifying or saving. */
+export const restartError = (e: unknown): string => (isCode(e, 'rate_limited') ? 'Espera unos segundos antes de volver a reiniciar.' : voiceError(e))
 
 export const isCode = (e: unknown, code: string): boolean => codeOf(e) === code
 
@@ -208,7 +237,7 @@ interface WaitOptions {
 /**
  * Asks for the config until the gateway has gone away and come back (or answers with nothing pending,
  * having restarted faster than the polling saw), and returns what it says. `null` on timeout or if
- * `cancelled`. Any failed answer counts as «down».
+ * `cancelled`. Any failed answer counts as «down», except a 401: the session is gone, so it throws.
  */
 export async function waitForRestart(read: () => Promise<VoiceConfig>, options: WaitOptions = {}): Promise<VoiceConfig | null> {
   const { intervalMs = 1000, timeoutMs = RESTART_TIMEOUT_MS, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), cancelled = () => false } = options
@@ -218,7 +247,8 @@ export async function waitForRestart(read: () => Promise<VoiceConfig>, options: 
     try {
       const config = await read()
       if (wentDown || !config.pending_restart) return cancelled() ? null : config
-    } catch {
+    } catch (e) {
+      if (isCode(e, 'unauthorized')) throw e
       wentDown = true
     }
     await sleep(intervalMs)
