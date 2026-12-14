@@ -33,7 +33,17 @@ def no_docker(tmp_path):
     return str(tmp_path / "no-dockerenv")
 
 
-def test_systemd_needs_invocation_id_and_its_own_unit(cgroup, no_docker):
+@pytest.fixture
+def systemctl(monkeypatch):
+    monkeypatch.setattr(supervisor, "shutil", SimpleNamespace(which=lambda name: f"/usr/bin/{name}"))
+
+
+def test_systemd_needs_systemctl_or_the_answer_is_unsupported(cgroup, no_docker, monkeypatch):
+    monkeypatch.setattr(supervisor, "shutil", SimpleNamespace(which=lambda name: None))
+    assert supervisor.detect({"INVOCATION_ID": "abc"}, cgroup(SYSTEMD_CGROUP), no_docker) is None
+
+
+def test_systemd_needs_invocation_id_and_its_own_unit(cgroup, no_docker, systemctl):
     assert supervisor.detect({"INVOCATION_ID": "abc"}, cgroup(SYSTEMD_CGROUP), no_docker) == "systemd"
     # a shell of a systemd session has an INVOCATION_ID too, but it is not our unit
     assert supervisor.detect({"INVOCATION_ID": "abc"}, cgroup(SHELL_CGROUP), no_docker) is None

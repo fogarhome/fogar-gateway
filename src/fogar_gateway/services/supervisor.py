@@ -49,8 +49,8 @@ def detect(
 ) -> Supervisor | None:
     """Who would start this process again, or None when nobody is known to."""
     env = os.environ if environ is None else environ
-    if env.get("INVOCATION_ID") and _in_own_unit(cgroup_file):
-        return "systemd"
+    if env.get("INVOCATION_ID") and _in_own_unit(cgroup_file) and shutil.which("systemctl"):
+        return "systemd"  # without systemctl a restart could not even be asked for
     if in_docker(dockerenv):
         return "docker"
     return None
