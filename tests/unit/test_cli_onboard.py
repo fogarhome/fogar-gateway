@@ -888,7 +888,7 @@ def test_answers_without_owner_only_warn(gw, tmp_path):
     r = onboard(write_answers(tmp_path))
     assert r.exit_code == 0, r.output
     assert not [c for c in gw.api.calls if c[:2] == ("POST", "/home/users")]
-    assert "fogar-gw users add NOMBRE --role owner" in r.output
+    assert "fogar-gw users add USERNAME --role owner" in r.output
 
 
 @pytest.mark.parametrize("owner", [{"username": "ana", "display_name": "Ana", "password": "corta"},

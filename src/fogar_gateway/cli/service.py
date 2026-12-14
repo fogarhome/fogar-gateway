@@ -218,7 +218,7 @@ def install(ctx: click.Context, exe: Path | None) -> None:
     db = paths.sqlite_file(settings.DATABASE_URL)
     if db is not None and not db.exists():
         raise ApiError(f"No hay BD en {db}. Ejecuta `fogar-gw init` (instalación nueva) o "
-                       "`fogar-gw migrate --from-docker <carpeta>`.", 1)
+                       "`fogar-gw migrate --from-docker DIR`.", 1)
     unit = unit_path()
     # Si nuestro servicio ya corre, el 8004 es suyo: se puede reinstalar o actualizar la unidad.
     active = unit.exists() and is_active()

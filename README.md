@@ -182,7 +182,7 @@ Los campos de un cliente (`POST`/`PATCH /home/devices`) están en `src/fogar_gat
 ```bash
 fogar-gw                        # en una terminal: menú interactivo; en un script: la ayuda
 fogar-gw init                   # instalación nueva: <base>, config.env con ADMIN_TOKEN aleatorio y la BD
-fogar-gw onboard [--answers FICHERO] [--no-service]   # asistente: OpenClaw, voz, servicio y dashboard
+fogar-gw onboard [--answers FILE] [--no-service]   # asistente: OpenClaw, voz, servicio y dashboard
 fogar-gw configure [--no-service]   # menú: cambia una parte (voz, OpenClaw, acceso); reinicia solo si cambió algo
 fogar-gw token                  # el token de la máquina (ADMIN_TOKEN: la CLI y la recuperación), solo en una terminal
 fogar-gw access                 # por dónde entrar: la URL del panel, verificada, con la vía recomendada

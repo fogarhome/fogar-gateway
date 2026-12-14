@@ -6,7 +6,7 @@ contra el servicio real (`cli/verify.py`) antes de guardarlo con `cli/config.py:
 instala o reinicia el servicio (salvo `--no-service`, o si la unidad es de otra base: se
 niega) y termina en el dashboard: su URL desde otro aparato, el token
 (solo en una terminal), dónde está y cómo verlo, y con terminal espera a que entres. El primer
-cliente se empareja desde el dashboard. Con `--answers FICHERO` (JSON 600) no pregunta ni espera
+cliente se empareja desde el dashboard. Con `--answers FILE` (JSON 600) no pregunta ni espera
 nada, ni enseña el token: es el modo del CI (y su `first_client`, opcional, crea un cliente). Cortarlo a medias deja config.env
 como estaba más lo ya verificado; volver a ejecutarlo retoma, y con terminal ofrece primero
 «Dejar como está» en cada paso que config.env ya tiene (ni verifica ni escribe).
@@ -58,7 +58,7 @@ VOICE = {
 STT_KEY_HINT = ("La clave es el AUTH_TOKEN del .env de fogar-transcriber; en su carpeta, "
                 "`grep '^AUTH_TOKEN=' .env` la muestra para copiarla. Aquí no se ve al pegarla.")
 SERVICE_HINT = ("Para configurar esta base sin servicio, "
-                "`fogar-gw --url http://127.0.0.1:<puerto> onboard --no-service`.")
+                "`fogar-gw --url http://127.0.0.1:<port> onboard --no-service`.")
 FALLBACK_KEY = "STT_FALLBACK"
 DASHBOARD_POLL_S = 1.0
 KEEP = {"fogar": "servicio propio", "elevenlabs": "ElevenLabs", "off": "desactivado"}
@@ -340,7 +340,7 @@ def _owner(ctx: click.Context, out: Out, answers: Any) -> str | None:
         return str(owner["username"])
     if answers is not None:
         if answers.owner is None:
-            out.message("Sin dueño: créalo con `fogar-gw users add NOMBRE --role owner`.", MUTED)
+            out.message("Sin dueño: créalo con `fogar-gw users add USERNAME --role owner`.", MUTED)
             return None
         body = {**answers.owner.model_dump(), "role": OWNER}
         return str(client.request("POST", "/home/users", body)["username"])
@@ -678,7 +678,7 @@ def _run(ctx: click.Context, out: Out, answers: Any, no_service: bool = False) -
     if not use_service:
         out.message(f"Sin servicio (--no-service): ni se instala ni se reinicia. Lo que sigue "
                     f"habla con el gateway de {url} (otro: `fogar-gw --url … onboard`); lo "
-                    "arrancas tú (`uvicorn fogar_gateway.main:app --port <puerto>`) y lo "
+                    "arrancas tú (`uvicorn fogar_gateway.main:app --port <port>`) y lo "
                     "reinicias para aplicar lo nuevo de config.env.", MUTED)
     elif not service.unit_path().exists():
         with _busy(out, "Instalando y arrancando el servicio…"), _hidden(out):
@@ -728,7 +728,7 @@ def _restart_if_changed(ctx: click.Context, out: Out, answers: Any, before: byte
 
 @click.command()
 @click.option("--answers", "answers_path", type=click.Path(dir_okay=False, path_type=Path),
-              metavar="FICHERO", help="Respuestas en JSON (permisos 600): no pregunta nada.")
+              metavar="FILE", help="Respuestas en JSON (permisos 600): no pregunta nada.")
 @click.option("--no-service", is_flag=True,
               help="Ni instala ni reinicia el servicio; sigue contra --url.")
 @click.pass_context
@@ -739,7 +739,7 @@ def onboard(ctx: click.Context, answers_path: Path | None, no_service: bool) -> 
     out = Out(ctx.find_root().obj["json"])
     if answers_path is None and not output._stdin_isatty():
         raise api.ApiError("`fogar-gw onboard` pregunta y aquí no hay terminal: ejecútalo en "
-                           "una, o pásale las respuestas con --answers FICHERO.", 1)
+                           "una, o pásale las respuestas con --answers FILE.", 1)
     answers = _read_answers(answers_path) if answers_path else None
     if answers is not None:  # el modo del CI: la salida de siempre, sin color ni animación
         out.styled = False

@@ -268,7 +268,7 @@ def _check_owner(path: Path | None) -> Check | None:
         return _c("ok", "owner", f"{owners} dueño{'s' if owners > 1 else ''} activo"
                   f"{'s' if owners > 1 else ''}.")
     return _c("warn", "owner", "El hogar no tiene dueño: nadie puede entrar en el dashboard. "
-              "Créalo con `fogar-gw users add NOMBRE --role owner`.")
+              "Créalo con `fogar-gw users add USERNAME --role owner`.")
 
 
 def run_checks(url: str, token: str | None) -> list[Check]:

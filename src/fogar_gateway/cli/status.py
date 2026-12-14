@@ -215,7 +215,7 @@ def status(ctx: click.Context) -> None:
     access = openclaw_access.short(orch)
     sessions = state.get("totals", {}).get("sessions_active", "?")
     who = f"{len(people)} · {', '.join(f'{n} (dueño)' for n in owners)}" if owners else (
-        f"{len(people)} · sin dueño: créalo con `fogar-gw users add NOMBRE --role owner`")
+        f"{len(people)} · sin dueño: créalo con `fogar-gw users add USERNAME --role owner`")
     local_rows = _local_rows(local)
     out.pairs(
         [

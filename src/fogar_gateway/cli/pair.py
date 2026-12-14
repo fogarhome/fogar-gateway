@@ -79,7 +79,7 @@ def _ha_replaced(client: api.Api) -> list[str]:
               help="Permiso que se le concede (repetible; home:control deja actuar sobre la "
                    "casa). Sin ninguno, conversations:write; con --type ha, los permisos del "
                    "puente de Home Assistant, y los que des se añaden a esos.")
-@click.option("--set", "sets", multiple=True, metavar="CAMPO=TEXTO|CAMPO:=JSON",
+@click.option("--set", "sets", multiple=True, metavar="FIELD=TEXT|FIELD:=JSON",
               help="Cualquier otro campo del cliente (voz, turno…). Con := el valor va como JSON.")
 @click.option("--no-wait", is_flag=True, help="Enseña el código y termina, sin esperar.")
 @click.pass_context
