@@ -22,6 +22,7 @@ COMMANDS: dict[str, tuple[str, str]] = {
     "access": ("fogar_gateway.cli.access:access", "Por dónde entrar: la URL del panel (access setup: activar HTTPS)."),
     "clients": ("fogar_gateway.cli.clients:clients", "Gestiona los clientes."),
     "config": ("fogar_gateway.cli.config:config", "Configuración: ver, validar y cambiar."),
+    "configure": ("fogar_gateway.cli.configure:configure", "Cambia una parte (voz, OpenClaw, acceso) desde un menú."),
     "doctor": ("fogar_gateway.cli.doctor:doctor", "Diagnostica la instalación."),
     "init": ("fogar_gateway.cli.init:init", "Prepara una instalación nueva."),
     "install": ("fogar_gateway.cli.service:install", "Instala y arranca el servicio."),
@@ -43,7 +44,7 @@ COMMANDS: dict[str, tuple[str, str]] = {
 
 
 SECTIONS: list[tuple[str, list[str]]] = [
-    ("Para empezar", ["onboard"]),
+    ("Para empezar", ["onboard", "configure"]),
     ("Día a día", ["status", "pair", "users", "clients", "logs"]),
     ("Entrar", ["access"]),
     ("Servicio", ["start", "stop", "restart", "install", "uninstall"]),

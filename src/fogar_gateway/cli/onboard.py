@@ -268,7 +268,7 @@ def _voice_step(out: Out, kind: Literal["stt", "tts"], answer: Any,
             return verify.Verdict(True, "ok", f"{name}: sin cambios.")
         if values[provider_key] == "off":
             return verify.Verdict(True, "ok", f"{name} desactivado: actívalo cuando quieras "
-                                  "con `fogar-gw onboard`.")
+                                  "con `fogar-gw configure`.")
         if values[provider_key] == "fogar":
             fogar = getattr(verify, f"verify_fogar_{kind}")
             return asyncio.run(fogar(values[url_key], values[token_key]))
@@ -534,11 +534,10 @@ def _dashboard(ctx: click.Context, out: Out, answers: Any, settings: Any,
         _wait_dashboard(ctx, out, url)
 
 
-def _read_answers(path: Path, voice_only: bool = False) -> Any:
+def _read_answers(path: Path) -> Any:
     """El JSON de --answers, validado entero antes de tocar nada. Lleva secretos: tiene que
     ser del usuario y 600 o más estricto, y se comprueba antes de leerlo. Los errores dan la
-    clave y el tipo de error, nunca el valor. Con `voice_only` (`--only voz`) solo lleva
-    `stt`, `tts`, `stt_fallback` y `service`."""
+    clave y el tipo de error, nunca el valor."""
     from typing import Annotated
 
     from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -594,22 +593,20 @@ def _read_answers(path: Path, voice_only: bool = False) -> Any:
                     raise ValueError("vacía")
             return v
 
-    class Voice(Strict):
-        stt: Annotated[Fogar | ElevenLabs | Off, Field(discriminator="provider")]
-        tts: Annotated[Fogar | ElevenLabs | Off, Field(discriminator="provider")]
-        stt_fallback: Literal["elevenlabs", "off"] | None = None  # sin él, no se toca
-        service: bool = True  # false = --no-service
-
-    class Answers(Voice):
+    class Answers(Strict):
         openclaw_host: str
         openclaw_port: int
         openclaw_token: str
+        stt: Annotated[Fogar | ElevenLabs | Off, Field(discriminator="provider")]
+        tts: Annotated[Fogar | ElevenLabs | Off, Field(discriminator="provider")]
+        stt_fallback: Literal["elevenlabs", "off"] | None = None  # sin él, no se toca
         first_client: FirstClient | None = None  # el CI; con terminal, desde el dashboard
         access: Access | None = None  # sin él, el paso no se ejecuta (el CI de siempre)
         owner: Owner | None = None  # sin él y sin dueño, se avisa: `fogar-gw users add`
+        service: bool = True  # false = --no-service
 
     try:
-        answers = (Voice if voice_only else Answers).model_validate_json(raw)
+        answers = Answers.model_validate_json(raw)
     except ValidationError as e:
         problems = [": ".join(filter(None, (".".join(str(p) for p in err["loc"]), err["type"])))
                     for err in e.errors()]
@@ -729,40 +726,13 @@ def _restart_if_changed(ctx: click.Context, out: Out, answers: Any, before: byte
         out.message("Sin reiniciar: lo nuevo se aplica con `fogar-gw restart`.", MUTED)
 
 
-def _run_voice(ctx: click.Context, out: Out, answers: Any, no_service: bool) -> None:
-    """`--only voz`: the STT and TTS steps on an existing base. OpenClaw, access, owner and
-    dashboard are left alone; the service is restarted only if something changed."""
-    from fogar_gateway.cli import service
-
-    if not paths.config_file().is_file():
-        raise api.ApiError("Todavía no hay configuración: ejecuta antes `fogar-gw onboard`.", 1)
-    use_service = not no_service and (answers is None or answers.service)
-    if use_service:
-        service.require_systemd()
-        service.own_unit_or_fail(SERVICE_HINT)
-    cfg._load_or_fail(out)
-    before = paths.config_file().read_bytes()
-    _voice(out, answers)
-    out.step("Servicio")
-    if paths.config_file().read_bytes() == before:  # C1: no change, no restart (nor start)
-        out.ok("Sin cambios en la configuración: el servicio sigue como estaba, sin reiniciar.")
-    elif use_service and service.unit_path().exists():
-        _restart_if_changed(ctx, out, answers, before)
-    else:
-        out.message("Sin servicio que reiniciar: lo nuevo se aplica al arrancar el gateway "
-                    "(`fogar-gw restart` si lo tienes como servicio).", MUTED)
-
-
 @click.command()
 @click.option("--answers", "answers_path", type=click.Path(dir_okay=False, path_type=Path),
               metavar="FICHERO", help="Respuestas en JSON (permisos 600): no pregunta nada.")
 @click.option("--no-service", is_flag=True,
               help="Ni instala ni reinicia el servicio; sigue contra --url.")
-@click.option("--only", type=click.Choice(["voz"]),
-              help="Solo ese paso (voz: STT y TTS); reinicia el servicio solo si cambia algo.")
 @click.pass_context
-def onboard(ctx: click.Context, answers_path: Path | None, no_service: bool,
-            only: str | None) -> None:
+def onboard(ctx: click.Context, answers_path: Path | None, no_service: bool) -> None:
     """Asistente: OpenClaw, voz, servicio y dashboard."""
     from fogar_gateway.cli import output
 
@@ -770,7 +740,7 @@ def onboard(ctx: click.Context, answers_path: Path | None, no_service: bool,
     if answers_path is None and not output._stdin_isatty():
         raise api.ApiError("`fogar-gw onboard` pregunta y aquí no hay terminal: ejecútalo en "
                            "una, o pásale las respuestas con --answers FICHERO.", 1)
-    answers = _read_answers(answers_path, voice_only=only == "voz") if answers_path else None
+    answers = _read_answers(answers_path) if answers_path else None
     if answers is not None:  # el modo del CI: la salida de siempre, sin color ni animación
         out.styled = False
     # La CLI no tiene handler de logging: sin uno, logging.lastResort pintaría los WARNING de
@@ -778,9 +748,6 @@ def onboard(ctx: click.Context, answers_path: Path | None, no_service: bool,
     quiet = logging.NullHandler()
     logging.getLogger().addHandler(quiet)
     try:
-        if only == "voz":
-            _run_voice(ctx, out, answers, no_service)
-        else:
-            _run(ctx, out, answers, no_service)
+        _run(ctx, out, answers, no_service)
     finally:
         logging.getLogger().removeHandler(quiet)

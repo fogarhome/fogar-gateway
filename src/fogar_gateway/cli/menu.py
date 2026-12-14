@@ -23,7 +23,7 @@ MAIN = [
     ("Vías de acceso", "access", ["access"]),
     ("Emparejar un cliente", "pair", ["pair"]),
     ("Configuración", "config", ["config", "show"]),
-    ("Configurar proveedores", "onboard", ["onboard"]),
+    ("Configurar (voz, OpenClaw, acceso)", "configure", ["configure"]),
     ("Salir", "exit", None),
 ]
 CLIENT_ACTIONS = [
