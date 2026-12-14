@@ -447,6 +447,18 @@ def _reply(body: dict[str, Any], status: int = 200, etag: str | None = None) -> 
     return JSONResponse(body, status_code=status, headers=headers)
 
 
+# Setting -> audit detail key (`services/audit.py: DETAIL_KEYS`) of the ones worth knowing the value of.
+_DETAIL: Final = {STT_PROVIDER: "stt_provider", TTS_PROVIDER: "tts_provider", FALLBACK: "stt_fallback",
+                  "TRANSCRIBER_WS_URL": "stt_address", "TTS_WS_URL": "tts_address"}
+
+
+def _change_detail(saved: dict[str, str], proposed: dict[str, str]) -> dict[str, str]:
+    """The new provider and `host:port` values that change: what a later look at the audit needs to
+    know where the voice went. Never a secret (and an address without any userinfo)."""
+    return {name: _host_port(proposed[key]) if key.endswith("_URL") else proposed[key]
+            for key, name in _DETAIL.items() if proposed[key] != saved[key]}
+
+
 def _key_chunks(keys: list[str]) -> list[str]:
     """The key names, comma-joined, in pieces that fit an audit column (so none is cut)."""
     chunks: list[str] = []
@@ -520,9 +532,10 @@ async def put_voice(
         # without its rows.
         if not _same_etag(if_match, file_hash()):
             raise _config_changed()
-        for chunk in chunks:
+        for n, chunk in enumerate(chunks):  # the new provider and addresses go on the first row
             await audit_required(actor, decision, resource_type="config", resource_id="voice",
-                                 outcome="applied", target=chunk)
+                                 outcome="applied", target=chunk,
+                                 detail=_change_detail(saved, proposed) if n == 0 else None)
         try:
             cfg.write_edits({k: proposed[k] for k in keys})
         except (ApiError, OSError) as e:

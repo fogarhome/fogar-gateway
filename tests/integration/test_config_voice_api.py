@@ -364,6 +364,22 @@ def test_c5_a_passing_save_leaves_the_file_as_config_set_would(env, owner, db_en
     _no_leak(r.text, str(rows[0].model_dump()))
 
 
+def test_s8_an_applied_save_records_the_new_providers_and_addresses_but_no_secret(env, owner, db_engine):
+    body = {"stt": {"provider": "fogar", "url": "user:pw@10.0.0.7:9003", "token": NEW_STT},
+            "tts": {"provider": "off"}, "stt_endpointing_ms": 800}
+    assert _put(env, owner, body).status_code == 200
+    (row,) = _writes(db_engine)
+    assert json.loads(row.detail) == {"stt_address": "10.0.0.7:9003", "tts_provider": "off"}
+    assert "pw" not in row.detail
+    _no_leak(row.detail)
+
+
+def test_s8_a_save_that_changes_no_provider_or_address_has_no_detail(env, owner, db_engine):
+    assert _put(env, owner, {"stt_endpointing_ms": 800, "stt": {"provider": "fogar", "token": NEW_STT}}
+                ).status_code == 200
+    assert [row.detail for row in _writes(db_engine)] == [None]
+
+
 def test_c5_the_machine_can_save_too_and_is_audited_as_the_system(env, db_engine):
     r = _put(env, MACHINE, {"stt_endpointing_ms": 0})
     assert r.status_code == 200 and "STT_ENDPOINTING_MS=0" in env.path.read_text()
