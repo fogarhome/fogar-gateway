@@ -1,5 +1,18 @@
 # Changelog
 
+## [5.13.1](https://github.com/fogarhome/fogar-gateway/compare/v5.13.0...v5.13.1) (2026-12-14)
+
+### Bug Fixes
+
+* **access:** English route status codes ([bb858d0](https://github.com/fogarhome/fogar-gateway/commit/bb858d01fb8aaead0551b84ef400643daac3fce6))
+* **cli:** English metavars and placeholders in help and hints ([9ac2e9e](https://github.com/fogarhome/fogar-gateway/commit/9ac2e9ea14d538c33f03a6347f6a27f80b19a966))
+* **cli:** English placeholders left in the web hints and README ([bd0bea8](https://github.com/fogarhome/fogar-gateway/commit/bd0bea8b72f63c8f063424a9189624fb09b46bdf))
+* **cli:** English values in --json output ([67c5a45](https://github.com/fogarhome/fogar-gateway/commit/67c5a451a616d8f2f2f4cff45562b20bf5f7125e))
+* **cli:** English values in --json output, route codes and help ([#548](https://github.com/fogarhome/fogar-gateway/issues/548)) ([047dd88](https://github.com/fogarhome/fogar-gateway/commit/047dd88de4cee1b959235fef6076f0272533ed8d))
+* **cli:** name fogar-transcriber and fogar-speaker instead of «Servicio propio» ([#549](https://github.com/fogarhome/fogar-gateway/issues/549)) ([587d5b0](https://github.com/fogarhome/fogar-gateway/commit/587d5b07bf525d5e4fa8f2d7080b4cf3bb7dc960))
+* **cli:** name the real services behind the `fogar` voice provider ([ac3d907](https://github.com/fogarhome/fogar-gateway/commit/ac3d90797ff3e34f891e863b7ab94af80d18c8f9))
+* **cli:** small CLI fixes: English values and real voice provider names ([#550](https://github.com/fogarhome/fogar-gateway/issues/550)) ([ea4e240](https://github.com/fogarhome/fogar-gateway/commit/ea4e2406d32ad3b32c69ac299f0244241dd3508e)), references [#548](https://github.com/fogarhome/fogar-gateway/issues/548) [#549](https://github.com/fogarhome/fogar-gateway/issues/549) [#548](https://github.com/fogarhome/fogar-gateway/issues/548) [#549](https://github.com/fogarhome/fogar-gateway/issues/549) [#548](https://github.com/fogarhome/fogar-gateway/issues/548) [#549](https://github.com/fogarhome/fogar-gateway/issues/549)
+
 ## [5.13.0](https://github.com/fogarhome/fogar-gateway/compare/v5.12.0...v5.13.0) (2026-12-14)
 
 ### Features
