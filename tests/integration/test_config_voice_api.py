@@ -43,6 +43,7 @@ WRITE = "system.config.write"
 def _no_rate_limit(monkeypatch):
     monkeypatch.setattr(config_routes, "RATE_LIMIT_S", 0.0)
     monkeypatch.setattr(config_routes, "RESTART_DELAY_S", 0.0)
+    monkeypatch.setattr(config_routes, "RESTART_GAP_S", 0.0)
 
 
 class Probes:
@@ -633,14 +634,46 @@ def test_c11_it_never_restarts_into_a_config_that_would_not_start(env, owner, re
     assert restart_calls.argv == [] and restart_calls.signals == []
 
 
-def test_c11_the_restart_goes_through_the_supervisor_with_the_detected_kind(env, owner, restart_calls, monkeypatch):
+def _fake_supervisor(monkeypatch, works: bool):
+    asked = []
     monkeypatch.setattr(supervisor, "detect", lambda: "systemd")
-    seen = {}
+    monkeypatch.setattr(supervisor, "restart", lambda kind: (asked.append(kind), works)[1])
+    return asked
 
-    def fake_restart(kind):
-        seen["kind"] = kind
-        return True
 
-    monkeypatch.setattr(supervisor, "restart", fake_restart)
+def test_s3_a_second_restart_while_one_is_in_progress_is_409(env, owner, admin, monkeypatch):
+    asked = _fake_supervisor(monkeypatch, works=True)  # the process is about to go away
     assert env.client.post(RESTART, headers=owner).status_code == 202
-    assert seen == {"kind": "systemd"}
+    r = env.client.post(RESTART, headers=admin)  # another actor: the guard is global
+    assert r.status_code == 409 and r.json()["detail"] == {"code": "restart_in_progress"}
+    assert asked == ["systemd"]
+
+
+def test_s3_the_flag_is_set_before_the_audit_row_so_a_concurrent_call_sees_it(env, owner, monkeypatch):
+    from fogar_gateway.services.audit import AuditUnavailable
+
+    _fake_supervisor(monkeypatch, works=True)
+    state = env.client.app.state.config_state
+    seen = []
+
+    async def failing_audit(*args, **kwargs):
+        seen.append(state.restarting)  # what a second request would find while this one awaits
+        raise AuditUnavailable
+
+    monkeypatch.setattr(config_routes, "audit_required", failing_audit)
+    assert env.client.post(RESTART, headers=owner).status_code == 503
+    assert seen == [True] and state.restarting is False  # a failed audit frees it
+
+
+def test_s3_accepted_restarts_are_at_least_15_seconds_apart(env, owner, admin, monkeypatch):
+    now = {"t": 1000.0}
+    monkeypatch.setattr(config_routes, "_clock", lambda: now["t"])
+    monkeypatch.setattr(config_routes, "RESTART_GAP_S", 15.0)
+    asked = _fake_supervisor(monkeypatch, works=False)  # the request went nowhere: nothing in progress
+    assert env.client.post(RESTART, headers=owner).status_code == 202
+    now["t"] += 14.5
+    r = env.client.post(RESTART, headers=admin)  # not per actor
+    assert r.status_code == 429 and r.headers["retry-after"] == "1"
+    now["t"] += 0.5
+    assert env.client.post(RESTART, headers=admin).status_code == 202
+    assert asked == ["systemd", "systemd"]

@@ -86,6 +86,7 @@ SECRET_KEYS: Final = ("TRANSCRIBER_TOKEN", "TTS_TOKEN", ELEVENLABS_KEY)
 
 RATE_LIMIT_S: Final = 5.0  # one verify (and one save) per actor in this time
 RESTART_DELAY_S: Final = 1.0  # lets the 202 reach the dashboard before the process goes away
+RESTART_GAP_S: Final = 15.0  # between two accepted restarts, whoever asks (a restart cuts every session)
 _TARGET_MAX: Final = 128  # width of an audit text column (`services/audit.py`)
 _clock: Callable[[], float] = time.monotonic  # swappable in tests
 
@@ -105,6 +106,8 @@ class ConfigState:
     started_hash: str | None = field(default_factory=lambda: file_hash())
     last_call: dict[tuple[str, str], float] = field(default_factory=dict)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    restarting: bool = False  # a restart was accepted: the process is about to go away
+    last_restart: float | None = None
 
 
 def file_hash() -> str | None:
@@ -468,25 +471,42 @@ async def put_voice(
         return _reply({**_view(state, etag, values), "changed": keys}, etag=etag)
 
 
-async def _restart_later(kind: supervisor.Supervisor) -> None:
+async def _restart_later(state: ConfigState, kind: supervisor.Supervisor) -> None:
     await asyncio.sleep(RESTART_DELAY_S)
-    await asyncio.to_thread(supervisor.restart, kind)
+    if not await asyncio.to_thread(supervisor.restart, kind):
+        state.restarting = False  # the supervisor was never asked: a retry is possible (after the gap)
 
 
 @router.post("/restart", status_code=202)
 async def post_restart(
+    request: Request,
     decision: Decision = gate("system.restart"),
     actor: Actor = Depends(current_actor),
 ) -> JSONResponse:
     """Ask the supervisor to restart the gateway, after this answer is sent: every open session
     and dictation is cut for a few seconds. Never restarts into a config.env the gateway would
-    refuse to start with (it would not come back)."""
+    refuse to start with (it would not come back). Global, not per actor: one restart at a time
+    (409 `restart_in_progress`) and RESTART_GAP_S between accepted ones (429)."""
+    state = _state(request)
     kind = supervisor.detect()
     if kind is None:
         raise HTTPException(409, detail={"code": "restart_unsupported"})
+    if state.restarting:
+        raise HTTPException(409, detail={"code": "restart_in_progress"})
+    now = _clock()
+    wait = RESTART_GAP_S - (now - state.last_restart) if state.last_restart is not None else 0.0
+    if wait > 0:
+        raise HTTPException(429, detail={"code": "rate_limited"},
+                            headers={"Retry-After": str(math.ceil(wait))})
     _, fatal = cfg._problems()
     if fatal:
         raise HTTPException(409, detail={"code": "config_invalid"})
-    await audit_required(actor, decision, resource_type="gateway", outcome=kind)
+    # No await between the checks above and this: a second call sees the flag at once.
+    previous, state.restarting, state.last_restart = state.last_restart, True, now
+    try:
+        await audit_required(actor, decision, resource_type="gateway", outcome=kind)
+    except BaseException:
+        state.restarting, state.last_restart = False, previous
+        raise
     return JSONResponse({"restarting": True, "supervisor": kind}, status_code=202,
-                        background=BackgroundTask(_restart_later, kind))
+                        background=BackgroundTask(_restart_later, state, kind))
