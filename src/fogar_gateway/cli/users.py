@@ -74,7 +74,7 @@ def list_(ctx: click.Context) -> None:
         out.json(rows)
         return
     if not rows:
-        out.message("Sin usuarios. Crea el dueño con `fogar-gw users add NOMBRE --role owner`.")
+        out.message("Sin usuarios. Crea el dueño con `fogar-gw users add USERNAME --role owner`.")
         return
     out.table(COLUMNS, [
         {**r, "role_name": ROLE_NAMES.get(r["role"], r["role"]),

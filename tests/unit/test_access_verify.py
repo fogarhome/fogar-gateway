@@ -66,64 +66,64 @@ def test_verify_ok(fake):
 
 def test_verify_other_gateway(fake):
     fake.json({"service": "fogar-gateway", "instance_id": "zzz"})
-    assert verify(fake.url, "abc") == ("otro_gateway", "")
+    assert verify(fake.url, "abc") == ("other_gateway", "")
 
 
 def test_verify_not_fogar(fake):
     fake.json({"service": "otra-cosa"})
-    assert verify(fake.url, "abc") == ("inalcanzable", "no_es_fogar")
+    assert verify(fake.url, "abc") == ("unreachable", "not_fogar")
 
 
 def test_verify_not_json(fake):
     fake.body = b"<html>"
-    assert verify(fake.url, "abc") == ("inalcanzable", "no_es_fogar")
+    assert verify(fake.url, "abc") == ("unreachable", "not_fogar")
 
 
 def test_verify_cloudflare_access_redirect(fake):
     fake.redirect("https://team.cloudflareaccess.com/cdn-cgi/access/login/x")
-    assert verify(fake.url, "abc") == ("protegida", "cloudflare_access")
+    assert verify(fake.url, "abc") == ("protected", "cloudflare_access")
 
 
 def test_verify_cloudflare_access_403(fake):
     fake.status(403, {"cf-access-domain": "x"})
-    assert verify(fake.url, "abc") == ("protegida", "cloudflare_access")
+    assert verify(fake.url, "abc") == ("protected", "cloudflare_access")
 
 
 def test_verify_plain_403_is_unreachable(fake):
     fake.status(403)
-    assert verify(fake.url, "abc") == ("inalcanzable", "http_403")
+    assert verify(fake.url, "abc") == ("unreachable", "http_403")
 
 
 def test_verify_plain_redirect_is_unreachable(fake):
     fake.redirect("https://other/")
-    assert verify(fake.url, "abc") == ("inalcanzable", "http_302")
+    assert verify(fake.url, "abc") == ("unreachable", "http_302")
 
 
 def test_verify_server_error(fake):
     fake.status(502)
-    assert verify(fake.url, "abc") == ("inalcanzable", "http_502")
+    assert verify(fake.url, "abc") == ("unreachable", "http_502")
 
 
 def test_verify_timeout(fake):
     fake.sleep(1)
-    assert verify(fake.url, "abc", timeout=0.2) == ("inalcanzable", "timeout")
+    assert verify(fake.url, "abc", timeout=0.2) == ("unreachable", "timeout")
 
 
 def test_verify_connection_refused():
-    assert verify("http://127.0.0.1:1/", "abc") == ("inalcanzable", "red")
+    assert verify("http://127.0.0.1:1/", "abc") == ("unreachable", "network")
 
 
 def test_verify_dns():
-    assert verify("https://nunca.invalid/", "abc") == ("inalcanzable", "dns")
+    assert verify("https://nunca.invalid/", "abc") == ("unreachable", "dns")
 
 
 def test_verify_without_instance_id_does_not_connect():
-    assert verify("https://nunca.invalid/", None) == ("sin_verificar", "gateway_parado")
+    assert verify("https://nunca.invalid/", None) == ("unverified", "gateway_stopped")
 
 
 def test_verify_evil_cloudflare_lookalike_is_not_protected(fake):
     fake.redirect("https://evilcloudflareaccess.com/x")
-    assert verify(fake.url, "abc") == ("inalcanzable", "http_302")
+    assert verify(fake.url, "abc") == ("unreachable", "http_302")
 
 
 def test_verify_ignores_proxy_env(fake, monkeypatch):
@@ -148,6 +148,6 @@ def test_verify_non_http_junk_does_not_raise():
 
     threading.Thread(target=serve, daemon=True).start()
     try:
-        assert verify(f"http://127.0.0.1:{srv.getsockname()[1]}/", "abc") == ("inalcanzable", "red")
+        assert verify(f"http://127.0.0.1:{srv.getsockname()[1]}/", "abc") == ("unreachable", "network")
     finally:
         srv.close()

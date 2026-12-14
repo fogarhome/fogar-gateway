@@ -195,7 +195,7 @@ def add(
 @click.option("--type", "client_type", help="Tipo: ha, esp32, web, app o screen.")
 @click.option("--agent", help="Agente por defecto.")
 @click.option("--allowed-agent", "allowed", multiple=True, help="Agente permitido (repetible).")
-@click.option("--set", "sets", multiple=True, metavar="CAMPO=TEXTO|CAMPO:=JSON",
+@click.option("--set", "sets", multiple=True, metavar="FIELD=TEXT|FIELD:=JSON",
               help="Cualquier otro campo (voz, turno…). Con := el valor va como JSON (listas, null).")
 @click.pass_context
 def edit(

@@ -6,7 +6,7 @@ contra el servicio real (`cli/verify.py`) antes de guardarlo con `cli/config.py:
 instala o reinicia el servicio (salvo `--no-service`, o si la unidad es de otra base: se
 niega) y termina en el dashboard: su URL desde otro aparato, el token
 (solo en una terminal), dónde está y cómo verlo, y con terminal espera a que entres. El primer
-cliente se empareja desde el dashboard. Con `--answers FICHERO` (JSON 600) no pregunta ni espera
+cliente se empareja desde el dashboard. Con `--answers FILE` (JSON 600) no pregunta ni espera
 nada, ni enseña el token: es el modo del CI (y su `first_client`, opcional, crea un cliente). Cortarlo a medias deja config.env
 como estaba más lo ya verificado; volver a ejecutarlo retoma, y con terminal ofrece primero
 «Dejar como está» en cada paso que config.env ya tiene (ni verifica ni escribe).
@@ -58,10 +58,18 @@ VOICE = {
 STT_KEY_HINT = ("La clave es el AUTH_TOKEN del .env de fogar-transcriber; en su carpeta, "
                 "`grep '^AUTH_TOKEN=' .env` la muestra para copiarla. Aquí no se ve al pegarla.")
 SERVICE_HINT = ("Para configurar esta base sin servicio, "
-                "`fogar-gw --url http://127.0.0.1:<puerto> onboard --no-service`.")
+                "`fogar-gw --url http://127.0.0.1:<port> onboard --no-service`.")
 FALLBACK_KEY = "STT_FALLBACK"
 DASHBOARD_POLL_S = 1.0
-KEEP = {"fogar": "servicio propio", "elevenlabs": "ElevenLabs", "off": "desactivado"}
+# Provider `fogar` is one specific service per kind: the gateway speaks only its protocol.
+FOGAR_NAMES = {"stt": "Fogar Transcriber", "tts": "Fogar Speaker"}
+FOGAR_HINTS = {
+    "stt": "Servicio fogar-transcriber (Docker, por defecto 127.0.0.1:8003); otros servicios "
+           "no son compatibles.",
+    "tts": "Servicio fogar-speaker (Docker, por defecto 127.0.0.1:8005); otros servicios "
+           "no son compatibles.",
+}
+KEEP = {"elevenlabs": "ElevenLabs", "off": "desactivado"}
 
 
 def _ask(kind: str, message: str, **kwargs: Any) -> Any:
@@ -219,7 +227,8 @@ def _on_other_key(kind: str, key: str) -> bool:
 
 def _voice_step(out: Out, kind: Literal["stt", "tts"], answer: Any,
                 verified: dict[str, str], other_stays: bool = True) -> None:
-    """STT o TTS: servicio propio, ElevenLabs u «ahora no» (`off`), o con terminal «Dejar como
+    """STT o TTS: Fogar Transcriber / Fogar Speaker (`fogar`), ElevenLabs u «ahora no»
+    (`off`), o con terminal «Dejar como
     está» si config.env ya lo tiene. Una sola clave de ElevenLabs para los dos: la verificada en
     el STT se reutiliza (y se verifica) en el TTS. `other_stays`: el otro servicio podría seguir
     en ElevenLabs tras esta ejecución (el STT, ya resuelto, siempre; el TTS, salvo --answers con
@@ -229,11 +238,12 @@ def _voice_step(out: Out, kind: Literal["stt", "tts"], answer: Any,
     name, url_key, token_key, provider_key, default_url = VOICE[kind]
     other: Literal["stt", "tts"] = "tts" if kind == "stt" else "stt"
     current = None if answer else _file().get(provider_key)
+    keep = {**KEEP, "fogar": FOGAR_NAMES[kind]}  # how the current provider reads
 
     def ask() -> dict[str, str]:
-        options = [("Servicio propio", "fogar"), ("ElevenLabs", "elevenlabs"), ("Ahora no", "off")]
+        options = [(FOGAR_NAMES[kind], "fogar"), ("ElevenLabs", "elevenlabs"), ("Ahora no", "off")]
         if current:
-            options.insert(0, (f"Dejar como está ({KEEP.get(current, current)})", "keep"))
+            options.insert(0, (f"Dejar como está ({keep.get(current, current)})", "keep"))
         provider = answer.provider if answer else _choose(
             f"Voz, {name}: ¿qué servicio?", options, default="keep" if current else None)
         if provider == "keep":
@@ -242,6 +252,7 @@ def _voice_step(out: Out, kind: Literal["stt", "tts"], answer: Any,
             if answer:
                 url, token = answer.url or default_url, answer.token
             else:
+                out.note(FOGAR_HINTS[kind])
                 url = _ask("text", f"Dirección del servicio de {name} (host:puerto)",
                            default=default_url).strip()
                 if kind == "stt":
@@ -284,13 +295,13 @@ def _voice_step(out: Out, kind: Literal["stt", "tts"], answer: Any,
 
     # C5: a failed check must not turn off a provider that config.env already has unless the
     # user picks it: then the way out (and the default) is «Dejar como está».
-    give_up = ((f"Dejar como está ({KEEP.get(current, current)})", "keep") if current
+    give_up = ((f"Dejar como está ({keep.get(current, current)})", "keep") if current
                else ("Ahora no", "off"))
     values = _settle(out, ask, check, not answer, give_up, give_up_default=bool(current))
     if values is None:  # gave up after a failure ({} = «Dejar como está»: nothing is written)
         values = {} if current else {provider_key: "off"}
         if current:
-            out.ok(f"{name}: sin cambios ({KEEP.get(current, current)}).")
+            out.ok(f"{name}: sin cambios ({keep.get(current, current)}).")
     _write(out, values)
     verified.update((k, v) for k, v in values.items() if k == ELEVENLABS_KEY)
 
@@ -340,7 +351,7 @@ def _owner(ctx: click.Context, out: Out, answers: Any) -> str | None:
         return str(owner["username"])
     if answers is not None:
         if answers.owner is None:
-            out.message("Sin dueño: créalo con `fogar-gw users add NOMBRE --role owner`.", MUTED)
+            out.message("Sin dueño: créalo con `fogar-gw users add USERNAME --role owner`.", MUTED)
             return None
         body = {**answers.owner.model_dump(), "role": OWNER}
         return str(client.request("POST", "/home/users", body)["username"])
@@ -633,7 +644,7 @@ def _doctor_summary(ctx: click.Context, out: Out) -> None:
         out.ok(f"Diagnóstico: {good} comprobaciones correctas.")
         return
     for c in bad:
-        text = f"{c['check']}: {c['detail']}"
+        text = f"{doctor.label(c['check'])}: {c['detail']}"
         if c["level"] == "warn":
             out.warn(text)
         else:
@@ -678,7 +689,7 @@ def _run(ctx: click.Context, out: Out, answers: Any, no_service: bool = False) -
     if not use_service:
         out.message(f"Sin servicio (--no-service): ni se instala ni se reinicia. Lo que sigue "
                     f"habla con el gateway de {url} (otro: `fogar-gw --url … onboard`); lo "
-                    "arrancas tú (`uvicorn fogar_gateway.main:app --port <puerto>`) y lo "
+                    "arrancas tú (`uvicorn fogar_gateway.main:app --port <port>`) y lo "
                     "reinicias para aplicar lo nuevo de config.env.", MUTED)
     elif not service.unit_path().exists():
         with _busy(out, "Instalando y arrancando el servicio…"), _hidden(out):
@@ -721,14 +732,14 @@ def _restart_if_changed(ctx: click.Context, out: Out, answers: Any, before: byte
     # Nunca el confirm() de `fogar-gw restart`: sin terminal saldría con 2 y config.env escrito.
     elif answers or _ask("confirm", "Reinicio el servicio para aplicarlo; se cortarán las "
                          "sesiones abiertas. ¿Sigo?", default=True):
-        service._verb(ctx, "restart", "reiniciado", wait=True)
+        service._verb(ctx, "restart", "restarted", wait=True)
     else:
         out.message("Sin reiniciar: lo nuevo se aplica con `fogar-gw restart`.", MUTED)
 
 
 @click.command()
 @click.option("--answers", "answers_path", type=click.Path(dir_okay=False, path_type=Path),
-              metavar="FICHERO", help="Respuestas en JSON (permisos 600): no pregunta nada.")
+              metavar="FILE", help="Respuestas en JSON (permisos 600): no pregunta nada.")
 @click.option("--no-service", is_flag=True,
               help="Ni instala ni reinicia el servicio; sigue contra --url.")
 @click.pass_context
@@ -739,7 +750,7 @@ def onboard(ctx: click.Context, answers_path: Path | None, no_service: bool) -> 
     out = Out(ctx.find_root().obj["json"])
     if answers_path is None and not output._stdin_isatty():
         raise api.ApiError("`fogar-gw onboard` pregunta y aquí no hay terminal: ejecútalo en "
-                           "una, o pásale las respuestas con --answers FICHERO.", 1)
+                           "una, o pásale las respuestas con --answers FILE.", 1)
     answers = _read_answers(answers_path) if answers_path else None
     if answers is not None:  # el modo del CI: la salida de siempre, sin color ni animación
         out.styled = False

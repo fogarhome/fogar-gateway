@@ -83,7 +83,7 @@ async function entrar(): Promise<void> {
           <h1 class="fg-h1">Hola. Entra con tu cuenta.</h1>
           <p class="fg-suave">
             Cada persona de casa tiene la suya. ¿Aún no hay ninguna? Crea la del dueño en el gateway con
-            <code>fogar-gw users add NOMBRE --role owner</code>.
+            <code>fogar-gw users add USERNAME --role owner</code>.
           </p>
         </div>
         <FgCampo v-model="usuario" etiqueta="Usuario" autocomplete="username" />

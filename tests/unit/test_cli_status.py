@@ -59,7 +59,8 @@ def test_status_shows_gateway_and_services(use_api):
     use_api(api_ok(STATE, USERS))
     r = run("status")
     assert r.exit_code == 0, r.output
-    for text in ("1.23.0", "1 h 2 min", "CONNECTED", "elevenlabs", "DISCONNECTED", "ConnectError"):
+    for text in ("1.23.0", "1 h 2 min", "CONNECTED", "elevenlabs", "DISCONNECTED", "ConnectError",
+                 "TTS fogar-speaker · DISCONNECTED"):  # provider fogar shown as its service
         assert text in r.output
     assert "2" in r.output
 
@@ -183,7 +184,7 @@ def test_status_shows_routes_people_devices_and_paths(use_api):
 def test_status_warns_about_serve_on_the_gateway_port(use_api, _local):
     # #470: el serve antiguo en el 8004 impide arrancar al gateway tras un reinicio.
     _local["routes"] = [Route("tailscale_https", "https://casa.ts.net/", True, recommended=True),
-                        Route("tailscale", "https://casa.ts.net:8004/", True, "conflicto",
+                        Route("tailscale", "https://casa.ts.net:8004/", True, "conflict",
                               "`tailscale serve` ocupa el 8004 de la tailnet: puede impedir que el gateway arranque")]
     use_api(api_ok())
     r = run("status")
@@ -191,7 +192,7 @@ def test_status_warns_about_serve_on_the_gateway_port(use_api, _local):
 
 
 def test_status_hints_a_serve_on_the_gateway_port_that_does_not_answer_https(use_api, _local):
-    _local["routes"] = [Route("tailscale_https", "https://casa.ts.net:8004/", True, "inalcanzable", "tls"),
+    _local["routes"] = [Route("tailscale_https", "https://casa.ts.net:8004/", True, "unreachable", "tls"),
                         Route("lan", "http://192.168.1.5:8004/", False, recommended=True)]
     use_api(api_ok())
     r = run("status")
@@ -256,6 +257,41 @@ def test_status_without_systemd(use_api, monkeypatch):
     r = run("status")
     assert r.exit_code == 0, r.output
     assert "sin servicio (no hay systemd)" in r.output
+
+
+def _service_json():
+    r = run("--json", "status")
+    assert r.exit_code == 0, r.output
+    return json.loads(r.output)["local"]["service"]
+
+
+def test_status_json_service_is_an_english_state_code(use_api, monkeypatch, tmp_path):
+    use_api(api_ok())
+    assert _service_json() == {"state": "not_installed"}
+    monkeypatch.setattr(status_cmd.shutil, "which", lambda name: None)
+    assert _service_json() == {"state": "no_systemd"}
+    monkeypatch.setattr(status_cmd.shutil, "which", lambda name: "/bin/systemctl")
+    _own_unit(monkeypatch, tmp_path)
+    for rc, state, text in [(0, "active", "activado"), (3, "inactive", "parado")]:
+        monkeypatch.setattr(status_cmd.subprocess, "run",
+                            lambda *a, rc=rc, **k: SimpleNamespace(returncode=rc))
+        assert _service_json() == {"state": state}
+        assert text in run("status").output
+
+    def hang(*a, **k):
+        raise status_cmd.subprocess.TimeoutExpired("systemctl", 3)
+
+    monkeypatch.setattr(status_cmd.subprocess, "run", hang)
+    assert _service_json() == {"state": "unknown"}
+    monkeypatch.setattr("fogar_gateway.cli.service._unit_home", lambda unit: tmp_path / "elsewhere")
+    assert _service_json() == {"state": "other_base", "home": str(tmp_path / "elsewhere")}
+    assert f"instalado para otra base ({tmp_path / 'elsewhere'})" in run("status").output
+
+    def boom(unit):
+        raise PermissionError("no")
+
+    monkeypatch.setattr("fogar_gateway.cli.service._unit_home", boom)
+    assert _service_json() == {"state": "unreadable"}
 
 
 def test_status_gateway_down_still_shows_local(use_api):

@@ -24,7 +24,7 @@ SECTIONS = [
 ]
 DONE = ("Terminar", "done")
 SERVICE_HINT = ("Para configurar esta base sin tocar el servicio, "
-                "`fogar-gw --url http://127.0.0.1:<puerto> configure --no-service`.")
+                "`fogar-gw --url http://127.0.0.1:<port> configure --no-service`.")
 APPLY_HINT = "Lo ya guardado se aplica con `fogar-gw restart`."
 
 
@@ -57,7 +57,7 @@ def configure(ctx: click.Context, no_service: bool) -> None:
     out = Out(ctx.find_root().obj["json"])
     if not output._stdin_isatty():
         raise api.ApiError("`fogar-gw configure` pregunta y aquí no hay terminal: en un script, "
-                           "`fogar-gw config set` o `fogar-gw onboard --answers FICHERO`.", 1)
+                           "`fogar-gw config set` o `fogar-gw onboard --answers FILE`.", 1)
     if not paths.config_file().is_file():
         raise api.ApiError("Todavía no hay configuración: ejecuta antes `fogar-gw onboard`.", 1)
     if not no_service:  # before asking anything: never restart another base's service

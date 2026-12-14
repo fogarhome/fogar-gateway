@@ -63,8 +63,8 @@ def _http_error(e: urllib.error.HTTPError) -> tuple[str, str]:
     if (300 <= e.code < 400 and (location == "cloudflareaccess.com" or location.endswith(".cloudflareaccess.com"))) or (
         e.code in (401, 403) and cf_header
     ):
-        return "protegida", "cloudflare_access"
-    return "inalcanzable", f"http_{e.code}"
+        return "protected", "cloudflare_access"
+    return "unreachable", f"http_{e.code}"
 
 
 def _network_error(e: BaseException) -> str:
@@ -75,13 +75,13 @@ def _network_error(e: BaseException) -> str:
         return "dns"
     if isinstance(reason, TimeoutError):
         return "timeout"
-    return "red"
+    return "network"
 
 
 def verify(url: str, instance_id: str | None, timeout: float = 4.0) -> tuple[str, str]:
     """Comprueba que `url` (raíz con «/» final) llega a ESTE gateway. Nunca lanza por la red."""
     if instance_id is None:
-        return "sin_verificar", "gateway_parado"
+        return "unverified", "gateway_stopped"
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
     try:
         with opener.open(f"{url}.well-known/fogar-gateway", timeout=timeout) as r:
@@ -89,14 +89,14 @@ def verify(url: str, instance_id: str | None, timeout: float = 4.0) -> tuple[str
     except urllib.error.HTTPError as e:
         return _http_error(e)
     except ValueError:  # JSON roto o no UTF-8: algo que no es Fogar
-        return "inalcanzable", "no_es_fogar"
+        return "unreachable", "not_fogar"
     except http.client.HTTPException:  # respuesta que no es HTTP válido
-        return "inalcanzable", "red"
+        return "unreachable", "network"
     except (OSError, urllib.error.URLError) as e:  # frontera de red: DNS, TLS, timeout, conexión
-        return "inalcanzable", _network_error(e)
+        return "unreachable", _network_error(e)
     if not isinstance(data, dict) or data.get("service") != "fogar-gateway":
-        return "inalcanzable", "no_es_fogar"
-    return ("ok", "") if data.get("instance_id") == instance_id else ("otro_gateway", "")
+        return "unreachable", "not_fogar"
+    return ("ok", "") if data.get("instance_id") == instance_id else ("other_gateway", "")
 
 
 @dataclass
@@ -104,7 +104,7 @@ class Route:
     kind: str  # public | tailscale_https | tailscale | lan
     url: str
     https: bool
-    status: str = "sin_verificar"
+    status: str = "unverified"
     detail: str = ""
     recommended: bool = False
 
@@ -254,7 +254,7 @@ def tailscale_routes(bind: str, port: int, exe: str = "tailscale", listening: bo
     if conflict := serve_port_conflict(serve, port, listening):
         # ese puerto de la tailnet habla TLS o es de otro: no se anuncia el http, y se marca el conflicto
         who = "`tailscale serve`" if conflict[1] else conflict[0]
-        routes.append(Route("tailscale", f"https://{dns}:{port}/", True, "conflicto",
+        routes.append(Route("tailscale", f"https://{dns}:{port}/", True, "conflict",
                             f"{who} ocupa el {port} de la tailnet: puede impedir que el gateway arranque"))
     elif https_port != port and bind in _ALL_INTERFACES:  # solo si escucha en la tailnet: también por HTTP directo
         routes.append(Route("tailscale", f"http://{dns}:{port}/", False))
@@ -289,10 +289,10 @@ def configured_public_urls() -> list[str]:
 
 def _rank(r: Route) -> int | None:
     """Rango de recomendación (menor = mejor); None si no se puede recomendar."""
-    if r.status in ("inalcanzable", "otro_gateway", "conflicto"):
+    if r.status in ("unreachable", "other_gateway", "conflict"):
         return None
     if r.kind == "public":
-        return 0 if r.status == "ok" else 1 if r.status == "protegida" else None
+        return 0 if r.status == "ok" else 1 if r.status == "protected" else None
     return {"tailscale_https": 2, "tailscale": 3, "lan": 4}.get(r.kind)
 
 
@@ -314,7 +314,7 @@ def _verify_route(r: Route, instance_id: str | None) -> None:
         r.status, r.detail = verify(r.url, instance_id)
     except Exception as e:  # noqa: BLE001 — frontera: una vía rota no debe tumbar el resto
         log.warning("access: verify falló kind=%s error=%s", r.kind, type(e).__name__)
-        r.status, r.detail = "inalcanzable", "red"
+        r.status, r.detail = "unreachable", "network"
 
 
 def collect(
@@ -334,8 +334,8 @@ def collect(
         lan = lan_route(bind, port)
     for r in routes:
         if instance_id is None and r.status == "ok":  # sin identidad no hay con qué confiar
-            r.status = "sin_verificar"
-    pending = [r for r in routes if r.status == "sin_verificar"]
+            r.status = "unverified"
+    pending = [r for r in routes if r.status == "unverified"]
     if pending:
         with ThreadPoolExecutor(max_workers=len(pending)) as ex:
             for _ in ex.map(lambda r: _verify_route(r, instance_id), pending):

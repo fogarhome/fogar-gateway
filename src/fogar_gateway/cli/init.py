@@ -16,6 +16,13 @@ from fogar_gateway.cli import config as cfg
 from fogar_gateway.cli.api import ApiError
 from fogar_gateway.cli.output import Out
 
+# --json carries the code; people read the Spanish sentence.
+CONFIG_TEXT = {"created": "creada, con un ADMIN_TOKEN aleatorio",
+               "exists": "ya existía, no se toca"}
+DB_TEXT = {"not_sqlite": "DATABASE_URL no es un fichero SQLite: no se crea nada",
+           "exists": "ya existía, no se toca (se migra sola al arrancar)",
+           "created": "creada y migrada"}
+
 
 @click.command()
 @click.pass_context
@@ -36,9 +43,9 @@ def _init(ctx: click.Context) -> None:
     try:
         with open(config, "x") as f:
             f.write(f"ADMIN_TOKEN={secrets.token_urlsafe(32)}\n")
-        config_state = "creada, con un ADMIN_TOKEN aleatorio"
+        config_state = "created"
     except FileExistsError:
-        config_state = "ya existía, no se toca"
+        config_state = "exists"
 
     settings, errors, _ = cfg.load()
     if errors:
@@ -47,9 +54,9 @@ def _init(ctx: click.Context) -> None:
         raise click.exceptions.Exit(1)
     db = paths.sqlite_file(settings.DATABASE_URL)
     if db is None:
-        db_state = "DATABASE_URL no es un fichero SQLite: no se crea nada"
+        db_state = "not_sqlite"
     elif db.exists():
-        db_state = "ya existía, no se toca (se migra sola al arrancar)"
+        db_state = "exists"
     else:
         from fogar_gateway.db import database
 
@@ -58,13 +65,14 @@ def _init(ctx: click.Context) -> None:
             database.run_migrations()
         finally:
             database.dispose_engine()
-        db_state = "creada y migrada"
+        db_state = "created"
 
     if out.as_json:
         out.json({"base": str(paths.home()), "config": {"path": str(config), "state": config_state},
                   "db": {"path": str(db) if db else None, "state": db_state}})
         return
-    out.pairs([("base", paths.home()), ("configuración", f"{config}: {config_state}"),
-               ("BD", f"{db}: {db_state}" if db else db_state)])
+    config_text, db_text = CONFIG_TEXT[config_state], DB_TEXT[db_state]
+    out.pairs([("base", paths.home()), ("configuración", f"{config}: {config_text}"),
+               ("BD", f"{db}: {db_text}" if db else db_text)])
     if ctx.find_root().invoked_subcommand != "onboard":  # el asistente ya es el paso siguiente
         out.message("Siguiente paso: completa config.env (OPENCLAW_TOKEN…) y arranca con `fogar-gw serve`.")
