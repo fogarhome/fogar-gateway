@@ -1217,7 +1217,7 @@ def test_dashboard_loopback_with_a_route_shows_it(gw, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(("status", "expected"),
-                         [("ok", "https://gw.example.com/"), ("inalcanzable", None)])
+                         [("ok", "https://gw.example.com/"), ("unreachable", None)])
 def test_dashboard_waits_on_the_recommended_url_or_none(gw, tty, monkeypatch, status, expected):
     seen = []
     monkeypatch.setattr(onboard_mod, "_wait_dashboard", lambda ctx, out, url: seen.append(url))

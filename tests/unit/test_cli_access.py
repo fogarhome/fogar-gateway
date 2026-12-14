@@ -10,7 +10,7 @@ from fogar_gateway.cli import access as cli_access
 from fogar_gateway.cli import app
 
 ROUTES = [
-    access_mod.Route("tailscale", "http://100.1.2.3:8004", False, "sin_verificar", "", True),
+    access_mod.Route("tailscale", "http://100.1.2.3:8004", False, "unverified", "", True),
     access_mod.Route("lan", "http://192.168.1.5:8004", False),
 ]
 
@@ -36,6 +36,15 @@ def test_access_json(base):
     assert isinstance(data["docker"], bool)
 
 
+def test_access_json_route_status_and_detail_are_english_codes(base, monkeypatch):
+    routes = [access_mod.Route("public", "https://a.example/", True, "unreachable", "network"),
+              access_mod.Route("public", "https://b.example/", True, "other_gateway"),
+              access_mod.Route("lan", "http://192.168.1.5:8004", False)]
+    monkeypatch.setattr(access_mod, "collect", lambda *a, **k: routes)
+    got = [(r["status"], r["detail"]) for r in json.loads(run("--json", "access").output)["routes"]]
+    assert got == [("unreachable", "network"), ("other_gateway", ""), ("unverified", "")]
+
+
 def test_access_gateway_down_exits_zero(base, monkeypatch):
     monkeypatch.setattr(cli_access, "gateway_instance_id", lambda url: None)
     r = run("access")
@@ -58,10 +67,12 @@ def test_access_https_recommended_has_no_hint(base, monkeypatch):
 
 
 @pytest.mark.parametrize("status,detail,words", [
-    ("protegida", "", "protegida con Cloudflare Access: no la he podido comprobar"),
-    ("inalcanzable", "timeout", "no responde (timeout)"),
-    ("otro_gateway", "", "llega a otro gateway"),
-    ("sin_verificar", "", "sin comprobar"),
+    ("protected", "", "protegida con Cloudflare Access: no la he podido comprobar"),
+    ("unreachable", "timeout", "no responde (timeout)"),
+    ("unreachable", "network", "no responde (red)"),
+    ("unreachable", "not_fogar", "no responde (no es Fogar)"),
+    ("other_gateway", "", "llega a otro gateway"),
+    ("unverified", "", "sin comprobar"),
 ])
 def test_status_words(base, monkeypatch, status, detail, words):
     rt = access_mod.Route("lan", "http://h:1", False, status, detail)

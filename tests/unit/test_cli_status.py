@@ -183,7 +183,7 @@ def test_status_shows_routes_people_devices_and_paths(use_api):
 def test_status_warns_about_serve_on_the_gateway_port(use_api, _local):
     # #470: el serve antiguo en el 8004 impide arrancar al gateway tras un reinicio.
     _local["routes"] = [Route("tailscale_https", "https://casa.ts.net/", True, recommended=True),
-                        Route("tailscale", "https://casa.ts.net:8004/", True, "conflicto",
+                        Route("tailscale", "https://casa.ts.net:8004/", True, "conflict",
                               "`tailscale serve` ocupa el 8004 de la tailnet: puede impedir que el gateway arranque")]
     use_api(api_ok())
     r = run("status")
@@ -191,7 +191,7 @@ def test_status_warns_about_serve_on_the_gateway_port(use_api, _local):
 
 
 def test_status_hints_a_serve_on_the_gateway_port_that_does_not_answer_https(use_api, _local):
-    _local["routes"] = [Route("tailscale_https", "https://casa.ts.net:8004/", True, "inalcanzable", "tls"),
+    _local["routes"] = [Route("tailscale_https", "https://casa.ts.net:8004/", True, "unreachable", "tls"),
                         Route("lan", "http://192.168.1.5:8004/", False, recommended=True)]
     use_api(api_ok())
     r = run("status")

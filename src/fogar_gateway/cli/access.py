@@ -81,13 +81,17 @@ def disable_serve(port: int, exe: str = "tailscale", timeout: float = 15) -> tup
     return "error", _first_line(f"{r.stdout}\n{r.stderr}") or f"exit {r.returncode}"
 
 
+# Route `detail` codes of `access.verify` that read better in Spanish; the others (tls, dns, ...) are shown as is.
+DETAIL_ES = {"network": "red", "not_fogar": "no es Fogar", "gateway_stopped": "gateway parado"}
+
+
 def _status_text(r: Any) -> str:
     return {
         "ok": "verificada",
-        "protegida": "protegida con Cloudflare Access: no la he podido comprobar",
-        "inalcanzable": f"no responde ({r.detail})",
-        "otro_gateway": "llega a otro gateway",
-        "conflicto": r.detail,
+        "protected": "protegida con Cloudflare Access: no la he podido comprobar",
+        "unreachable": f"no responde ({DETAIL_ES.get(r.detail, r.detail)})",
+        "other_gateway": "llega a otro gateway",
+        "conflict": r.detail,
     }.get(r.status, "sin comprobar")
 
 

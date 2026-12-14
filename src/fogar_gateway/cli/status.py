@@ -166,7 +166,7 @@ def _hint(out: Out, local: dict[str, Any]) -> None:
     rec = next((r for r in local["routes"] if r["recommended"]), None)
     if (rec is None or not rec["https"]) and not acc.in_docker():
         out.note("→ Sin HTTPS: fogar-gw access setup")
-    if conflict := next((r for r in local["routes"] if r["status"] == "conflicto"), None):
+    if conflict := next((r for r in local["routes"] if r["status"] == "conflict"), None):
         out.note(f"→ {conflict['detail']}: fogar-gw access setup lo explica y, si es nuestro, lo mueve")
     from fogar_gateway.cli import serve
 

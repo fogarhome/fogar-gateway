@@ -43,9 +43,9 @@ const direccionHa = ref<{ url: string | null; lan: boolean } | undefined>()
 // El mDNS no cruza la tailnet: «Descubiertos» solo vale en la LAN, y mientras el gateway se anuncie (en vivo).
 const descubiertos = computed(() => direccionHa.value?.lan === true && live.state?.mdns?.state === 'announced')
 
-// Como `access._rank` del gateway, pero sin «protegida»: un Cloudflare Access delante no lo atraviesa la integración.
+// Como `access._rank` del gateway, pero sin `protected`: un Cloudflare Access delante no lo atraviesa la integración.
 const utilParaHa = (r: AccessRoute): boolean =>
-  r.kind === 'public' ? r.status === 'ok' : !['inalcanzable', 'otro_gateway', 'conflicto'].includes(r.status)
+  r.kind === 'public' ? r.status === 'ok' : !['unreachable', 'other_gateway', 'conflict'].includes(r.status)
 // Emparejar un `ha` sustituye al anterior (solo hay un puente vivo): el aviso nombra el que hay ahora.
 const haEmparejados = computed(() =>
   clients.items.filter((c) => c.client_type === 'ha' && !c.user_id && c.scopes?.includes('homeassistant:bridge')).map((c) => c.name).join(', '),

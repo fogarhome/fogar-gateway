@@ -125,7 +125,7 @@ def test_lan_route_all_interfaces(monkeypatch):
 def test_route_as_dict():
     assert Route("lan", "u", False).as_dict() == {
         "kind": "lan", "url": "u", "https": False,
-        "status": "sin_verificar", "detail": "", "recommended": False,
+        "status": "unverified", "detail": "", "recommended": False,
     }
 
 
@@ -170,15 +170,15 @@ def test_own_serve_on_gateway_port_with_the_gateway_listening_is_a_normal_https_
     # 5.2.1: tailscaled solo ocupa la IP de la tailnet; si el gateway escucha, arrancó bien
     routes = tailscale_routes("0.0.0.0", 8004, make_ts(serve=_serve("8004")), listening=True)
     assert [(r.kind, r.url, r.https, r.status) for r in routes] == [
-        ("tailscale_https", "https://gh.tail1.ts.net:8004/", True, "sin_verificar")
+        ("tailscale_https", "https://gh.tail1.ts.net:8004/", True, "unverified")
     ]
-    assert not any(r.status == "conflicto" for r in routes)
+    assert not any(r.status == "conflict" for r in routes)
 
 
 def test_own_serve_on_gateway_port_is_a_conflict_if_listening_cannot_be_checked(make_ts):
     routes = tailscale_routes("0.0.0.0", 8004, make_ts(serve=_serve("8004")), listening=False)
     assert [(r.kind, r.url, r.https, r.status) for r in routes] == [
-        ("tailscale", "https://gh.tail1.ts.net:8004/", True, "conflicto")
+        ("tailscale", "https://gh.tail1.ts.net:8004/", True, "conflict")
     ]
     assert "`tailscale serve` ocupa el 8004" in routes[0].detail
     assert "puede impedir que el gateway arranque" in routes[0].detail
@@ -189,8 +189,8 @@ def test_two_serves_to_the_gateway_keep_the_new_route_and_mark_the_old_one(make_
     both = {"TCP": {**old["TCP"], **new["TCP"]}, "Web": {**old["Web"], **new["Web"]}}
     routes = tailscale_routes("0.0.0.0", 8004, make_ts(serve=both))
     assert [(r.kind, r.url, r.status) for r in routes] == [
-        ("tailscale_https", "https://gh.tail1.ts.net/", "sin_verificar"),
-        ("tailscale", "https://gh.tail1.ts.net:8004/", "conflicto"),
+        ("tailscale_https", "https://gh.tail1.ts.net/", "unverified"),
+        ("tailscale", "https://gh.tail1.ts.net:8004/", "conflict"),
     ]
     assert all(r.url != "http://gh.tail1.ts.net:8004/" for r in routes)
 
@@ -200,8 +200,8 @@ def test_two_serves_to_the_gateway_with_it_listening_have_no_conflict(make_ts):
     both = {"TCP": {**old["TCP"], **new["TCP"]}, "Web": {**old["Web"], **new["Web"]}}
     routes = tailscale_routes("0.0.0.0", 8004, make_ts(serve=both), listening=True)
     assert (routes[0].kind, routes[0].url, routes[0].status) == (
-        "tailscale_https", "https://gh.tail1.ts.net/", "sin_verificar")
-    assert not any(r.status == "conflicto" for r in routes)
+        "tailscale_https", "https://gh.tail1.ts.net/", "unverified")
+    assert not any(r.status == "conflict" for r in routes)
 
 
 def test_foreign_serve_on_gateway_port_is_a_conflict_too(make_ts):
@@ -209,18 +209,18 @@ def test_foreign_serve_on_gateway_port_is_a_conflict_too(make_ts):
     serve["Web"] = {k: {"Handlers": {"/": {"Proxy": "http://127.0.0.1:9999"}}} for k in serve["Web"]}
     for listening in (False, True):  # un serve ajeno es conflicto aunque el gateway escuche
         routes = tailscale_routes("0.0.0.0", 8004, make_ts(serve=serve), listening=listening)
-        assert [(r.status, r.https) for r in routes] == [("conflicto", True)]
+        assert [(r.status, r.https) for r in routes] == [("conflict", True)]
         assert "http://127.0.0.1:9999 ocupa el 8004" in routes[0].detail
 
 
 def test_conflict_route_is_never_recommended():
-    r = Route("tailscale", "https://x:8004/", True, "conflicto")
+    r = Route("tailscale", "https://x:8004/", True, "conflict")
     assert not recommend([r])[0].recommended
 
 
 def test_https_route_on_443_keeps_old_behaviour(make_ts):
     routes = tailscale_routes("0.0.0.0", 8004, make_ts(serve=_serve("443")))
     assert [(r.kind, r.url, r.status) for r in routes] == [
-        ("tailscale_https", "https://gh.tail1.ts.net/", "sin_verificar"),
-        ("tailscale", "http://gh.tail1.ts.net:8004/", "sin_verificar"),
+        ("tailscale_https", "https://gh.tail1.ts.net/", "unverified"),
+        ("tailscale", "http://gh.tail1.ts.net:8004/", "unverified"),
     ]

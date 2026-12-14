@@ -25,11 +25,11 @@ def _sleep(seconds: float) -> None:
 
 
 def _usable_for_ha(r: dict[str, Any]) -> bool:
-    """Una vía por la que llega la integración de HA (#481): como `access._rank`, pero sin «protegida»
+    """Una vía por la que llega la integración de HA (#481): como `access._rank`, pero sin `protected`
     (un Cloudflare Access delante no lo atraviesa la integración)."""
     if r.get("kind") == "public":
         return r.get("status") == "ok"
-    return r.get("status") not in ("inalcanzable", "otro_gateway", "conflicto")
+    return r.get("status") not in ("unreachable", "other_gateway", "conflict")
 
 
 def _ha_address(client: api.Api) -> tuple[str | None, bool, bool]:
@@ -39,8 +39,8 @@ def _ha_address(client: api.Api) -> tuple[str | None, bool, bool]:
     timeout, client.timeout = client.timeout, ACCESS_TIMEOUT_S
     try:
         routes = client.request("GET", "/system/access")["routes"]
-        # el serve antiguo en el 8004 (#470) sale como `conflicto`; si hay uno nuevo, ya no importa
-        old_serve = (any(r.get("status") == "conflicto" for r in routes)
+        # el serve antiguo en el 8004 (#470) sale como `conflict`; si hay uno nuevo, ya no importa
+        old_serve = (any(r.get("status") == "conflict" for r in routes)
                      and not any(r.get("kind") == "tailscale_https" and _usable_for_ha(r) for r in routes))
         rec = next((r for r in routes if _usable_for_ha(r)), None)
         if rec is None:
