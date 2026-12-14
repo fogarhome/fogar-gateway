@@ -436,15 +436,19 @@ def _config_path() -> Path:
     return path
 
 
-def validate_value(key: str, value: str | None) -> None:
-    """Lo que `_apply` comprueba antes de escribir KEY=value (None = quitarlo); lanza `ApiError`
-    (campo y tipo de error, nunca el valor). No toca ningún fichero. También lo usa la API del
-    dashboard (`api/config_routes.py`)."""
+def single_line(key: str, value: str | None) -> None:
     # Una sola línea de config.env: splitlines también corta en \x0b, \x0c, \x85, \u2028... y un
     # NUL no se puede pasar a os.environ (F-r8-1, F-r8-3). También para `onboard`.
     if value is not None and (value.splitlines() not in ([], [value]) or "\0" in value):
         raise api.ApiError(f"El valor de {key} no puede tener saltos de línea ni caracteres "
                            "nulos. No se ha escrito nada.", 1)
+
+
+def validate_value(key: str, value: str | None) -> None:
+    """Lo que `_apply` comprueba antes de escribir KEY=value (None = quitarlo); lanza `ApiError`
+    (campo y tipo de error, nunca el valor). No toca ningún fichero. También lo usa la API del
+    dashboard (`api/config_routes.py`)."""
+    single_line(key, value)
     if key == "ADMIN_TOKEN":
         from fogar_gateway.core.startup_checks import ADMIN_TOKEN_MIN_LEN, admin_token_too_short
 

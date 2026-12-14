@@ -404,6 +404,33 @@ def test_a_config_env_that_does_not_validate_is_409_with_field_and_type_only(env
     _no_leak(r.text)
 
 
+def test_without_its_audit_row_nothing_is_written_and_nothing_restarts(env, owner, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from fogar_gateway.services.audit import AuditUnavailable
+
+    monkeypatch.setattr(config_routes, "audit_required", AsyncMock(side_effect=AuditUnavailable))
+    before = env.path.read_bytes()
+    r = _put(env, owner, {"stt_endpointing_ms": 0})
+    assert r.status_code == 503 and r.json()["detail"] == {"code": "audit_unavailable"}
+    assert env.path.read_bytes() == before
+    monkeypatch.setattr(supervisor, "detect", lambda: "systemd")
+    monkeypatch.setattr(supervisor, "restart", lambda kind: pytest.fail("restarted without a row"))
+    assert env.client.post(RESTART, headers=owner).status_code == 503
+
+
+def test_secrets_skip_the_env_based_validation_but_not_the_one_line_rule(env, owner, monkeypatch):
+    seen = []
+    real = cfg.validate_value
+    monkeypatch.setattr(cfg, "validate_value", lambda key, value: (seen.append(key), real(key, value))[1])
+    assert _put(env, owner, {"stt": {"provider": "fogar", "token": NEW_STT},
+                             "stt_endpointing_ms": 300}).status_code == 200
+    assert seen == ["STT_ENDPOINTING_MS"]  # a secret never goes through os.environ in this process
+    r = _put(env, owner, {"tts": {"provider": "fogar", "token": "a\nTTS_PROVIDER=off"}})
+    assert r.status_code == 422 and r.json()["results"][0]["part"] == "tts"
+    assert "TTS_PROVIDER=off" not in env.path.read_text()
+
+
 def test_the_audit_keys_fit_the_column_in_chunks():
     chunks = config_routes._key_chunks(list(config_routes.VOICE_KEYS))
     assert len(chunks) == 2 and all(len(c) <= 128 for c in chunks)

@@ -223,7 +223,13 @@ def _rules(settings: Any, saved: dict[str, str], proposed: dict[str, str],
         if proposed[key] == saved[key]:
             continue
         try:
-            cfg.validate_value(key, proposed[key])
+            if key in SECRET_KEYS:
+                # Free text with no type rules, and `validate_value` would pass it through
+                # os.environ for a moment (fine in a CLI process, not in this one): only the
+                # one-line check.
+                cfg.single_line(key, proposed[key])
+            else:
+                cfg.validate_value(key, proposed[key])
         except ApiError as e:  # field and error type, never the value
             bad.append(_invalid(_PART[key], e.message))
     for kind, (provider_key, url_key, _) in KINDS.items():  # config.env stores host:port
