@@ -80,32 +80,49 @@ def _mdns(block: Any) -> str | None:
     }.get(str(state), str(state))
 
 
-def _service_line() -> str:
+# The JSON carries the state code; people read the Spanish line.
+SERVICE_TEXT = {
+    "no_systemd": "sin servicio (no hay systemd)",
+    "not_installed": "no instalado: fogar-gw install",
+    "unreadable": "unidad ilegible",
+    "active": "systemd de usuario · activado",
+    "inactive": "systemd de usuario · parado",
+    "unknown": "systemd de usuario · no se sabe",
+}
+
+
+def _service_state() -> dict[str, str]:
     from fogar_gateway.cli import service as svc
 
     if shutil.which("systemctl") is None:
-        return "sin servicio (no hay systemd)"
+        return {"state": "no_systemd"}
     unit = svc.unit_path()
     if not unit.exists():
-        return "no instalado: fogar-gw install"
+        return {"state": "not_installed"}
     # Sin la variable en la unidad, systemd usa la base por defecto (como own_unit_or_fail).
     try:
         theirs = svc._unit_home(unit) or (Path.home() / ".fogar-gateway").resolve()
     except OSError:
-        return "unidad ilegible"
+        return {"state": "unreadable"}
     if theirs != paths.home().resolve():
-        return f"instalado para otra base ({theirs})"
-    return "systemd de usuario · " + _active_text(svc.UNIT_NAME)
+        return {"state": "other_base", "home": str(theirs)}
+    return {"state": _active_state(svc.UNIT_NAME)}
 
 
-def _active_text(unit_name: str) -> str:
+def _service_line(service: dict[str, str]) -> str:
+    if service["state"] == "other_base":
+        return f"instalado para otra base ({service['home']})"
+    return SERVICE_TEXT[service["state"]]
+
+
+def _active_state(unit_name: str) -> str:
     """`systemctl is-active` con plazo: un systemd colgado no cuelga `status`."""
     try:
         rc = subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit_name],
                             capture_output=True, timeout=3, check=False).returncode
     except (subprocess.TimeoutExpired, OSError):
-        return "no se sabe"
-    return "activado" if rc == 0 else "parado"
+        return "unknown"
+    return "active" if rc == 0 else "inactive"
 
 
 def _local(settings: Any, instance_id: str | None) -> dict[str, Any]:
@@ -116,7 +133,7 @@ def _local(settings: Any, instance_id: str | None) -> dict[str, Any]:
                          listening=instance_id is not None)  # responde: escucha
     db = paths.sqlite_file(settings.DATABASE_URL)
     return {
-        "service": _service_line(),
+        "service": _service_state(),
         "routes": [r.as_dict() for r in routes],
         "paths": {"home": str(paths.home()), "config": str(paths.config_file()),
                   "db": str(db) if db else "-"},
@@ -138,7 +155,7 @@ def _local_rows(local: dict[str, Any]) -> list[tuple[str, Any]]:
     p = local["paths"]
     db = p["db"].removeprefix(p["home"] + "/")
     return [
-        ("servicio", local["service"]),
+        ("servicio", _service_line(local["service"])),
         ("entrar", routes[0] if routes else "ninguna vía"),
         *[("", line) for line in routes[1:]],
         ("datos", f"{p['home']}  ({Path(p['config']).name} · {db})"),
@@ -149,7 +166,7 @@ def _hint(out: Out, local: dict[str, Any]) -> None:
     rec = next((r for r in local["routes"] if r["recommended"]), None)
     if (rec is None or not rec["https"]) and not acc.in_docker():
         out.note("→ Sin HTTPS: fogar-gw access setup")
-    if conflict := next((r for r in local["routes"] if r["status"] == "conflicto"), None):
+    if conflict := next((r for r in local["routes"] if r["status"] == "conflict"), None):
         out.note(f"→ {conflict['detail']}: fogar-gw access setup lo explica y, si es nuestro, lo mueve")
     from fogar_gateway.cli import serve
 
@@ -157,7 +174,7 @@ def _hint(out: Out, local: dict[str, Any]) -> None:
     if any(r["kind"] == "tailscale_https" and r["status"] != "ok" and urlsplit(r["url"]).port == serve.PORT
            for r in local["routes"]):
         out.note(f"→ `tailscale serve` del {serve.PORT} no responde por HTTPS: `fogar-gw access setup` lo mueve")
-    if local["service"].startswith("no instalado"):
+    if local["service"]["state"] == "not_installed":
         out.note("→ Para que arranque solo: fogar-gw install")
 
 
@@ -198,7 +215,7 @@ def status(ctx: click.Context) -> None:
     access = openclaw_access.short(orch)
     sessions = state.get("totals", {}).get("sessions_active", "?")
     who = f"{len(people)} · {', '.join(f'{n} (dueño)' for n in owners)}" if owners else (
-        f"{len(people)} · sin dueño: créalo con `fogar-gw users add NOMBRE --role owner`")
+        f"{len(people)} · sin dueño: créalo con `fogar-gw users add USERNAME --role owner`")
     local_rows = _local_rows(local)
     out.pairs(
         [

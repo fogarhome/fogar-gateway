@@ -139,13 +139,13 @@ def test_pair_scopes_go_in_the_template_and_are_shown(use_api):
 
 
 def route(kind, url, **kw):
-    return {"kind": kind, "url": url, "https": url.startswith("https"), "status": "sin_verificar",
+    return {"kind": kind, "url": url, "https": url.startswith("https"), "status": "unverified",
             "detail": "", "recommended": False, **kw}
 
 
 TS = route("tailscale_https", "https://casa.tail1234.ts.net/", status="ok", recommended=True)
 LAN = route("lan", "http://192.168.1.5:8004/")
-CONFLICT = route("tailscale", "https://casa.tail1234.ts.net:8004/", status="conflicto")
+CONFLICT = route("tailscale", "https://casa.tail1234.ts.net:8004/", status="conflict")
 ACCESS = ("GET", "/system/access")
 STATE = ("GET", "/system/state")
 
@@ -226,8 +226,8 @@ def test_pair_ha_keeps_the_address_when_the_state_read_fails(use_api):
 
 
 def test_pair_ha_skips_a_public_url_behind_cloudflare_access(use_api):
-    # la integración de HA no atraviesa un Access: se salta la «protegida» aunque sea la recomendada
-    public = route("public", "https://casa.example.com/", status="protegida", recommended=True)
+    # la integración de HA no atraviesa un Access: se salta la `protected` aunque sea la recomendada
+    public = route("public", "https://casa.example.com/", status="protected", recommended=True)
     use_api(PollingApi([], responses={ACCESS: {"routes": [public, {**TS, "recommended": False}, LAN]}}))
     r = run("pair", "--no-wait", "--type", "ha")
     assert "Dirección en Home Assistant: https://casa.tail1234.ts.net\n" in r.output

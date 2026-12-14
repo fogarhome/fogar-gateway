@@ -9,28 +9,28 @@ def test_recommend_order():
         [
             Route("lan", "http://l/", False),
             Route("tailscale_https", "https://t/", True, "ok"),
-            Route("public", "https://p/", True, "protegida"),
+            Route("public", "https://p/", True, "protected"),
         ]
     )
     assert [r.kind for r in rs] == ["public", "tailscale_https", "lan"]
     assert [r.recommended for r in rs] == [True, False, False]
 
 
-def test_public_ok_beats_public_protegida():
+def test_public_ok_beats_public_protected():
     rs = recommend(
-        [Route("public", "https://a/", True, "protegida"), Route("public", "https://b/", True, "ok")]
+        [Route("public", "https://a/", True, "protected"), Route("public", "https://b/", True, "ok")]
     )
     assert [r.url for r in rs] == ["https://b/", "https://a/"] and rs[0].recommended
 
 
 def test_unreachable_public_not_recommended():
-    rs = recommend([Route("public", "https://p/", True, "inalcanzable"), Route("lan", "http://l/", False)])
+    rs = recommend([Route("public", "https://p/", True, "unreachable"), Route("lan", "http://l/", False)])
     assert [r.kind for r in rs] == ["lan", "public"]
     assert [r.recommended for r in rs] == [True, False]
 
 
 def test_no_recommendable_route():
-    rs = recommend([Route("public", "https://p/", True, "otro_gateway")])
+    rs = recommend([Route("public", "https://p/", True, "other_gateway")])
     assert not any(r.recommended for r in rs)
 
 
@@ -60,7 +60,7 @@ def test_collect_lan_never_verified(monkeypatch):
     rs = collect("0.0.0.0", 8004, ["https://p/"], "iid", docker=False)
     assert sorted(seen) == ["http://t:8004/", "https://p/"]
     assert [r.kind for r in rs] == ["public", "tailscale", "lan"]
-    assert rs[-1].status == "sin_verificar"
+    assert rs[-1].status == "unverified"
 
 
 def test_collect_never_raises_on_verify_error(monkeypatch):
@@ -72,7 +72,7 @@ def test_collect_never_raises_on_verify_error(monkeypatch):
     monkeypatch.setattr(access, "lan_route", lambda b, p: Route("lan", "http://l/", False))
     rs = collect("0.0.0.0", 8004, ["https://p/"], "iid", docker=False)
     assert rs[0].kind == "lan" and rs[0].recommended
-    assert rs[1].status == "inalcanzable"
+    assert rs[1].status == "unreachable"
 
 
 def test_configured_public_urls_env_wins(monkeypatch, tmp_path):
@@ -135,4 +135,4 @@ def test_collect_does_not_verify_trusted_routes(monkeypatch):
 def test_trusted_route_falls_back_without_instance_id(monkeypatch):
     _trusted(monkeypatch)
     rs = collect("0.0.0.0", 8004, [], None, docker=False)
-    assert rs[0].status == "sin_verificar"
+    assert rs[0].status == "unverified"

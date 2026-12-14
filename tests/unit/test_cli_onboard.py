@@ -101,7 +101,7 @@ def gw(monkeypatch, tmp_path, use_api):
     monkeypatch.setattr(access_mod, "tailscale_routes", lambda *a, **k: [])  # sin tailscale real
     monkeypatch.setattr(onboard_mod, "gateway_instance_id", lambda url: None)  # sin red
     monkeypatch.setattr(doctor, "run_checks", lambda url, token: [
-        {"level": "fail", "check": "orquestador", "detail": "aviso del doctor"}])
+        {"level": "fail", "check": "orchestrator", "detail": "aviso del doctor"}])
     for name in ("verify_openclaw", "verify_fogar_stt", "verify_fogar_tts", "verify_elevenlabs"):
         monkeypatch.setattr(verify, name, verifier(name))
     monkeypatch.setattr(verify, "detect_openclaw", detect)
@@ -888,7 +888,7 @@ def test_answers_without_owner_only_warn(gw, tmp_path):
     r = onboard(write_answers(tmp_path))
     assert r.exit_code == 0, r.output
     assert not [c for c in gw.api.calls if c[:2] == ("POST", "/home/users")]
-    assert "fogar-gw users add NOMBRE --role owner" in r.output
+    assert "fogar-gw users add USERNAME --role owner" in r.output
 
 
 @pytest.mark.parametrize("owner", [{"username": "ana", "display_name": "Ana", "password": "corta"},
@@ -1158,7 +1158,7 @@ def test_onboard_answers_tailscale_permission_never_runs_sudo(gw, tmp_path, monk
     monkeypatch.setattr(access_mod, "serve_status", lambda exe="tailscale": {})
     tried = []
     monkeypatch.setattr(cli_access, "enable_serve",
-                        lambda port, gw_port, exe="tailscale": tried.append(port) or ("permiso", ""))
+                        lambda port, gw_port, exe="tailscale": tried.append(port) or ("permission", ""))
     monkeypatch.setattr(cli_access.subprocess, "run",
                         lambda *a, **k: pytest.fail("sudo sin terminal"))
     r = onboard(write_answers(tmp_path, access={"tailscale_serve": True}))
@@ -1217,7 +1217,7 @@ def test_dashboard_loopback_with_a_route_shows_it(gw, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(("status", "expected"),
-                         [("ok", "https://gw.example.com/"), ("inalcanzable", None)])
+                         [("ok", "https://gw.example.com/"), ("unreachable", None)])
 def test_dashboard_waits_on_the_recommended_url_or_none(gw, tty, monkeypatch, status, expected):
     seen = []
     monkeypatch.setattr(onboard_mod, "_wait_dashboard", lambda ctx, out, url: seen.append(url))

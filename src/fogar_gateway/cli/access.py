@@ -50,7 +50,7 @@ def _first_line(out: str) -> str:
 
 def enable_serve(port: int, gw_port: int, exe: str = "tailscale",
                  timeout: float = 15) -> tuple[str, str]:
-    """`tailscale serve --bg` hacia el gateway: ("ok"|"permiso"|"https_off"|"error", detalle). No lanza."""
+    """`tailscale serve --bg` hacia el gateway: ("ok"|"permission"|"https_off"|"error", detail). No lanza."""
     try:
         r = _run_tailscale(["serve", "--bg", f"--https={port}", f"http://127.0.0.1:{gw_port}"], exe, timeout)
     except subprocess.TimeoutExpired as e:  # sin HTTPS en la tailnet imprime el enlace y espera
@@ -64,7 +64,7 @@ def enable_serve(port: int, gw_port: int, exe: str = "tailscale",
         return "ok", ""
     out = f"{r.stdout}\n{r.stderr}"
     if "Access denied" in out or "--operator" in out:
-        return "permiso", ""
+        return "permission", ""
     if m := re.search(r"https://login\.tailscale\.com/\S+", out):
         return "https_off", m.group(0)
     return "error", _first_line(out) or f"exit {r.returncode}"
@@ -81,13 +81,17 @@ def disable_serve(port: int, exe: str = "tailscale", timeout: float = 15) -> tup
     return "error", _first_line(f"{r.stdout}\n{r.stderr}") or f"exit {r.returncode}"
 
 
+# Route `detail` codes of `access.verify` that read better in Spanish; the others (tls, dns, ...) are shown as is.
+DETAIL_ES = {"network": "red", "not_fogar": "no es Fogar"}
+
+
 def _status_text(r: Any) -> str:
     return {
         "ok": "verificada",
-        "protegida": "protegida con Cloudflare Access: no la he podido comprobar",
-        "inalcanzable": f"no responde ({r.detail})",
-        "otro_gateway": "llega a otro gateway",
-        "conflicto": r.detail,
+        "protected": "protegida con Cloudflare Access: no la he podido comprobar",
+        "unreachable": f"no responde ({DETAIL_ES.get(r.detail, r.detail)})",
+        "other_gateway": "llega a otro gateway",
+        "conflict": r.detail,
     }.get(r.status, "sin comprobar")
 
 
@@ -192,7 +196,7 @@ def _tailscale(out: Out, interactive: bool, gw_port: int) -> bool:
             if legacy:  # primero el nuevo y luego quitar el viejo: si algo falla, queda alguno
                 _disable_old(out, gw_port)
             return True
-        if result == "permiso":
+        if result == "permission":
             user = real_user()
             out.message("Tailscale necesita permiso para que tu usuario lo configure: "
                         f"`sudo tailscale set --operator={user}`")

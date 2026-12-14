@@ -236,7 +236,7 @@ async function crear(): Promise<void> {
     <p v-if="compartido" class="aviso">
       Las personas con el agente «compartido» hablan con el mismo agente de OpenClaw: su memoria es común aunque las
       conversaciones sean privadas, y puede contar en un sitio algo dicho en otro. Para separarlos, dale a cada una su
-      agente (<code>fogar-gw users edit USUARIO --agent NOMBRE</code>).
+      agente (<code>fogar-gw users edit REF --agent AGENT</code>).
     </p>
     <p v-if="home" class="fg-meta">Lo común lo atiende «{{ home.agent ?? 'el agente por defecto' }}».</p>
     <p v-if="home && aparatosError" class="fg-meta">

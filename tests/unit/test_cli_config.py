@@ -50,8 +50,22 @@ def test_show_json_masks_secrets(home):
     r = run("--json", "config", "show")
     data = json.loads(r.output)
     assert data["LOG_FORMAT"] == {"value": "json", "origin": str(home / "config.env")}
-    assert data["ADMIN_TOKEN"]["value"] == "•••• (definido)"
+    assert data["ADMIN_TOKEN"]["value"] == "<set>"
     assert SECRET not in r.output
+
+
+def test_json_origins_and_empty_secret_are_english_codes(home, monkeypatch):
+    monkeypatch.setenv("TTS_WS_URL", "tts.local:8005")
+    data = json.loads(run("--json", "config", "show").output)
+    assert data["TTS_WS_URL"]["origin"] == "env"
+    assert data["TURN_TIMEOUT_S"]["origin"] == "default"
+    assert data["TRANSCRIBER_TOKEN"] == {"value": "<empty>", "origin": "default"}
+    assert json.loads(run("--json", "config", "get", "TURN_TIMEOUT_S").output)["origin"] == "default"
+
+
+def test_set_human_output_masks_the_secret_in_spanish(home):
+    r = run("config", "set", "OPENCLAW_TOKEN", "-", input="guardado-abc\n")
+    assert "OPENCLAW_TOKEN=•••• (definido)" in r.output and "guardado-abc" not in r.output
 
 
 def test_get_is_case_insensitive(home):
@@ -63,7 +77,7 @@ def test_get_is_case_insensitive(home):
 def test_get_secret_is_masked(home):
     r = run("--json", "config", "get", "ADMIN_TOKEN")
     assert SECRET not in r.output
-    assert json.loads(r.output)["value"] == "•••• (definido)"
+    assert json.loads(r.output)["value"] == "<set>"
 
 
 def test_get_unknown_suggests_and_exits_2(home):
@@ -111,7 +125,7 @@ def test_cwd_dotenv_is_never_read_even_if_broken(tmp_path):
         cwd=cwd, env=env, capture_output=True, text=True,
     )
     assert r.returncode == 0, r.stderr
-    assert json.loads(r.stdout)["value"] == "(vacío)"
+    assert json.loads(r.stdout)["value"] == "<empty>"
 
 
 def test_get_secret_plain_is_masked(home):
@@ -442,7 +456,7 @@ def test_set_report_masks_secret_and_ignores_environment(home, monkeypatch):
     monkeypatch.setenv("OPENCLAW_TOKEN", "del-entorno-xyz")
     r = run("--json", "config", "set", "OPENCLAW_TOKEN", "-", input="guardado-abc\n")
     assert r.exit_code == 0, r.output
-    assert json.loads(r.output)["value"] == "•••• (definido)"
+    assert json.loads(r.output)["value"] == "<set>"
     assert "guardado-abc" not in r.output and "del-entorno-xyz" not in r.output
     monkeypatch.setenv("TURN_TIMEOUT_S", "99")
     r = run("--json", "config", "set", "TURN_TIMEOUT_S", "30")

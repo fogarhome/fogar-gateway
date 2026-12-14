@@ -31,6 +31,9 @@ HEALTH_TIMEOUT_S = 45.0
 DOCKERENV = Path("/.dockerenv")
 NO_SERVICE_MSG = ("No hay servicio instalado. En Docker: `docker compose restart` / "
                   "`docker compose logs -f`. Para instalarlo: `fogar-gw install`.")
+# The data and --json carry the English code; the Spanish text is only for people.
+STATE_ES = {"unchanged": "sin cambios", "installed": "instalado", "started": "arrancado",
+            "stopped": "parado", "restarted": "reiniciado"}
 
 # TimeoutStopSec = stop_grace_period de docker-compose.yml; mayor que serve.GRACEFUL_SHUTDOWN_S.
 # Sin --create-db ni LOG_FORMAT: manda la configuración. Exit 3 = fallo de arranque que
@@ -215,7 +218,7 @@ def install(ctx: click.Context, exe: Path | None) -> None:
     db = paths.sqlite_file(settings.DATABASE_URL)
     if db is not None and not db.exists():
         raise ApiError(f"No hay BD en {db}. Ejecuta `fogar-gw init` (instalación nueva) o "
-                       "`fogar-gw migrate --from-docker <carpeta>`.", 1)
+                       "`fogar-gw migrate --from-docker DIR`.", 1)
     unit = unit_path()
     # Si nuestro servicio ya corre, el 8004 es suyo: se puede reinstalar o actualizar la unidad.
     active = unit.exists() and is_active()
@@ -226,7 +229,7 @@ def install(ctx: click.Context, exe: Path | None) -> None:
     home = paths.home()
     text = render_unit(exe, home)
     if unit.exists() and unit.read_text() == text:
-        state = "sin cambios"
+        state = "unchanged"
     else:
         if unit.exists():
             confirm(ctx, f"{unit} ya existe y es distinta. ¿Sobrescribirla?")
@@ -235,9 +238,9 @@ def install(ctx: click.Context, exe: Path | None) -> None:
         tmp.write_text(text)
         os.replace(tmp, unit)  # atómico: systemd nunca ve una unidad a medias
         systemctl_or_fail("daemon-reload")
-        state = "instalado"
+        state = "installed"
     systemctl_or_fail("enable", "--now", UNIT_NAME)
-    if active and state == "instalado":
+    if active and state == "installed":
         systemctl_or_fail("restart", UNIT_NAME)  # si no, seguiría corriendo el ejecutable viejo
     user = real_user()
     if not linger_enabled(user):
@@ -247,7 +250,7 @@ def install(ctx: click.Context, exe: Path | None) -> None:
     if out.as_json:
         out.json({"unit": str(unit), "exe": str(exe), "home": str(home), "state": state})
         return
-    out.pairs([("unidad", unit), ("ejecutable", exe), ("base", home), ("estado", state)])
+    out.pairs([("unidad", unit), ("ejecutable", exe), ("base", home), ("estado", STATE_ES[state])])
     out.message("Servicio en marcha.")
 
 
@@ -271,7 +274,7 @@ def uninstall(ctx: click.Context, purge: bool) -> None:
         return
     if not unit.exists():
         if out.as_json:
-            out.json({"unit": str(unit), "exe": None, "home": str(home), "state": "no instalado"})
+            out.json({"unit": str(unit), "exe": None, "home": str(home), "state": "not_installed"})
         else:
             out.message(f"El servicio no está instalado ({unit}).")
         return
@@ -279,7 +282,7 @@ def uninstall(ctx: click.Context, purge: bool) -> None:
     confirm(ctx, f"¿Quitar el servicio {UNIT_NAME}?")
     _remove_unit(unit)
     if out.as_json:
-        out.json({"unit": str(unit), "exe": None, "home": str(home), "state": "desinstalado"})
+        out.json({"unit": str(unit), "exe": None, "home": str(home), "state": "uninstalled"})
         return
     out.message(f"Servicio quitado. No se toca el directorio base ({home}): tus datos siguen ahí.")
 
@@ -345,16 +348,16 @@ def _purge(ctx: click.Context, out: Out, unit: Path, home: Path) -> None:
     except OSError as e:
         raise ApiError(f"No se ha podido borrar todo {home} ({type(e).__name__}): lo que queda "
                        "sigue ahí; revisa sus permisos y repite.", 1) from None
-    program = _uninstall_program() if ours else "pendiente"
+    program = _uninstall_program() if ours else "pending"
     if out.as_json:
-        out.json({"unit": str(unit), "exe": None, "home": str(home), "state": "purgado",
+        out.json({"unit": str(unit), "exe": None, "home": str(home), "state": "purged",
                   "program": program})
         return
     # click.echo, no out.message: tras `uv tool uninstall` ya no está rich (se importa al usarlo).
     if not ours:
         click.echo("El servicio y el programa son de otra base: no se han tocado.")
     click.echo(f"Borrado: {home}{' y el servicio' if removed else ''}.")
-    if program == "desinstalado":
+    if program == "uninstalled":
         click.echo("Programa desinstalado (uv tool uninstall fogar-gateway).")
     elif ours:
         click.echo("Quita el programa con: uv tool uninstall fogar-gateway")
@@ -406,13 +409,13 @@ def _uninstall_program() -> str:
 
     uv = shutil.which("uv")
     if uv is None:
-        return "pendiente"
+        return "pending"
     listed = subprocess.run([uv, "tool", "list"], text=True, capture_output=True, check=False)
     if not re.search(r"^fogar-gateway\s", listed.stdout, re.M):
-        return "pendiente"
+        return "pending"
     done = subprocess.run([uv, "tool", "uninstall", "fogar-gateway"], text=True,
                           capture_output=True, check=False)
-    return "desinstalado" if done.returncode == 0 else "pendiente"
+    return "uninstalled" if done.returncode == 0 else "pending"
 
 
 def require_unit() -> None:
@@ -431,21 +434,21 @@ def _verb(ctx: click.Context, verb: str, state: str, wait: bool) -> None:
     if out.as_json:
         out.json({"unit": str(unit_path()), "state": state})
     else:
-        out.message(f"Servicio {state}.")
+        out.message(f"Servicio {STATE_ES[state]}.")
 
 
 @click.command()
 @click.pass_context
 def start(ctx: click.Context) -> None:
     """Arranca el servicio."""
-    _verb(ctx, "start", "arrancado", wait=True)
+    _verb(ctx, "start", "started", wait=True)
 
 
 @click.command()
 @click.pass_context
 def stop(ctx: click.Context) -> None:
     """Para el servicio."""
-    _verb(ctx, "stop", "parado", wait=False)
+    _verb(ctx, "stop", "stopped", wait=False)
 
 
 @click.command()
@@ -455,4 +458,4 @@ def restart(ctx: click.Context) -> None:
     require_unit()  # antes de preguntar: sin servicio no hay nada que reiniciar
     own_unit_or_fail()
     confirm(ctx, f"¿Reiniciar {UNIT_NAME}? Se cortarán las sesiones abiertas.")
-    _verb(ctx, "restart", "reiniciado", wait=True)
+    _verb(ctx, "restart", "restarted", wait=True)

@@ -6,7 +6,7 @@ from fogar_gateway import access as access_mod
 from fogar_gateway.api import pairing_routes, system_routes
 from fogar_gateway.services import mdns
 
-ROUTE = access_mod.Route("lan", "http://192.168.1.5:8004", False, "sin_verificar", "", True)
+ROUTE = access_mod.Route("lan", "http://192.168.1.5:8004", False, "unverified", "", True)
 
 
 @pytest.fixture()

@@ -24,10 +24,13 @@ from fogar_gateway import paths
 from fogar_gateway.cli import api
 from fogar_gateway.cli.output import Out
 
-MASK_SET = "•••• (definido)"
-MASK_EMPTY = "(vacío)"
-DEFAULT = "por defecto"
-ENVIRON = "entorno"
+# --json carries these codes; the human output maps them to Spanish (MASK_ES, ORIGIN_ES).
+MASK_SET = "<set>"
+MASK_EMPTY = "<empty>"
+DEFAULT = "default"
+ENVIRON = "env"
+MASK_ES = {MASK_SET: "•••• (definido)", MASK_EMPTY: "(vacío)"}
+ORIGIN_ES = {DEFAULT: "por defecto", ENVIRON: "entorno"}  # anything else is the config.env path
 
 
 def _settings_class() -> Any:
@@ -118,10 +121,11 @@ def is_secret(name: str, value: Any) -> bool:
     return name.endswith(("_TOKEN", "_KEY")) or isinstance(value, SecretStr)
 
 
-def shown(name: str, value: Any) -> Any:
+def shown(name: str, value: Any, human: bool = False) -> Any:
     if is_secret(name, value):
         raw = value.get_secret_value() if hasattr(value, "get_secret_value") else value
-        return MASK_SET if raw else MASK_EMPTY
+        mask = MASK_SET if raw else MASK_EMPTY
+        return MASK_ES[mask] if human else mask
     if isinstance(value, dict | list):
         return json.dumps(value, ensure_ascii=False)
     if isinstance(value, str) and "://" in value and "@" in value:
@@ -271,7 +275,8 @@ def show(ctx: click.Context) -> None:
     else:
         out.table(
             [("AJUSTE", "name"), ("VALOR", "value"), ("ORIGEN", "origin")],
-            [{"name": n, **r} for n, r in rows.items()],
+            [{"name": n, "value": shown(n, getattr(settings, n), human=True),
+              "origin": ORIGIN_ES.get(r["origin"], r["origin"])} for n, r in rows.items()],
         )
 
 
@@ -291,7 +296,8 @@ def get(ctx: click.Context, name: str) -> None:
     if out.as_json:
         out.json({"name": key, "value": value, "origin": origins[key]})
     else:
-        out.pairs([(key, value), ("origen", origins[key])])
+        out.pairs([(key, shown(key, getattr(settings, key), human=True)),
+                   ("origen", ORIGIN_ES.get(origins[key], origins[key]))])
 
 
 @config.command()
@@ -525,7 +531,7 @@ def _report(ctx: click.Context, out: Out, key: str, value: str | None, changed: 
         elif saved is None:
             out.message(f"{key} quitado de config.env (vuelve al valor por defecto).")
         else:
-            out.message(f"{key}={saved}")
+            out.message(f"{key}={shown(key, value, human=True)}")
         if key in {k.upper() for k in os.environ}:
             out.message(f"Aviso: {key} está en el entorno y en esta shell manda sobre config.env.")
     # Antes del reinicio, también con --json (a stderr): si falla, el aviso ya ha salido.

@@ -197,7 +197,7 @@ def test_setup_serve_on_8004_of_ours_with_the_gateway_listening_is_fine(st):
 
 def test_setup_serve_on_8004_that_does_not_answer_https_is_moved(st):
     st.serve = OLD  # el gateway escucha, pero tailscaled solo coge el 8004 por IPv6: error TLS por IPv4
-    st.verify = ("inalcanzable", "tls")
+    st.verify = ("unreachable", "tls")
     st.queue = ["tailscale", True]
     r = setup()
     assert r.exit_code == 0, r.output
@@ -208,7 +208,7 @@ def test_setup_serve_on_8004_that_does_not_answer_https_is_moved(st):
 
 def test_setup_serve_on_8004_that_does_not_answer_https_without_terminal_only_explains(st, capsys):
     st.serve = OLD
-    st.verify = ("inalcanzable", "tls")
+    st.verify = ("unreachable", "tls")
     assert cli_access._tailscale(output.Out(False), False, 8004) is True
     assert "no responde por HTTPS" in capsys.readouterr().out
     assert st.enabled == [] and st.disabled == [] and st.asked == []
@@ -378,7 +378,7 @@ def test_setup_serve_declined_does_nothing(st):
 
 def test_setup_permission_offers_sudo_and_retries(st, monkeypatch):
     monkeypatch.setattr("fogar_gateway.cli.service.real_user", lambda: "sito")
-    st.enable = [("permiso", ""), ("ok", "")]
+    st.enable = [("permission", ""), ("ok", "")]
     st.queue = ["tailscale", True, "sudo"]
     r = setup()
     assert r.exit_code == 0, r.output
@@ -388,7 +388,7 @@ def test_setup_permission_offers_sudo_and_retries(st, monkeypatch):
 
 
 def test_setup_permission_retries_only_once(st):
-    st.enable = [("permiso", ""), ("permiso", "")]
+    st.enable = [("permission", ""), ("permission", "")]
     st.queue = ["tailscale", True, "sudo"]
     r = setup()
     assert r.exit_code == 0, r.output
@@ -396,7 +396,7 @@ def test_setup_permission_retries_only_once(st):
 
 
 def test_setup_permission_skip_runs_nothing(st):
-    st.enable = [("permiso", "")]
+    st.enable = [("permission", "")]
     st.queue = ["tailscale", True, "skip"]
     r = setup()
     assert r.exit_code == 0, r.output

@@ -28,7 +28,7 @@ const via = (kind: string, url: string, extra: Partial<AccessRoute> = {}): Acces
   kind,
   url,
   https: url.startsWith('https'),
-  status: 'sin_verificar',
+  status: 'unverified',
   detail: '',
   recommended: false,
   ...extra,
@@ -202,7 +202,7 @@ describe('PanelEmparejar: ningún código queda abierto sin verse', () => {
     })
 
     it('sin vías recomendables o con una en conflicto, no da ninguna dirección', async () => {
-      const { texto } = await conPuente([via('tailscale', 'https://casa.tail1234.ts.net:8004/', { status: 'conflicto', recommended: true })])
+      const { texto } = await conPuente([via('tailscale', 'https://casa.tail1234.ts.net:8004/', { status: 'conflict', recommended: true })])
       expect(texto()).toContain('Sin dirección recomendable')
       expect(texto()).not.toContain('ts.net')
     })
@@ -225,7 +225,7 @@ describe('PanelEmparejar: ningún código queda abierto sin verse', () => {
 
     it('salta una URL pública protegida (Cloudflare Access) aunque sea la recomendada', async () => {
       const { texto } = await conPuente([
-        via('public', 'https://casa.example.com/', { status: 'protegida', recommended: true }),
+        via('public', 'https://casa.example.com/', { status: 'protected', recommended: true }),
         via('tailscale_https', 'https://casa.tail1234.ts.net/', { status: 'ok' }),
       ])
       expect(texto()).toBe('Dirección en Home Assistant: https://casa.tail1234.ts.net.')
