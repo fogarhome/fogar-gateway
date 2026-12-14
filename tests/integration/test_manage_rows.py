@@ -12,6 +12,7 @@ from fogar_gateway.db.models import AuditEventRecord, DeviceProfileRecord
 from fogar_gateway.services.plugin_updates import PluginUpdates
 from fogar_gateway.services.reconnection import ConnectionState, ServiceStatus
 from tests.integration.test_auth import PASSWORD, _add_user
+from tests.integration.test_config_voice_api import config_file, probes  # noqa: F401 — fixtures
 from tests.integration.test_ha_control_api import (  # noqa: F401 — fixtures de HA
     house,
     owner,
@@ -46,6 +47,9 @@ PROBES = {
         "/home/users", json={"username": "tercera", "display_name": "T", "password": PASSWORD}, headers=h),
     "POST /system/services/orchestrator/reconnect": lambda c, h, x: c.post(
         "/system/services/orchestrator/reconnect", headers=x["machine"]),
+    "PUT /system/config/voice": lambda c, h, x: c.put(
+        "/system/config/voice", json={"stt_endpointing_ms": 0}, headers={**h, "If-Match": x["etag"]}),
+    "POST /system/restart": lambda c, h, x: c.post("/system/restart", headers=h),
     "POST /system/orchestrator/plugin/install": lambda c, h, x: c.post(
         "/system/orchestrator/plugin/install", json={"version": "0.3.0", "confirm": True}, headers=h),
     "PUT /home/devices/{client_id}/profiles/{profile_id}": lambda c, h, x: c.put(
@@ -79,7 +83,7 @@ def test_every_manage_write_route_has_a_probe():
 
 
 @pytest.fixture
-def context(client, owner, ready, db_engine, mock_registry, admin_headers):
+def context(client, owner, ready, db_engine, mock_registry, admin_headers, config_file, probes, monkeypatch):
     # Con `tools:provide`: solo a un aparato que puede ofrecerlas se le da una familia del hogar.
     scopes = ["conversations:read", "conversations:write", "tools:provide"]
     device = client.post(
@@ -98,10 +102,16 @@ def context(client, owner, ready, db_engine, mock_registry, admin_headers):
         lambda: "0.2.1", _hello, transport=httpx.MockTransport(FakeGitHub().handler),
         command=lambda: (["/x/openclaw"], None), run=FakeRun(), sleep=no_sleep,
     )
+    # A throwaway config.env and fake verifiers for the voice settings; a restart that asks nobody.
+    from fogar_gateway.services import supervisor
+
+    monkeypatch.setattr(supervisor, "detect", lambda: "systemd")
+    monkeypatch.setattr(supervisor, "restart", lambda kind: True)
+    etag = client.get("/system/config/voice", headers=owner).json()["etag"]
     pairing = client.post("/home/pairing", json={}, headers=owner).json()["id"]
     client.put("/home/ha/policies/light.salon", json={"mode": "all_delicate"}, headers=owner)  # que borrar
     return {
-        "device": device, "pairing": pairing, "machine": admin_headers,
+        "device": device, "pairing": pairing, "machine": admin_headers, "etag": etag,
         "user": _add_user(db_engine, "otra"),
     }
 

@@ -1,0 +1,564 @@
+# ruff: noqa: F811 — los fixtures se importan de test_tools_routes
+"""`/system/config/voice` and `/system/restart`: the dashboard's voice settings, with fake
+verifiers (never a real service), sentinel secrets and a throwaway config.env. A restart is
+always mocked at `subprocess`/`os.kill` level: nothing here touches a real service."""
+
+import hashlib
+import json
+import logging
+from types import SimpleNamespace
+
+import pytest
+from sqlmodel import Session, select
+
+from fogar_gateway.api import config_routes
+from fogar_gateway.cli import config as cfg
+from fogar_gateway.cli import verify
+from fogar_gateway.db.models import AuditEventRecord, ClientRecord
+from fogar_gateway.services import supervisor
+from fogar_gateway.services.auth import hash_key
+from tests.integration.conftest import ADMIN_TOKEN
+from tests.integration.test_auth import _add_user
+from tests.integration.test_tools_routes import ADMIN_SCOPES, member, owner  # noqa: F401
+
+MACHINE = {"x-admin-token": ADMIN_TOKEN}
+OLD_STT, OLD_TTS = "SENTINEL-OLD-STT-9c1e", "SENTINEL-OLD-TTS-4b7d"
+NEW_STT, NEW_TTS, NEW_KEY = "SENTINEL-NEW-STT-5a2f", "SENTINEL-NEW-TTS-8e0c", "SENTINEL-NEW-KEY-1d6b"
+SECRETS = (OLD_STT, OLD_TTS, NEW_STT, NEW_TTS, NEW_KEY)
+BASE_CONFIG = f"""# gateway config
+STT_PROVIDER=fogar
+TRANSCRIBER_WS_URL=127.0.0.1:8003
+TRANSCRIBER_TOKEN={OLD_STT}
+TTS_PROVIDER=fogar
+TTS_WS_URL=127.0.0.1:8005
+TTS_TOKEN={OLD_TTS}
+STT_ENDPOINTING_MS=1000
+"""
+GET, VERIFY, PUT, RESTART = (
+    "/system/config/voice", "/system/config/voice/verify", "/system/config/voice", "/system/restart")
+WRITE = "system.config.write"
+
+
+@pytest.fixture(autouse=True)
+def _no_rate_limit(monkeypatch):
+    monkeypatch.setattr(config_routes, "RATE_LIMIT_S", 0.0)
+    monkeypatch.setattr(config_routes, "RESTART_DELAY_S", 0.0)
+
+
+class Probes:
+    """The three verifiers, faked: what they were asked and what they answer."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, tuple]] = []
+        self.verdicts: dict[str, verify.Verdict] = {}
+        self.during = None  # called inside a verification (e.g. the CLI saves meanwhile)
+
+    def _make(self, name: str):
+        async def verifier(*args):
+            label = name if name != "elevenlabs" else f"elevenlabs_{args[0]}"
+            self.calls.append((label, args))
+            if self.during:
+                self.during()
+            return self.verdicts.get(label, verify.Verdict(True, "ok", f"{label} responde"))
+
+        return verifier
+
+    def names(self) -> list[str]:
+        return [name for name, _ in self.calls]
+
+
+@pytest.fixture
+def probes(monkeypatch):
+    p = Probes()
+    monkeypatch.setattr(verify, "verify_fogar_stt", p._make("stt"))
+    monkeypatch.setattr(verify, "verify_fogar_tts", p._make("tts"))
+    monkeypatch.setattr(verify, "verify_elevenlabs", p._make("elevenlabs"))
+    return p
+
+
+@pytest.fixture
+def config_file(tmp_path, monkeypatch):
+    base = tmp_path / "base"
+    base.mkdir()
+    monkeypatch.setenv("FOGAR_GATEWAY_HOME", str(base))
+    for key in config_routes.VOICE_KEYS:  # a developer's real environment must not shadow config.env
+        monkeypatch.delenv(key, raising=False)
+    path = base / "config.env"
+    path.write_text(BASE_CONFIG)
+    return path
+
+
+@pytest.fixture
+def env(config_file, client, probes):
+    return SimpleNamespace(client=client, path=config_file, probes=probes)
+
+
+def _device(db_engine, cid: str, scopes: list[str], role: str | None) -> dict:
+    key = f"key-{cid}"
+    user = _add_user(db_engine, cid, role) if role else None
+    with Session(db_engine) as s:
+        s.add(ClientRecord(id=cid, name=cid, key_hash=hash_key(key), user_id=user,
+                           scopes=json.dumps(scopes)))
+        s.commit()
+    return {"authorization": f"Bearer {key}"}
+
+
+@pytest.fixture
+def admin(db_engine):
+    return _device(db_engine, "admin-dev", ADMIN_SCOPES, "admin")
+
+
+@pytest.fixture
+def household(db_engine):
+    return _device(db_engine, "salon", ADMIN_SCOPES, None)  # no person: never an admin
+
+
+@pytest.fixture
+def admin_without_home_admin(db_engine):
+    return _device(db_engine, "admin-sin", ["home:read", "conversations:read"], "admin")
+
+
+def _sha(path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _etag(env, headers) -> str:
+    return env.client.get(GET, headers=headers).json()["etag"]
+
+
+def _put(env, headers, body, etag=None):
+    return env.client.put(PUT, json=body, headers={**headers, "If-Match": etag or _etag(env, headers)})
+
+
+def _rows(db_engine, action: str | None = None) -> list[AuditEventRecord]:
+    with Session(db_engine) as s:
+        query = select(AuditEventRecord)
+        if action:
+            query = query.where(AuditEventRecord.action == action)
+        return list(s.exec(query).all())
+
+
+def _no_leak(*texts: str) -> None:
+    for text in texts:
+        for secret in SECRETS:
+            assert secret not in text, f"{secret} leaked"
+
+
+# ---------------------------------------------------------------------------
+# C1, C2: who sees what
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("who", ["owner", "admin", "machine"])
+def test_c1_get_shows_the_saved_values_without_secrets(env, owner, admin, who):
+    headers = {"owner": owner, "admin": admin, "machine": MACHINE}[who]
+    r = env.client.get(GET, headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json() == {
+        "stt": {"provider": "fogar", "url": "127.0.0.1:8003", "token_set": True},
+        "tts": {"provider": "fogar", "url": "127.0.0.1:8005", "token_set": True},
+        "stt_fallback": "off", "stt_endpointing_ms": 1000,
+        "elevenlabs": {"api_key_set": False, "tts_voice": "gc61tTk93h3LBXPxew2V"},
+        "pending_restart": False, "etag": _sha(env.path),
+    }
+    assert r.headers["etag"] == f'"{_sha(env.path)}"' and r.headers["cache-control"] == "no-store"
+    _no_leak(r.text, str(r.headers))
+
+
+@pytest.mark.parametrize("who", ["member", "household", "admin_without_home_admin"])
+@pytest.mark.parametrize("method, path, body", [
+    ("GET", GET, None),
+    ("POST", VERIFY, {}),
+    ("PUT", PUT, {}),
+    ("POST", RESTART, None),
+])
+def test_c2_a_member_or_a_household_device_is_403(env, request, who, method, path, body):
+    headers = {**request.getfixturevalue(who), "If-Match": _sha(env.path)}
+    r = env.client.request(method, path, json=body, headers=headers)
+    assert r.status_code == 403 and r.json()["detail"] == "missing_scope", (who, method, path)
+    assert env.probes.calls == [] and _sha(env.path) == hashlib.sha256(BASE_CONFIG.encode()).hexdigest()
+
+
+def test_no_credentials_is_401(env):
+    assert env.client.get(GET).status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# C3, C4, C5, C6, C7: verify and save
+# ---------------------------------------------------------------------------
+
+
+def test_c3_verify_checks_the_services_and_writes_nothing(env, owner):
+    before = _sha(env.path)
+    body = {"stt": {"provider": "fogar", "url": "127.0.0.1:9003", "token": NEW_STT}}
+    r = env.client.post(VERIFY, json=body, headers=owner)
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "results": [
+        {"part": "stt", "ok": True, "reason": "ok", "detail": "stt responde"}]}
+    assert env.probes.calls == [("stt", ("127.0.0.1:9003", NEW_STT))]
+    assert _sha(env.path) == before
+    assert env.client.get(GET, headers=owner).json()["pending_restart"] is False
+
+
+def test_c3_a_failing_verify_answers_200_with_ok_false(env, owner):
+    env.probes.verdicts["stt"] = verify.Verdict(False, "rejected", "El servicio de STT rechazó la clave.")
+    r = env.client.post(VERIFY, json={"stt": {"provider": "fogar", "token": NEW_STT}}, headers=owner)
+    assert r.status_code == 200
+    assert r.json() == {"ok": False, "results": [
+        {"part": "stt", "ok": False, "reason": "rejected", "detail": "El servicio de STT rechazó la clave."}]}
+
+
+def test_c4_a_failing_verification_is_a_422_and_the_file_is_untouched(env, owner, db_engine):
+    env.probes.verdicts["stt"] = verify.Verdict(False, "unreachable", "El servicio de STT no responde en x.")
+    before = env.path.read_bytes()
+    body = {"stt": {"provider": "fogar", "url": "127.0.0.1:9999", "token": NEW_STT},
+            "stt_endpointing_ms": 500}
+    r = _put(env, owner, body)
+    assert r.status_code == 422
+    assert r.json() == {"ok": False, "results": [
+        {"part": "stt", "ok": False, "reason": "unreachable", "detail": "El servicio de STT no responde en x."}]}
+    assert env.path.read_bytes() == before  # nothing at all, the endpointing included
+    rows = _rows(db_engine, WRITE)
+    assert len(rows) == 1 and rows[0].outcome == "verify_failed:stt:unreachable"
+    assert rows[0].target == "TRANSCRIBER_WS_URL,TRANSCRIBER_TOKEN,STT_ENDPOINTING_MS"  # keys, not values
+    _no_leak(r.text, str(rows[0].model_dump()))
+
+
+def test_c4_a_working_provider_never_goes_off_by_itself(env, owner):
+    env.probes.verdicts["stt"] = verify.Verdict(False, "timeout", "El servicio de STT no contestó a tiempo.")
+    r = _put(env, owner, {"stt": {"provider": "fogar", "token": NEW_STT}})
+    assert r.status_code == 422
+    assert "STT_PROVIDER=off" not in env.path.read_text()
+    assert env.client.get(GET, headers=owner).json()["stt"]["provider"] == "fogar"
+
+
+def test_c5_a_passing_save_leaves_the_file_as_config_set_would(env, owner, db_engine, tmp_path, monkeypatch):
+    original = env.path.read_text()
+    body = {"stt": {"provider": "fogar", "url": "127.0.0.1:9003", "token": NEW_STT},
+            "stt_endpointing_ms": 800,
+            "elevenlabs": {"api_key": NEW_KEY, "tts_voice": "voice123"}}
+    changes = {"TRANSCRIBER_WS_URL": "127.0.0.1:9003", "TRANSCRIBER_TOKEN": NEW_STT,
+               "STT_ENDPOINTING_MS": "800", "ELEVENLABS_API_KEY": NEW_KEY,
+               "ELEVENLABS_TTS_DEFAULT_VOICE": "voice123"}
+    r = _put(env, owner, body)
+    assert r.status_code == 200, r.text
+    ref = tmp_path / "ref"
+    ref.mkdir()
+    (ref / "config.env").write_text(original)
+    with monkeypatch.context() as m:
+        m.setenv("FOGAR_GATEWAY_HOME", str(ref))
+        for key, value in changes.items():
+            cfg._apply(None, key, value)  # what `fogar-gw config set KEY` runs, one key at a time
+    assert env.path.read_text() == (ref / "config.env").read_text()
+    assert env.path.stat().st_mode & 0o777 == 0o600
+    assert [p.name for p in env.path.parent.iterdir()] == ["config.env"]  # no temp left behind
+    answer = r.json()
+    assert answer["pending_restart"] is True and answer["changed"] == list(changes)
+    assert answer["etag"] == _sha(env.path) and answer["elevenlabs"] == {
+        "api_key_set": True, "tts_voice": "voice123"}
+    assert env.client.get(GET, headers=owner).json()["pending_restart"] is True
+    rows = _rows(db_engine, WRITE)
+    assert len(rows) == 1 and (rows[0].effect, rows[0].outcome, rows[0].actor_kind) == ("allow", "applied", "person")
+    assert rows[0].target == ",".join(changes)  # the keys, never a value
+    assert env.probes.names() == ["stt", "elevenlabs_stt"]  # the new key is verified once, nobody uses it yet
+    _no_leak(r.text, str(rows[0].model_dump()))
+
+
+def test_c5_the_machine_can_save_too_and_is_audited_as_the_system(env, db_engine):
+    r = _put(env, MACHINE, {"stt_endpointing_ms": 0})
+    assert r.status_code == 200 and "STT_ENDPOINTING_MS=0" in env.path.read_text()
+    assert [row.actor_kind for row in _rows(db_engine, WRITE)] == ["system"]
+
+
+def test_c5_nothing_to_change_is_a_200_without_a_row_or_a_write(env, owner, db_engine):
+    before = env.path.read_bytes()
+    r = _put(env, owner, {"stt_endpointing_ms": 1000, "stt_fallback": "off"})
+    assert r.status_code == 200 and r.json()["changed"] == [] and r.json()["pending_restart"] is False
+    assert env.path.read_bytes() == before and _rows(db_engine, WRITE) == []
+
+
+def test_c6_an_omitted_secret_is_the_saved_one(env, owner):
+    r = _put(env, owner, {"stt": {"provider": "fogar", "url": "127.0.0.1:9003"}})
+    assert r.status_code == 200
+    assert env.probes.calls == [("stt", ("127.0.0.1:9003", OLD_STT))]  # verified with the saved key
+    text = env.path.read_text()
+    assert f"TRANSCRIBER_TOKEN={OLD_STT}" in text and "TRANSCRIBER_WS_URL=127.0.0.1:9003" in text
+    assert r.json()["changed"] == ["TRANSCRIBER_WS_URL"]
+
+
+def test_c6_a_new_secret_replaces_the_saved_one_and_is_verified_first(env, owner):
+    r = _put(env, owner, {"tts": {"provider": "fogar", "token": NEW_TTS}})
+    assert r.status_code == 200
+    assert env.probes.calls == [("tts", ("127.0.0.1:8005", NEW_TTS))]
+    text = env.path.read_text()
+    assert f"TTS_TOKEN={NEW_TTS}" in text and OLD_TTS not in text
+
+
+def test_c6_an_explicit_empty_token_means_a_service_without_a_key(env, owner):
+    assert _put(env, owner, {"tts": {"provider": "fogar", "token": ""}}).status_code == 200
+    assert env.probes.calls == [("tts", ("127.0.0.1:8005", ""))]
+    assert env.client.get(GET, headers=owner).json()["tts"]["token_set"] is False
+
+
+def _with_tts_on_elevenlabs(env):
+    env.path.write_text(BASE_CONFIG.replace("TTS_PROVIDER=fogar", "TTS_PROVIDER=elevenlabs")
+                        + "ELEVENLABS_API_KEY=SENTINEL-OLD-KEY-0000\n")
+
+
+def test_c6_a_new_elevenlabs_key_is_also_verified_for_the_other_kind_that_uses_it(env, owner):
+    _with_tts_on_elevenlabs(env)
+    r = _put(env, owner, {"stt": {"provider": "elevenlabs"}, "elevenlabs": {"api_key": NEW_KEY}})
+    assert r.status_code == 200, r.text
+    assert sorted(env.probes.names()) == ["elevenlabs_stt", "elevenlabs_tts"]
+    assert all(args[1] == NEW_KEY for _, args in env.probes.calls)
+    assert "STT_PROVIDER=elevenlabs" in env.path.read_text()
+
+
+def test_c6_a_key_that_fails_for_the_other_kind_saves_nothing(env, owner):
+    _with_tts_on_elevenlabs(env)
+    before = env.path.read_bytes()
+    env.probes.verdicts["elevenlabs_tts"] = verify.Verdict(False, "rejected", "ElevenLabs rechazó la clave.")
+    r = _put(env, owner, {"elevenlabs": {"api_key": NEW_KEY}})  # only the key: tts uses it
+    assert r.status_code == 422
+    assert env.probes.names() == ["elevenlabs_tts"] and r.json()["results"][0]["part"] == "tts"
+    assert env.path.read_bytes() == before
+
+
+def test_c6_a_new_key_nobody_uses_is_still_verified_once(env, owner):
+    assert _put(env, owner, {"elevenlabs": {"api_key": NEW_KEY}}).status_code == 200
+    assert env.probes.calls == [("elevenlabs_stt", ("stt", NEW_KEY))]
+
+
+def test_the_stt_fallback_goes_off_when_the_stt_is_no_longer_fogar(env, owner):
+    env.path.write_text(BASE_CONFIG + "ELEVENLABS_API_KEY=SENTINEL-OLD-KEY-0000\nSTT_FALLBACK=elevenlabs\n")
+    r = _put(env, owner, {"stt": {"provider": "elevenlabs"}})
+    assert r.status_code == 200 and "STT_FALLBACK=off" in env.path.read_text()
+    assert env.client.get(GET, headers=owner).json()["stt_fallback"] == "off"
+
+
+def test_an_explicit_fallback_needs_a_fogar_stt_and_a_key(env, owner):
+    r = env.client.post(VERIFY, json={"stt": {"provider": "off"}, "stt_fallback": "elevenlabs"}, headers=owner)
+    assert r.json()["results"][0]["part"] == "stt_fallback" and r.json()["ok"] is False
+    r = env.client.post(VERIFY, json={"stt_fallback": "elevenlabs"}, headers=owner)  # fogar, but no key
+    assert [x["part"] for x in r.json()["results"]] == ["stt_fallback"] and env.probes.calls == []
+
+
+@pytest.mark.parametrize("body, part", [
+    ({"stt_endpointing_ms": 150}, "stt_endpointing_ms"),
+    ({"stt": {"provider": "elevenlabs"}}, "elevenlabs"),  # no key anywhere: the gateway would not start
+    ({"tts": {"provider": "fogar", "url": "ws://x:1"}}, "tts"),
+])
+def test_a_proposal_that_cannot_be_saved_is_rejected_without_calling_services(env, owner, body, part):
+    before = env.path.read_bytes()
+    r = _put(env, owner, body)
+    assert r.status_code == 422, r.text
+    assert [x["part"] for x in r.json()["results"]] == [part] and r.json()["results"][0]["reason"] == "invalid"
+    assert env.probes.calls == [] and env.path.read_bytes() == before
+
+
+def test_elevenlabs_without_a_voice_would_not_start_so_it_is_rejected(env, owner):
+    body = {"tts": {"provider": "elevenlabs"}, "elevenlabs": {"api_key": NEW_KEY}}
+    config_voice = env.path.read_text() + "ELEVENLABS_TTS_DEFAULT_VOICE=\n"
+    env.path.write_text(config_voice)
+    r = env.client.post(VERIFY, json=body, headers=owner)
+    assert r.json()["ok"] is False and r.json()["results"][0]["part"] == "elevenlabs"
+
+
+def test_c7_a_stale_etag_is_409_and_nothing_is_written(env, owner):
+    etag = _etag(env, owner)
+    env.path.write_text(env.path.read_text() + "# the CLI was here\n")  # `fogar-gw config set` meanwhile
+    before = env.path.read_bytes()
+    r = _put(env, owner, {"stt_endpointing_ms": 0}, etag=etag)
+    assert r.status_code == 409 and r.json()["detail"] == {"code": "config_changed"}
+    assert env.path.read_bytes() == before and env.probes.calls == []
+
+
+def test_c7_a_change_during_the_verification_is_caught_before_the_write(env, owner):
+    env.probes.during = lambda: env.path.write_text(env.path.read_text() + "# CLI\n")
+    r = _put(env, owner, {"stt": {"provider": "fogar", "url": "127.0.0.1:9003"}})
+    assert r.status_code == 409 and r.json()["detail"] == {"code": "config_changed"}
+    assert "9003" not in env.path.read_text() and env.path.read_text().endswith("# CLI\n")
+
+
+def test_c7_without_if_match_it_is_428(env, owner):
+    r = env.client.put(PUT, json={"stt_endpointing_ms": 0}, headers=owner)
+    assert r.status_code == 428 and r.json()["detail"] == {"code": "precondition_required"}
+
+
+def test_c7_the_etag_header_form_is_accepted(env, owner):
+    quoted = env.client.get(GET, headers=owner).headers["etag"]
+    assert _put(env, owner, {"stt_endpointing_ms": 0}, etag=quoted).status_code == 200
+
+
+def test_without_config_env_a_save_is_409_config_file_missing(env, owner):
+    etag = _etag(env, owner)
+    env.path.unlink()
+    r = _put(env, owner, {"stt_endpointing_ms": 0}, etag=etag)
+    assert r.status_code == 409 and r.json()["detail"] == {"code": "config_file_missing"}
+
+
+def test_a_config_env_that_does_not_validate_is_409_with_field_and_type_only(env, owner):
+    env.path.write_text(BASE_CONFIG + f"STT_PROVIDER=nope\nTRANSCRIBER_TOKEN={NEW_STT}\n")
+    r = env.client.get(GET, headers=owner)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "config_invalid"
+    _no_leak(r.text)
+
+
+def test_the_audit_keys_fit_the_column_in_chunks():
+    chunks = config_routes._key_chunks(list(config_routes.VOICE_KEYS))
+    assert len(chunks) == 2 and all(len(c) <= 128 for c in chunks)
+    assert ",".join(chunks) == ",".join(config_routes.VOICE_KEYS)
+
+
+def test_a_provider_off_is_only_written_when_chosen_and_needs_no_service(env, owner):
+    r = _put(env, owner, {"tts": {"provider": "off"}})
+    assert r.status_code == 200 and "TTS_PROVIDER=off" in env.path.read_text()
+    assert env.probes.calls == []
+
+
+# ---------------------------------------------------------------------------
+# C8: no secret anywhere
+# ---------------------------------------------------------------------------
+
+
+def test_c8_no_sentinel_in_responses_logs_audit_or_state(env, owner, db_engine, caplog):
+    caplog.set_level(logging.DEBUG)
+    leak = verify.Verdict(False, "rejected", f"rechazó {NEW_STT} y {NEW_KEY}")  # a verifier that leaks
+    env.probes.verdicts["stt"] = leak
+    env.probes.verdicts["elevenlabs_stt"] = leak
+    body = {"stt": {"provider": "fogar", "token": NEW_STT}, "tts": {"provider": "fogar", "token": NEW_TTS},
+            "elevenlabs": {"api_key": NEW_KEY}}
+    texts = []
+    r = env.client.post(VERIFY, json=body, headers=owner)
+    texts.append(r.text)
+    assert r.json()["ok"] is False and "••••" in r.text  # the detail is scrubbed
+    r = _put(env, owner, body)  # fails: 422
+    assert r.status_code == 422
+    texts.append(r.text)
+    env.probes.verdicts.clear()
+    r = _put(env, owner, body)  # passes
+    assert r.status_code == 200
+    texts.append(r.text)
+    texts.append(env.client.get(GET, headers=owner).text)
+    texts.append(env.client.get("/system/state", headers=owner).text)
+    bad = env.client.put(PUT, json={"stt": {"provider": "fogar", "tokne": NEW_STT}},  # a typo: 422
+                         headers={**owner, "If-Match": _etag(env, owner)})
+    assert bad.status_code == 422
+    texts.append(bad.text)
+    texts.append(caplog.text)
+    texts.append(" ".join(str(row.model_dump()) for row in _rows(db_engine)))
+    _no_leak(*texts)
+    assert OLD_STT not in "".join(texts) and OLD_TTS not in "".join(texts)
+
+
+# ---------------------------------------------------------------------------
+# D-UI6: the rate limit
+# ---------------------------------------------------------------------------
+
+
+def test_verify_is_limited_to_one_per_five_seconds_per_actor(env, owner, admin, monkeypatch):
+    now = {"t": 100.0}
+    monkeypatch.setattr(config_routes, "_clock", lambda: now["t"])
+    monkeypatch.setattr(config_routes, "RATE_LIMIT_S", 5.0)
+    assert env.client.post(VERIFY, json={}, headers=owner).status_code == 200
+    r = env.client.post(VERIFY, json={}, headers=owner)
+    assert r.status_code == 429 and r.json()["detail"] == {"code": "rate_limited"}
+    assert r.headers["retry-after"] == "5"
+    assert env.client.post(VERIFY, json={}, headers=admin).status_code == 200  # another actor
+    now["t"] += 4.9
+    assert env.client.post(VERIFY, json={}, headers=owner).status_code == 429
+    now["t"] += 0.2
+    assert env.client.post(VERIFY, json={}, headers=owner).status_code == 200
+    # saving is its own bucket: «Check» then «Save» does not trip it
+    assert _put(env, owner, {"stt_endpointing_ms": 0}).status_code == 200
+    assert _put(env, owner, {"stt_endpointing_ms": 300}).status_code == 429
+
+
+# ---------------------------------------------------------------------------
+# C10: English names
+# ---------------------------------------------------------------------------
+
+
+def test_c10_routes_fields_and_values_are_english(env, owner):
+    paths = {(m, r.path) for r in config_routes.router.routes for m in r.methods}
+    assert paths == {("GET", "/system/config/voice"), ("POST", "/system/config/voice/verify"),
+                     ("PUT", "/system/config/voice"), ("POST", "/system/restart")}
+    view = env.client.get(GET, headers=owner).json()
+    assert set(view) == {"stt", "tts", "stt_fallback", "stt_endpointing_ms", "elevenlabs",
+                         "pending_restart", "etag"}
+    assert set(view["stt"]) == {"provider", "url", "token_set"}
+    assert set(view["elevenlabs"]) == {"api_key_set", "tts_voice"}
+    result = env.client.post(VERIFY, json={"tts": {"provider": "off"}}, headers=owner).json()
+    assert set(result) == {"ok", "results"} and set(result["results"][0]) == {"part", "ok", "reason", "detail"}
+    assert {r["part"] for r in result["results"]} <= {"stt", "tts", "stt_fallback", "stt_endpointing_ms", "elevenlabs"}
+    assert all(k.isascii() for k in config_routes.VOICE_KEYS)
+
+
+# ---------------------------------------------------------------------------
+# C11: restart
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def restart_calls(monkeypatch):
+    """Everything a restart could touch, replaced: no real systemctl, no real signal."""
+    calls = SimpleNamespace(argv=[], signals=[])
+
+    def run(argv, **kwargs):
+        calls.argv.append((argv, kwargs))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(supervisor, "subprocess", SimpleNamespace(run=run, TimeoutExpired=TimeoutError))
+    monkeypatch.setattr(supervisor, "shutil", SimpleNamespace(which=lambda name: f"/usr/bin/{name}"))
+    monkeypatch.setattr(supervisor, "os", SimpleNamespace(
+        environ={}, kill=lambda pid, sig: calls.signals.append((pid, sig)), getpid=lambda: 4242))
+    return calls
+
+
+def test_c11_systemd_restart_is_202_then_asks_systemctl(env, owner, restart_calls, monkeypatch, db_engine):
+    monkeypatch.setattr(supervisor, "detect", lambda: "systemd")
+    r = env.client.post(RESTART, headers=owner)
+    assert r.status_code == 202 and r.json() == {"restarting": True, "supervisor": "systemd"}
+    assert [argv for argv, _ in restart_calls.argv] == [
+        ["/usr/bin/systemctl", "--user", "--no-block", "restart", "fogar-gateway.service"]]
+    assert restart_calls.argv[0][1]["timeout"] == supervisor.SYSTEMCTL_TIMEOUT_S
+    assert restart_calls.signals == []
+    rows = _rows(db_engine, "system.restart")
+    assert [(row.effect, row.outcome) for row in rows] == [("allow", "systemd")]
+
+
+def test_c11_docker_restart_signals_itself_with_sigterm(env, owner, restart_calls, monkeypatch):
+    import signal
+
+    monkeypatch.setattr(supervisor, "detect", lambda: "docker")
+    r = env.client.post(RESTART, headers=owner)
+    assert r.status_code == 202 and r.json()["supervisor"] == "docker"
+    assert restart_calls.signals == [(4242, signal.SIGTERM)] and restart_calls.argv == []
+
+
+def test_c11_without_a_supervisor_it_is_409_restart_unsupported(env, owner, restart_calls, monkeypatch, db_engine):
+    monkeypatch.setattr(supervisor, "detect", lambda: None)
+    r = env.client.post(RESTART, headers=owner)
+    assert r.status_code == 409 and r.json()["detail"] == {"code": "restart_unsupported"}
+    assert restart_calls.argv == [] and restart_calls.signals == [] and _rows(db_engine, "system.restart") == []
+
+
+def test_c11_it_never_restarts_into_a_config_that_would_not_start(env, owner, restart_calls, monkeypatch):
+    monkeypatch.setattr(supervisor, "detect", lambda: "systemd")
+    env.path.write_text(BASE_CONFIG + "STT_PROVIDER=nope\n")
+    r = env.client.post(RESTART, headers=owner)
+    assert r.status_code == 409 and r.json()["detail"] == {"code": "config_invalid"}
+    assert restart_calls.argv == [] and restart_calls.signals == []
+
+
+def test_c11_the_restart_goes_through_the_supervisor_with_the_detected_kind(env, owner, restart_calls, monkeypatch):
+    monkeypatch.setattr(supervisor, "detect", lambda: "systemd")
+    seen = {}
+
+    def fake_restart(kind):
+        seen["kind"] = kind
+        return True
+
+    monkeypatch.setattr(supervisor, "restart", fake_restart)
+    assert env.client.post(RESTART, headers=owner).status_code == 202
+    assert seen == {"kind": "systemd"}
