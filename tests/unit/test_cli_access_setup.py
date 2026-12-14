@@ -378,7 +378,7 @@ def test_setup_serve_declined_does_nothing(st):
 
 def test_setup_permission_offers_sudo_and_retries(st, monkeypatch):
     monkeypatch.setattr("fogar_gateway.cli.service.real_user", lambda: "sito")
-    st.enable = [("permiso", ""), ("ok", "")]
+    st.enable = [("permission", ""), ("ok", "")]
     st.queue = ["tailscale", True, "sudo"]
     r = setup()
     assert r.exit_code == 0, r.output
@@ -388,7 +388,7 @@ def test_setup_permission_offers_sudo_and_retries(st, monkeypatch):
 
 
 def test_setup_permission_retries_only_once(st):
-    st.enable = [("permiso", ""), ("permiso", "")]
+    st.enable = [("permission", ""), ("permission", "")]
     st.queue = ["tailscale", True, "sudo"]
     r = setup()
     assert r.exit_code == 0, r.output
@@ -396,7 +396,7 @@ def test_setup_permission_retries_only_once(st):
 
 
 def test_setup_permission_skip_runs_nothing(st):
-    st.enable = [("permiso", "")]
+    st.enable = [("permission", "")]
     st.queue = ["tailscale", True, "skip"]
     r = setup()
     assert r.exit_code == 0, r.output

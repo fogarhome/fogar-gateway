@@ -37,7 +37,7 @@ def test_init_creates_private_home_config_and_migrated_db(tmp_path):
     r = _cli("--home", str(base), "--json", "init", cwd=tmp_path)
     assert r.returncode == 0, r.stderr
     db = base / "data" / "gateway.db"
-    assert json.loads(r.stdout)["db"] == {"path": str(db), "state": "creada y migrada"}
+    assert json.loads(r.stdout)["db"] == {"path": str(db), "state": "created"}
     assert _mode(base) == 0o700 and _mode(base / "data") == 0o700
     assert _mode(base / "config.env") == 0o600 and _mode(db) == 0o600
     assert (base / "config.env").read_text().startswith("ADMIN_TOKEN=")
@@ -54,8 +54,8 @@ def test_init_never_overwrites(tmp_path):
     r = _cli("--home", str(base), "--json", "init", cwd=tmp_path)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
-    assert out["config"]["state"].startswith("ya existía")
-    assert out["db"]["state"].startswith("ya existía")
+    assert out["config"]["state"] == "exists"
+    assert out["db"]["state"] == "exists"
     assert (base / "config.env").read_text() == config_before
     assert (base / "data" / "gateway.db").stat().st_mtime_ns == db_before
 

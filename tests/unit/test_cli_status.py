@@ -258,6 +258,41 @@ def test_status_without_systemd(use_api, monkeypatch):
     assert "sin servicio (no hay systemd)" in r.output
 
 
+def _service_json():
+    r = run("--json", "status")
+    assert r.exit_code == 0, r.output
+    return json.loads(r.output)["local"]["service"]
+
+
+def test_status_json_service_is_an_english_state_code(use_api, monkeypatch, tmp_path):
+    use_api(api_ok())
+    assert _service_json() == {"state": "not_installed"}
+    monkeypatch.setattr(status_cmd.shutil, "which", lambda name: None)
+    assert _service_json() == {"state": "no_systemd"}
+    monkeypatch.setattr(status_cmd.shutil, "which", lambda name: "/bin/systemctl")
+    _own_unit(monkeypatch, tmp_path)
+    for rc, state, text in [(0, "active", "activado"), (3, "inactive", "parado")]:
+        monkeypatch.setattr(status_cmd.subprocess, "run",
+                            lambda *a, rc=rc, **k: SimpleNamespace(returncode=rc))
+        assert _service_json() == {"state": state}
+        assert text in run("status").output
+
+    def hang(*a, **k):
+        raise status_cmd.subprocess.TimeoutExpired("systemctl", 3)
+
+    monkeypatch.setattr(status_cmd.subprocess, "run", hang)
+    assert _service_json() == {"state": "unknown"}
+    monkeypatch.setattr("fogar_gateway.cli.service._unit_home", lambda unit: tmp_path / "elsewhere")
+    assert _service_json() == {"state": "other_base", "home": str(tmp_path / "elsewhere")}
+    assert f"instalado para otra base ({tmp_path / 'elsewhere'})" in run("status").output
+
+    def boom(unit):
+        raise PermissionError("no")
+
+    monkeypatch.setattr("fogar_gateway.cli.service._unit_home", boom)
+    assert _service_json() == {"state": "unreadable"}
+
+
 def test_status_gateway_down_still_shows_local(use_api):
     use_api(FakeApi(error=api.ApiError("El gateway no responde en 127.0.0.1:8004.", 3)))
     r = run("status")

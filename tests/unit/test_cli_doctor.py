@@ -79,24 +79,24 @@ def checks(result) -> dict[str, dict]:
 def test_healthy_offline_install_has_no_failures_except_services(base):
     r = run("--json", "doctor")
     found = checks(r)
-    assert found["configuración"]["level"] == "ok"
-    assert found["base de datos"]["level"] == "ok"
+    assert found["config"]["level"] == "ok"
+    assert found["database"]["level"] == "ok"
     assert found["gateway"]["level"] == "warn"
-    assert found["orquestador"]["level"] == "fail"  # el puerto configurado está cerrado
+    assert found["orchestrator"]["level"] == "fail"  # el puerto configurado está cerrado
     assert r.exit_code == 1
 
 
 def test_paths_are_reported(base):
     found = checks(run("--json", "doctor"))
-    assert str(base / "config.env") in found["rutas"]["detail"]
-    assert str(base / "data" / "gateway.db") in found["rutas"]["detail"]
+    assert str(base / "config.env") in found["paths"]["detail"]
+    assert str(base / "data" / "gateway.db") in found["paths"]["detail"]
 
 
 def test_doctor_warns_about_a_retired_key(base):
     """5.0: un ajuste retirado no tumba nada; doctor avisa y dice cómo quitarlo."""
     (base / "config.env").write_text(f"ADMIN_TOKEN={SECRET}\nSHUTDOWN_DRAIN_S=10\n")
     found = checks(run("--json", "doctor"))
-    assert found["configuración"]["level"] == "ok"
+    assert found["config"]["level"] == "ok"
     assert found["SHUTDOWN_DRAIN_S"]["level"] == "warn"
     assert "fogar-gw config unset SHUTDOWN_DRAIN_S" in found["SHUTDOWN_DRAIN_S"]["detail"]
 
@@ -105,7 +105,7 @@ def test_doctor_warns_about_stt_audio_gate_auto(base):
     """#422: `STT_AUDIO_GATE=auto` (4.x) no tumba nada; doctor avisa y dice cómo cambiarlo."""
     (base / "config.env").write_text(f"ADMIN_TOKEN={SECRET}\nSTT_AUDIO_GATE=auto\n")
     found = checks(run("--json", "doctor"))
-    assert found["configuración"]["level"] == "ok"
+    assert found["config"]["level"] == "ok"
     assert found["STT_AUDIO_GATE"]["level"] == "warn"
     assert "fogar-gw config set STT_AUDIO_GATE energy" in found["STT_AUDIO_GATE"]["detail"]
 
@@ -114,8 +114,8 @@ def test_invalid_config_is_a_failure_naming_the_field_only(base):
     (base / "config.env").write_text(f"ADMIN_TOKEN={SECRET}\nSTT_PROVIDER=valor-raro-xyz\n")
     r = run("--json", "doctor")
     found = checks(r)
-    assert found["configuración"]["level"] == "fail"
-    assert "STT_PROVIDER" in found["configuración"]["detail"]
+    assert found["config"]["level"] == "fail"
+    assert "STT_PROVIDER" in found["config"]["detail"]
     assert "valor-raro-xyz" not in r.output and r.exit_code == 1
 
 
@@ -129,8 +129,8 @@ def test_missing_db_is_a_failure_and_doctor_never_creates_it(base):
     db.unlink()
     (base / "data").rmdir()
     found = checks(run("--json", "doctor"))
-    assert found["base de datos"]["level"] == "fail"
-    assert str(db) in found["base de datos"]["detail"]
+    assert found["database"]["level"] == "fail"
+    assert str(db) in found["database"]["detail"]
     assert not (base / "data").exists()
 
 
@@ -140,15 +140,15 @@ def test_unknown_migration_is_a_failure(base):
     with open(base / "config.env", "a") as f:
         f.write("DATABASE_URL=sqlite:///data/new.db\n")
     found = checks(run("--json", "doctor"))
-    assert found["base de datos"]["level"] == "fail"
-    assert "ffff_del_futuro" in found["base de datos"]["detail"]
+    assert found["database"]["level"] == "fail"
+    assert "ffff_del_futuro" in found["database"]["detail"]
 
 
 def test_db_without_alembic_version_is_a_failure(base):
     _make_db(base / "data" / "raw.db", None)
     with open(base / "config.env", "a") as f:
         f.write("DATABASE_URL=sqlite:///data/raw.db\n")
-    assert checks(run("--json", "doctor"))["base de datos"]["level"] == "fail"
+    assert checks(run("--json", "doctor"))["database"]["level"] == "fail"
 
 
 def test_doctor_does_not_write_the_db(base):
@@ -163,9 +163,9 @@ def test_loose_permissions_are_warnings_with_the_fix(base):
     (base / "data" / "gateway.db").chmod(0o644)
     (base / "data").chmod(0o755)
     found = checks(run("--json", "doctor"))
-    assert found["permisos"]["level"] == "warn"
+    assert found["permissions"]["level"] == "warn"
     for fix in ("chmod 600", "chmod 700"):
-        assert fix in found["permisos"]["detail"]
+        assert fix in found["permissions"]["detail"]
 
 
 @pytest.mark.skipif(not Path("/proc/locks").exists(), reason="/proc/locks solo existe en Linux")
@@ -176,13 +176,13 @@ def test_lock_held_by_another_process_is_reported(base):
     with open(lock, "a+") as handle:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         found = checks(run("--json", "doctor"))
-    assert "en marcha" in found["candado"]["detail"]
+    assert "en marcha" in found["lock"]["detail"]
     assert "revisa --url" in found["gateway"]["detail"]
 
 
 @pytest.mark.skipif(Path("/proc/locks").exists(), reason="fuera de Linux no se comprueba")
 def test_lock_not_checked_outside_linux(base):
-    assert "no comprobado" in checks(run("--json", "doctor"))["candado"]["detail"]
+    assert "no comprobado" in checks(run("--json", "doctor"))["lock"]["detail"]
 
 
 # --- con el gateway en marcha (servidor falso) ---
@@ -234,7 +234,7 @@ def test_everything_ok_exits_0(base, gateway):
     r = run_at(gateway, "--json", "doctor")
     found = checks(r)
     assert r.exit_code == 0, r.output
-    for name in ("gateway", "token", "orquestador", "STT", "TTS"):
+    for name in ("gateway", "token", "orchestrator", "STT", "TTS"):
         assert found[name]["level"] == "ok", found[name]
 
 
@@ -248,7 +248,7 @@ def test_orchestrator_down_through_ready_is_a_failure(base, gateway):
     _Gateway.routes["/ready"] = (503, {"status": "unavailable", "services": {
         "orchestrator": "unavailable", "transcriber": "ok", "tts": "unavailable"}})
     found = checks(run_at(gateway, "--json", "doctor"))
-    assert found["orquestador"]["level"] == "fail"
+    assert found["orchestrator"]["level"] == "fail"
     assert found["STT"]["level"] == "ok"
     assert found["TTS"]["level"] == "warn"
 
@@ -272,7 +272,7 @@ def test_voice_off_is_info_not_a_failure(base, gateway, online):
     found = checks(r)
     for name in ("STT", "TTS"):
         assert found[name] == {"level": "info", "check": name, "detail": VOICE_OFF}
-    assert found["configuración"]["level"] == "ok"
+    assert found["config"]["level"] == "ok"
     assert r.exit_code == (0 if online else 1)  # parado: el orquestador configurado no escucha
 
 
@@ -321,6 +321,15 @@ def test_no_secret_in_any_output(base, gateway):
         assert SECRET not in run_at(gateway, *args).output
 
 
+def test_json_check_names_are_english_and_people_read_spanish_labels(base):
+    found = checks(run("--json", "doctor"))
+    assert {"config", "database", "paths", "permissions", "lock", "orchestrator"} <= set(found)
+    assert not {"configuración", "base de datos", "rutas", "permisos", "candado", "orquestador"} & set(found)
+    out = run("doctor").output
+    for label in ("configuración:", "base de datos:", "rutas:", "permisos:", "candado:", "orquestador:"):
+        assert label in out
+
+
 def test_plain_output_marks_each_level(base):
     r = run("doctor")
     assert "✗" in r.output and "✓" in r.output and "!" in r.output
@@ -344,8 +353,8 @@ def test_module_exposes_run_checks():
 def test_missing_config_env_is_said_plainly(base):
     (base / "config.env").unlink()
     found = checks(run("--json", "doctor"))
-    assert found["configuración"]["level"] == "warn"
-    assert "No existe" in found["configuración"]["detail"]
+    assert found["config"]["level"] == "warn"
+    assert "No existe" in found["config"]["detail"]
 
 
 def test_unreachable_gateway_message_does_not_recommend_doctor(base):
@@ -364,8 +373,8 @@ def test_malformed_json_setting_is_a_clean_failure(base, monkeypatch, where):
             f.write("TTS_VOICE_MAP=notjson\n")
     r = run("--json", "doctor")
     found = checks(r)  # JSON válido: sin traceback
-    assert found["configuración"]["level"] == "fail"
-    assert "TTS_VOICE_MAP" in found["configuración"]["detail"]
+    assert found["config"]["level"] == "fail"
+    assert "TTS_VOICE_MAP" in found["config"]["detail"]
     assert "notjson" not in r.output
 
 
@@ -375,7 +384,7 @@ def test_unreadable_config_env_is_a_check_and_doctor_goes_on(base):
         found = checks(run("--json", "doctor"))
     finally:
         (base / "config.env").chmod(0o600)
-    assert found["configuración"]["level"] == "fail"
+    assert found["config"]["level"] == "fail"
     assert "gateway" in found
 
 
@@ -386,15 +395,15 @@ def test_db_in_the_working_directory_is_ignored(base, monkeypatch, tmp_path):
     _make_db(cwd / "data" / "gateway.db", _head())
     monkeypatch.chdir(cwd)
     found = checks(run("--json", "doctor"))
-    assert found["base de datos"]["level"] == "fail"
-    assert str(base / "data" / "gateway.db") in found["base de datos"]["detail"]
-    assert "fogar-gw init" in found["base de datos"]["detail"]
+    assert found["database"]["level"] == "fail"
+    assert str(base / "data" / "gateway.db") in found["database"]["detail"]
+    assert "fogar-gw init" in found["database"]["detail"]
 
 
 def test_missing_db_in_docker_does_not_suggest_init(base, monkeypatch):
     (base / "data" / "gateway.db").unlink()
     monkeypatch.setattr("fogar_gateway.access.in_docker", lambda *a: True)
-    detail = checks(run("--json", "doctor"))["base de datos"]["detail"]
+    detail = checks(run("--json", "doctor"))["database"]["detail"]
     assert "serve --create-db" in detail and "fogar-gw init" not in detail
 
 
@@ -402,21 +411,21 @@ def test_paths_not_owned_by_the_user_are_not_flagged(base, monkeypatch):
     base.chmod(0o755)
     real = doctor.os.getuid()
     monkeypatch.setattr(doctor.os, "getuid", lambda: real + 1)
-    assert checks(run("--json", "doctor"))["permisos"]["level"] != "warn"
+    assert checks(run("--json", "doctor"))["permissions"]["level"] != "warn"
 
 
 def test_nothing_to_check_is_not_ok(base):
     import shutil
 
     shutil.rmtree(base)
-    assert checks(run("--json", "doctor"))["permisos"]["level"] == "info"
+    assert checks(run("--json", "doctor"))["permissions"]["level"] == "info"
 
 
 def test_missing_migrations_dir_is_not_checked(base, monkeypatch, tmp_path):
     monkeypatch.setattr(doctor, "MIGRATIONS", tmp_path / "no-existe")
     found = checks(run("--json", "doctor"))
-    assert found["base de datos"]["level"] == "info"
-    assert "no comprobado" in found["base de datos"]["detail"]
+    assert found["database"]["level"] == "info"
+    assert "no comprobado" in found["database"]["detail"]
 
 
 def test_db_path_with_uri_characters(monkeypatch, tmp_path):
@@ -430,7 +439,7 @@ def test_db_path_with_uri_characters(monkeypatch, tmp_path):
 
 # --- acceso a OpenClaw (M19) ---
 
-ACCESS = "acceso a OpenClaw"
+ACCESS = "openclaw_access"
 
 
 def _state_with_access(**orch) -> tuple[int, dict]:
@@ -477,30 +486,30 @@ def _state_with_tools(**block) -> tuple[int, dict]:
 def test_doctor_reports_the_tools_plugin(base, gateway):
     _Gateway.routes["/system/state"] = _state_with_tools()
     r = run_at(gateway, "--json", "doctor")
-    assert checks(r)["herramientas"] == {
-        "level": "ok", "check": "herramientas", "detail": "plugin Fogar v0.1.0 (tv) · 1 aparato"}
+    assert checks(r)["tools"] == {
+        "level": "ok", "check": "tools", "detail": "plugin Fogar v0.1.0 (tv) · 1 aparato"}
     assert r.exit_code == 0
 
 
 def test_doctor_missing_plugin_is_info(base, gateway):
     _Gateway.routes["/system/state"] = _state_with_tools(status="missing", version=None, families={})
     r = run_at(gateway, "--json", "doctor")
-    assert checks(r)["herramientas"]["level"] == "info"
-    assert checks(r)["herramientas"]["detail"] == "plugin no instalado"
+    assert checks(r)["tools"]["level"] == "info"
+    assert checks(r)["tools"]["detail"] == "plugin no instalado"
     assert r.exit_code == 0
 
 
 def test_doctor_warns_unknown_tools(base, gateway):
     _Gateway.routes["/system/state"] = _state_with_tools(unknown_tools=["tv_x", "tv_y"])
     r = run_at(gateway, "--json", "doctor")
-    found = checks(r)["herramientas"]
+    found = checks(r)["tools"]
     assert found["level"] == "warn"
     assert "tv_x, tv_y" in found["detail"] and "actualiza el plugin" in found["detail"]
     assert r.exit_code == 0  # un aviso no falla el diagnóstico
 
 
 def test_doctor_old_gateway_has_no_tools_check(base, gateway):
-    assert "herramientas" not in checks(run_at(gateway, "--json", "doctor"))
+    assert "tools" not in checks(run_at(gateway, "--json", "doctor"))
 
 
 def _identity_file(base: Path, token_gateway: str | None = None) -> str:
@@ -547,8 +556,8 @@ def test_loose_identity_file_permissions_are_flagged(base):
     _identity_file(base)
     (base / "data" / "openclaw-device.json").chmod(0o644)
     found = checks(run("--json", "doctor"))
-    assert found["permisos"]["level"] == "warn"
-    assert f"chmod 600 {base / 'data' / 'openclaw-device.json'}" in found["permisos"]["detail"]
+    assert found["permissions"]["level"] == "warn"
+    assert f"chmod 600 {base / 'data' / 'openclaw-device.json'}" in found["permissions"]["detail"]
 
 
 def test_identity_required_is_a_warning_without_approve(base, gateway):
@@ -595,6 +604,6 @@ def test_doctor_says_whether_the_home_has_an_owner(base, owner, level):
     """M20: sin un dueño activo nadie entra en el dashboard."""
     _people(base / "data" / "gateway.db", owner)
     found = checks(run("--json", "doctor"))
-    assert found["dueño"]["level"] == level
+    assert found["owner"]["level"] == level
     if level == "warn":
-        assert "fogar-gw users add" in found["dueño"]["detail"]
+        assert "fogar-gw users add" in found["owner"]["detail"]

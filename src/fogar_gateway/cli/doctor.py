@@ -31,6 +31,15 @@ VOICE_OFF = "voz desactivada: configúrala con `fogar-gw onboard`"
 VOICE_OFF_STALE = "voz desactivada en el gateway en marcha; config.env ya la tiene: `fogar-gw restart`"
 
 Check = dict[str, str]
+# --json carries the English check codes; people read these Spanish labels (anything else, such
+# as a setting name or STT/TTS, is shown as it is).
+CHECK_ES = {"database": "base de datos", "permissions": "permisos", "orchestrator": "orquestador",
+            "openclaw_access": "acceso a OpenClaw", "tools": "herramientas", "owner": "dueño",
+            "config": "configuración", "paths": "rutas", "lock": "candado"}
+
+
+def label(check: str) -> str:
+    return CHECK_ES.get(check, check)
 
 
 def _c(level: str, check: str, detail: str) -> Check:
@@ -57,7 +66,7 @@ def revisions() -> tuple[set[str], str | None]:
 
 def _check_db(path: Path | None, url: str) -> Check:
     if path is None:
-        return _c("info", "base de datos", f"{url.split(':', 1)[0]}: no es un fichero SQLite.")
+        return _c("info", "database", f"{url.split(':', 1)[0]}: no es un fichero SQLite.")
     if not path.is_file():
         from fogar_gateway.access import in_docker
 
@@ -65,7 +74,7 @@ def _check_db(path: Path | None, url: str) -> Check:
         create = ("la imagen la crea al arrancar con `serve --create-db`: revisa el volumen de datos"
                   if in_docker() else "créala con `fogar-gw init`")
         return _c(
-            "fail", "base de datos",
+            "fail", "database",
             f"No existe {path}: el gateway no arrancará. Si es una instalación nueva, {create}; "
             "si ya tenías una, copia aquí su gateway.db.",
         )
@@ -76,22 +85,22 @@ def _check_db(path: Path | None, url: str) -> Check:
         finally:
             con.close()
     except sqlite3.Error as e:
-        return _c("fail", "base de datos",
+        return _c("fail", "database",
                   f"{path} no es una BD del gateway o está dañada ({type(e).__name__}).")
     current = row[0] if row else None
     known, head = revisions()
     if head is None:
-        return _c("info", "base de datos", f"{path} · migración {current}; la última, no "
+        return _c("info", "database", f"{path} · migración {current}; la última, no "
                   f"comprobado (no se encuentran las migraciones en {MIGRATIONS} o hay varias).")
     if current is None:
-        return _c("fail", "base de datos", f"{path}: alembic_version está vacía.")
+        return _c("fail", "database", f"{path}: alembic_version está vacía.")
     if current == head:
-        return _c("ok", "base de datos", f"{path} · migración {current} (la última)")
+        return _c("ok", "database", f"{path} · migración {current} (la última)")
     if current in known:
-        return _c("warn", "base de datos",
+        return _c("warn", "database",
                   f"{path} · migración {current}, la última es {head}: "
                   "se aplicará sola al arrancar el gateway.")
-    return _c("fail", "base de datos",
+    return _c("fail", "database",
               f"{path} · migración {current} desconocida: la BD es de una versión más nueva "
               "del gateway. Actualiza el gateway antes de arrancarlo.")
 
@@ -106,10 +115,10 @@ def _check_permissions(items: list[tuple[Path, int]]) -> Check:
         if stat.S_IMODE(path.stat().st_mode) & 0o077:
             fixes.append(f"chmod {wanted:o} {path}")
     if not checked:
-        return _c("info", "permisos", "Nada que comprobar (no existe o no es de este usuario).")
+        return _c("info", "permissions", "Nada que comprobar (no existe o no es de este usuario).")
     if not fixes:
-        return _c("ok", "permisos", "Solo los puede leer su dueño (600/700).")
-    return _c("warn", "permisos", "Los pueden leer otros usuarios. Arréglalo con: "
+        return _c("ok", "permissions", "Solo los puede leer su dueño (600/700).")
+    return _c("warn", "permissions", "Los pueden leer otros usuarios. Arréglalo con: "
               + "; ".join(fixes))
 
 
@@ -158,7 +167,7 @@ def _services_offline(settings: Any) -> list[Check]:
     """Con el gateway parado: ¿aceptan conexiones las direcciones configuradas?"""
     eleven = f"{urlsplit(settings.ELEVENLABS_BASE_URL).hostname or 'api.elevenlabs.io'}:443"
     targets = [
-        ("orquestador", f"{settings.OPENCLAW_HOST}:{settings.OPENCLAW_PORT}", "fail"),
+        ("orchestrator", f"{settings.OPENCLAW_HOST}:{settings.OPENCLAW_PORT}", "fail"),
         ("STT", eleven if settings.STT_PROVIDER == "elevenlabs" else settings.TRANSCRIBER_WS_URL,
          "warn"),
         ("TTS", eleven if settings.TTS_PROVIDER == "elevenlabs" else settings.TTS_WS_URL, "warn"),
@@ -178,7 +187,7 @@ def _services_online(client: api.Api, off: set[str], configured_off: set[str]) -
     ready = client.request("GET", "/ready", accept=(503,))
     services = ready.get("services", {})
     result = []
-    for name, key, level in (("orquestador", "orchestrator", "fail"), ("STT", "transcriber", "warn"),
+    for name, key, level in (("orchestrator", "orchestrator", "fail"), ("STT", "transcriber", "warn"),
                              ("TTS", "tts", "warn")):
         if name in off:
             result.append(_c("info", name, VOICE_OFF if name in configured_off else VOICE_OFF_STALE))
@@ -190,7 +199,7 @@ def _services_online(client: api.Api, off: set[str], configured_off: set[str]) -
     return result
 
 
-ACCESS = "acceso a OpenClaw"
+ACCESS = "openclaw_access"
 
 
 def _access_from_file(settings: Any) -> Check:
@@ -236,7 +245,7 @@ def _check_tools(state: Any) -> Check | None:
     from fogar_gateway.cli import tools
 
     found = tools.describe(state.get("tools") if isinstance(state, dict) else None)
-    return _c(found[0], "herramientas", found[1]) if found else None
+    return _c(found[0], "tools", found[1]) if found else None
 
 
 def _check_owner(path: Path | None) -> Check | None:
@@ -256,9 +265,9 @@ def _check_owner(path: Path | None) -> Check | None:
     except sqlite3.Error:
         return None
     if owners:
-        return _c("ok", "dueño", f"{owners} dueño{'s' if owners > 1 else ''} activo"
+        return _c("ok", "owner", f"{owners} dueño{'s' if owners > 1 else ''} activo"
                   f"{'s' if owners > 1 else ''}.")
-    return _c("warn", "dueño", "El hogar no tiene dueño: nadie puede entrar en el dashboard. "
+    return _c("warn", "owner", "El hogar no tiene dueño: nadie puede entrar en el dashboard. "
               "Créalo con `fogar-gw users add NOMBRE --role owner`.")
 
 
@@ -266,18 +275,18 @@ def run_checks(url: str, token: str | None) -> list[Check]:
     out: list[Check] = []
     settings, errors, _ = cfg.load()
     if errors:
-        out.append(_c("fail", "configuración", "No es válida: " + "; ".join(errors)))
+        out.append(_c("fail", "config", "No es válida: " + "; ".join(errors)))
     elif not paths.config_file().is_file():
-        out.append(_c("warn", "configuración", f"No existe {paths.config_file()}: solo cuentan "
+        out.append(_c("warn", "config", f"No existe {paths.config_file()}: solo cuentan "
                       "las variables del proceso y los valores por defecto."))
         out.extend(cfg.validation_checks(settings))
     else:
-        out.append(_c("ok", "configuración", f"Válida ({paths.config_file()})."))
+        out.append(_c("ok", "config", f"Válida ({paths.config_file()})."))
         out.extend(cfg.validation_checks(settings))
 
     db = paths.sqlite_file(settings.DATABASE_URL) if settings else None
     lock = db.parent / paths.LOCK_FILENAME if db else None
-    out.append(_c("info", "rutas", " · ".join(f"{k}: {v}" for k, v in (
+    out.append(_c("info", "paths", " · ".join(f"{k}: {v}" for k, v in (
         ("base", paths.home()), ("configuración", paths.config_file()), ("BD", db),
         ("candado", lock), ("migraciones", MIGRATIONS)) if v)))
 
@@ -294,7 +303,7 @@ def run_checks(url: str, token: str | None) -> list[Check]:
         held = _lock_held(lock) if lock else None
         detail = {None: "no comprobado (solo en Linux)", True: "lo tiene un gateway en marcha",
                   False: "libre: no hay ningún gateway usando esta BD"}[held]
-        out.append(_c("info", "candado", detail))
+        out.append(_c("info", "lock", detail))
 
     client = api.Api(url, token or "")
     try:
@@ -338,6 +347,6 @@ def doctor(ctx: click.Context) -> None:
     else:
         for c in results:
             mark, color = _MARKS[c["level"]]
-            out.message(f"{mark} {c['check']}: {c['detail']}", color)
+            out.message(f"{mark} {label(c['check'])}: {c['detail']}", color)
     if any(c["level"] == "fail" for c in results):
         raise click.exceptions.Exit(1)

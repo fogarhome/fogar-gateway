@@ -23,11 +23,11 @@ def test_enable_serve_ok(make_ts):
 
 def test_enable_serve_permission(make_ts):
     exe = make_ts(stderr="Access denied: serve config denied", code=1)
-    assert enable_serve(443, 8004, exe) == ("permiso", "")
+    assert enable_serve(443, 8004, exe) == ("permission", "")
 
 
 def test_enable_serve_operator_flag(make_ts):
-    assert enable_serve(443, 8004, make_ts(stderr="use sudo tailscale set --operator=$USER", code=1)) == ("permiso", "")
+    assert enable_serve(443, 8004, make_ts(stderr="use sudo tailscale set --operator=$USER", code=1)) == ("permission", "")
 
 
 def test_enable_serve_https_off(make_ts):

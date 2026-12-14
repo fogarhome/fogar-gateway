@@ -323,7 +323,7 @@ def test_install_writes_unit_and_enables(svc):
     assert svc.unit.read_text() == _unit_text(svc)
     assert svc.calls == [("daemon-reload",), ("enable", "--now", "fogar-gateway.service")]
     assert json.loads(r.stdout) == {"unit": str(svc.unit), "exe": EXE, "home": str(svc.home),
-                                    "state": "instalado"}
+                                    "state": "installed"}
     assert not list(svc.unit.parent.glob("*.tmp*"))  # escritura atómica sin restos
 
 
@@ -335,7 +335,16 @@ def test_install_same_unit_is_noop(svc):
     assert r.exit_code == 0, r.output
     assert svc.unit.stat().st_mtime_ns == before
     assert svc.calls == [("enable", "--now", "fogar-gateway.service")]
-    assert json.loads(r.stdout)["state"] == "sin cambios"
+    assert json.loads(r.stdout)["state"] == "unchanged"
+
+
+def test_install_and_uninstall_show_spanish_to_people_and_english_in_json(svc):
+    assert json.loads(run("--yes", "--json", "uninstall").stdout)["state"] == "not_installed"
+    r = run("install", "--exe", EXE)
+    assert r.exit_code == 0, r.output
+    assert "estado" in r.output and "instalado" in r.output and "installed" not in r.output
+    r = run("install", "--exe", EXE)
+    assert "sin cambios" in r.output and "unchanged" not in r.output
 
 
 def test_install_overwrite_needs_confirm(svc):
@@ -397,7 +406,7 @@ def test_uninstall_keeps_home(svc):
     assert (svc.home / "data" / "gateway.db").read_text() == "db"
     assert (svc.home / "config.env").read_text() == "ADMIN_TOKEN=x\n"
     assert json.loads(r.stdout) == {"unit": str(svc.unit), "exe": None, "home": str(svc.home),
-                                    "state": "desinstalado"}
+                                    "state": "uninstalled"}
     r = run("--yes", "uninstall")  # sin unidad: 0 y lo dice
     assert r.exit_code == 0 and "no está instalado" in r.output
 
@@ -433,6 +442,16 @@ def test_start_stop_restart_call_systemctl(installed, monkeypatch):
     assert installed.calls == [("start", "fogar-gateway.service"), ("stop", "fogar-gateway.service"),
                                ("restart", "fogar-gateway.service")]
     assert waits == ["http://127.0.0.1:8004", "http://127.0.0.1:8004"]  # start y restart, no stop
+
+
+def test_start_stop_restart_report_english_states_in_json_and_spanish_to_people(installed, monkeypatch):
+    monkeypatch.setattr(service, "_probe", lambda url: True)
+    unit = str(installed.unit)
+    for verb, code, text in [("start", "started", "arrancado"), ("stop", "stopped", "parado"),
+                             ("restart", "restarted", "reiniciado")]:
+        r = run("--yes", "--json", verb)
+        assert json.loads(r.stdout) == {"unit": unit, "state": code}
+        assert f"Servicio {text}." in run("--yes", verb).output
 
 
 def test_restart_needs_confirm(installed):
@@ -506,7 +525,7 @@ def test_unit_without_home_is_ours_in_the_default_base(svc, monkeypatch):
 def purge(svc, monkeypatch):
     svc.unit.parent.mkdir(parents=True)
     svc.unit.write_text(_unit_text(svc))
-    monkeypatch.setattr(service, "_uninstall_program", lambda: "pendiente")
+    monkeypatch.setattr(service, "_uninstall_program", lambda: "pending")
     return svc
 
 
@@ -516,15 +535,26 @@ def test_purge_removes_service_and_home(purge):
     assert not purge.unit.exists() and not purge.home.exists()
     assert purge.calls == [("disable", "--now", "fogar-gateway.service"), ("daemon-reload",)]
     assert json.loads(r.stdout) == {"unit": str(purge.unit), "exe": None,
-                                    "home": str(purge.home), "state": "purgado",
-                                    "program": "pendiente"}
+                                    "home": str(purge.home), "state": "purged",
+                                    "program": "pending"}
+
+
+def test_purge_json_reports_the_program_as_uninstalled(purge, monkeypatch):
+    monkeypatch.setattr(service, "_uninstall_program", lambda: "uninstalled")
+    data = json.loads(run("--yes", "--json", "uninstall", "--purge").stdout)
+    assert (data["state"], data["program"]) == ("purged", "uninstalled")
+
+
+def test_uninstall_program_codes(monkeypatch):
+    monkeypatch.setattr(service.shutil, "which", lambda name: None)
+    assert service._uninstall_program() == "pending"
 
 
 def test_purge_final_message_needs_nothing_uv_just_uninstalled(purge, monkeypatch):
     # En un terminal la CLI pinta con rich, que se importa al usarlo: tras `uv tool uninstall`
     # ya no existe y el mensaje final no puede depender de él.
     monkeypatch.setattr(output, "_isatty", lambda: True)
-    monkeypatch.setattr(service, "_uninstall_program", lambda: "desinstalado")
+    monkeypatch.setattr(service, "_uninstall_program", lambda: "uninstalled")
     for mod in ("rich", "rich.console", "rich.markup", "rich.table"):
         monkeypatch.setitem(sys.modules, mod, None)
     r = run("--yes", "uninstall", "--purge")
@@ -616,7 +646,7 @@ def test_purge_of_another_base_leaves_the_installed_service(purge, monkeypatch):
     other.mkdir()
     (other / "config.env").write_text("ADMIN_TOKEN=x\n")
     called = []
-    monkeypatch.setattr(service, "_uninstall_program", lambda: called.append(1) or "desinstalado")
+    monkeypatch.setattr(service, "_uninstall_program", lambda: called.append(1) or "uninstalled")
     monkeypatch.setenv("FOGAR_GATEWAY_HOME", str(other))
     r = run("--yes", "uninstall", "--purge")
     assert r.exit_code == 0, r.output
@@ -627,12 +657,12 @@ def test_purge_of_another_base_leaves_the_installed_service(purge, monkeypatch):
 
 def test_purge_without_unit_keeps_the_program_unless_default_base(purge, monkeypatch):
     called = []
-    monkeypatch.setattr(service, "_uninstall_program", lambda: called.append(1) or "desinstalado")
+    monkeypatch.setattr(service, "_uninstall_program", lambda: called.append(1) or "uninstalled")
     purge.unit.unlink()
     r = run("--yes", "--json", "uninstall", "--purge")  # base de prueba, no ~/.fogar-gateway
     assert r.exit_code == 0, r.output
     assert not purge.home.exists() and called == []
-    assert json.loads(r.stdout)["program"] == "pendiente"
+    assert json.loads(r.stdout)["program"] == "pending"
     default = purge.tmp / "usuario" / ".fogar-gateway"
     (default / "data").mkdir(parents=True)
     (default / "data" / "gateway.db").write_text("db")

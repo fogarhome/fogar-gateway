@@ -633,7 +633,7 @@ def _doctor_summary(ctx: click.Context, out: Out) -> None:
         out.ok(f"Diagnóstico: {good} comprobaciones correctas.")
         return
     for c in bad:
-        text = f"{c['check']}: {c['detail']}"
+        text = f"{doctor.label(c['check'])}: {c['detail']}"
         if c["level"] == "warn":
             out.warn(text)
         else:
@@ -721,7 +721,7 @@ def _restart_if_changed(ctx: click.Context, out: Out, answers: Any, before: byte
     # Nunca el confirm() de `fogar-gw restart`: sin terminal saldría con 2 y config.env escrito.
     elif answers or _ask("confirm", "Reinicio el servicio para aplicarlo; se cortarán las "
                          "sesiones abiertas. ¿Sigo?", default=True):
-        service._verb(ctx, "restart", "reiniciado", wait=True)
+        service._verb(ctx, "restart", "restarted", wait=True)
     else:
         out.message("Sin reiniciar: lo nuevo se aplica con `fogar-gw restart`.", MUTED)
 
