@@ -54,6 +54,7 @@ from fogar_gateway.cli.api import ApiError
 from fogar_gateway.core.startup_checks import SpeechConfigError, check_speech_settings
 from fogar_gateway.services import supervisor
 from fogar_gateway.services.audit import audit, audit_required
+from fogar_gateway.services.auth import login_transport_ok
 from fogar_gateway.services.authz import Actor, Decision
 from fogar_gateway.services.scopes import HOME_READ
 
@@ -327,6 +328,15 @@ def _state(request: Request) -> ConfigState:
     return state
 
 
+def _secrets_only_over_secure_transport(request: Request, body: VoiceUpdate) -> None:
+    """A body that carries a secret travels where a login password may (`login_transport_ok`: HTTPS,
+    this machine, the tailnet), not in clear over the LAN. A change without secrets works anywhere."""
+    sent = (getattr(body.stt, "token", None), getattr(body.tts, "token", None),
+            getattr(body.elevenlabs, "api_key", None))
+    if any(s is not None for s in sent) and not login_transport_ok(request):
+        raise HTTPException(403, detail="insecure_transport")
+
+
 def _throttle(state: ConfigState, actor: Actor, kind: str) -> None:
     """One call of `kind` per actor every RATE_LIMIT_S: each probe opens a connection (and
     ElevenLabs one with the key) to a service."""
@@ -403,6 +413,7 @@ async def verify_voice(
     decision: Decision = gate("system.config.read"),  # reads and probes; writes nothing
     actor: Actor = Depends(current_actor),
 ) -> JSONResponse:
+    _secrets_only_over_secure_transport(request, body)
     _throttle(_state(request), actor, "verify")
     settings, saved = _load()
     _, results = await _evaluate(settings, saved, body)
@@ -418,6 +429,7 @@ async def put_voice(
     actor: Actor = Depends(current_actor),
 ) -> JSONResponse:
     state = _state(request)
+    _secrets_only_over_secure_transport(request, body)
     _throttle(state, actor, "put")
     if if_match is None:
         raise HTTPException(428, detail={"code": "precondition_required"})

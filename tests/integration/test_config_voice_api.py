@@ -90,6 +90,9 @@ def config_file(tmp_path, monkeypatch):
 
 @pytest.fixture
 def env(config_file, client, probes):
+    # The test client is a loopback peer behind a proxy header: a secret only travels when that
+    # proxy says HTTPS (`login_transport_ok`). Tests of the insecure case override it per request.
+    client.headers["x-forwarded-proto"] = "https"
     return SimpleNamespace(client=client, path=config_file, probes=probes)
 
 
@@ -186,6 +189,39 @@ def test_no_credentials_is_401(env):
 # ---------------------------------------------------------------------------
 # C3, C4, C5, C6, C7: verify and save
 # ---------------------------------------------------------------------------
+
+
+PLAIN_HTTP = {"x-forwarded-proto": "http"}  # the proxy in front says the hop was clear text
+SECRET_BODIES = [
+    {"stt": {"provider": "fogar", "token": NEW_STT}},
+    {"tts": {"provider": "fogar", "token": ""}},  # even "no key" is a secret field
+    {"elevenlabs": {"api_key": NEW_KEY}},
+]
+
+
+@pytest.mark.parametrize("body", SECRET_BODIES)
+def test_s2_a_secret_over_clear_text_is_403_insecure_transport(env, owner, body):
+    before = env.path.read_bytes()
+    r = env.client.post(VERIFY, json=body, headers={**owner, **PLAIN_HTTP})
+    assert r.status_code == 403 and r.json()["detail"] == "insecure_transport"
+    r = env.client.put(PUT, json=body, headers={**owner, **PLAIN_HTTP, "If-Match": _etag(env, owner)})
+    assert r.status_code == 403 and r.json()["detail"] == "insecure_transport"
+    assert env.probes.calls == [] and env.path.read_bytes() == before
+    _no_leak(r.text)
+
+
+def test_s2_a_change_without_secrets_still_works_over_clear_text(env, owner):
+    headers = {**owner, **PLAIN_HTTP}
+    body = {"stt_endpointing_ms": 800, "stt": {"provider": "fogar"}}
+    assert env.client.post(VERIFY, json=body, headers=headers).status_code == 200
+    r = env.client.put(PUT, json=body, headers={**headers, "If-Match": _etag(env, owner)})
+    assert r.status_code == 200, r.text
+    assert "STT_ENDPOINTING_MS=800" in env.path.read_text()
+
+
+def test_s2_a_secret_over_https_is_fine(env, owner):
+    r = env.client.post(VERIFY, json=SECRET_BODIES[0], headers=owner)  # the fixture's default hop is https
+    assert r.status_code == 200
 
 
 def test_c3_verify_checks_the_services_and_writes_nothing(env, owner):
