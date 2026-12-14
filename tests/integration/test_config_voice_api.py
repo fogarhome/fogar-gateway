@@ -265,7 +265,7 @@ def test_s4_only_the_secrets_of_this_body_are_masked(env, owner):
 
 
 def test_s7_every_probe_is_audited_with_its_host_and_port_and_no_secret(env, owner, db_engine):
-    body = {"stt": {"provider": "fogar", "url": "user:pw@10.0.0.7:9003", "token": NEW_STT},
+    body = {"stt": {"provider": "fogar", "url": "10.0.0.7:9003", "token": NEW_STT},
             "tts": {"provider": "fogar", "url": "[2001:db8::5]:8005", "token": NEW_TTS},
             "elevenlabs": {"api_key": NEW_KEY}}
     assert env.client.post(VERIFY, json=body, headers=owner).status_code == 200
@@ -392,13 +392,21 @@ def test_c5_a_passing_save_leaves_the_file_as_config_set_would(env, owner, db_en
 
 
 def test_s8_an_applied_save_records_the_new_providers_and_addresses_but_no_secret(env, owner, db_engine):
-    body = {"stt": {"provider": "fogar", "url": "user:pw@10.0.0.7:9003", "token": NEW_STT},
+    body = {"stt": {"provider": "fogar", "url": "10.0.0.7:9003", "token": NEW_STT},
             "tts": {"provider": "off"}, "stt_endpointing_ms": 800}
     assert _put(env, owner, body).status_code == 200
     (row,) = _writes(db_engine)
     assert json.loads(row.detail) == {"stt_address": "10.0.0.7:9003", "tts_provider": "off"}
-    assert "pw" not in row.detail
     _no_leak(row.detail)
+
+
+def test_an_address_with_credentials_is_refused_and_never_probed(env, owner):
+    """user:pw@host:port would be stored in config.env and shown by GET to every admin."""
+    body = {"stt": {"provider": "fogar", "url": "user:pw@10.0.0.7:9003", "token": NEW_STT}}
+    r = env.client.post(VERIFY, json=body, headers=owner)
+    assert r.status_code == 200 and r.json()["results"][0]["reason"] == "invalid"
+    assert env.probes.names() == []
+    assert _put(env, owner, body).status_code == 422
 
 
 def test_s8_a_save_that_changes_no_provider_or_address_has_no_detail(env, owner, db_engine):
@@ -563,6 +571,17 @@ def test_r3_a_saved_fallback_without_a_key_does_not_block_unrelated_saves(env, o
     assert r.json()["changed"] == ["STT_ENDPOINTING_MS"] and "STT_FALLBACK=elevenlabs" in env.path.read_text()
     r = env.client.post(VERIFY, json={"stt_fallback": "elevenlabs"}, headers=owner)  # asking for it still needs a key
     assert r.json()["ok"] is False and r.json()["results"][0]["part"] == "stt_fallback"
+
+
+def test_a_stale_saved_fallback_does_not_turn_a_key_rotation_into_a_provider_change(env, admin):
+    """STT on ElevenLabs with a leftover STT_FALLBACK=elevenlabs: an admin rotating the key is not
+    asked for the owner, and the fallback line is left as it was."""
+    env.path.write_text(BASE_CONFIG.replace("STT_PROVIDER=fogar", "STT_PROVIDER=elevenlabs")
+                        + "STT_FALLBACK=elevenlabs\nELEVENLABS_API_KEY=old\n")
+    r = _put(env, admin, {"elevenlabs": {"api_key": NEW_KEY}})
+    assert r.status_code == 200, r.text
+    assert r.json()["changed"] == ["ELEVENLABS_API_KEY"]
+    assert "STT_FALLBACK=elevenlabs" in env.path.read_text()
 
 
 @pytest.mark.parametrize("body, part", [
@@ -897,6 +916,40 @@ def test_s3_the_flag_is_set_before_the_audit_row_so_a_concurrent_call_sees_it(en
     monkeypatch.setattr(config_routes, "audit_required", failing_audit)
     assert env.client.post(RESTART, headers=owner).status_code == 503
     assert seen == [True] and state.restarting is False  # a failed audit frees it
+
+
+def test_a_restart_that_raises_frees_the_flag(env, owner, monkeypatch):
+    monkeypatch.setattr(supervisor, "detect", lambda: "systemd")
+
+    def boom(kind):
+        raise RuntimeError("systemctl vanished")
+
+    monkeypatch.setattr(supervisor, "restart", boom)
+    try:
+        env.client.post(RESTART, headers=owner)
+    except RuntimeError:
+        pass  # the TestClient re-raises what the background task raised
+    assert env.client.app.state.config_state.restarting is False
+
+
+def test_a_restart_the_supervisor_dropped_stops_blocking_after_a_while(env, owner, monkeypatch):
+    now = {"t": 1000.0}
+    monkeypatch.setattr(config_routes, "_clock", lambda: now["t"])
+    asked = _fake_supervisor(monkeypatch, works=True)  # accepted, but the process never went away
+    assert env.client.post(RESTART, headers=owner).status_code == 202
+    now["t"] += 30
+    assert env.client.post(RESTART, headers=owner).status_code == 409
+    now["t"] += config_routes.RESTART_STALE_S
+    assert env.client.post(RESTART, headers=owner).status_code == 202
+    assert asked == ["systemd", "systemd"]
+
+
+def test_docker_restarts_without_judging_a_config_env(env, owner, monkeypatch):
+    monkeypatch.setattr(supervisor, "detect", lambda: "docker")
+    monkeypatch.setattr(supervisor, "restart", lambda kind: True)
+    monkeypatch.setattr(config_routes.cfg, "problems",
+                        lambda **kw: pytest.fail("Docker runs on its environment, not config.env"))
+    assert env.client.post(RESTART, headers=owner).status_code == 202
 
 
 def test_s3_accepted_restarts_are_at_least_15_seconds_apart(env, owner, admin, monkeypatch):

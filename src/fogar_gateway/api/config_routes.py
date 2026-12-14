@@ -96,6 +96,9 @@ OWNER_KEYS: Final = (STT_PROVIDER, TTS_PROVIDER, FALLBACK, "TRANSCRIBER_WS_URL",
 RATE_LIMIT_S: Final = 5.0  # one verify (and one save) per actor in this time
 RESTART_DELAY_S: Final = 1.0  # lets the 202 reach the dashboard before the process goes away
 RESTART_GAP_S: Final = 15.0  # between two accepted restarts, whoever asks (a restart cuts every session)
+# An accepted restart that has not taken the process down by then never will (the supervisor
+# dropped it): the flag stops blocking new ones.
+RESTART_STALE_S: Final = 60.0
 _TARGET_MAX: Final = 128  # width of an audit text column (`services/audit.py`)
 _METADATA_V6: Final = ipaddress.ip_address("fd00:ec2::254")  # AWS IPv6 instance metadata
 _clock: Callable[[], float] = time.monotonic  # swappable in tests
@@ -215,7 +218,9 @@ def _merge(saved: dict[str, str], body: VoiceUpdate) -> dict[str, str]:
             proposed[ELEVENLABS_KEY] = body.elevenlabs.api_key
         if body.elevenlabs.tts_voice is not None:
             proposed[ELEVENLABS_VOICE] = body.elevenlabs.tts_voice
-    if proposed[STT_PROVIDER] != "fogar":  # the fallback only exists on top of the Fogar STT
+    # The fallback only exists on top of the Fogar STT. Only when the body touches the STT: a
+    # stale saved fallback must not turn a secret rotation into a provider change.
+    if body.stt is not None and proposed[STT_PROVIDER] != "fogar":
         proposed[FALLBACK] = "off"
     return proposed
 
@@ -236,6 +241,15 @@ def _host_port(url: str) -> str:
     host = _hostname(url)
     host = f"[{host}]" if ":" in host else host
     return f"{host}:{port}" if port else host
+
+
+def _has_userinfo(url: str) -> bool:
+    """`user:pw@host:port`: credentials in an address would be stored and shown by GET."""
+    try:
+        parts = urlsplit(f"//{url}")
+    except ValueError:
+        return True
+    return parts.username is not None or parts.password is not None
 
 
 def _is_link_local(url: str) -> bool:
@@ -278,7 +292,7 @@ def _rules(settings: Any, saved: dict[str, str], proposed: dict[str, str],
             bad.append(_invalid(_PART[key], e.message))
     for kind, (provider_key, url_key, _) in KINDS.items():  # config.env stores host:port
         if proposed[provider_key] == "fogar" and proposed[url_key] != saved[url_key] \
-                and verify.bad_url(proposed[url_key]):
+                and (verify.bad_url(proposed[url_key]) or _has_userinfo(proposed[url_key])):
             bad.append(_invalid(kind, f"La dirección del servicio de {kind.upper()} es host:puerto, sin ws://."))
     if body.stt_fallback == "elevenlabs":  # only what the body asks: a saved one never blocks others
         if proposed[STT_PROVIDER] != "fogar":
@@ -586,9 +600,13 @@ async def put_voice(
 
 
 async def _restart_later(state: ConfigState, kind: supervisor.Supervisor) -> None:
-    await asyncio.sleep(RESTART_DELAY_S)
-    if not await asyncio.to_thread(supervisor.restart, kind):
-        state.restarting = False  # the supervisor was never asked: a retry is possible (after the gap)
+    asked = False
+    try:
+        await asyncio.sleep(RESTART_DELAY_S)
+        asked = await asyncio.to_thread(supervisor.restart, kind)
+    finally:
+        if not asked:  # the supervisor was never asked: a retry is possible (after the gap)
+            state.restarting = False
 
 
 @router.post("/restart", status_code=202)
@@ -605,14 +623,16 @@ async def post_restart(
     kind = supervisor.detect()
     if kind is None:
         raise HTTPException(409, detail={"code": "restart_unsupported"})
-    if state.restarting:
-        raise HTTPException(409, detail={"code": "restart_in_progress"})
     now = _clock()
+    if state.restarting and state.last_restart is not None \
+            and now - state.last_restart < RESTART_STALE_S:
+        raise HTTPException(409, detail={"code": "restart_in_progress"})
     wait = RESTART_GAP_S - (now - state.last_restart) if state.last_restart is not None else 0.0
     if wait > 0:
         raise HTTPException(429, detail={"code": "rate_limited"},
                             headers={"Retry-After": str(math.ceil(wait))})
-    _, fatal = cfg.problems(isolated=True)
+    # Docker runs on its environment, not on a config.env next to it: nothing to judge there.
+    _, fatal = cfg.problems(isolated=True) if kind != "docker" else ([], [])
     if fatal:
         raise HTTPException(409, detail={"code": "config_invalid"})
     # No await between the checks above and this: a second call sees the flag at once.
