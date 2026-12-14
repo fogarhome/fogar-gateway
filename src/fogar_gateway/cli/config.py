@@ -10,6 +10,7 @@ secretos salen siempre enmascarados, también en --json.
 
 import contextlib
 import difflib
+import functools
 import json
 import os
 import re
@@ -65,9 +66,13 @@ def _config_module() -> Any:
 
 
 def _errors(exc: Any) -> list[str]:
+    return _describe(exc.errors())
+
+
+def _describe(errors: list[Any]) -> list[str]:
     # Campo y tipo de error, nunca el valor (podría ser un secreto).
     out = []
-    for e in exc.errors():
+    for e in errors:
         loc = ".".join(str(p) for p in e["loc"])
         if e["type"] == "extra_forbidden":  # las claves de config.env llegan en minúsculas
             out.append(f"{loc.upper()}: {e['type']} (ajuste desconocido: quítalo con "
@@ -88,8 +93,36 @@ def _settings_error(exc: Exception) -> list[str]:
     return [f"{match.group(1) if match else 'configuración'}: formato no válido"]
 
 
-def load(path: Path | None = None) -> tuple[Any, list[str], dict[str, str]]:
-    """(settings o None, errores de validación, origen de cada ajuste) de `path` (o config.env)."""
+@functools.cache
+def _isolated(base: Any) -> Any:
+    """`base` (la clase de ajustes) que solo lee sus argumentos y el fichero de entorno, nunca
+    `os.environ`: lo que necesita un servidor, que no puede tocar el entorno de su proceso (la CLI
+    lo hace con `_without_settings_env`, que es seguro en un proceso de una sola orden)."""
+    class Isolated(base):  # type: ignore[misc]
+        @classmethod
+        def settings_customise_sources(cls, settings_cls, init_settings, env_settings,  # type: ignore[no-untyped-def]
+                                       dotenv_settings, file_secret_settings):
+            return init_settings, dotenv_settings
+
+    return Isolated
+
+
+def isolated_errors(values: Mapping[str, str]) -> list[str]:
+    """Errores de validación (campo y tipo, nunca el valor) de estos ajustes SOLOS frente a los
+    valores por defecto, sin tocar `os.environ`: los de cualquier otro ajuste se descartan."""
+    from pydantic import ValidationError
+
+    try:
+        _isolated(_settings_class())(_env_file=None, **values)
+    except ValidationError as e:
+        return _describe([err for err in e.errors() if err["loc"] and err["loc"][0] in values])
+    return []
+
+
+def load(path: Path | None = None, *, isolated: bool = False) -> tuple[Any, list[str], dict[str, str]]:
+    """(settings o None, errores de validación, origen de cada ajuste) de `path` (o config.env).
+    `isolated`: sin `os.environ`, solo el fichero y los valores por defecto (lo que arrancaría el
+    servicio), sin tocar el entorno del proceso."""
     from pydantic import ValidationError
     from pydantic_settings import SettingsError
 
@@ -102,12 +135,14 @@ def load(path: Path | None = None) -> tuple[Any, list[str], dict[str, str]]:
             return None, [e.message], {}
     try:
         settings_cls = _settings_class()
+        if isolated:
+            settings_cls = _isolated(settings_cls)
         settings = settings_cls(_env_file=path if path.is_file() else None)
     except ValidationError as e:
         return None, _errors(e), {}
     except SettingsError as e:
         return None, _settings_error(e), {}
-    environ = {k.upper() for k in os.environ}
+    environ = set() if isolated else {k.upper() for k in os.environ}
     origins = {
         name: ENVIRON if name in environ else str(path) if name in from_file else DEFAULT
         for name in type(settings).model_fields
@@ -388,14 +423,18 @@ def _own_errors(key: str, value: str) -> list[str]:
     return []
 
 
-def _problems() -> tuple[list[str], bool]:
+def problems(*, isolated: bool = False) -> tuple[list[str], bool]:
     """Lo que `config validate` marca como fallo en config.env, como «campo: motivo», visto
     como el servicio (sin los ajustes del entorno), y si le impide arrancar: un error de
-    validación o la voz; un ADMIN_TOKEN corto o redes amplias arrancan (F-r8-2)."""
+    validación o la voz; un ADMIN_TOKEN corto o redes amplias arrancan (F-r8-2). `isolated`: sin
+    quitar y devolver las variables de `os.environ` (lo usa la API, que no puede tocarlo)."""
     from fogar_gateway.core.startup_checks import SpeechConfigError, check_speech_settings
 
-    with _without_settings_env():
-        settings, errors, _ = load()
+    if isolated:
+        settings, errors, _ = load(isolated=True)
+    else:
+        with _without_settings_env():
+            settings, errors, _ = load()
     if errors:
         return errors, True
     problems = [f"{c['check']}: {c['detail']}" for c in validation_checks(settings)
@@ -444,10 +483,10 @@ def single_line(key: str, value: str | None) -> None:
                            "nulos. No se ha escrito nada.", 1)
 
 
-def validate_value(key: str, value: str | None) -> None:
+def validate_value(key: str, value: str | None, *, isolated: bool = False) -> None:
     """Lo que `_apply` comprueba antes de escribir KEY=value (None = quitarlo); lanza `ApiError`
     (campo y tipo de error, nunca el valor). No toca ningún fichero. También lo usa la API del
-    dashboard (`api/config_routes.py`)."""
+    dashboard (`api/config_routes.py`), con `isolated`: el valor no pasa por `os.environ`."""
     single_line(key, value)
     if key == "ADMIN_TOKEN":
         from fogar_gateway.core.startup_checks import ADMIN_TOKEN_MIN_LEN, admin_token_too_short
@@ -469,8 +508,11 @@ def validate_value(key: str, value: str | None) -> None:
                                "por comas. No se ha escrito nada.", 1)
     # Solo el propio KEY: corregir un ajuste siempre se puede aunque otros fallen; lo demás lo
     # avisa _report y lo juzgan `config validate` y `doctor` (#359, F-r7-1).
-    if value is not None and (errors := _own_errors(key, value)):
+    if value is not None and (
+            errors := isolated_errors({key: value}) if isolated else _own_errors(key, value)):
         raise api.ApiError(f"Valor no válido: {'; '.join(errors)}. No se ha escrito nada.", 1)
+
+
 def write_edits(edits: Mapping[str, str | None]) -> bool:
     """Aplica todos los cambios (None = quitar) a config.env con UN solo reemplazo atómico por un
     temporal 600: o entran todos o ninguno. False = sin cambios. No valida (`validate_value`)."""
@@ -549,7 +591,7 @@ def _restart(ctx: click.Context) -> None:
 def _report(ctx: click.Context, out: Out, key: str, value: str | None, changed: bool) -> None:
     # Siempre el valor guardado (nunca el del entorno), enmascarado si es un secreto.
     saved = None if value is None else shown(key, value)
-    problems, fatal = _problems()
+    found, fatal = problems()
     if not out.as_json:
         if not changed:
             out.message(f"{key}: sin cambios.")
@@ -560,14 +602,14 @@ def _report(ctx: click.Context, out: Out, key: str, value: str | None, changed: 
         if key in {k.upper() for k in os.environ}:
             out.message(f"Aviso: {key} está en el entorno y en esta shell manda sobre config.env.")
     # Antes del reinicio, también con --json (a stderr): si falla, el aviso ya ha salido.
-    if problems:
+    if found:
         out.error("Aviso: la configuración tiene fallos (no se ha deshecho nada): "
-                  + "; ".join(problems) + ". Revisa `fogar-gw config validate`.")
+                  + "; ".join(found) + ". Revisa `fogar-gw config validate`.")
     # Con un fallo que impide arrancar no se reinicia, ni con --yes: el servicio caería (F-r8-2).
     restarted = changed and not fatal and _offer_restart(ctx, out)
     if out.as_json:
         out.json({"name": key, "value": saved, "changed": changed, "restarted": restarted,
-                  "problems": problems})
+                  "problems": found})
     elif restarted:
         out.message("Servicio reiniciado.")
     elif changed and fatal:

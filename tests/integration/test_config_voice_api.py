@@ -513,16 +513,54 @@ def test_without_its_audit_row_nothing_is_written_and_nothing_restarts(env, owne
     assert env.client.post(RESTART, headers=owner).status_code == 503
 
 
-def test_secrets_skip_the_env_based_validation_but_not_the_one_line_rule(env, owner, monkeypatch):
-    seen = []
-    real = cfg.validate_value
-    monkeypatch.setattr(cfg, "validate_value", lambda key, value: (seen.append(key), real(key, value))[1])
-    assert _put(env, owner, {"stt": {"provider": "fogar", "token": NEW_STT},
-                             "stt_endpointing_ms": 300}).status_code == 200
-    assert seen == ["STT_ENDPOINTING_MS"]  # a secret never goes through os.environ in this process
+def test_s6_the_server_never_touches_its_own_environment(env, owner, monkeypatch):
+    import os
+
+    class Spy(dict):
+        armed = True  # pytest itself writes PYTEST_CURRENT_TEST at teardown
+
+        def __setitem__(self, key, value):
+            assert not self.armed, f"os.environ[{key!r}] written"
+            super().__setitem__(key, value)
+
+        def pop(self, *args):
+            assert not self.armed, "os.environ.pop"
+            return super().pop(*args)
+
+    for name in ("_without_settings_env", "_own_errors"):  # the CLI's env-mutating paths
+        monkeypatch.setattr(cfg, name, lambda *a, **k: pytest.fail("the server used a CLI-only env path"))
+    before = dict(os.environ)
+    spy = Spy(before)
+    monkeypatch.setattr(os, "environ", spy)
+    try:
+        body = {"stt": {"provider": "fogar", "token": NEW_STT}, "stt_endpointing_ms": 300}
+        assert env.client.post(VERIFY, json=body, headers=owner).status_code == 200
+        assert _put(env, owner, body).status_code == 200
+        monkeypatch.setattr(supervisor, "detect", lambda: "systemd")
+        monkeypatch.setattr(supervisor, "restart", lambda kind: True)
+        assert env.client.post(RESTART, headers=owner).status_code == 202  # the config.env guard too
+        assert dict(spy) == before
+    finally:
+        spy.armed = False
+
+
+def test_s6_only_the_errors_of_the_changed_keys_count():
+    assert cfg.isolated_errors({"STT_ENDPOINTING_MS": "150"}) == ["STT_ENDPOINTING_MS: value_error"]
+    assert cfg.isolated_errors({"STT_ENDPOINTING_MS": "500", "STT_PROVIDER": "fogar"}) == []
+    assert cfg.isolated_errors({"STT_PROVIDER": "nope"})[0].startswith("STT_PROVIDER: literal_error")
+
+
+def test_secrets_keep_the_one_line_rule(env, owner):
     r = _put(env, owner, {"tts": {"provider": "fogar", "token": "a\nTTS_PROVIDER=off"}})
     assert r.status_code == 422 and r.json()["results"][0]["part"] == "tts"
     assert "TTS_PROVIDER=off" not in env.path.read_text()
+
+
+def test_the_restart_guard_ignores_the_environment_and_reads_config_env(env, owner, monkeypatch):
+    monkeypatch.setattr(supervisor, "detect", lambda: "systemd")
+    monkeypatch.setattr(supervisor, "restart", lambda kind: True)
+    monkeypatch.setenv("STT_PROVIDER", "nope")  # the service (systemd) would not inherit it
+    assert env.client.post(RESTART, headers=owner).status_code == 202
 
 
 def test_the_audit_keys_fit_the_column_in_chunks():

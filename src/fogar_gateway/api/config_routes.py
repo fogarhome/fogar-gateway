@@ -82,7 +82,6 @@ _PART: Final = {
     ELEVENLABS_KEY: "elevenlabs", ELEVENLABS_VOICE: "elevenlabs",
 }
 VOICE_KEYS: Final = tuple(_PART)
-SECRET_KEYS: Final = ("TRANSCRIBER_TOKEN", "TTS_TOKEN", ELEVENLABS_KEY)
 
 RATE_LIMIT_S: Final = 5.0  # one verify (and one save) per actor in this time
 RESTART_DELAY_S: Final = 1.0  # lets the 202 reach the dashboard before the process goes away
@@ -226,14 +225,8 @@ def _rules(settings: Any, saved: dict[str, str], proposed: dict[str, str],
     for key in VOICE_KEYS:
         if proposed[key] == saved[key]:
             continue
-        try:
-            if key in SECRET_KEYS:
-                # Free text with no type rules, and `validate_value` would pass it through
-                # os.environ for a moment (fine in a CLI process, not in this one): only the
-                # one-line check.
-                cfg.single_line(key, proposed[key])
-            else:
-                cfg.validate_value(key, proposed[key])
+        try:  # isolated: this process's os.environ is never touched (secrets included)
+            cfg.validate_value(key, proposed[key], isolated=True)
         except ApiError as e:  # field and error type, never the value
             bad.append(_invalid(_PART[key], e.message))
     for kind, (provider_key, url_key, _) in KINDS.items():  # config.env stores host:port
@@ -311,12 +304,10 @@ async def _verify(saved: dict[str, str], proposed: dict[str, str],
     # The Verdict texts carry no secret; belt and braces for the ones this body sent. Only those: a
     # saved secret masked in a text that echoes a caller-chosen string would tell whether the string
     # contains it. For the same reason the address is not echoed back.
-    sent = (getattr(body.stt, "token", None), getattr(body.tts, "token", None),
-            getattr(body.elevenlabs, "api_key", None))
     for result in [*results, *checked]:
         for address in filter(None, addresses):
             result["detail"] = result["detail"].replace(f" en {address}", "").replace(address, "…")
-        for secret in filter(None, sent):
+        for secret in filter(None, _body_secrets(body)):
             result["detail"] = result["detail"].replace(secret, "••••")
     return sorted([*results, *checked], key=lambda r: r["part"])
 
@@ -339,12 +330,16 @@ def _state(request: Request) -> ConfigState:
     return state
 
 
+def _body_secrets(body: VoiceUpdate) -> tuple[str | None, ...]:
+    """The secrets this body carries (None = not sent; "" = sent, a service without a key)."""
+    return (getattr(body.stt, "token", None), getattr(body.tts, "token", None),
+            getattr(body.elevenlabs, "api_key", None))
+
+
 def _secrets_only_over_secure_transport(request: Request, body: VoiceUpdate) -> None:
     """A body that carries a secret travels where a login password may (`login_transport_ok`: HTTPS,
     this machine, the tailnet), not in clear over the LAN. A change without secrets works anywhere."""
-    sent = (getattr(body.stt, "token", None), getattr(body.tts, "token", None),
-            getattr(body.elevenlabs, "api_key", None))
-    if any(s is not None for s in sent) and not login_transport_ok(request):
+    if any(s is not None for s in _body_secrets(body)) and not login_transport_ok(request):
         raise HTTPException(403, detail="insecure_transport")
 
 
@@ -510,7 +505,7 @@ async def post_restart(
     if wait > 0:
         raise HTTPException(429, detail={"code": "rate_limited"},
                             headers={"Retry-After": str(math.ceil(wait))})
-    _, fatal = cfg._problems()
+    _, fatal = cfg.problems(isolated=True)
     if fatal:
         raise HTTPException(409, detail={"code": "config_invalid"})
     # No await between the checks above and this: a second call sees the flag at once.
