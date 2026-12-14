@@ -472,6 +472,13 @@ def _reply(body: dict[str, Any], status: int = 200, etag: str | None = None) -> 
     return JSONResponse(body, status_code=status, headers=headers)
 
 
+async def _audit_chunks(actor: Actor, decision: Decision, outcome: str, chunks: list[str]) -> None:
+    """A failure row for every chunk of keys, like `applied`: the audit shows all of what was asked."""
+    for chunk in chunks:
+        await audit(actor, decision, resource_type="config", resource_id="voice",
+                    outcome=outcome, target=chunk)
+
+
 # Setting -> audit detail key (`services/audit.py: DETAIL_KEYS`) of the ones worth knowing the value of.
 _DETAIL: Final = {STT_PROVIDER: "stt_provider", TTS_PROVIDER: "tts_provider", FALLBACK: "stt_fallback",
                   "TRANSCRIBER_WS_URL": "stt_address", "TTS_WS_URL": "tts_address"}
@@ -550,8 +557,7 @@ async def put_voice(
         chunks = _key_chunks(keys) or [""]
         if not all(r["ok"] for r in results):
             reasons = ",".join(f"{r['part']}:{r['reason']}" for r in results if not r["ok"])
-            await audit(actor, decision, resource_type="config", resource_id="voice",
-                        outcome=f"verify_failed:{reasons}", target=chunks[0])
+            await _audit_chunks(actor, decision, f"verify_failed:{reasons}", chunks)
             return _reply({"ok": False, "results": results}, status=422)
         if not keys:
             return _reply({**_view(state, file_hash(), saved), "changed": []}, etag=file_hash())
@@ -567,8 +573,7 @@ async def put_voice(
         try:
             cfg.write_edits({k: proposed[k] for k in keys})
         except (ApiError, OSError) as e:
-            await audit(actor, decision, resource_type="config", resource_id="voice",
-                        outcome="write_failed", target=chunks[0])
+            await _audit_chunks(actor, decision, "write_failed", chunks)
             if isinstance(e, OSError):  # a full disk, a permission: never its text (it has the path)
                 logger.error("config: voice settings not saved (%s)", type(e).__name__)
                 raise HTTPException(500, detail={"code": "write_failed"}) from None

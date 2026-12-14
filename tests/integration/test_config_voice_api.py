@@ -324,6 +324,33 @@ def test_c4_a_failing_verification_is_a_422_and_the_file_is_untouched(env, owner
     _no_leak(r.text, str(rows[0].model_dump()))
 
 
+MANY_KEYS = {"stt": {"provider": "fogar", "url": "10.0.0.7:9003", "token": NEW_STT},
+             "tts": {"provider": "fogar", "url": "10.0.0.7:9005", "token": NEW_TTS},
+             "stt_fallback": "elevenlabs", "stt_endpointing_ms": 500,
+             "elevenlabs": {"api_key": NEW_KEY, "tts_voice": "voice123"}}  # too many names for one row
+
+
+def _all_targets(rows) -> str:
+    return ",".join(row.target for row in rows)
+
+
+def test_r7_a_verify_failure_audits_every_chunk_of_keys_like_applied(env, owner, db_engine):
+    env.probes.verdicts["stt"] = verify.Verdict(False, "unreachable", "no")
+    assert _put(env, owner, MANY_KEYS).status_code == 422
+    rows = _writes(db_engine)
+    assert len(rows) == 2 and {r.outcome for r in rows} == {"verify_failed:stt:unreachable"}
+    assert _all_targets(rows) == "TRANSCRIBER_WS_URL,TRANSCRIBER_TOKEN,TTS_WS_URL,TTS_TOKEN,STT_FALLBACK," \
+        "STT_ENDPOINTING_MS,ELEVENLABS_API_KEY,ELEVENLABS_TTS_DEFAULT_VOICE"
+
+
+def test_r7_a_write_failure_audits_every_chunk_too(env, owner, db_engine, monkeypatch):
+    monkeypatch.setattr(cfg, "write_edits", lambda edits: (_ for _ in ()).throw(OSError(13, "denied")))
+    assert _put(env, owner, MANY_KEYS).status_code == 500
+    rows = _writes(db_engine)
+    assert [r.outcome for r in rows] == ["applied", "applied", "write_failed", "write_failed"]
+    assert _all_targets(rows[:2]) == _all_targets(rows[2:])
+
+
 def test_c4_a_working_provider_never_goes_off_by_itself(env, owner):
     env.probes.verdicts["stt"] = verify.Verdict(False, "timeout", "El servicio de STT no contestó a tiempo.")
     r = _put(env, owner, {"stt": {"provider": "fogar", "token": NEW_STT}})
