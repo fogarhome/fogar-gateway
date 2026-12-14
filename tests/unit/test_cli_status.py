@@ -59,7 +59,8 @@ def test_status_shows_gateway_and_services(use_api):
     use_api(api_ok(STATE, USERS))
     r = run("status")
     assert r.exit_code == 0, r.output
-    for text in ("1.23.0", "1 h 2 min", "CONNECTED", "elevenlabs", "DISCONNECTED", "ConnectError"):
+    for text in ("1.23.0", "1 h 2 min", "CONNECTED", "elevenlabs", "DISCONNECTED", "ConnectError",
+                 "TTS fogar-speaker · DISCONNECTED"):  # provider fogar shown as its service
         assert text in r.output
     assert "2" in r.output
 

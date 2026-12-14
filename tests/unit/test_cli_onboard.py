@@ -654,8 +654,10 @@ def test_interactive_defaults_and_labels(gw, tty):
     assert [kw["default"] for kw in asked(tty, "text", "Dirección")] == [
         "127.0.0.1:8003", "127.0.0.1:8005"]
     assert [kw["default"] for kw in asked(tty, "confirm", "¿Usa clave?")] == [False]  # el TTS
-    for kw in asked(tty, "select", "¿qué servicio?"):
-        assert titles(kw) == ["servicio propio", "elevenlabs", "ahora no"]
+    stt, tts = asked(tty, "select", "¿qué servicio?")
+    assert titles(stt) == ["fogar transcriber", "elevenlabs", "ahora no"]
+    assert titles(tts) == ["fogar speaker", "elevenlabs", "ahora no"]
+    assert "otros servicios no son compatibles" in r.output  # the hint under each choice
     assert ("verify_openclaw", "127.0.0.1", 18789, OC_TOKEN) in gw.calls
     assert ("verify_fogar_stt", "127.0.0.1:8003", "") in gw.calls
     assert ("verify_fogar_tts", "127.0.0.1:8005", "") in gw.calls
@@ -1025,8 +1027,8 @@ def test_interactive_rerun_keeps_everything_by_default(gw, tty):
     (oc,) = asked(tty, "select", "OpenClaw")
     assert titles(oc)[0] == "dejar como está (127.0.0.1:18789)" and oc["default"] == "keep"
     stt, tts = asked(tty, "select", "¿qué servicio?")
-    assert titles(stt) == ["dejar como está (servicio propio)", "servicio propio", "elevenlabs",
-                           "ahora no"]
+    assert titles(stt) == ["dejar como está (fogar transcriber)", "fogar transcriber",
+                           "elevenlabs", "ahora no"]
     assert titles(tts)[0] == "dejar como está (desactivado)"
     assert stt["default"] == tts["default"] == "keep"
     assert not any(isinstance(c, tuple) for c in gw.calls)  # ni verifica ni busca OpenClaw

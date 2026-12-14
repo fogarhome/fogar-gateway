@@ -29,8 +29,15 @@ def _uptime(seconds: float) -> str:
     return f"{s // 86_400} d {s % 86_400 // 3600} h"
 
 
-def _service(svc: dict[str, Any]) -> str:
-    text = " · ".join(str(v) for v in (svc.get("provider"), svc.get("state", "?")) if v)
+# The service behind provider `fogar`: the gateway only speaks these two protocols.
+FOGAR_SERVICES = {"stt": "fogar-transcriber", "tts": "fogar-speaker"}
+
+
+def _service(svc: dict[str, Any], kind: str | None = None) -> str:
+    provider = svc.get("provider")
+    if provider == "fogar" and kind in FOGAR_SERVICES:
+        provider = FOGAR_SERVICES[kind]
+    text = " · ".join(str(v) for v in (provider, svc.get("state", "?")) if v)
     return f"{text} ({svc['last_error']})" if svc.get("last_error") else text
 
 
@@ -206,7 +213,8 @@ def status(ctx: click.Context) -> None:
                         f"{'?' if uptime is None else _uptime(uptime)}"),
             *local_rows[:-1],
             ("orquestador", _service(orch) + (f" · {access}" if access else "")),
-            ("voz", f"STT {_service(services.get('stt', {}))} · TTS {_service(services.get('tts', {}))}"),
+            ("voz", f"STT {_service(services.get('stt', {}), 'stt')} · "
+                    f"TTS {_service(services.get('tts', {}), 'tts')}"),
             ("home assistant", _home_assistant(state.get("home_assistant"))),
             *([("mdns", m)] if (m := _mdns(state.get("mdns"))) else []),
             *([("herramientas", t[1])] if (t := tools_text.describe(state.get("tools"))) else []),
