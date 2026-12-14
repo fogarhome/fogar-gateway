@@ -280,10 +280,11 @@ def _rules(settings: Any, saved: dict[str, str], proposed: dict[str, str],
         if proposed[provider_key] == "fogar" and proposed[url_key] != saved[url_key] \
                 and verify._bad_url(proposed[url_key]):
             bad.append(_invalid(kind, f"La dirección del servicio de {kind.upper()} es host:puerto, sin ws://."))
-    if body.stt_fallback == "elevenlabs" and proposed[STT_PROVIDER] != "fogar":
-        bad.append(_invalid("stt_fallback", "La reserva a ElevenLabs solo vale con el STT de Fogar."))
-    elif proposed[FALLBACK] == "elevenlabs" and not proposed[ELEVENLABS_KEY].strip():
-        bad.append(_invalid("stt_fallback", "La reserva a ElevenLabs necesita la clave de ElevenLabs."))
+    if body.stt_fallback == "elevenlabs":  # only what the body asks: a saved one never blocks others
+        if proposed[STT_PROVIDER] != "fogar":
+            bad.append(_invalid("stt_fallback", "La reserva a ElevenLabs solo vale con el STT de Fogar."))
+        elif not proposed[ELEVENLABS_KEY].strip():
+            bad.append(_invalid("stt_fallback", "La reserva a ElevenLabs necesita la clave de ElevenLabs."))
     key = proposed[ELEVENLABS_KEY]
     merged = settings.model_copy(update={
         ELEVENLABS_KEY: SecretStr(key) if key else None,

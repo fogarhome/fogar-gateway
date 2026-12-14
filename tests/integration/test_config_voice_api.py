@@ -529,6 +529,15 @@ def test_an_explicit_fallback_needs_a_fogar_stt_and_a_key(env, owner):
     assert [x["part"] for x in r.json()["results"]] == ["stt_fallback"] and env.probes.calls == []
 
 
+def test_r3_a_saved_fallback_without_a_key_does_not_block_unrelated_saves(env, owner):
+    env.path.write_text(BASE_CONFIG + "STT_FALLBACK=elevenlabs\n")  # saved, but no key anywhere
+    r = _put(env, owner, {"stt_endpointing_ms": 800})
+    assert r.status_code == 200, r.text
+    assert r.json()["changed"] == ["STT_ENDPOINTING_MS"] and "STT_FALLBACK=elevenlabs" in env.path.read_text()
+    r = env.client.post(VERIFY, json={"stt_fallback": "elevenlabs"}, headers=owner)  # asking for it still needs a key
+    assert r.json()["ok"] is False and r.json()["results"][0]["part"] == "stt_fallback"
+
+
 @pytest.mark.parametrize("body, part", [
     ({"stt_endpointing_ms": 150}, "stt_endpointing_ms"),
     ({"stt": {"provider": "elevenlabs"}}, "elevenlabs"),  # no key anywhere: the gateway would not start
