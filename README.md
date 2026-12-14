@@ -182,7 +182,8 @@ Los campos de un cliente (`POST`/`PATCH /home/devices`) están en `src/fogar_gat
 ```bash
 fogar-gw                        # en una terminal: menú interactivo; en un script: la ayuda
 fogar-gw init                   # instalación nueva: <base>, config.env con ADMIN_TOKEN aleatorio y la BD
-fogar-gw onboard [--answers FICHERO] [--no-service] [--only voz]   # asistente: OpenClaw, voz, servicio y dashboard
+fogar-gw onboard [--answers FICHERO] [--no-service]   # asistente: OpenClaw, voz, servicio y dashboard
+fogar-gw configure [--no-service]   # menú: cambia una parte (voz, OpenClaw, acceso); reinicia solo si cambió algo
 fogar-gw token                  # el token de la máquina (ADMIN_TOKEN: la CLI y la recuperación), solo en una terminal
 fogar-gw access                 # por dónde entrar: la URL del panel, verificada, con la vía recomendada
 fogar-gw access setup           # activa HTTPS (Tailscale en el primer puerto libre de 8444, 8445, 9443, 10443, 18443, o tu dominio) y después lista las vías
@@ -322,7 +323,7 @@ En una terminal con color empieza con la línea viva de Fogar escribiendo su nom
 
 **El token de administración (`ADMIN_TOKEN`):** desde la 4.0 ya no abre el panel (allí entra cada persona con su cuenta); es la llave de la máquina (`X-Admin-Token`, puede todo), la que usa la CLI y con la que se recupera la cuenta del dueño. El gateway no limita sus intentos: necesita al menos 32 caracteres ASCII imprimibles, sin espacios (`fogar-gw init` genera uno aleatorio de 43; `config set ADMIN_TOKEN` rechaza uno más corto y `doctor` lo marca). `fogar-gw token` lo escribe solo en una terminal; en una tubería, un fichero o con `--json` se niega, para que no acabe en un log. No lo pegues en chats ni en capturas. Sin la CLI, está en `config.env` (`ADMIN_TOKEN`), legible solo por tu usuario.
 
-Si lo cortas a medias, `config.env` queda como estaba más lo ya verificado, y volver a ejecutarlo retoma. También sirve para cambiar de proveedores más adelante (en el menú de `fogar-gw`, «Configurar proveedores»): cada paso que `config.env` ya tiene ofrece primero «Dejar como está», que ni verifica ni escribe nada. Necesita una terminal; para scripts, `fogar-gw onboard --answers respuestas.json` no pregunta nada y un fallo de verificación sale con 1 y su motivo. El fichero lleva secretos: tiene que ser tuyo y con permisos 600. Créalo ya privado, para que no haya un momento en que otros puedan leerlo: `(umask 077; cat > respuestas.json)` y pega el JSON (termina con Ctrl+D), o `install -m 600 /dev/null respuestas.json` antes de editarlo. Escribirlo y después hacer `chmod` deja esa ventana abierta.
+Si lo cortas a medias, `config.env` queda como estaba más lo ya verificado, y volver a ejecutarlo retoma. Para cambiar algo más adelante sin repetirlo entero, `fogar-gw configure` (abajo). En el asistente, cada paso que `config.env` ya tiene ofrece primero «Dejar como está», que ni verifica ni escribe nada. Necesita una terminal; para scripts, `fogar-gw onboard --answers respuestas.json` no pregunta nada y un fallo de verificación sale con 1 y su motivo. El fichero lleva secretos: tiene que ser tuyo y con permisos 600. Créalo ya privado, para que no haya un momento en que otros puedan leerlo: `(umask 077; cat > respuestas.json)` y pega el JSON (termina con Ctrl+D), o `install -m 600 /dev/null respuestas.json` antes de editarlo. Escribirlo y después hacer `chmod` deja esa ventana abierta.
 
 ```json
 {
@@ -336,15 +337,19 @@ Si lo cortas a medias, `config.env` queda como estaba más lo ya verificado, y v
 
 `stt` y `tts`: `{"provider": "fogar", "url"?, "token"?}` (por defecto `127.0.0.1:8003` / `127.0.0.1:8005`, sin clave), `{"provider": "elevenlabs", "api_key"}` (la misma en los dos; si el TTS de `config.env` ya usa ElevenLabs con otra clave, la nueva del STT se verifica también para el TTS antes de guardarla, salvo con `"tts": {"provider": "off"}`) o `{"provider": "off"}`. `first_client` (opcional): `{"name", "type"}` (`ha`, `esp32`, `web`, `app` o `screen`) crea ese cliente si aún no hay ninguno; sin él o con `null`, no crea ninguno. `access` (opcional): `tailscale_serve` (por defecto `false`) activa `tailscale serve` como arriba pero sin preguntar (si hace falta permiso o HTTPS, solo lo explica y sigue: nunca ejecuta sudo) y `public_urls` (por defecto `[]`) añade esas URLs a `PUBLIC_URLS`; una URL que no valga sale con 2. Sin `access`, el paso no se ejecuta. `stt_fallback` (opcional): `"elevenlabs"` u `"off"` escribe `STT_FALLBACK`. `"elevenlabs"` solo vale con `stt` en `fogar` y una clave de ElevenLabs (del fichero o ya guardada); si el STT no queda en `fogar`, la reserva se deja en `off`. Con `--answers` no espera al dashboard ni escribe el token. Un campo que sobre, u otro que falte, es un error.
 
+#### Cambiar la configuración: `fogar-gw configure`
+
+En un gateway ya instalado, `fogar-gw configure` (o «Configurar» en el menú de `fogar-gw`) enseña las partes que se pueden cambiar y hace solo la que eliges, con los mismos pasos y verificaciones que el asistente:
+
+- **Voz:** STT, TTS y la reserva a ElevenLabs (`STT_FALLBACK`).
+- **OpenClaw:** host, puerto y token.
+- **Acceso:** por dónde entrar al dashboard (Tailscale, tu dominio), como `fogar-gw access setup`.
+
+Puedes hacer varias seguidas; al terminar reinicia el servicio una vez, y solo si `config.env` cambió (sin cambios, ni lo reinicia ni lo arranca). Ctrl+C dentro de una parte vuelve al menú y deja guardado lo ya verificado. Con `--no-service` no reinicia nada. Necesita una terminal: en un script, `fogar-gw config set` o `fogar-gw onboard --answers`.
+
 #### Usar el transcriptor de Fogar
 
-Para pasar el STT a fogar-transcriber (o cambiar solo la voz) en un gateway ya instalado, sin repetir el asistente entero:
-
-```bash
-fogar-gw onboard --only voz
-```
-
-Solo hace los pasos de STT y TTS (no toca OpenClaw, el acceso, la cuenta ni el dashboard) y reinicia el servicio solo si algo cambia: sin cambios, ni lo reinicia ni lo arranca. En «Servicio propio» deja la dirección por defecto, `127.0.0.1:8003` (el puerto del Docker del transcriptor; mejor la IP que `localhost`, que puede ir a IPv6), y pega su clave: el `AUTH_TOKEN` del `.env` de fogar-transcriber (`grep '^AUTH_TOKEN=' .env` en su carpeta). Con `--answers` el fichero lleva solo `stt`, `tts` y, si quieres, `stt_fallback` y `service`.
+Para pasar el STT a fogar-transcriber en un gateway ya instalado: `fogar-gw configure` → «Voz». En «Servicio propio» deja la dirección por defecto, `127.0.0.1:8003` (el puerto del Docker del transcriptor; mejor la IP que `localhost`, que puede ir a IPv6), y pega su clave: el `AUTH_TOKEN` del `.env` de fogar-transcriber (`grep '^AUTH_TOKEN=' .env` en su carpeta). En un script, `fogar-gw onboard --answers` con `stt` en `fogar` y, si quieres, `stt_fallback`.
 
 Sin el asistente, lo mismo a mano. La clave entra por stdin, sin pasar por el historial ni por la pantalla; si el `.env` la tiene entre comillas, quítaselas. Los `config set` que escribes en la terminal preguntan si reinician: contesta que no y reinicia una vez al final.
 
@@ -716,7 +721,8 @@ src/fogar_gateway/
 │   ├── models.py            ClientRecord (identidad y config por cliente), ConversationRecord (índice de conversaciones)
 │   └── database.py          get_engine() / run_migrations() / get_db_session()
 ├── cli/                     fogar-gw — init, serve, menú, onboard (el asistente; verify.py comprueba cada
-│                            proveedor contra el servicio real), access, token, pair, clients, doctor, config,
+│                            proveedor contra el servicio real), configure (sus pasos, por partes),
+│                            access, token, pair, clients, doctor, config,
 │                            status, version, servicio systemd (install/start/stop/restart), logs y migrate
 └── services/
     ├── bridge.py            FogarBridge — coordinador de sesión WS
