@@ -1,5 +1,6 @@
 """`services/supervisor.py`: who restarts the gateway and how, with `subprocess` and `os.kill`
-mocked (a real restart would take the test run, or the developer's service, down)."""
+mocked (a real restart would take the test run, or the developer's service, down). The module
+references are replaced, never the real `subprocess`/`os` functions: other threads use them."""
 
 import signal
 import subprocess
@@ -11,6 +12,10 @@ from fogar_gateway.services import supervisor
 
 SYSTEMD_CGROUP = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/fogar-gateway.service\n"
 SHELL_CGROUP = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-terminal.scope\n"
+
+
+def fake_subprocess(run):
+    return SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired)
 
 
 @pytest.fixture
@@ -52,8 +57,8 @@ def test_systemd_restart_runs_the_fixed_argv(monkeypatch):
         seen["argv"], seen["kwargs"] = argv, kwargs
         return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(supervisor.shutil, "which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr(supervisor.subprocess, "run", run)
+    monkeypatch.setattr(supervisor, "shutil", SimpleNamespace(which=lambda name: f"/usr/bin/{name}"))
+    monkeypatch.setattr(supervisor, "subprocess", fake_subprocess(run))
     assert supervisor.restart("systemd") is True
     assert seen["argv"] == ["/usr/bin/systemctl", "--user", "--no-block", "restart", "fogar-gateway.service"]
     assert seen["kwargs"]["timeout"] == supervisor.SYSTEMCTL_TIMEOUT_S
@@ -71,20 +76,21 @@ def test_systemd_failure_is_logged_not_raised(monkeypatch, caplog, failure):
             raise failure
         return failure
 
-    monkeypatch.setattr(supervisor.shutil, "which", lambda name: "/usr/bin/systemctl")
-    monkeypatch.setattr(supervisor.subprocess, "run", run)
+    monkeypatch.setattr(supervisor, "shutil", SimpleNamespace(which=lambda name: "/usr/bin/systemctl"))
+    monkeypatch.setattr(supervisor, "subprocess", fake_subprocess(run))
     assert supervisor.restart("systemd") is False
     assert "restart:" in caplog.text
 
 
 def test_missing_systemctl_is_logged(monkeypatch, caplog):
-    monkeypatch.setattr(supervisor.shutil, "which", lambda name: None)
+    monkeypatch.setattr(supervisor, "shutil", SimpleNamespace(which=lambda name: None))
     assert supervisor.restart("systemd") is False
     assert "systemctl not found" in caplog.text
 
 
 def test_docker_restart_signals_itself(monkeypatch):
     sent = []
-    monkeypatch.setattr(supervisor.os, "kill", lambda pid, sig: sent.append((pid, sig)))
+    fake_os = SimpleNamespace(kill=lambda pid, sig: sent.append((pid, sig)), getpid=lambda: 4242)
+    monkeypatch.setattr(supervisor, "os", fake_os)
     assert supervisor.restart("docker") is True
-    assert sent == [(supervisor.os.getpid(), signal.SIGTERM)]
+    assert sent == [(4242, signal.SIGTERM)]
