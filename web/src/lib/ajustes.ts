@@ -17,4 +17,10 @@ export const SECCIONES: SeccionAjustes[] = [
     resumen: 'La conexión con OpenClaw y el plugin Fogar: qué versión tienes y cómo actualizarla.',
     vista: () => import('@/views/OrquestadorView.vue'),
   },
+  {
+    id: 'voice',
+    titulo: 'Voz',
+    resumen: 'De dónde sale la transcripción y la voz de Fogar: servicio, dirección y claves.',
+    vista: () => import('@/views/VozView.vue'),
+  },
 ]
