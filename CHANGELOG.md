@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.13.2](https://github.com/fogarhome/fogar-gateway/compare/v5.13.1...v5.13.2) (2026-12-15)
+
+### Bug Fixes
+
+* **deps:** drop the opentelemetry-api cap, 1.46.1 works with fastapi ([#556](https://github.com/fogarhome/fogar-gateway/issues/556)) ([23b6685](https://github.com/fogarhome/fogar-gateway/commit/23b6685f18564debec59947d7674f98422bdcdb9)), references [#522](https://github.com/fogarhome/fogar-gateway/issues/522)
+* **deps:** drop the opentelemetry-api cap, 1.46.1 works with fastapi ([#557](https://github.com/fogarhome/fogar-gateway/issues/557)) ([2d53291](https://github.com/fogarhome/fogar-gateway/commit/2d532916694ab93a790333181fef746f6603240b))
+* **deps:** drop the opentelemetry-api cap, 1.46.1 works with fastapi again ([18732fe](https://github.com/fogarhome/fogar-gateway/commit/18732feb6668e291c42387ec41d09a94b85be890))
+
 ## [5.13.1](https://github.com/fogarhome/fogar-gateway/compare/v5.13.0...v5.13.1) (2026-12-14)
 
 ### Bug Fixes

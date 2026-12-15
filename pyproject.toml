@@ -21,9 +21,6 @@ dependencies = [
     "zeroconf>=0.148",
     "ifaddr>=0.2",
     "jsonschema>=4.23.0",
-    # Transitiva de la telemetría de fastapi: la 1.46.0 cambió `get_logger` y fastapi 0.165.x
-    # da 500 en cada petición HTTP. Quitar el tope cuando fastapi lo soporte.
-    "opentelemetry-api<1.47",
 ]
 
 [project.scripts]
@@ -31,8 +28,8 @@ fogar-gw = "fogar_gateway.cli.__main__:main"
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=9.1.1,<9.3.0",
-    "pytest-asyncio>=1.4.0,<1.6.0",
+    "pytest>=9.1.1",
+    "pytest-asyncio>=1.4.0",
     "respx>=0.23.1",
     "ruff>=0.15.21",
     "mypy>=1.20",
