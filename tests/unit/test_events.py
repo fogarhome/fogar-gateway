@@ -258,3 +258,22 @@ async def test_a_tool_call_says_using_it_with_only_its_name(hub, events):
     assert all(p["conversation"] == "conv-home" for p in progress)
     assert "secret" not in json.dumps(progress)  # the progress line: the name only
     assert not any(e["type"] == "tool_call" for _, e in _events(device))
+
+
+async def test_tell_person_reaches_only_that_persons_own_devices(hub, events):
+    """G2: what the gateway learned of someone's vocabulary goes to their devices with /events,
+    with an id and in the buffer, and to nobody else (not the household's, not another person's)."""
+    phone = events.open(_client("ana-phone", user_id="ana"), ClientConfig())
+    laptop = events.open(_client("ana-laptop", user_id="ana"), ClientConfig())
+    luis = events.open(_client("luis-phone", user_id="luis"), ClientConfig())
+    tablet = events.open(_client("tablet"), ClientConfig())
+    learned = [{"kind": "term", "id": 3, "term": "main"}]
+    news = {"type": "vocabulary_learned", "learned": learned, "retired": []}
+    events.tell_person("ana", news)
+    for device in (phone, laptop):
+        [(event_id, got)] = _events(device)
+        assert got == news and event_id > 0
+    assert _events(luis) == [] and _events(tablet) == []
+    events.tell_person("nobody", news)  # a person with no device open: nothing, no error
+    events.close_all()
+    events.tell_person("ana", news)  # closed devices get nothing
