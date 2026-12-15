@@ -395,7 +395,7 @@ def test_c_g19_the_corrections_route_does_not_exist(dictation, people, candidate
     )
     # Any POST to a path the app does not have is a 405 here, never a 404: the web's catch-all
     # `GET /{path:path}` matches every path, so the method is what is refused. It is not served.
-    assert r.status_code in (404, 405)
+    assert r.status_code == 405
     assert not any(p.endswith("/corrections") for p in dictation.client.app.openapi()["paths"])
     assert dictation.client.post("/nothing/at/all", json={}).status_code == r.status_code
     assert candidates.call_count == 0
