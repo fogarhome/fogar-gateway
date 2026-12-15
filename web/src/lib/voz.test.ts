@@ -4,7 +4,7 @@ import type { VoiceConfig } from '@/api/voice'
 import { applyChanges, buildUpdate, endpointingError, formFrom, formProblems, isCode, restartError, resultText, secureTransport, turnsOff, urlError, voiceError, waitForRestart } from './voz'
 
 const saved = (p: Partial<VoiceConfig> = {}): VoiceConfig => ({
-  stt: { provider: 'fogar', url: '127.0.0.1:8003', token_set: true },
+  stt: { provider: 'fogar', url: '127.0.0.1:8003', token_set: true, partials: true },
   tts: { provider: 'fogar', url: '127.0.0.1:8005', token_set: false },
   stt_fallback: 'off',
   stt_endpointing_ms: 1000,
@@ -64,13 +64,32 @@ describe('buildUpdate: only what changed', () => {
   it('a provider change sends only the provider (the saved address and key stay)', () => {
     const form = { ...formFrom(base), sttProvider: 'elevenlabs' as const, ttsProvider: 'off' as const }
     expect(buildUpdate(base, form, true)).toEqual({ stt: { provider: 'elevenlabs' }, tts: { provider: 'off' } })
-    const back = saved({ stt: { provider: 'elevenlabs', url: '127.0.0.1:8003', token_set: true } })
+    const back = saved({ stt: { provider: 'elevenlabs', url: '127.0.0.1:8003', token_set: true, partials: true } })
     expect(buildUpdate(back, { ...formFrom(back), sttProvider: 'fogar' }, true)).toEqual({ stt: { provider: 'fogar' } })
   })
 
   it('the fallback only counts on top of the Fogar STT', () => {
     expect(buildUpdate(base, { ...formFrom(base), fallback: true }, true)).toEqual({ stt_fallback: 'elevenlabs' })
     expect(buildUpdate(base, { ...formFrom(base), fallback: true, sttProvider: 'elevenlabs' }, true)).toEqual({ stt: { provider: 'elevenlabs' } })
+  })
+
+  it('live captions are sent only when changed and only with the Fogar STT', () => {
+    expect(buildUpdate(base, { ...formFrom(base), partials: false }, true)).toEqual({ transcriber_partials: false })
+    expect(buildUpdate(base, { ...formFrom(base), partials: true }, true)).toEqual({})
+    // moving away from Fogar: the field is not sent (the gateway would refuse it)
+    expect(buildUpdate(base, { ...formFrom(base), partials: false, sttProvider: 'elevenlabs' }, true)).toEqual({ stt: { provider: 'elevenlabs' } })
+    expect(buildUpdate(base, { ...formFrom(base), partials: false, sttProvider: 'off' }, true)).toEqual({ stt: { provider: 'off' } })
+    // coming back to Fogar with the saved STT elsewhere: sent together with the provider
+    const away = saved({ stt: { provider: 'elevenlabs', url: '127.0.0.1:8003', token_set: true, partials: true } })
+    expect(buildUpdate(away, { ...formFrom(away), sttProvider: 'fogar', partials: false }, true)).toEqual({ stt: { provider: 'fogar' }, transcriber_partials: false })
+    expect(buildUpdate(away, formFrom(away), true)).toEqual({})
+    // it is not a secret: sent without a secure transport too
+    expect(buildUpdate(base, { ...formFrom(base), partials: false }, false)).toEqual({ transcriber_partials: false })
+  })
+
+  it('formFrom reads it and applyChanges keeps the edit over a reload', () => {
+    expect(formFrom(saved({ stt: { provider: 'fogar', url: 'x:1', token_set: false, partials: false } })).partials).toBe(false)
+    expect(applyChanges(formFrom(base), { transcriber_partials: false }).partials).toBe(false)
   })
 
   it('endpointing and ElevenLabs', () => {

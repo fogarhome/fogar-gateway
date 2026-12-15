@@ -13,6 +13,8 @@ export interface VoiceForm {
   ttsUrl: string
   ttsToken: string
   fallback: boolean
+  /** Live captions (`TRANSCRIBER_PARTIALS`). */
+  partials: boolean
   endpointing: string
   elevenlabsKey: string
   elevenlabsVoice: string
@@ -27,6 +29,7 @@ export function formFrom(config: VoiceConfig): VoiceForm {
     ttsUrl: config.tts.url,
     ttsToken: '',
     fallback: config.stt_fallback === 'elevenlabs',
+    partials: config.stt.partials,
     endpointing: String(config.stt_endpointing_ms),
     elevenlabsKey: '',
     elevenlabsVoice: config.elevenlabs.tts_voice,
@@ -104,6 +107,8 @@ export function buildUpdate(saved: VoiceConfig, form: VoiceForm, secrets: boolea
   // The fallback only exists on top of the Fogar Transcriber; the gateway turns it off by itself otherwise.
   const fallback = form.fallback ? 'elevenlabs' : 'off'
   if (form.sttProvider === 'fogar' && fallback !== saved.stt_fallback) update.stt_fallback = fallback
+  // Live captions only exist with the Fogar Transcriber (the gateway refuses the field otherwise); any role may change them.
+  if (form.sttProvider === 'fogar' && form.partials !== saved.stt.partials) update.transcriber_partials = form.partials
   // The pause belongs to the transcription: with it off the field is not shown and counts for nothing.
   if (form.sttProvider !== 'off' && !endpointingError(form.endpointing) && Number(form.endpointing) !== saved.stt_endpointing_ms) {
     update.stt_endpointing_ms = Number(form.endpointing)
@@ -132,6 +137,7 @@ export function applyChanges(form: VoiceForm, update: VoiceUpdate): VoiceForm {
     if ('url' in update.tts && update.tts.url !== undefined) next.ttsUrl = update.tts.url
   }
   if (update.stt_fallback) next.fallback = update.stt_fallback === 'elevenlabs'
+  if (update.transcriber_partials !== undefined) next.partials = update.transcriber_partials
   if (update.stt_endpointing_ms !== undefined) next.endpointing = String(update.stt_endpointing_ms)
   if (update.elevenlabs?.tts_voice !== undefined) next.elevenlabsVoice = update.elevenlabs.tts_voice
   return next
@@ -160,6 +166,7 @@ const PART: Record<string, string> = {
   tts: 'Voz',
   stt_fallback: 'Reserva a ElevenLabs',
   stt_endpointing_ms: 'Pausa para cortar',
+  transcriber_partials: 'Subtítulos en vivo',
   elevenlabs: 'ElevenLabs',
   config: 'Configuración',
 }

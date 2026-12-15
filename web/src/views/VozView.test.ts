@@ -25,7 +25,7 @@ import VozView from './VozView.vue'
 
 const SECRETO = 'S3CR3T-do-not-render'
 const config = (p: Partial<VoiceConfig> = {}): VoiceConfig => ({
-  stt: { provider: 'fogar', url: '127.0.0.1:8003', token_set: true },
+  stt: { provider: 'fogar', url: '127.0.0.1:8003', token_set: true, partials: true },
   tts: { provider: 'fogar', url: '127.0.0.1:8005', token_set: false },
   stt_fallback: 'off',
   stt_endpointing_ms: 1000,
@@ -195,7 +195,7 @@ describe('VozView: verify and save', () => {
     await click(cambiar(el, 'seccion-stt'))
     await escribir(input(q(el, 'seccion-stt')!, 'Clave nueva'), SECRETO)
     // Meanwhile someone else changed the address and the pause.
-    getVoice.mockResolvedValue(config({ stt: { provider: 'fogar', url: '10.0.0.9:8003', token_set: true }, stt_endpointing_ms: 2000, etag: 'e9' }))
+    getVoice.mockResolvedValue(config({ stt: { provider: 'fogar', url: '10.0.0.9:8003', token_set: true, partials: true }, stt_endpointing_ms: 2000, etag: 'e9' }))
     await click(boton(el, 'guardar'))
     expect(getVoice).toHaveBeenCalledTimes(2)
     expect(texto(el, 'error')).toBe('Alguien cambió la configuración mientras editabas: la he recargado y he mantenido tus cambios; revísalos y guarda otra vez.')
@@ -286,10 +286,35 @@ describe('VozView: verify and save', () => {
     expect(texto(el, 'elevenlabs-tts-aviso')).toContain('lo factura')
   })
 
-  it('leaves a marked place for «Subtítulos en vivo» without a control that does nothing', async () => {
+  it('«Subtítulos en vivo» shows saved state and its one-line help, only with the Fogar transcriber', async () => {
     const { el } = await mount()
-    expect(texto(el, 'partials-pendiente')).toContain('Subtítulos en vivo')
-    expect(q(el, 'seccion-stt')!.querySelectorAll('input[type="checkbox"]')).toHaveLength(1) // only the fallback
+    expect(q<HTMLInputElement>(el, 'partials')!.checked).toBe(true)
+    expect(texto(el, 'partials-ayuda')).toBe('Muestra el texto mientras hablas. Apagado: el texto llega al hacer una pausa.')
+    expect(texto(el, 'seccion-stt')).toContain('Subtítulos en vivo')
+    await elegir(q<HTMLSelectElement>(el, 'seccion-stt')!.querySelector('select')!, 'elevenlabs')
+    expect(q(el, 'partials')).toBeNull()
+    await elegir(q<HTMLSelectElement>(el, 'seccion-stt')!.querySelector('select')!, 'off')
+    expect(q(el, 'partials')).toBeNull()
+  })
+
+  it('an admin can turn the live captions off: only that is sent, and no owner note blocks it', async () => {
+    saveVoice.mockResolvedValue(saved({ stt: { provider: 'fogar', url: '127.0.0.1:8003', token_set: true, partials: false } }))
+    const { el } = await mount('admin')
+    const caja = q<HTMLInputElement>(el, 'partials')!
+    expect(caja.disabled).toBe(false) // unlike the fallback, which is the owner's
+    expect(boton(el, 'reserva').disabled).toBe(true)
+    await click(caja)
+    await click(boton(el, 'guardar'))
+    expect(saveVoice).toHaveBeenCalledWith({ transcriber_partials: false }, 'e1')
+    expect(q<HTMLInputElement>(el, 'partials')!.checked).toBe(false)
+  })
+
+  it('a refused live-captions part is named in Spanish', async () => {
+    saveVoice.mockResolvedValue({ kind: 'refused', results: [{ part: 'transcriber_partials', ok: false, reason: 'invalid', detail: '' }] })
+    const { el } = await mount()
+    await click(q(el, 'partials'))
+    await click(boton(el, 'guardar'))
+    expect(texto(el, 'resultados')).toContain('Subtítulos en vivo: El valor no es válido.')
   })
 })
 
