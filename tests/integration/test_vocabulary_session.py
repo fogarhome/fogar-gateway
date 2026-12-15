@@ -284,6 +284,7 @@ def test_dictation_with_elevenlabs_sends_nothing(dictation, people):
 def test_dictation_delivers_applied_replacements_and_bumps_their_use(dictation, people):
     dictation.use(AppliedStt(applied=(people.ana_rule,)))
     message = _take(dictation, dictation.tokens["ana"])
+    assert isinstance(message.pop("dictation_id"), str)  # additive; its value is random
     assert message == {
         "type": "transcription", "text": "hola", "applied_replacements": [people.ana_rule],
     }
@@ -295,7 +296,9 @@ def test_dictation_delivers_applied_replacements_and_bumps_their_use(dictation, 
     assert _last_used(people.house_rule) is None
     # And a final with nothing applied has no key.
     dictation.use(AppliedStt())
-    assert _take(dictation, dictation.tokens["ana"]) == {"type": "transcription", "text": "hola"}
+    message = _take(dictation, dictation.tokens["ana"])
+    assert isinstance(message.pop("dictation_id"), str)
+    assert message == {"type": "transcription", "text": "hola"}
 
 
 def test_dictation_marks_the_terms_the_server_took_as_used(dictation, people):
