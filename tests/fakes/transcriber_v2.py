@@ -47,8 +47,13 @@ class Conn:
 
 class FakeTranscriberV2:
     def __init__(
-        self, token: str | None = None, handshake: dict | None = None, config: object = True
+        self, token: str | None = None, handshake: dict | None = None, config: object = True,
+        reject_lists: bool = False,
     ) -> None:
+        # True: a `start` with vocabulary or replacements is answered `error INVALID_CONFIG`
+        # (no `ready`), as a server whose limits differ from the gateway's.
+        self.reject_lists = reject_lists
+        self.starts: list[dict] = []  # every `start` received, accepted or not
         self.token = token  # if set, `start` must carry it (as the real one with AUTH_TOKEN)
         self.handshake = handshake  # replaces `ready` (e.g. an `error` frame or a v1 `ready`)
         # `ready.config`: True = as the real server with vocabulary support (`vocabulary_used` and
@@ -66,8 +71,15 @@ class FakeTranscriberV2:
 
     async def _handler(self, ws) -> None:
         start = json.loads(await ws.recv())
+        self.starts.append(start)
         if self.handshake is not None:
             await ws.send(json.dumps(self.handshake))
+            await ws.close(1008)
+            return
+        if self.reject_lists and (start.get("vocabulary") or start.get("replacements")):
+            await ws.send(json.dumps(
+                {"type": "error", "message": "vocabulary too long: Zq7Termino", "code": "INVALID_CONFIG"}
+            ))
             await ws.close(1008)
             return
         if self.token is not None and start.get("token") != self.token:

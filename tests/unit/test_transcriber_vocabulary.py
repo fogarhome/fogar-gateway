@@ -100,6 +100,51 @@ async def test_the_counts_are_zero_ok_when_nothing_was_sent():
         assert r.s.vocabulary_supported is True  # the server knows them, there was just nothing
 
 
+async def test_invalid_config_with_lists_is_retried_once_without_them_in_the_same_attempt(caplog):
+    pin_websockets_logging()  # as main.py does: websockets at DEBUG would dump every frame
+    caplog.set_level(logging.DEBUG)
+    async with FakeTranscriberV2(reject_lists=True) as fake, _Running(_session(fake)) as r:
+        conn = await fake.next_conn()
+        assert r.s.state == ConnectionState.CONNECTED
+        assert len(fake.starts) == 2  # the rejected one and the retry: no backoff round between
+        assert "vocabulary" in fake.starts[0] and "replacements" in fake.starts[0]
+        assert "vocabulary" not in conn.start and "replacements" not in conn.start
+        assert r.s.vocabulary_supported is False  # for this connection: it took none
+        # Ids of the rules that were not sent do not pass.
+        await conn.final(1, "hola", applied_replacements=["r3"])
+        await _until(lambda: r.transcriptions())
+        r.cb.on_applied.assert_not_awaited()
+    ours = "\n".join(
+        r.getMessage() for r in caplog.records if not r.name.startswith("websockets.server")  # the fake's
+    )
+    assert "INVALID_CONFIG" in ours and "vocabulary=2 replacements=2" in ours
+    assert "Zq7" not in ours  # neither the lists nor the server's message
+
+
+async def test_the_next_connection_tries_the_lists_again():
+    async with FakeTranscriberV2(reject_lists=True) as fake, _Running(_session(fake)) as r:
+        conn = await fake.next_conn()
+        await conn.close(1011)
+        await fake.next_conn()
+        await _until(lambda: r.s._client._is_ready)
+    assert [bool(s.get("vocabulary")) for s in fake.starts] == [True, False, True, False]
+
+
+async def test_only_invalid_config_with_lists_is_retried():
+    from fogar_gateway.services.transcriber_client import TranscriberHandshakeError
+
+    async with FakeTranscriberV2(token="right") as fake:  # AUTH_FAILED, lists sent
+        s = _session(fake, token="wrong")
+        with pytest.raises(TranscriberHandshakeError, match="AUTH_FAILED"):
+            await s._client.connect(token="wrong", vocabulary=VOCAB, replacements=RULES)
+        assert len(fake.starts) == 1
+    async with FakeTranscriberV2(handshake={"type": "error", "code": "INVALID_CONFIG"}) as fake:
+        s = _session(fake)  # INVALID_CONFIG, but nothing to drop
+        with pytest.raises(TranscriberHandshakeError, match="INVALID_CONFIG"):
+            await s._client.connect()
+        assert len(fake.starts) == 1
+
+
 async def test_applied_replacements_arrive_before_their_final_and_only_known_ids():
     async with FakeTranscriberV2() as fake, _Running(_session(fake)) as r:
         conn = await fake.next_conn()

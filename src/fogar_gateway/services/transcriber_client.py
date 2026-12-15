@@ -91,7 +91,37 @@ class TranscriberClient:
         replacements: Sequence[Replacement] = (),
     ) -> None:
         """Opens the socket and sends `start`. The frame carries the token, the vocabulary and
-        the rules: none of them is ever logged (the vocabulary and rules only as counts)."""
+        the rules: none of them is ever logged (the vocabulary and rules only as counts).
+
+        A transcriber that rejects the `start` with `INVALID_CONFIG` while it carried vocabulary
+        or rules (a limit of its own that ours does not match) is tried ONCE more, in the same
+        attempt, without them: voice works, only the personalisation is missing (and
+        `vocabulary_supported` stays False for that connection). Only the code and the counts
+        are logged."""
+        try:
+            await self._connect(
+                language, token, endpointing_ms, partials, vocabulary, replacements
+            )
+        except TranscriberHandshakeError as e:
+            if e.code != "INVALID_CONFIG" or not (vocabulary or replacements):
+                raise
+            logger.warning(
+                f"[{self.client_id}] Transcriber rejected the start (INVALID_CONFIG) with "
+                f"vocabulary={len(vocabulary)} replacements={len(replacements)}: "
+                "retrying without them"
+            )
+            await self._connect(language, token, endpointing_ms, partials, (), ())
+            self.vocabulary_supported = False
+
+    async def _connect(
+        self,
+        language: str,
+        token: str,
+        endpointing_ms: int | None,
+        partials: bool,
+        vocabulary: Sequence[str],
+        replacements: Sequence[Replacement],
+    ) -> None:
         ok = False
         self._confirmed, self._last_partial, self._pending_finals = "", None, 0
         self.vocabulary_supported = False
