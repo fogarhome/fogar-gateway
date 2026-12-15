@@ -331,7 +331,8 @@ def lists_for(
     duplicate (case-insensitive term, same `from`).
 
     Terms (at most `MAX_TERMS_SENT`): manual first, then the most used (hits, then last used);
-    the person's before the household's on a tie, then the newest first (what was just added is
+    the person's before the household's on a tie, then the newest first. A term in both lists is
+    ranked by the better of its two rows and sent as the person spelled it, (what was just added is
     never the one cut at the cap). Rules (at most `MAX_RULES_SENT`): the person's first, then
     the household's, each newest first; ids are `r<db id>`."""
     with Session(get_engine()) as session:
@@ -348,16 +349,20 @@ def lists_for(
             select(VocabularyReplacementRecord).where(*mine(VocabularyReplacementRecord))
         ).all()
 
-        best_term: dict[str, VocabularyTermRecord] = {}
-        for t in sorted(terms, key=lambda r: r.user_id is None):  # personal first: it wins
-            best_term.setdefault(t.term_key, t)
-        ranked = sorted(
-            best_term.values(),
-            key=lambda r: (
+        def rank(r: VocabularyTermRecord) -> tuple[bool, int, float, bool, int]:
+            return (
                 r.source != "manual", -r.hits, -_ts(r.last_used_at), r.user_id is None, -cast(int, r.id)
-            ),
+            )
+
+        # A term in both lists is one entry: ranked by its best row (manual wins, then use) but
+        # spelled as the person has it.
+        same_term: dict[str, list[VocabularyTermRecord]] = {}
+        for t in terms:
+            same_term.setdefault(t.term_key, []).append(t)
+        ranked = sorted(same_term.values(), key=lambda group: min(rank(r) for r in group))
+        vocabulary = tuple(
+            min(group, key=lambda r: r.user_id is None).term for group in ranked[:MAX_TERMS_SENT]
         )
-        vocabulary = tuple(r.term for r in ranked[:MAX_TERMS_SENT])
 
         best_rule: dict[str, VocabularyReplacementRecord] = {}
         for r in sorted(rules, key=lambda r: (r.user_id is None, -cast(int, r.id))):

@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy import update
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from fogar_gateway.db import database
@@ -270,6 +271,17 @@ def test_the_person_wins_a_duplicate_term_and_rule(engine):
     assert terms == ("main",)  # the person's spelling, though the household's is manual
     assert [(r.from_text, r.to_text) for r in rules] == [("mine", "main")]
     assert vocab.lists_for(HOME, None)[0] == ("Main",)
+
+
+def test_a_term_in_both_lists_ranks_by_its_best_source_and_is_spelled_as_the_person_has_it(engine):
+    vocab.add_term(HOME, None, "Alfa", source="manual")  # the household typed it
+    vocab.add_term(HOME, ANA, "alfa", source="learned")  # the person's learned copy, no hits
+    vocab.add_term(HOME, ANA, "hot", source="learned")
+    with Session(engine) as s:
+        s.exec(update(VocabularyTermRecord).where(VocabularyTermRecord.term == "hot").values(hits=9))
+        s.commit()
+    terms, _ = vocab.lists_for(HOME, ANA)
+    assert terms == ("alfa", "hot")  # manual somewhere beats the hot learned one; no duplicate
 
 
 def test_the_lists_are_capped_and_rule_ids_are_r_plus_the_row_id(engine):
