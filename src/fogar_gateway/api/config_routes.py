@@ -21,6 +21,7 @@ The body of verify and PUT mirrors the voice part of `fogar-gw onboard --answers
   {"stt": {"provider": "fogar", "url": "127.0.0.1:8003", "token": "…"},   # or "elevenlabs" / "off"
    "tts": {"provider": "fogar", "url": "127.0.0.1:8005", "token": "…"},
    "stt_fallback": "elevenlabs" | "off", "stt_endpointing_ms": 1000,
+   "transcriber_partials": false,                                           # live captions (STT fogar)
    "elevenlabs": {"api_key": "…", "tts_voice": "…"}}
 
 Every field is optional and an omitted one keeps what is saved: a secret that is not sent is the
@@ -31,7 +32,12 @@ Secrets never leave: not in a response, a log line, an audit row or an error. Th
 body, which no log of this app records, and `Verdict` details are scrubbed of them anyway. The
 audit records which KEYS changed, never a value.
 
-To add a voice setting (e.g. `TRANSCRIBER_PARTIALS`): its key in `VOICE_KEYS` and `_PART`, its
+`transcriber_partials` (`TRANSCRIBER_PARTIALS`, a strict boolean; GET shows it as `stt.partials`) is
+not an owner key: an admin changes it too, and it needs no probe. It only means something with the
+Fogar STT, so a body that sets it while the proposed STT is not `fogar` is `invalid` for that part;
+a saved value never blocks other saves.
+
+To add a voice setting: its key in `VOICE_KEYS` and `_PART`, its
 field in `VoiceUpdate`, its line in `_merge` and in `_view`.
 """
 
@@ -76,6 +82,7 @@ ELEVENLABS_KEY: Final = "ELEVENLABS_API_KEY"
 ELEVENLABS_VOICE: Final = "ELEVENLABS_TTS_DEFAULT_VOICE"
 FALLBACK: Final = "STT_FALLBACK"
 ENDPOINTING: Final = "STT_ENDPOINTING_MS"
+PARTIALS: Final = "TRANSCRIBER_PARTIALS"
 # kind -> (provider, address, secret) setting names
 KINDS: Final = {
     "stt": (STT_PROVIDER, "TRANSCRIBER_WS_URL", "TRANSCRIBER_TOKEN"),
@@ -85,7 +92,7 @@ KINDS: Final = {
 _PART: Final = {
     STT_PROVIDER: "stt", "TRANSCRIBER_WS_URL": "stt", "TRANSCRIBER_TOKEN": "stt",
     TTS_PROVIDER: "tts", "TTS_WS_URL": "tts", "TTS_TOKEN": "tts",
-    FALLBACK: "stt_fallback", ENDPOINTING: "stt_endpointing_ms",
+    FALLBACK: "stt_fallback", ENDPOINTING: "stt_endpointing_ms", PARTIALS: "transcriber_partials",
     ELEVENLABS_KEY: "elevenlabs", ELEVENLABS_VOICE: "elevenlabs",
 }
 VOICE_KEYS: Final = tuple(_PART)
@@ -168,6 +175,7 @@ class VoiceUpdate(_Strict):
     tts: _Service | None = None
     stt_fallback: Literal["elevenlabs", "off"] | None = None
     stt_endpointing_ms: int | None = Field(default=None, ge=0, le=10_000)
+    transcriber_partials: bool | None = None
     elevenlabs: _ElevenLabs | None = None
 
 
@@ -183,7 +191,7 @@ def _values(settings: Any) -> dict[str, str]:
         raw = getattr(settings, key)
         if hasattr(raw, "get_secret_value"):
             raw = raw.get_secret_value()
-        out[key] = "" if raw is None else str(raw)
+        out[key] = "" if raw is None else str(raw).lower() if isinstance(raw, bool) else str(raw)
     return out
 
 
@@ -213,6 +221,8 @@ def _merge(saved: dict[str, str], body: VoiceUpdate) -> dict[str, str]:
         proposed[FALLBACK] = body.stt_fallback
     if body.stt_endpointing_ms is not None:
         proposed[ENDPOINTING] = str(body.stt_endpointing_ms)
+    if body.transcriber_partials is not None:
+        proposed[PARTIALS] = "true" if body.transcriber_partials else "false"
     if body.elevenlabs is not None:
         if body.elevenlabs.api_key is not None:
             proposed[ELEVENLABS_KEY] = body.elevenlabs.api_key
@@ -299,6 +309,9 @@ def _rules(settings: Any, saved: dict[str, str], proposed: dict[str, str],
             bad.append(_invalid("stt_fallback", "La reserva a ElevenLabs solo vale con el STT de Fogar."))
         elif not proposed[ELEVENLABS_KEY].strip():
             bad.append(_invalid("stt_fallback", "La reserva a ElevenLabs necesita la clave de ElevenLabs."))
+    if body.transcriber_partials is not None and proposed[STT_PROVIDER] != "fogar":
+        bad.append(_invalid("transcriber_partials",
+                            "Los subtítulos en vivo solo valen con el STT de Fogar Transcriber."))
     key = proposed[ELEVENLABS_KEY]
     merged = settings.model_copy(update={
         ELEVENLABS_KEY: SecretStr(key) if key else None,
@@ -467,7 +480,7 @@ def _view(state: ConfigState, etag: str | None, values: dict[str, str]) -> dict[
     """The saved voice settings without a secret: only whether each one is set."""
     return {
         "stt": {"provider": values[STT_PROVIDER], "url": values["TRANSCRIBER_WS_URL"],
-                "token_set": bool(values["TRANSCRIBER_TOKEN"])},
+                "token_set": bool(values["TRANSCRIBER_TOKEN"]), "partials": values[PARTIALS] == "true"},
         "tts": {"provider": values[TTS_PROVIDER], "url": values["TTS_WS_URL"],
                 "token_set": bool(values["TTS_TOKEN"])},
         "stt_fallback": values[FALLBACK],

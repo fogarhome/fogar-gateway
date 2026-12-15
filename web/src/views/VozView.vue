@@ -278,8 +278,13 @@ const resumen = computed(() => {
               Con la reserva, el audio sale de casa hacia ElevenLabs y lo factura tu cuenta de ElevenLabs.
             </p>
           </div>
-          <!-- TODO(partials): «Subtítulos en vivo» (TRANSCRIBER_PARTIALS) goes here once the API carries it. -->
-          <p class="nota" data-testid="partials-pendiente">Subtítulos en vivo: aún no se pueden cambiar desde aquí (de momento, con «fogar-gw config set TRANSCRIBER_PARTIALS»).</p>
+          <!-- Live captions (TRANSCRIBER_PARTIALS): not owner-gated, an admin changes it too. -->
+          <div v-if="form.sttProvider === 'fogar'" class="reserva">
+            <label class="opcion">
+              <input v-model="form.partials" type="checkbox" data-testid="partials" aria-describedby="voz-partials-ayuda" />Subtítulos en vivo
+            </label>
+            <p id="voz-partials-ayuda" class="nota" data-testid="partials-ayuda">Muestra el texto mientras hablas. Apagado: el texto llega al hacer una pausa.</p>
+          </div>
         </fieldset>
 
         <fieldset class="seccion" data-testid="seccion-tts" :disabled="reiniciando || ocupado !== null">

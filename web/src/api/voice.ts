@@ -13,7 +13,8 @@ export interface VoiceService {
 }
 
 export interface VoiceConfig {
-  stt: VoiceService
+  /** `partials`: live captions (`TRANSCRIBER_PARTIALS`); it only matters with the Fogar Transcriber. */
+  stt: VoiceService & { partials: boolean }
   tts: VoiceService
   stt_fallback: 'elevenlabs' | 'off'
   /** 0 = off, else 200–10000. */
@@ -35,6 +36,8 @@ export interface VoiceUpdate {
   tts?: VoiceServiceUpdate
   stt_fallback?: 'elevenlabs' | 'off'
   stt_endpointing_ms?: number
+  /** Only valid while the proposed STT is `fogar` (otherwise 422 for the part `transcriber_partials`). */
+  transcriber_partials?: boolean
   elevenlabs?: { api_key?: string; tts_voice?: string }
 }
 

@@ -170,7 +170,7 @@ def test_c1_get_shows_the_saved_values_without_secrets(env, owner, admin, who):
     r = env.client.get(GET, headers=headers)
     assert r.status_code == 200, r.text
     assert r.json() == {
-        "stt": {"provider": "fogar", "url": "127.0.0.1:8003", "token_set": True},
+        "stt": {"provider": "fogar", "url": "127.0.0.1:8003", "token_set": True, "partials": True},
         "tts": {"provider": "fogar", "url": "127.0.0.1:8005", "token_set": True},
         "stt_fallback": "off", "stt_endpointing_ms": 1000,
         "elevenlabs": {"api_key_set": False, "tts_voice": "gc61tTk93h3LBXPxew2V"},
@@ -389,6 +389,87 @@ def test_c5_a_passing_save_leaves_the_file_as_config_set_would(env, owner, db_en
     assert rows[0].target == ",".join(changes)  # the keys, never a value
     assert env.probes.names() == ["stt", "elevenlabs_stt"]  # the new key is verified once, nobody uses it yet
     _no_leak(r.text, str(rows[0].model_dump()))
+
+
+def test_live_captions_are_shown_by_get_as_saved(env, owner):
+    assert env.client.get(GET, headers=owner).json()["stt"]["partials"] is True  # the default
+    env.path.write_text(BASE_CONFIG + "TRANSCRIBER_PARTIALS=false\n")
+    assert env.client.get(GET, headers=owner).json()["stt"]["partials"] is False
+
+
+def test_an_admin_can_turn_live_captions_off_and_the_file_is_what_config_set_leaves(
+        env, admin, db_engine, tmp_path, monkeypatch):
+    original = env.path.read_text()
+    r = _put(env, admin, {"transcriber_partials": False})  # not an owner key (D-UI3b), no probe
+    assert r.status_code == 200, r.text
+    ref = tmp_path / "ref"
+    ref.mkdir()
+    (ref / "config.env").write_text(original)
+    with monkeypatch.context() as m:
+        m.setenv("FOGAR_GATEWAY_HOME", str(ref))
+        cfg._apply(None, "TRANSCRIBER_PARTIALS", "false")  # `fogar-gw config set TRANSCRIBER_PARTIALS false`
+    assert env.path.read_text() == (ref / "config.env").read_text()
+    assert "TRANSCRIBER_PARTIALS=false\n" in env.path.read_text()
+    answer = r.json()
+    assert answer["changed"] == ["TRANSCRIBER_PARTIALS"] and answer["stt"]["partials"] is False
+    assert answer["pending_restart"] is True and env.probes.calls == []
+    (row,) = _writes(db_engine)
+    assert (row.outcome, row.target, row.detail) == ("applied", "TRANSCRIBER_PARTIALS", None)
+    # and back on: the value is the lowercase form too
+    assert _put(env, admin, {"transcriber_partials": True}).json()["stt"]["partials"] is True
+    assert "TRANSCRIBER_PARTIALS=true\n" in env.path.read_text()
+
+
+@pytest.mark.parametrize("raw, value", [
+    ("on", True), ("off", False), ("1", True), ("0", False), ("True", True), ("FALSE", False),
+])
+def test_a_saved_non_canonical_live_captions_value_reads_back_and_is_not_rewritten(env, admin, raw, value):
+    """config.env written by hand: GET shows the bool and saving the same bool changes nothing."""
+    env.path.write_text(BASE_CONFIG + f"TRANSCRIBER_PARTIALS={raw}\n")
+    assert env.client.get(GET, headers=admin).json()["stt"]["partials"] is value
+    before = env.path.read_bytes()
+    r = _put(env, admin, {"transcriber_partials": value})
+    assert r.status_code == 200 and r.json()["changed"] == [] and env.path.read_bytes() == before
+
+
+def test_live_captions_alone_are_not_probed_and_the_same_value_writes_nothing(env, admin, db_engine):
+    r = env.client.post(VERIFY, json={"transcriber_partials": False}, headers=admin)
+    assert r.status_code == 200 and r.json() == {"ok": True, "results": []} and env.probes.calls == []
+    before = env.path.read_bytes()
+    r = _put(env, admin, {"transcriber_partials": True})  # already the default
+    assert r.status_code == 200 and r.json()["changed"] == [] and env.path.read_bytes() == before
+    assert _writes(db_engine) == []
+
+
+@pytest.mark.parametrize("saved_stt, body_stt", [
+    ("off", None),  # saved STT is not fogar
+    ("fogar", {"provider": "off"}),  # the same body moves it away from fogar
+])
+def test_live_captions_with_another_stt_are_invalid_for_that_part(env, owner, saved_stt, body_stt):
+    env.path.write_text(BASE_CONFIG.replace("STT_PROVIDER=fogar", f"STT_PROVIDER={saved_stt}"))
+    before = env.path.read_bytes()
+    body = {"transcriber_partials": False, **({"stt": body_stt} if body_stt else {})}
+    for r in (env.client.post(VERIFY, json=body, headers=owner), _put(env, owner, body)):
+        assert [(x["part"], x["reason"]) for x in r.json()["results"]] == [("transcriber_partials", "invalid")]
+    assert _put(env, owner, body).status_code == 422
+    assert env.probes.calls == [] and env.path.read_bytes() == before
+
+
+def test_a_saved_live_captions_value_with_another_stt_never_blocks_other_saves(env, owner):
+    env.path.write_text(BASE_CONFIG.replace("STT_PROVIDER=fogar", "STT_PROVIDER=off")
+                        + "TRANSCRIBER_PARTIALS=false\n")
+    r = _put(env, owner, {"stt_endpointing_ms": 800})
+    assert r.status_code == 200, r.text
+    assert r.json()["changed"] == ["STT_ENDPOINTING_MS"] and "TRANSCRIBER_PARTIALS=false" in env.path.read_text()
+
+
+@pytest.mark.parametrize("value", ["false", "true", 0, 1, "no"])
+def test_live_captions_must_be_a_real_boolean(env, owner, value):
+    before = env.path.read_bytes()
+    for r in (env.client.post(VERIFY, json={"transcriber_partials": value}, headers=owner),
+              _put(env, owner, {"transcriber_partials": value})):
+        assert r.status_code == 422, r.text
+    assert env.path.read_bytes() == before
 
 
 def test_s8_an_applied_save_records_the_new_providers_and_addresses_but_no_secret(env, owner, db_engine):
@@ -822,11 +903,12 @@ def test_c10_routes_fields_and_values_are_english(env, owner):
     view = env.client.get(GET, headers=owner).json()
     assert set(view) == {"stt", "tts", "stt_fallback", "stt_endpointing_ms", "elevenlabs",
                          "pending_restart", "etag"}
-    assert set(view["stt"]) == {"provider", "url", "token_set"}
+    assert set(view["stt"]) == {"provider", "url", "token_set", "partials"}
     assert set(view["elevenlabs"]) == {"api_key_set", "tts_voice"}
     result = env.client.post(VERIFY, json={"tts": {"provider": "off"}}, headers=owner).json()
     assert set(result) == {"ok", "results"} and set(result["results"][0]) == {"part", "ok", "reason", "detail"}
-    assert {r["part"] for r in result["results"]} <= {"stt", "tts", "stt_fallback", "stt_endpointing_ms", "elevenlabs"}
+    assert {r["part"] for r in result["results"]} <= {
+        "stt", "tts", "stt_fallback", "stt_endpointing_ms", "transcriber_partials", "elevenlabs"}
     assert all(k.isascii() for k in config_routes.VOICE_KEYS)
 
 
