@@ -65,6 +65,12 @@ _ALL: Final = (
     # Administración: `manage` (home:admin en el aparato y rol admin/owner, o la máquina).
     Action("audit.read", "manage", read_only=True),
     Action("system.orchestrator.reconnect", "manage"),
+    # The gateway's own config.env (voice settings from the dashboard) and a restart asked of its
+    # supervisor. `home:admin` on the device + admin/owner role, or the machine. Reading the config
+    # is `manage` too: it shows the shape of the setup (addresses, which secrets are set).
+    Action("system.config.read", "manage", read_only=True),
+    Action("system.config.write", "manage"),
+    Action("system.restart", "manage"),
     # El plugin Fogar de OpenClaw: ver sus versiones (y «comprobar ahora») e instalar una oficial.
     Action("system.orchestrator.plugin.read", "manage", read_only=True),
     Action("system.orchestrator.plugin.install", "manage"),

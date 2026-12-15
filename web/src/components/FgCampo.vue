@@ -3,8 +3,10 @@ import { useId } from 'vue'
 
 // Campo de texto con su etiqueta, una pista y el error junto al campo (aria-invalid + aria-describedby).
 const modelo = defineModel<string | number | null>({ default: '' })
-defineProps<{
+const props = defineProps<{
   etiqueta: string
+  /** Ids of other elements that describe this field (after its own hint or error). */
+  describedby?: string
   pista?: string
   error?: string | null
   type?: string
@@ -15,6 +17,10 @@ defineProps<{
   disabled?: boolean
 }>()
 const id = useId()
+const describe = (): string | undefined => {
+  const ids = [props.error || props.pista ? `${id}-nota` : '', props.describedby ?? ''].filter(Boolean).join(' ')
+  return ids || undefined
+}
 </script>
 
 <template>
@@ -30,7 +36,7 @@ const id = useId()
       :required="required"
       :disabled="disabled"
       :aria-invalid="error ? 'true' : undefined"
-      :aria-describedby="error || pista ? `${id}-nota` : undefined"
+      :aria-describedby="describe()"
       spellcheck="false"
     />
     <p v-if="error" :id="`${id}-nota`" class="nota error" role="alert">{{ error }}</p>

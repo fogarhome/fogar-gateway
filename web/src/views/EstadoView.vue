@@ -10,7 +10,7 @@ import { formatDateTime, formatDuration, formatModes, formatSeconds } from '@/li
 import { finding, headline, serviceTone } from '@/lib/health'
 import { newer } from '@/lib/plugin'
 import { pluginStatus } from '@/lib/tools'
-import { CLOSE_REASON, HANDSHAKE_REJECTED, label, PROVIDER, TURN_ERROR } from '@/lib/labels'
+import { CLOSE_REASON, HANDSHAKE_REJECTED, label, providerLabel, TURN_ERROR } from '@/lib/labels'
 import { toast } from '@/lib/toasts'
 import { useLiveStore } from '@/stores/live'
 
@@ -105,7 +105,7 @@ const peor = computed(() => {
   if (!key) return null
   const snap = s[key]
   const tono = serviceTone(snap)
-  const proveedor = 'provider' in snap ? label(PROVIDER, snap.provider) : 'OpenClaw'
+  const proveedor = 'provider' in snap ? providerLabel(key, snap.provider) : 'OpenClaw'
   const nombre = { orchestrator: 'OpenClaw', stt: 'la transcripción', tts: 'la voz' }[key]
   const efecto = {
     orchestrator: 'Nadie recibe respuesta hasta que vuelva.',

@@ -40,10 +40,12 @@ RETAIN_SHORT_DAYS: Final = 30  # operate/read permitido (el del agente)
 DENY_ROWS_PER_MINUTE: Final = 30
 AUDIT_PRUNE_EVERY_S: Final = 86_400
 # `role`/`was_role`/`active`/`scopes_*`: el delta de una persona o un aparato (nunca nombres);
-# `pairing_id`: el código de emparejamiento usado.
+# `pairing_id`: el código de emparejamiento usado; `stt_provider`, `tts_provider`, `stt_fallback`,
+# `stt_address`, `tts_address`: los valores NUEVOS de ajustes de voz que cambia un guardado desde el
+# dashboard (proveedor y `host:puerto`, nunca un secreto).
 DETAIL_KEYS: Final = frozenset({
     "origin", "fp", "suppressed", "role", "was_role", "active", "scopes_added", "scopes_removed",
-    "pairing_id",
+    "pairing_id", "stt_provider", "tts_provider", "stt_fallback", "stt_address", "tts_address",
 })
 SUPPRESSED_ACTION: Final = "audit.deny.suppressed"
 _GATEWAY: Final = Actor("system", "owner", None, None, None, frozenset(), "http", "audit")

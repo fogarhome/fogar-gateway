@@ -21,6 +21,14 @@ export const PROVIDER: Record<string, string> = {
   off: 'Desactivado',
 }
 
+/** `fogar` is two different services: its own transcriber (STT) and its own speaker (TTS). */
+const FOGAR_SERVICE: Record<string, string> = { stt: 'Fogar Transcriber', tts: 'Fogar Speaker' }
+
+/** The provider of a service by kind (`stt`, `tts`, anything else keeps the generic text). */
+export function providerLabel(kind: string, provider: string): string {
+  return (provider === 'fogar' ? ownText(FOGAR_SERVICE, kind) : undefined) ?? label(PROVIDER, provider)
+}
+
 export const CLIENT_TYPE: Record<ClientType, string> = {
   ha: 'Home Assistant',
   esp32: 'ESP32',
