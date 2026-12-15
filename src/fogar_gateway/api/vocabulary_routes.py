@@ -228,7 +228,9 @@ def delete_my_term(
     actor: Actor = Depends(current_actor), decision: Decision = gate("self.vocabulary.write"),
 ) -> None:
     with _vocab_errors():
-        found = vocab.delete_term(caller.device.home_id, caller.user.id, term_id)
+        found = vocab.delete_term(
+            caller.device.home_id, caller.user.id, term_id, before_delete=learning.block_learned
+        )
     if not found:
         raise _not_found()
     _noted(actor, decision, _TERM, term_id, "deleted")
@@ -261,7 +263,9 @@ def delete_my_rule(
     actor: Actor = Depends(current_actor), decision: Decision = gate("self.vocabulary.write"),
 ) -> None:
     with _vocab_errors():
-        found = vocab.delete_rule(caller.device.home_id, caller.user.id, rule_id)
+        found = vocab.delete_rule(
+            caller.device.home_id, caller.user.id, rule_id, before_delete=learning.block_learned
+        )
     if not found:
         raise _not_found()
     _noted(actor, decision, _RULE, rule_id, "deleted")

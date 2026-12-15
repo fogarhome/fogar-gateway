@@ -128,6 +128,30 @@ def test_a_rule_is_learned_the_third_time(client, member, stt, fogar):
     }
 
 
+def test_deshacer_a_learned_term_or_rule_is_not_relearned_from_the_same_corrections(
+    client, member, stt, fogar
+):
+    stt.answer({"candidates": [vocabulary_candidate(), replacement_candidate()], "undone": []})
+    for _ in range(3):
+        correct(client, member)
+    [term] = client.get("/me/vocabulary", headers=member).json()
+    [rule] = client.get("/me/vocabulary/replacements", headers=member).json()
+    assert client.delete(f"/me/vocabulary/{term['id']}", headers=member).status_code == 204
+    assert client.delete(f"/me/vocabulary/replacements/{rule['id']}", headers=member).status_code == 204
+    for _ in range(5):  # the same corrections, again and again
+        assert correct(client, member).json() == EMPTY
+    assert client.get("/me/vocabulary", headers=member).json() == []
+    assert client.get("/me/vocabulary/replacements", headers=member).json() == []
+
+
+def test_deleting_a_manual_row_does_not_block_it(client, member, stt, fogar):
+    term = client.post("/me/vocabulary", json={"term": TERM}, headers=member).json()
+    assert client.delete(f"/me/vocabulary/{term['id']}", headers=member).status_code == 204
+    stt.answer({"candidates": [vocabulary_candidate()], "undone": []})
+    correct(client, member)
+    assert correct(client, member).json()["learned"]["terms"]
+
+
 def test_the_request_to_the_transcriber_carries_the_texts_the_token_and_the_own_rules(
     client, member, owner, stt, fogar, db_engine
 ):

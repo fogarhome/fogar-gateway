@@ -42,6 +42,7 @@ logger = logging.getLogger(__name__)
 
 Source = Literal["manual", "learned"]
 OnChange = Callable[[Session, int], None]  # runs in the transaction of a write (`session`, row id)
+BeforeDelete = Callable[[Session, Any], None]  # runs in the transaction of a delete (`session`, row)
 
 TERM_MAX_BYTES = 40
 RULE_MAX_BYTES = 60
@@ -215,9 +216,12 @@ def add_term(
 
 @_db_errors
 def delete_term(
-    home_id: str, user_id: str | None, term_id: int, *, on_change: OnChange | None = None
+    home_id: str, user_id: str | None, term_id: int, *, on_change: OnChange | None = None,
+    before_delete: BeforeDelete | None = None,
 ) -> bool:
-    """False if it is not this owner's (or does not exist): the same 404 for both."""
+    """False if it is not this owner's (or does not exist): the same 404 for both.
+    `before_delete(session, row)` runs in the transaction of the delete (G2: a learned row the
+    person deletes blocks its pair)."""
     with Session(get_engine()) as session:
         row = session.exec(
             select(VocabularyTermRecord).where(
@@ -227,6 +231,8 @@ def delete_term(
         if row is None:
             return False
         session.delete(row)
+        if before_delete is not None:
+            before_delete(session, row)
         if on_change is not None:
             on_change(session, term_id)
         session.commit()
@@ -296,7 +302,8 @@ def add_rule(
 
 @_db_errors
 def delete_rule(
-    home_id: str, user_id: str | None, rule_id: int, *, on_change: OnChange | None = None
+    home_id: str, user_id: str | None, rule_id: int, *, on_change: OnChange | None = None,
+    before_delete: BeforeDelete | None = None,
 ) -> bool:
     with Session(get_engine()) as session:
         row = session.exec(
@@ -308,6 +315,8 @@ def delete_rule(
         if row is None:
             return False
         session.delete(row)
+        if before_delete is not None:
+            before_delete(session, row)
         if on_change is not None:
             on_change(session, rule_id)
         session.commit()

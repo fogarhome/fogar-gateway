@@ -294,6 +294,77 @@ def test_a_rule_undone_in_this_very_correction_keeps_its_count(engine):
     assert rows(engine, VocabularyReplacementRecord) == []  # retired, not reset by being sent
 
 
+def _delete_as_the_route_does(kind, row_id, now=NOW):
+    delete = vocab.delete_term if kind == "vocabulary" else vocab.delete_rule
+    assert delete(HOME, ANA, row_id, before_delete=lambda s, r: learning.block_learned(s, r, now))
+
+
+def test_deleting_a_learned_term_blocks_it_for_sixty_days_whatever_was_heard(engine):
+    for _ in range(2):
+        teach(term_candidate())
+    [term] = rows(engine, VocabularyTermRecord)
+    _delete_as_the_route_does("vocabulary", term.id)  # «Deshacer»
+    assert rows(engine, VocabularyTermRecord) == []
+    [block] = rows(engine, VocabularyCandidateRecord)
+    assert (block.kind, block.heard_key, block.term_key) == ("vocabulary", "", TERM.casefold())
+    assert block.blocked_until == NOW + timedelta(days=60)
+
+    soon = NOW + timedelta(days=59)
+    for _ in range(5):  # the same correction, and the same word heard some other way
+        assert teach(term_candidate(), term_candidate("Otro", TERM.upper()), now=soon) == learning.NOTHING
+    assert rows(engine, VocabularyTermRecord) == []
+    assert teach(term_candidate("Otro", "Distinta"), now=soon) == learning.NOTHING  # another word counts
+    assert {r.term_key for r in rows(engine, VocabularyCandidateRecord)} == {TERM.casefold(), "distinta"}
+
+    later = NOW + timedelta(days=61)  # …and it counts again once the block ran out
+    assert teach(term_candidate(), now=later) == learning.NOTHING
+    assert teach(term_candidate(), now=later).terms
+
+
+def test_deleting_a_learned_rule_blocks_its_pair_for_sixty_days(engine):
+    for _ in range(3):
+        teach(rule_candidate())
+    [rule] = rows(engine, VocabularyReplacementRecord)
+    _delete_as_the_route_does("replacement", rule.id)
+    [block] = rows(engine, VocabularyCandidateRecord)
+    assert (block.kind, block.heard_key, block.term_key) == ("replacement", HEARD.casefold(), TERM.casefold())
+    assert block.blocked_until == NOW + timedelta(days=60)
+
+    soon = NOW + timedelta(days=59)
+    for _ in range(5):
+        assert teach(rule_candidate(), now=soon) == learning.NOTHING
+    assert rows(engine, VocabularyReplacementRecord) == []
+    later = NOW + timedelta(days=61)
+    for _ in range(2):
+        assert teach(rule_candidate(), now=later) == learning.NOTHING
+    assert teach(rule_candidate(), now=later).rules
+
+
+def test_deleting_a_manual_row_blocks_nothing(engine):
+    term, _ = vocab.add_term(HOME, ANA, TERM)
+    rule, _ = vocab.add_rule(HOME, ANA, HEARD, TERM)
+    _delete_as_the_route_does("vocabulary", term["id"])
+    _delete_as_the_route_does("replacement", rule["id"])
+    assert rows(engine, VocabularyCandidateRecord) == []
+    # A learned one that the person typed over is manual by then: still a plain delete.
+    learned, _ = vocab.add_term(HOME, ANA, "Word", "learned")
+    vocab.add_term(HOME, ANA, "word")
+    _delete_as_the_route_does("vocabulary", learned["id"])
+    assert rows(engine, VocabularyCandidateRecord) == []
+
+
+def test_a_block_that_ran_out_is_replaced_not_duplicated_by_another_delete(engine):
+    for _ in range(2):
+        teach(term_candidate())
+    _delete_as_the_route_does("vocabulary", rows(engine, VocabularyTermRecord)[0].id)
+    later = NOW + timedelta(days=61)
+    for _ in range(2):
+        teach(term_candidate(), now=later)
+    _delete_as_the_route_does("vocabulary", rows(engine, VocabularyTermRecord)[0].id, later)
+    blocks = [r for r in rows(engine, VocabularyCandidateRecord) if r.heard_key == ""]
+    assert len(blocks) == 1 and blocks[0].blocked_until == later + timedelta(days=60)
+
+
 def test_a_manual_rule_is_never_deleted_by_undoing_it(engine):
     view, _ = vocab.add_rule(HOME, ANA, HEARD, TERM)
     ref = vocab.RuleRef(f"r{view['id']}", view["id"], HEARD, TERM, mine=True)

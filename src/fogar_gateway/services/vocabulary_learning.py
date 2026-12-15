@@ -177,6 +177,14 @@ def _count(home_id: str, user_id: str, c: tc.Candidate, now: datetime) -> bool:
     ).returning(table.c.count, table.c.blocked_until)
     cands: Any = VocabularyCandidateRecord
     with Session(get_engine()) as session:
+        if c.kind == "vocabulary" and session.exec(  # the word itself was deleted: any hearing
+            select(cands.id).where(
+                cands.home_id == home_id, cands.user_id == user_id, cands.kind == "vocabulary",
+                cands.heard_key == "", cands.term_key == vocab.key_of(c.term),
+                cands.blocked_until > now,
+            )
+        ).first() is not None:
+            return False
         known = session.exec(
             select(cands.id).where(
                 cands.home_id == home_id, cands.user_id == user_id, cands.kind == c.kind,
@@ -290,6 +298,21 @@ def _undo(home_id: str, user_id: str, ref: vocab.RuleRef, now: datetime) -> bool
             session.delete(rule)
         session.commit()
         return retired
+
+
+def block_learned(session: Session, row: Any, now: datetime | None = None) -> None:
+    """The person deleted `row` (their own term or rule) — D-V9, «it is withdrawn if the person
+    deletes it»: a learned one blocks its pair for `BLOCK_DAYS`, in the transaction of the
+    delete, so it is not learned again from the next corrections. A manual one is a plain
+    delete (the person typed it; nothing was learned). A term has no `heard` of its own: its
+    block is on the word alone (`heard_key` empty), which `_count` checks for any hearing."""
+    if row.source != "learned" or row.user_id is None:
+        return
+    now = now or datetime.now(UTC)
+    if isinstance(row, VocabularyReplacementRecord):
+        _block(session, row.home_id, row.user_id, "replacement", row.from_text, row.to_text, now)
+    else:
+        _block(session, row.home_id, row.user_id, "vocabulary", "", row.term, now)
 
 
 def _kept(home_id: str, user_id: str, row_ids: list[int]) -> None:
