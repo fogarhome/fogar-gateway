@@ -87,6 +87,21 @@ describe('VocabularioLista', () => {
     expect(el.querySelector('form')).toBeNull()
   })
 
+  it('tells a session that is not a person to sign in, instead of the generic error', async () => {
+    const dicho = 'Esta sesión no es de una persona: entra con tu cuenta para ver tu vocabulario.'
+    for (const code of ['person_required', 'missing_scope']) {
+      api.listTerms.mockRejectedValue(new ApiError('forbidden', 403, code))
+      const el = await mount()
+      expect(el.textContent).toContain(dicho)
+      expect(el.textContent).not.toContain('No pude leer')
+      expect(el.querySelector('form')).toBeNull()
+    }
+    // The household's list keeps the generic text: it is not about a person.
+    const casa = await mount({ kind: 'home', id: 'casa' })
+    expect(casa.textContent).toContain('No pude leer este vocabulario.')
+    expect(casa.textContent).not.toContain(dicho)
+  })
+
   it('adds a word trimmed, clears the field and reloads', async () => {
     const el = await mount()
     const [alta] = forms(el)

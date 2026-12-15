@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '@/api/http'
-import { RULE_MAX_BYTES, TERM_MAX_BYTES, textProblem, writeProblem } from './vocabulary'
+import { readProblem, RULE_MAX_BYTES, TERM_MAX_BYTES, textProblem, writeProblem } from './vocabulary'
 
 describe('textProblem', () => {
   it('accepts a trimmed word and counts bytes, not letters', () => {
@@ -19,6 +19,21 @@ describe('textProblem', () => {
 
   it('normalizes to NFC before counting, like the gateway', () => {
     expect(textProblem('café'.repeat(8), TERM_MAX_BYTES)).toBeNull() // 8 × 5 bytes once composed
+  })
+})
+
+describe('readProblem', () => {
+  it('says a session that is not a person has no vocabulary of its own', () => {
+    const dicho = 'Esta sesión no es de una persona: entra con tu cuenta para ver tu vocabulario.'
+    expect(readProblem(new ApiError('forbidden', 403, 'person_required', { code: 'person_required' }))).toBe(dicho)
+    expect(readProblem(new ApiError('forbidden', 403, 'missing_scope'))).toBe(dicho)
+  })
+
+  it('is null for any other failure', () => {
+    expect(readProblem(new ApiError('forbidden', 403, 'other'))).toBeNull()
+    expect(readProblem(new ApiError('server', 500, 'person_required'))).toBeNull()
+    expect(readProblem(new ApiError('network', 0, 'x'))).toBeNull()
+    expect(readProblem(new Error('x'))).toBeNull()
   })
 })
 

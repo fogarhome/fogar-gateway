@@ -19,6 +19,15 @@ export function textProblem(raw: string, maxBytes: number): string | null {
   return null
 }
 
+/** What a failed read of the person's own lists says; `null` when it is not one we know (the caller shows its generic text).
+ * 403 `person_required` is a session that is not a person (the admin token, a household device) and `missing_scope`
+ * one whose credential cannot read conversations: either way there is no personal vocabulary to show. */
+export function readProblem(e: unknown): string | null {
+  if (e instanceof ApiError && e.kind === 'forbidden' && (e.message === 'person_required' || e.message === 'missing_scope'))
+    return 'Esta sesión no es de una persona: entra con tu cuenta para ver tu vocabulario.'
+  return null
+}
+
 /** What a failed write says to the person; `null` when it is not one we know (the caller shows a toast). */
 export function writeProblem(e: unknown): string | null {
   if (!(e instanceof ApiError)) return null

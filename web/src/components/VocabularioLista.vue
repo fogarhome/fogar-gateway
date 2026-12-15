@@ -15,7 +15,7 @@ import {
 import { ApiError } from '@/api/http'
 import FgBoton from '@/components/FgBoton.vue'
 import FgCampo from '@/components/FgCampo.vue'
-import { RULE_MAX_BYTES, TERM_MAX_BYTES, textProblem, writeProblem } from '@/lib/vocabulary'
+import { RULE_MAX_BYTES, TERM_MAX_BYTES, readProblem, textProblem, writeProblem } from '@/lib/vocabulary'
 import { toast } from '@/lib/toasts'
 
 // The words and rules of one owner (the person's or the household's): the list, delete, and add a
@@ -35,8 +35,9 @@ async function cargar(): Promise<void> {
     terms.value = t
     rules.value = r
     error.value = null
-  } catch {
-    error.value = 'No pude leer este vocabulario.'
+  } catch (e) {
+    // Only «lo mío» has the person-less case; the household's list keeps the generic text.
+    error.value = (props.owner.kind === 'me' ? readProblem(e) : null) ?? 'No pude leer este vocabulario.'
   } finally {
     loaded.value = true
   }
