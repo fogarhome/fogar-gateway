@@ -925,7 +925,8 @@ class FogarBridge:
             return  # partials never reach the orchestrator
 
         await self.tracker.record("transcription_final", text_len=len(text))
-        logger.debug(f"[{self.client_id}] Transcripción final: '{text[:40]}'")
+        # Length only: the final can carry the person's own vocabulary (personal data).
+        logger.debug(f"[{self.client_id}] Transcripción final: {len(text)} caracteres")
         message: dict[str, Any] = {"type": "transcription", "text": text}
         if applied:
             message["applied_replacements"] = list(applied)  # additive and optional

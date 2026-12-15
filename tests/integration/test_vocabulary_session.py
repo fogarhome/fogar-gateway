@@ -247,6 +247,17 @@ def test_dictation_delivers_applied_replacements_and_bumps_their_use(dictation, 
 # --- privacy -------------------------------------------------------------------------------------------
 
 
+async def test_the_final_text_is_not_logged(people, caplog):
+    stt = AppliedStt(final_text=f"dime {S_TO} ahora")
+    with caplog.at_level(logging.DEBUG):
+        bridge, ws = await _open(stt, people.ana)
+        await stt.sessions[0]._final()
+        await wait_until(lambda: ws.of("transcription"), 2.0)
+        await bridge._sender.aclose(1.0)
+    assert ws.of("transcription")[0]["text"] == f"dime {S_TO} ahora"
+    assert S_TO not in caplog.text and "dime" not in caplog.text
+
+
 async def test_no_text_reaches_a_log_or_the_audit_through_a_session(people, db_engine, caplog):
     secrets = (S_PERSONAL, S_HOUSE, S_OTHER, S_FROM, S_TO)
     stt = AppliedStt(applied=(people.ana_rule,))
