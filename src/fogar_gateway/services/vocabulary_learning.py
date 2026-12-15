@@ -368,17 +368,24 @@ async def learn(
     """What a dictation and the message it became teach. Nothing (and no call) when the dictation
     was too long or is the message itself, when the message is over the transcriber's limit
     (D-V19) or when the transcriber is known not to have the endpoint; a transcriber or database
-    failure also answers `NOTHING`."""
+    failure also answers `NOTHING`. A message that is the dictation unchanged still lets the
+    person's own applied rules stand (their undos start over, with no call to the transcriber)."""
     dictated, home_id, user_id = p.text, p.home_id, p.user_id
-    if (
-        p.too_long or not dictated or dictated.strip() == edited.strip()
-        or size(edited) > MAX_BYTES or candidates.unsupported
-    ):
+    if p.too_long or not dictated:
+        return NOTHING
+    unchanged = dictated.strip() == edited.strip()
+    if unchanged and not p.applied:
+        return NOTHING
+    if not unchanged and (size(edited) > MAX_BYTES or candidates.unsupported):
         return NOTHING
     try:
         sent = await asyncio.to_thread(
             vocab.rules_by_ids, home_id, user_id, p.applied, tc.MAX_APPLIED
         )
+        if unchanged:
+            if kept := [r.row_id for r in sent if r.mine]:
+                await asyncio.to_thread(_kept, home_id, user_id, kept)
+            return NOTHING
         # One call to the transcriber at a time per person: a client in a loop cannot pile up
         # requests on it (the rest of its corrections wait their turn, each bounded by the
         # client's own timeout).

@@ -554,6 +554,19 @@ async def test_it_sends_the_rules_that_were_applied_and_learns_through_the_whole
     assert [t["term"] for t in outcome.terms] == [TERM]
 
 
+async def test_a_message_that_is_the_dictation_still_resets_the_undos_of_the_rules_it_kept(engine):
+    ref = _learned_rule(engine)
+    fake = FakeCandidates(tc.Answer((), (ref.id,)))
+    await run(fake, ids=[ref.id])  # one undo
+    assert rows(engine, VocabularyReplacementRecord)[0].undo_count == 1
+    calls = len(fake.calls)
+    assert await run(fake, edited=DICTATED, ids=[ref.id]) == learning.NOTHING  # sent unchanged
+    assert len(fake.calls) == calls  # the transcriber is not asked
+    assert rows(engine, VocabularyReplacementRecord)[0].undo_count == 0
+    assert (await run(fake, ids=[ref.id])).retired == ()  # the next undo is the first again
+    assert rows(engine, VocabularyReplacementRecord)[0].undo_count == 1
+
+
 async def test_a_transcriber_that_fails_or_answers_nothing_learns_nothing(engine):
     assert await run(FakeCandidates(None)) == learning.NOTHING
     assert await run(FakeCandidates(tc.Answer((), ()))) == learning.NOTHING
