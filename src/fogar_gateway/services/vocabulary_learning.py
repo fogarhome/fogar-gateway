@@ -292,6 +292,20 @@ def _undo(home_id: str, user_id: str, ref: vocab.RuleRef, now: datetime) -> bool
         return retired
 
 
+def _kept(home_id: str, user_id: str, row_ids: list[int]) -> None:
+    """The person let these rules stand in a message they edited: their undos are no longer
+    «in a row» (`UNDO_LIMIT` is two undos with no use in between), so the counter starts over."""
+    rules: Any = VocabularyReplacementRecord
+    with Session(get_engine()) as session:
+        session.execute(
+            update(rules)
+            .where(col(rules.id).in_(row_ids), rules.home_id == home_id, rules.user_id == user_id,
+                   rules.undo_count > 0)
+            .values(undo_count=0)
+        )
+        session.commit()
+
+
 # --- one correction --------------------------------------------------------------------------------
 
 
@@ -301,6 +315,9 @@ def apply(
     """Counts and learns what the transcriber answered (sync: callers use a thread). `sent` are
     the rules it was told about: only those can be reported undone."""
     mine = {r.id: r for r in sent if r.mine}
+    undone = set(answer.undone)
+    if kept := [r.row_id for r in mine.values() if r.id not in undone]:
+        _kept(home_id, user_id, kept)
     retired = [
         i for i in dict.fromkeys(answer.undone) if i in mine and _undo(home_id, user_id, mine[i], now)
     ]

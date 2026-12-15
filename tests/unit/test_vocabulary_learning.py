@@ -270,6 +270,30 @@ def test_two_undos_retire_a_learned_rule_and_block_the_pair_for_sixty_days(engin
     assert teach(rule_candidate(), now=later).rules
 
 
+def test_undos_must_be_in_a_row_a_use_that_stands_starts_the_count_over(engine):
+    ref = _learned_rule(engine)
+    other, _ = vocab.add_rule(HOME, ANA, "otro", "cosa", "learned")  # not in this correction
+    teach(undone=[ref.id], sent=[ref])
+    with Session(engine) as s:  # the other rule was undone once too
+        s.get(VocabularyReplacementRecord, other["id"]).undo_count = 1
+        s.commit()
+    # Applied in a later message and left alone (the transcriber reports nothing undone).
+    assert teach(sent=[ref]) == learning.NOTHING
+    assert [r.undo_count for r in rows(engine, VocabularyReplacementRecord)] == [0, 1]
+    # So the next undo is the first of a new row, not the second: the rule stays.
+    assert teach(undone=[ref.id], sent=[ref]) == learning.NOTHING
+    assert rows(engine, VocabularyReplacementRecord)[0].undo_count == 1
+    # Two in a row still retire it.
+    assert teach(undone=[ref.id], sent=[ref]).retired == (ref.id,)
+
+
+def test_a_rule_undone_in_this_very_correction_keeps_its_count(engine):
+    ref = _learned_rule(engine)
+    teach(undone=[ref.id], sent=[ref])
+    teach(undone=[ref.id], sent=[ref, vocab.RuleRef("r999", 999, "a", "b", mine=True)])
+    assert rows(engine, VocabularyReplacementRecord) == []  # retired, not reset by being sent
+
+
 def test_a_manual_rule_is_never_deleted_by_undoing_it(engine):
     view, _ = vocab.add_rule(HOME, ANA, HEARD, TERM)
     ref = vocab.RuleRef(f"r{view['id']}", view["id"], HEARD, TERM, mine=True)
