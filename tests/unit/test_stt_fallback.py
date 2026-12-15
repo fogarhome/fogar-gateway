@@ -28,6 +28,7 @@ class _Session:
         self.state = ConnectionState.DEGRADED
         self.on_state_change = None
         self.last_transcript_at = None
+        self.partials = provider.partials
         self._connects, self._last_error = connects, last_error
         self.closed = False
         self.audio: list[bytes] = []
@@ -52,8 +53,10 @@ class _Session:
 
 
 class _Provider:
-    def __init__(self, name, warmup=0.0, ready=True, connects=True, last_error=None, probe_s=0.0):
+    def __init__(self, name, warmup=0.0, ready=True, connects=True, last_error=None, probe_s=0.0,
+                 partials=True):
         self.name = name
+        self.partials = partials
         self.capabilities = SttCapabilities(warmup_s=warmup)
         self.state = ConnectionState.CONNECTED
         self.on_state_change = None
@@ -99,6 +102,19 @@ async def test_ready_fogar_takes_the_session():
     assert fogar.sessions[0].audio == [b"x"] and not eleven.sessions
     assert p.counters()["stt_fallback_sessions"] == 0
     assert p.capabilities.warmup_s == 2.5
+
+
+async def test_partials_follow_the_session_that_was_picked():
+    """Dictation and the watchdog read it per session: a fogar session with partials off that
+    falls back to ElevenLabs (which streams them) must not keep telling them it has none."""
+    fogar, eleven = _Provider("fogar", partials=False), _Provider("elevenlabs")
+    s = FallbackSttProvider(fogar, eleven).open_session(client=CLIENT, params=PARAMS, callbacks=CBS)
+    assert s.partials is True  # nothing picked yet
+    await s.start()
+    assert s.partials is False  # fogar took it
+
+    fogar, eleven = _Provider("fogar", ready=False, partials=False), _Provider("elevenlabs")
+    assert (await _open(FallbackSttProvider(fogar, eleven))).partials is True
 
 
 async def test_unready_fogar_falls_back_and_says_why(caplog):

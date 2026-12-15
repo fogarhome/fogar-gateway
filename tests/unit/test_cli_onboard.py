@@ -646,6 +646,7 @@ def test_interactive_defaults_and_labels(gw, tty):
     tty.queue.extend([
         DEFAULT, DEFAULT, OC_TOKEN,                 # OpenClaw no detectado: host y puerto
         "fogar", DEFAULT, "", True,                  # STT propio, dirección, sin clave (confirmado)
+        DEFAULT,                                     # subtítulos en vivo
         "fogar", DEFAULT, DEFAULT,                   # TTS: dirección y «¿usa clave?»
     ])
     r = run("onboard")
@@ -1022,7 +1023,7 @@ def _configured_rerun(gw, env=CONFIGURED):
 
 def test_interactive_rerun_keeps_everything_by_default(gw, tty):
     _configured_rerun(gw)
-    tty.queue.extend([DEFAULT, DEFAULT, DEFAULT])  # OpenClaw, STT y TTS; sin cambios no pregunta
+    tty.queue.extend([DEFAULT] * 4)  # OpenClaw, STT, subtítulos y TTS; sin cambios no escribe
     r = run("onboard")
     assert r.exit_code == 0, r.output
     (oc,) = asked(tty, "select", "OpenClaw")
@@ -1043,7 +1044,7 @@ def test_interactive_rerun_keeps_everything_by_default(gw, tty):
 def test_interactive_rerun_without_changes_restarts_a_stopped_service(gw, tty):
     _configured_rerun(gw)
     gw.active = False
-    tty.queue.extend([DEFAULT, DEFAULT, DEFAULT, True])  # OpenClaw, STT, TTS y reinicio
+    tty.queue.extend([DEFAULT, DEFAULT, DEFAULT, DEFAULT, True])  # OpenClaw, STT, subtítulos, TTS, reinicio
     r = run("onboard")
     assert r.exit_code == 0, r.output
     assert installs(gw) == ["restart"]
@@ -1074,7 +1075,7 @@ def test_interactive_rerun_keeps_openclaw_and_changes_stt(gw, tty):
 
 def test_interactive_rerun_can_change_openclaw(gw, tty):
     _configured_rerun(gw)
-    tty.queue.extend(["change", "127.0.0.1", "18790", "oc-otro-token", "keep", "keep", True])
+    tty.queue.extend(["change", "127.0.0.1", "18790", "oc-otro-token", "keep", DEFAULT, "keep", True])
     r = run("onboard")
     assert r.exit_code == 0, r.output
     assert ("verify_openclaw", "127.0.0.1", 18790, "oc-otro-token") in gw.calls
@@ -1294,6 +1295,7 @@ def test_configure_voice_runs_just_the_voice_steps_and_restarts_once(gw, tty):
     _installed(gw)
     tty.queue.extend(["voice",
                       "fogar", "127.0.0.1:8003", STT_TOKEN,   # STT
+                      DEFAULT,                               # subtítulos en vivo
                       "off",                                 # TTS
                       "done", True])                         # reiniciar
     r = _configure()
@@ -1313,7 +1315,7 @@ def test_configure_two_sections_restart_once(gw, tty):
     _installed(gw, VOICE_BASE + "STT_PROVIDER=off\nTTS_PROVIDER=off\n")
     tty.queue.extend(["voice", "keep", "off",              # TTS stays off: no change
                       "access",                            # access_step (patched)
-                      "voice", "fogar", "127.0.0.1:8003", STT_TOKEN, "keep",
+                      "voice", "fogar", "127.0.0.1:8003", STT_TOKEN, DEFAULT, "keep",
                       "done", True])
     r = _configure()
     assert r.exit_code == 0, r.output
@@ -1387,7 +1389,7 @@ def test_configure_openclaw_write_error_is_shown_not_hidden(gw, tty, monkeypatch
 
 def test_configure_ctrl_c_at_the_restart_question_says_how_to_apply(gw, tty):
     _installed(gw)
-    tty.queue.extend(["voice", "fogar", "127.0.0.1:8003", STT_TOKEN, "off", "done", None])
+    tty.queue.extend(["voice", "fogar", "127.0.0.1:8003", STT_TOKEN, DEFAULT, "off", "done", None])
     r = _configure()
     assert r.exit_code == 0, r.output
     assert installs(gw) == [] and "fogar-gw restart" in r.output
@@ -1425,7 +1427,7 @@ def test_configure_refuses_another_bases_unit_with_the_no_service_hint(gw, tty, 
 
 def test_configure_no_service_never_restarts(gw, tty):
     _installed(gw)
-    tty.queue.extend(["voice", "fogar", "127.0.0.1:8003", STT_TOKEN, "off", "done"])
+    tty.queue.extend(["voice", "fogar", "127.0.0.1:8003", STT_TOKEN, DEFAULT, "off", "done"])
     r = _configure("--no-service")
     assert r.exit_code == 0, r.output
     assert installs(gw) == [] and "fogar-gw restart" in r.output
@@ -1443,7 +1445,7 @@ def test_stt_key_is_asked_with_its_origin_and_empty_needs_confirming(gw, tty):
     _installed(gw)
     tty.queue.extend(["voice", "fogar", "127.0.0.1:8003",
                       "", False,             # empty, not confirmed: asked again
-                      STT_TOKEN,
+                      STT_TOKEN, DEFAULT,
                       "off", "done", True])
     r = _configure()
     assert r.exit_code == 0, r.output
@@ -1464,7 +1466,8 @@ def test_stt_default_address_is_ipv4_and_the_docker_port(gw, tty):
 @pytest.mark.parametrize("yes", [True, False])
 def test_fallback_is_offered_with_a_saved_elevenlabs_key(gw, tty, yes):
     _installed(gw, VOICE_BASE + f"ELEVENLABS_API_KEY={EL_KEY}\nTTS_PROVIDER=elevenlabs\n")
-    tty.queue.extend(["voice", "fogar", "127.0.0.1:8003", STT_TOKEN, "keep", yes, "done", True])
+    tty.queue.extend(["voice", "fogar", "127.0.0.1:8003", STT_TOKEN, DEFAULT, "keep", yes,
+                      "done", True])
     r = _configure()
     assert r.exit_code == 0, r.output
     (kw,) = asked(tty, "confirm", "ElevenLabs")
@@ -1475,7 +1478,7 @@ def test_fallback_is_offered_with_a_saved_elevenlabs_key(gw, tty, yes):
 
 def test_fallback_is_not_offered_without_a_key(gw, tty):
     _installed(gw)
-    tty.queue.extend(["voice", "fogar", "127.0.0.1:8003", STT_TOKEN, "off", "done", True])
+    tty.queue.extend(["voice", "fogar", "127.0.0.1:8003", STT_TOKEN, DEFAULT, "off", "done", True])
     assert _configure().exit_code == 0
     assert asked(tty, "confirm", "ElevenLabs") == []
 
@@ -1544,6 +1547,57 @@ def test_fallback_answers_need_a_fogar_stt(gw, tmp_path):
     r = _rerun(gw, tmp_path, stt={"provider": "off"}, tts={"provider": "off"},
                stt_fallback="elevenlabs")
     assert r.exit_code == 2 and "stt_fallback" in r.output
+
+
+# --- TRANSCRIBER_PARTIALS --------------------------------------------------------------------
+
+@pytest.mark.parametrize(("saved", "answer", "final"), [
+    ("", False, "false"),                              # unset = on: turning it off is written
+    ("", True, None),                                 # same as the current value: nothing written
+    ("TRANSCRIBER_PARTIALS=false\n", True, "true"),
+    ("TRANSCRIBER_PARTIALS=false\n", DEFAULT, "false"),  # Enter keeps the current value
+])
+def test_configure_asks_for_live_captions_with_a_fogar_stt(gw, tty, saved, answer, final):
+    _installed(gw, VOICE_BASE + saved)
+    tty.queue.extend(["voice", "fogar", "127.0.0.1:8003", STT_TOKEN, answer, "off", "done", True])
+    r = _configure()
+    assert r.exit_code == 0, r.output
+    (kw,) = asked(tty, "confirm", "subtítulos en vivo")
+    assert kw["default"] is (not saved)
+    assert dotenv_values(gw.env).get("TRANSCRIBER_PARTIALS") == final
+
+
+@pytest.mark.parametrize("stt", ["elevenlabs", "off"])
+def test_configure_never_asks_for_live_captions_without_a_fogar_stt(gw, tty, stt):
+    _installed(gw)
+    gw.verdicts["verify_elevenlabs"] = Verdict(True, "ok", "ok")
+    tty.queue.extend(["voice", stt, *([EL_KEY] if stt == "elevenlabs" else []), "off", "done", True])
+    r = _configure()
+    assert r.exit_code == 0, r.output
+    assert asked(tty, "confirm", "subtítulos en vivo") == []
+    assert "TRANSCRIBER_PARTIALS" not in dotenv_values(gw.env)
+
+
+@pytest.mark.parametrize(("partials", "written"), [(False, "false"), (True, None), (None, None)])
+def test_partials_from_answers(gw, tmp_path, partials, written):
+    over = {} if partials is None else {"transcriber_partials": partials}
+    r = _rerun(gw, tmp_path, stt={"provider": "fogar", "token": STT_TOKEN},
+               tts={"provider": "off"}, **over)
+    assert r.exit_code == 0, r.output
+    assert dotenv_values(gw.env).get("TRANSCRIBER_PARTIALS") == written
+
+
+def test_partials_answers_need_a_fogar_stt(gw, tmp_path):
+    r = _rerun(gw, tmp_path, stt={"provider": "off"}, tts={"provider": "off"},
+               transcriber_partials=False)
+    assert r.exit_code == 2 and "transcriber_partials" in r.output
+    assert "TRANSCRIBER_PARTIALS" not in dotenv_values(gw.env)
+
+
+def test_partials_answers_must_be_a_boolean(gw, tmp_path):
+    r = _rerun(gw, tmp_path, stt={"provider": "fogar", "token": STT_TOKEN},
+               tts={"provider": "off"}, transcriber_partials="no")
+    assert r.exit_code == 2 and "transcriber_partials" in r.output
 
 
 # --- C5 --------------------------------------------------------------------------------------

@@ -30,23 +30,33 @@ HELLO = {"protocol": 5, "token": VALID_KEY}
 
 
 class FakeSttSession:
-    def __init__(self, callbacks, answer=True, final_text="hola"):
+    def __init__(self, callbacks, answer=True, final_text="hola", partials=True, stream=None,
+                 final_delay=0.0):
         self.callbacks = callbacks
         self.answer = answer
         self.final_text = final_text
+        self.partials = partials  # the SttSession flag: False = this session streams none
+        self.stream = partials if stream is None else stream  # does it send one for this audio?
+        self.final_delay = final_delay
         self.audio = 0
         self.closed = False
+        self.later = None
 
     async def start(self):
         pass
 
     async def send_audio(self, frame):
         self.audio += len(frame)
-        await self.callbacks.on_transcription("ho", False)
+        if self.stream:
+            await self.callbacks.on_transcription("ho", False)
+
+    async def _final(self):
+        await asyncio.sleep(self.final_delay)
+        await self.callbacks.on_transcription(self.final_text, True)
 
     async def send_end(self):
         if self.answer:
-            await self.callbacks.on_transcription(self.final_text, True)
+            self.later = asyncio.create_task(self._final())  # a slow final, like a long chunk
 
     async def run(self):
         pass
@@ -56,16 +66,17 @@ class FakeSttSession:
 
 
 class FakeStt:
-    def __init__(self, name="fake", answer=True, final_text="hola"):
+    def __init__(self, name="fake", answer=True, final_text="hola", **session_kw):
         self.name = name
         self.answer = answer
         self.final_text = final_text
+        self.session_kw = session_kw
         self.sessions = []
         self.params = []
 
     def open_session(self, *, client, params, callbacks):
         self.params.append(params)
-        session = FakeSttSession(callbacks, self.answer, self.final_text)
+        session = FakeSttSession(callbacks, self.answer, self.final_text, **self.session_kw)
         self.sessions.append(session)
         return session
 
@@ -112,6 +123,53 @@ def test_dictation_empty_final_after_a_partial_closes_1000_at_once(voice, monkey
             ws.receive_text()
     assert exc.value.code == 1000
     assert time.monotonic() - started < 5.0
+
+
+def test_dictation_without_partials_waits_for_a_slow_final(voice, monkeypatch):
+    """A session without partials never says a phrase is open: the audio sent since the last
+    final is. Without that the take closed 1000 after SETTLE_S and dropped the final."""
+    monkeypatch.setattr(dictation_routes, "SETTLE_S", 0.05)
+    stt = FakeStt(partials=False, final_delay=0.5)
+    voice.client.app.state.speech = SimpleNamespace(stt=stt, tts=voice.tts)
+    with voice.client.websocket_connect("/speech/dictation") as ws:
+        ws.send_json(HELLO)
+        ws.send_bytes(b"\x00" * 8)
+        ws.send_json({"type": "end"})
+        assert ws.receive_json() == {"type": "transcription", "text": "hola"}
+        with pytest.raises(WebSocketDisconnect) as exc:
+            ws.receive_text()
+    assert exc.value.code == 1000
+
+
+def test_dictation_without_partials_and_without_a_final_is_4901(voice, monkeypatch):
+    monkeypatch.setattr(dictation_routes, "FINAL_S", 0.1)
+    voice.client.app.state.speech = SimpleNamespace(
+        stt=FakeStt(answer=False, partials=False), tts=voice.tts
+    )
+    with voice.client.websocket_connect("/speech/dictation") as ws:
+        ws.send_json(HELLO)
+        ws.send_bytes(b"\x00" * 8)
+        ws.send_json({"type": "end"})
+        with pytest.raises(WebSocketDisconnect) as exc:
+            ws.receive_text()
+    assert exc.value.code == 4901
+
+
+def test_dictation_of_a_streaming_session_that_never_answers_end_is_1000(voice, monkeypatch):
+    """ElevenLabs-like: it streams partials and does not answer every `end` (its gate dropped a
+    silent take). No partial came, so no phrase is open: 1000 after SETTLE_S, not 4901."""
+    monkeypatch.setattr(dictation_routes, "SETTLE_S", 0.05)
+    monkeypatch.setattr(dictation_routes, "FINAL_S", 30.0)
+    voice.client.app.state.speech = SimpleNamespace(
+        stt=FakeStt(answer=False, partials=True, stream=False), tts=voice.tts
+    )
+    with voice.client.websocket_connect("/speech/dictation") as ws:
+        ws.send_json(HELLO)
+        ws.send_bytes(b"\x00" * 8)
+        ws.send_json({"type": "end"})
+        with pytest.raises(WebSocketDisconnect) as exc:
+            ws.receive_text()
+    assert exc.value.code == 1000
 
 
 def test_dictation_with_stt_off_is_4901(voice):

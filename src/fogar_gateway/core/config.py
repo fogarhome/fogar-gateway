@@ -102,6 +102,11 @@ class Settings(BaseSettings):
     # Service token for the transcriber (its AUTH_TOKEN), never the client_key (#218).
     # SecretStr so it never shows up in a repr or a config dump.
     TRANSCRIBER_TOKEN: SecretStr = SecretStr("")
+    # fogar-transcriber streams partial transcripts (live captions) while speech is in progress.
+    # false = no live guesses: clients get the confirmed text per chunk (after a pause or the
+    # 20 s cut) and the final at the end of the utterance.
+    # ElevenLabs ignores it.
+    TRANSCRIBER_PARTIALS: bool = True
     TTS_WS_URL: str = "localhost:8005"
     # Vacío = el servicio TTS no usa clave (como TRANSCRIBER_TOKEN).
     TTS_TOKEN: str = ""

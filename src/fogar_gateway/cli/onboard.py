@@ -60,6 +60,7 @@ STT_KEY_HINT = ("La clave es el AUTH_TOKEN del .env de fogar-transcriber; en su 
 SERVICE_HINT = ("Para configurar esta base sin servicio, "
                 "`fogar-gw --url http://127.0.0.1:<port> onboard --no-service`.")
 FALLBACK_KEY = "STT_FALLBACK"
+PARTIALS_KEY = "TRANSCRIBER_PARTIALS"
 DASHBOARD_POLL_S = 1.0
 # Provider `fogar` is one specific service per kind: the gateway speaks only its protocol.
 FOGAR_NAMES = {"stt": "Fogar Transcriber", "tts": "Fogar Speaker"}
@@ -314,6 +315,25 @@ def _stt_key(out: Out) -> str:
         token: str = _ask("password", "Clave del transcriptor (AUTH_TOKEN)").strip()
         if token or _ask("confirm", "¿Seguro que el transcriptor no usa clave?", default=False):
             return token
+
+
+def _partials_step(out: Out, answers: Any) -> None:
+    """Only with the STT on fogar: live captions (TRANSCRIBER_PARTIALS), asked with the current
+    value as default and written only if it changes. `answers` without the field leaves it alone."""
+    if _file().get("STT_PROVIDER") != "fogar":
+        return
+    from pydantic import TypeAdapter
+
+    # From config.env, like the rest of the voice step (not the environment).
+    current = TypeAdapter(bool).validate_python(_file().get(PARTIALS_KEY) or "true")
+    if answers is None:
+        choice = _ask("confirm", "¿Mostrar subtítulos en vivo (parciales)?", default=current)
+    elif answers.transcriber_partials is None:
+        return
+    else:
+        choice = answers.transcriber_partials
+    if choice != current:
+        _write(out, {PARTIALS_KEY: "true" if choice else "false"})
 
 
 def _fallback_step(out: Out, answers: Any, verified: dict[str, str]) -> None:
@@ -611,6 +631,7 @@ def _read_answers(path: Path) -> Any:
         stt: Annotated[Fogar | ElevenLabs | Off, Field(discriminator="provider")]
         tts: Annotated[Fogar | ElevenLabs | Off, Field(discriminator="provider")]
         stt_fallback: Literal["elevenlabs", "off"] | None = None  # sin él, no se toca
+        transcriber_partials: bool | None = None  # live captions; only with a fogar STT
         first_client: FirstClient | None = None  # el CI; con terminal, desde el dashboard
         access: Access | None = None  # sin él, el paso no se ejecuta (el CI de siempre)
         owner: Owner | None = None  # sin él y sin dueño, se avisa: `fogar-gw users add`
@@ -624,6 +645,8 @@ def _read_answers(path: Path) -> Any:
         raise api.ApiError(f"{path} no es válido: {'; '.join(problems)}.", 2) from None
     if answers.stt_fallback == "elevenlabs" and not isinstance(answers.stt, Fogar):
         raise api.ApiError(f"{path}: stt_fallback=elevenlabs solo vale con stt.provider=fogar.", 2)
+    if answers.transcriber_partials is not None and not isinstance(answers.stt, Fogar):
+        raise api.ApiError(f"{path}: transcriber_partials solo vale con stt.provider=fogar.", 2)
     keys = {v.api_key for v in (answers.stt, answers.tts) if isinstance(v, ElevenLabs)}
     if len(keys) > 1:
         raise api.ApiError(f"{path}: stt.api_key y tts.api_key tienen que ser la misma clave "
@@ -718,6 +741,7 @@ def _voice(out: Out, answers: Any) -> None:
     # TTS puede fallar (o cortarse) y dejar el TTS en ElevenLabs con la clave nueva.
     tts_stays = answers is None or answers.tts.provider != "off"
     _voice_step(out, "stt", answers and answers.stt, verified, tts_stays)
+    _partials_step(out, answers)
     _voice_step(out, "tts", answers and answers.tts, verified)
     _fallback_step(out, answers, verified)
 
