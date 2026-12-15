@@ -128,6 +128,7 @@ class ElevenLabsSttSession:
         self._health = ServiceHealth("transcriber", ConnectionState.CONNECTED)
         self.last_transcript_at: float | None = None
         self.partials = True  # ElevenLabs always streams them
+        self.vocabulary_supported = False  # ElevenLabs ignores the vocabulary and the rules
         self._gate = (
             EnergyGate(rms_dbfs=provider._settings.STT_GATE_RMS_DBFS)
             if provider.audio_gate == "energy"

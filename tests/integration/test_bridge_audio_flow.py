@@ -192,7 +192,7 @@ def test_transcriber_connect_uses_stt_language_from_config(mock_services, db_eng
         "fogar_gateway.services.transcriber_client", fromlist=["TranscriberClient"]
     ).TranscriberClient.connect
 
-    async def spy_connect(self, language="es", token="", endpointing_ms=None, partials=True):
+    async def spy_connect(self, language="es", token="", endpointing_ms=None, partials=True, **_):
         connect_calls.append({"language": language, "token": token})
         await original_connect(
             self, language=language, token=token, endpointing_ms=endpointing_ms, partials=partials

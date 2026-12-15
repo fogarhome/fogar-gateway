@@ -99,6 +99,24 @@ El token va como `Authorization: Bearer <token>` por HTTP y como `token` en el W
 
 Las personas se gestionan desde la web (Personas) o con `fogar-gw users`. **Si el dueño pierde la contraseña**, la recuperación es en la máquina del gateway: `fogar-gw users reset-password USUARIO`.
 
+### Speech vocabulary (`/me/vocabulary`, `/homes/{id}/vocabulary`)
+
+The words the transcriber should expect (names, technical terms) and the replacement rules it applies to its text (`from` → `to`, whole words, case-insensitive), of one person or of the household. **Only with the `fogar` STT provider**: the gateway sends them in the transcriber's `start` (`vocabulary`, at most 100: manual first, then the most used, the person's before the household's on a tie; `replacements`, at most 200, ids `r<id>`, the person's first); ElevenLabs and `off` ignore them. A personal device sends its person's plus the household's; a household device, only the household's. They are personal data: never in logs or `audit_events` (a write leaves only its kind, row id and outcome), and no error echoes what was submitted.
+
+Limits (the transcriber's own): a term 1–40 bytes, a rule's `from`/`to` 1–60 bytes, trimmed, no control, invisible or bidi characters (`422`, never echoing the text; text is NFC-normalized, so a decomposed `e` + accent is the same word as `é`); a duplicate (case-insensitive term, same `from`) is not added twice (`200` with the existing one); at most 200 terms and 200 rules per person (and per household, softly under concurrent adds): an add at the cap forgets the least used *learned* row, and is `409 vocabulary_full` only when every row is manual. A person's writes are limited to 30 a minute (`429 too_many_writes` with `Retry-After`). If the transcriber rejects a `start` that carries the lists (`INVALID_CONFIG`), the gateway retries once without them: voice works, unpersonalised.
+
+| Endpoint | Method | Auth | Description |
+|----------|--------|------|-------------|
+| `/me/vocabulary` | GET | personal device, `conversations:read` | The person's own terms: `[{id, term, source, hits, created_at, last_used_at}]` (`source`: `manual` or `learned`) |
+| `/me/vocabulary` | POST | personal device, `conversations:write` | `{"term"}` → `201` with the entry (`200` if it already existed); `409 vocabulary_full`, `422`, `429 too_many_writes` |
+| `/me/vocabulary/{id}` | DELETE | personal device, `conversations:write` | `204`; another person's id (or the household's) is `404` |
+| `/me/vocabulary/replacements` | GET | personal device, `conversations:read` | The person's rules: `[{id, from, to, source, created_at, last_used_at}]` |
+| `/me/vocabulary/replacements` | POST | personal device, `conversations:write` | `{"from", "to"}` → `201` (`200` if the same rule exists); `409 rule_exists` (same `from`, another `to`: delete it first), `409 vocabulary_full`, `422` |
+| `/me/vocabulary/replacements/{id}` | DELETE | personal device, `conversations:write` | `204`; not yours is `404` |
+| `/homes/{home_id}/vocabulary[/replacements[/{id}]]` | GET, POST, DELETE | admin/owner (`home:read` + `home:admin`) or the machine | The household's own terms and rules, same bodies as above; a home that is not yours is `404`; the audit row of a write is in the transaction of the change |
+
+A household device or the machine has no person: every `/me/vocabulary` route answers `403 {"code": "person_required"}`. A database that cannot take a write is `503 database_busy`, and a write that keeps failing a constraint `409 vocabulary_conflict`. The rules the transcriber applied to a dictated final come back to the client as `applied_replacements` in `transcription` ([`docs/client-protocol.md` §12](docs/client-protocol.md)).
+
 ### Hogar, sistema y conversaciones (5.0)
 
 `/admin` ya no existe: cada cosa va bajo su competencia (`/home`, `/system`, `/conversations`). Quien llama: la máquina (`X-Admin-Token`, puede todo) o un aparato con su Bearer y el scope de la columna. En `/home` y `/system` leer es `home:read` y escribir, `home:admin`; `/home/pairing` es todo `home:admin`. Toda escritura `manage` deja su fila de auditoría en la misma transacción: si no se puede auditar, `503 audit_unavailable` y no hay cambio. La casa de Home Assistant (`/home/ha*`) se ve con `home:read` o `home:control` y se maneja con `home:control`. Las conversaciones piden `conversations:read` (leer) o `conversations:write` (crear), y además cada aparato solo ve las que le tocan (las del hogar y, si es personal, las de su persona).

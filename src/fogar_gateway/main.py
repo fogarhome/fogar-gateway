@@ -35,6 +35,7 @@ from fogar_gateway.api.routes import router as stream_router
 from fogar_gateway.api.system_routes import router as system_router
 from fogar_gateway.api.tools_routes import prune_calls_loop
 from fogar_gateway.api.tools_routes import router as tools_router
+from fogar_gateway.api.vocabulary_routes import router as vocabulary_router
 from fogar_gateway.api.web_routes import WEB_DIR, web_available
 from fogar_gateway.api.web_routes import router as web_router
 from fogar_gateway.core.body_limit import BodySizeLimitMiddleware
@@ -460,6 +461,7 @@ app.include_router(system_router)  # HTTP /system/* (5.0)
 app.include_router(config_router)  # HTTP /system/config/voice, /system/restart (dashboard voice settings)
 app.include_router(home_router)  # HTTP /home, /home/users, /home/devices (5.0)
 app.include_router(announce_router)  # HTTP /home/devices/{id}/say (#471)
+app.include_router(vocabulary_router)  # HTTP /me/vocabulary*, /homes/{id}/vocabulary* (G1)
 app.include_router(ha_home_router)  # HTTP /home/ha (#462, copia de la casa de HA)
 app.include_router(ha_control_router)  # HTTP /home/ha (#464, control, ajustes y registro)
 app.include_router(tools_router)  # HTTP /tools/*, /home/tools/calls (#480)

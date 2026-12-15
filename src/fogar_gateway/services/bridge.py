@@ -39,6 +39,7 @@ from fogar_gateway.services.stats import CloseReason, gateway_stats
 from fogar_gateway.services.teardown import Teardown, cancel_requested
 from fogar_gateway.services.text import without_lone_surrogates
 from fogar_gateway.services.turns import TurnController
+from fogar_gateway.services.vocabulary import note_applied, stt_lists
 
 logger = logging.getLogger(__name__)
 
@@ -119,6 +120,8 @@ class FogarBridge:
         self._background_tasks: set[asyncio.Task] = set()
         # True while the transcriber reports `status busy` (GPU saturated, #143).
         self._transcriber_busy: bool = False
+        # Ids of the rules that changed the final about to be delivered (`on_applied` comes first).
+        self._applied: tuple[str, ...] = ()
         self._silence_warned = False  # #423: avisado `degraded` `silence` y sin su `restored`
         self._session_start: float = 0.0
         self._last_client_activity: float = 0.0
@@ -168,18 +171,22 @@ class FogarBridge:
             # Las callbacks se entregan al abrir la sesión (no en run()): el bucle de
             # entrada del cliente arranca antes que run() y el primer evento no puede
             # quedarse sin destinatario.
+            vocabulary, replacements = await stt_lists(self._stt.name, self.client)
             self.transcriber = self._stt.open_session(
                 client=self.client,
                 params=SttParams(
                     language=self.config.stt_language,
                     vad_threshold=self.config.stt_vad_thold,
                     endpointing_ms=settings.STT_ENDPOINTING_MS or None,
+                    vocabulary=vocabulary,
+                    replacements=replacements,
                 ),
                 callbacks=SttCallbacks(
                     on_transcription=self._on_transcription,
                     on_warning=self._on_transcriber_warning,
                     on_status=self._on_transcriber_status,
                     on_incomplete=self._on_transcriber_incomplete,
+                    on_applied=self._on_applied_replacements,
                 ),
             )
             await self.transcriber.start()
@@ -883,6 +890,12 @@ class FogarBridge:
             self.notify_service_status("transcriber", to_wire_state(state)), "transcriber_status"
         )
 
+    async def _on_applied_replacements(self, ids: tuple[str, ...]) -> None:
+        """The rules that changed the final that follows: they travel with it to the client
+        (`applied_replacements`), and their `last_used_at` is bumped in the background."""
+        self._applied = ids
+        self._spawn_background(note_applied(self.client, ids), "vocabulary_usage")
+
     async def _on_transcription(self, text: str, is_final: bool):
         """Callback dispatched by TranscriberClient on every transcription event.
 
@@ -892,6 +905,9 @@ class FogarBridge:
         the client's `send`, which joins the conversation's queue like any message.
         All client_ws sends are guarded — the client may disconnect at any time.
         """
+        applied: tuple[str, ...] = ()
+        if is_final:
+            applied, self._applied = self._applied, ()
         if not text:
             return  # empty text (e.g. fogar v2's final that only closes the utterance): nothing to show
         if self._silence_warned:
@@ -909,9 +925,13 @@ class FogarBridge:
             return  # partials never reach the orchestrator
 
         await self.tracker.record("transcription_final", text_len=len(text))
-        logger.debug(f"[{self.client_id}] Transcripción final: '{text[:40]}'")
+        # Length only: the final can carry the person's own vocabulary (personal data).
+        logger.debug(f"[{self.client_id}] Transcripción final: {len(text)} caracteres")
+        message: dict[str, Any] = {"type": "transcription", "text": text}
+        if applied:
+            message["applied_replacements"] = list(applied)  # additive and optional
         try:
-            await self._sender.send_json({"type": "transcription", "text": text})
+            await self._sender.send_json(message)
         except Exception as e:  # noqa: BLE001 — frontera: envío a un cliente que puede haberse ido
             logger.warning(
                 f"[{self.client_id}] send_json(transcription) falló: {describe_error(e)}"

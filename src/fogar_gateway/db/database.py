@@ -88,6 +88,9 @@ def get_engine():
         _engine = create_engine(
             settings.DATABASE_URL,
             connect_args={"check_same_thread": False},
+            # A failed statement's message must not carry its parameters: some are personal
+            # data (the vocabulary texts) and SQLAlchemy errors reach logs and tracebacks.
+            hide_parameters=True,
         )
     return _engine
 

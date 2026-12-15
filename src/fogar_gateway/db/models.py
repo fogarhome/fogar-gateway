@@ -11,6 +11,7 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     event,
+    text,
 )
 from sqlmodel import Field, SQLModel
 
@@ -290,6 +291,59 @@ class ToolFamilyRecord(SQLModel, table=True):
     client_id: str | None = Field(default=None, foreign_key="clients.id", ondelete="SET NULL")
     assigned: bool = False  # True = un admin; False = el primero que la declaró
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class VocabularyTermRecord(SQLModel, table=True):
+    """A word the transcriber should expect (a name, a technical term), of one person
+    (`user_id`) or of the household (`user_id` NULL). Personal data: never in logs or
+    `audit_events`. `term_key` is the case-folded `term`: the one a duplicate is judged by (in
+    code too: SQLite's `lower()` only folds ASCII). `source`: `manual` (the person typed it) or
+    `learned` (G2); only a learned one is ever forgotten to make room. `hits` and `last_used_at`
+    are for G2's ranking. Deleting the person or the home deletes them."""
+
+    __tablename__ = "vocabulary_terms"
+    __table_args__ = (
+        # NULL `user_id`s never collide in a unique index, so the household's owner is '' here.
+        Index("uq_vocabulary_terms_owner_key", "home_id", text("coalesce(user_id, '')"), "term_key",
+              unique=True),
+        CheckConstraint("source IN ('manual', 'learned')", name="ck_vocabulary_terms_source"),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    home_id: str = Field(foreign_key="homes.id", index=True, ondelete="CASCADE")
+    user_id: str | None = Field(default=None, foreign_key="users.id", index=True, ondelete="CASCADE")
+    term: str
+    term_key: str
+    source: str
+    hits: int = Field(default=0)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    last_used_at: datetime | None = Field(default=None)
+
+
+class VocabularyReplacementRecord(SQLModel, table=True):
+    """A rule the transcriber applies to its text (`from_text` → `to_text`, whole words), of one
+    person or of the household (`user_id` NULL). Same privacy and `source` rules as
+    `VocabularyTermRecord`; `from_key` is the case-folded `from_text`. `undo_count` is for G2
+    (a rule the person undoes twice is dropped); `last_used_at` is bumped when the transcriber
+    reports the rule applied."""
+
+    __tablename__ = "vocabulary_replacements"
+    __table_args__ = (
+        Index("uq_vocabulary_replacements_owner_key", "home_id", text("coalesce(user_id, '')"),
+              "from_key", unique=True),
+        CheckConstraint("source IN ('manual', 'learned')", name="ck_vocabulary_replacements_source"),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    home_id: str = Field(foreign_key="homes.id", index=True, ondelete="CASCADE")
+    user_id: str | None = Field(default=None, foreign_key="users.id", index=True, ondelete="CASCADE")
+    from_text: str
+    from_key: str
+    to_text: str
+    source: str
+    undo_count: int = Field(default=0)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    last_used_at: datetime | None = Field(default=None)
 
 
 class GatewayIdentityRecord(SQLModel, table=True):

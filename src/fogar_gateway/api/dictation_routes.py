@@ -40,6 +40,7 @@ from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import CONVERSATIONS_WRITE
 from fogar_gateway.services.speech.ports import SttCallbacks, SttParams
+from fogar_gateway.services.vocabulary import note_applied, stt_lists
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +126,7 @@ async def dictation(websocket: WebSocket) -> None:
     stopped: CloseFrame | None = None  # otro lo cerró (revocado o un dictado nuevo)
     pending = False  # una frase a medias: llegó una parcial y aún no su final
     heard = False  # audio sent since the last final: an open phrase for a session without partials
+    applied: tuple[str, ...] = ()  # rules that changed the final about to arrive (`on_applied`)
     final = asyncio.Event()
     tasks: set[asyncio.Task] = set()
 
@@ -151,15 +153,26 @@ async def dictation(websocket: WebSocket) -> None:
             tasks.add(task)
             task.add_done_callback(tasks.discard)
 
+    async def on_applied(ids: tuple[str, ...]) -> None:
+        nonlocal applied
+        applied = ids  # they go with the final that follows; their use is noted in the background
+        task = asyncio.create_task(note_applied(client, ids), name="dictation_vocabulary_usage")
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
     async def on_transcription(text: str, is_final: bool) -> None:
-        nonlocal pending, heard
+        nonlocal pending, heard, applied
         if not (text or is_final):
             return  # an empty partial says nothing
         pending = not is_final
+        message: dict = {"type": "transcription" if is_final else "transcription_partial", "text": text}
         if is_final:
             heard = False
+            if applied:
+                message["applied_replacements"] = list(applied)  # additive and optional
+            applied = ()
         if text:  # empty final (fogar v2): it only closes the utterance, nothing to show
-            await send({"type": "transcription" if is_final else "transcription_partial", "text": text})
+            await send(message)
         if is_final and ended:
             final.set()
 
@@ -173,16 +186,20 @@ async def dictation(websocket: WebSocket) -> None:
     async def ignore(*_args) -> None:
         return None
 
+    vocabulary, replacements = await stt_lists(stt.name, client)  # before taking the device's slot
     previous = _live.get(client.id)
     if previous is not None:
         previous(Close.SPEECH_UNAVAILABLE)  # un dictado por aparato: gana el nuevo
     _live[client.id] = stop
     session = stt.open_session(
         client=client,
-        params=SttParams(language=config.stt_language, vad_threshold=config.stt_vad_thold),
+        params=SttParams(
+            language=config.stt_language, vad_threshold=config.stt_vad_thold,
+            vocabulary=vocabulary, replacements=replacements,
+        ),
         callbacks=SttCallbacks(
             on_transcription=on_transcription, on_warning=ignore, on_status=ignore,
-            on_incomplete=on_incomplete,
+            on_incomplete=on_incomplete, on_applied=on_applied,
         ),
     )
     run: asyncio.Task | None = None
