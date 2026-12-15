@@ -100,7 +100,7 @@ from fogar_gateway.services.tools.catalog import ToolCatalog
 from fogar_gateway.services.tools.plugin_link import PluginLink
 from fogar_gateway.services.tools.store import load_settings as load_tool_settings
 from fogar_gateway.services.transcriber_candidates import client as candidates_client
-from fogar_gateway.services.vocabulary_learning import prune_vocabulary_loop
+from fogar_gateway.services.vocabulary_learning import Pairing, prune_vocabulary_loop
 
 configure_logging(settings.LOG_FORMAT)
 logger = logging.getLogger(__name__)
@@ -261,6 +261,9 @@ async def _lifespan_body(app: FastAPI):
     app.state.channel_hub = channel_hub
     events = EventHub(channel_hub, tts=lambda: speech.tts)  # /events de cada aparato (5.0, #412)
     app.state.events = events
+    # The dictations waiting for their message, and what is learned from the pair (G2): in
+    # memory only; what it learns reaches the person on their `/events`.
+    app.state.vocabulary_pairing = Pairing(notify=events.tell_person)
     app.state.presence = presence
     # Cada conexión o desconexión de un aparato, por /events a quien puede leer /home/devices.
     presence.on_change = lambda client_id, connected, since: events.publish_home(
@@ -368,6 +371,7 @@ async def _lifespan_body(app: FastAPI):
             await td.cancel(app.state.tools_prune, "poda del registro de herramientas")
             await td.cancel(app.state.audit_prune, "poda de la auditoría")
             await td.cancel(app.state.vocabulary_prune, "caducidad del vocabulario")
+            await td.step(app.state.vocabulary_pairing.aclose(), "aprendizaje del vocabulario")
             await td.step(candidates_client.aclose(), "cliente de candidatos del transcriptor")
             await td.cancel(app.state.plugin_check, "consulta de versiones del plugin")
             await td.step(plugin_updates.aclose(), "instalación del plugin Fogar")

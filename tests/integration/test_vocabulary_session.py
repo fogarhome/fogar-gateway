@@ -87,8 +87,10 @@ def _client(user_id: str | None) -> Client:
     )
 
 
-async def _open(stt, user_id):
-    bridge, ws = make_bridge(client=_client(user_id), input_mode="audio", stt=stt)
+async def _open(stt, user_id, pairing=None):
+    bridge, ws = make_bridge(
+        client=_client(user_id), input_mode="audio", stt=stt, pairing=pairing
+    )
     await bridge.connect_internal_services()
     return bridge, ws
 

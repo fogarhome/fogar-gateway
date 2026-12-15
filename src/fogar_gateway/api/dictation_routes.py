@@ -41,7 +41,6 @@ from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import CONVERSATIONS_WRITE
 from fogar_gateway.services.speech.ports import SttCallbacks, SttParams
 from fogar_gateway.services.vocabulary import note_applied, note_sent, stt_lists
-from fogar_gateway.services.vocabulary_learning import finals
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +117,7 @@ async def dictation(websocket: WebSocket) -> None:
         await send_close(websocket, Close.MISSING_SCOPE)
         return
     stt = websocket.scope["app"].state.speech.stt
+    pairing = getattr(websocket.scope["app"].state, "vocabulary_pairing", None)
     if stt.name == "off":
         await send_close(websocket, Close.SPEECH_UNAVAILABLE)
         return
@@ -169,8 +169,11 @@ async def dictation(websocket: WebSocket) -> None:
         message: dict = {"type": "transcription" if is_final else "transcription_partial", "text": text}
         if is_final:
             heard = False
-            if text:  # D-V13: only a final that reached the person says where it came from
-                finals.note(client.id, session.vocabulary_supported)
+            # D-V13: only a final of a session that took the vocabulary waits, in memory, for the
+            # message this person sends (G2); its id goes to the client, which may send it back.
+            if text and pairing is not None and session.vocabulary_supported:
+                if dictation_id := pairing.note_final(client, text, applied):
+                    message["dictation_id"] = dictation_id  # additive and optional
             if applied:
                 message["applied_replacements"] = list(applied)  # additive and optional
             applied = ()

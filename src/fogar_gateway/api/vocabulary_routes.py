@@ -17,12 +17,13 @@ A person's writes are rate limited (`WRITES_PER_MINUTE`, 429 `too_many_writes` w
 `/me` write is best-effort (`audit_sync` never raises: a failure to write the row is logged by
 type and does not undo the change); the household's is transactional (no row, no change).
 
-A learned entry never comes through the add routes (G2 learns server-side, from
-`POST /me/vocabulary/corrections`: the person's own, same scope and write budget); everything
-added here is `manual`. An add at the cap forgets the least used learned row; with every row manual it is 409 `vocabulary_full`.
+A learned entry never comes through the add routes (G2 learns server-side, by pairing what a
+person dictated with the message they send: `services/pending_dictations.py`, and tells them on
+their `/events`); everything added here is `manual`. Deleting a *learned* own row withdraws it
+and blocks its pair for 60 days. An add at the cap forgets the least used learned row; with
+every row manual it is 409 `vocabulary_full`.
 """
 
-import asyncio
 import logging
 import math
 import threading
@@ -81,41 +82,6 @@ class RuleBody(BaseModel):
     @classmethod
     def _text(cls, value: str) -> str:
         return _checked(value, vocab.RULE_MAX_BYTES)
-
-
-CORRECTION_MAX_BYTES = 2048  # `dictated` and `edited`: the transcriber's own limit
-MAX_APPLIED_IDS = 20
-RULE_ID_MAX_CHARS = 64
-
-
-class CorrectionBody(BaseModel):
-    """A message the person edited before sending it: only the changed fragments (a few words of
-    context are fine), what they saw and what they sent, and the ids of the rules the final
-    reported applied (`transcription.applied_replacements`). Free text, so it is not `clean`ed;
-    the validators raise a bare code, never the text."""
-
-    model_config = ConfigDict(extra="forbid")
-    dictated: str
-    edited: str
-    applied_replacements: list[str] = Field(default_factory=list, max_length=MAX_APPLIED_IDS)
-
-    @field_validator("dictated", "edited")
-    @classmethod
-    def _fragment(cls, value: str) -> str:
-        try:
-            size = len(value.encode("utf-8"))
-        except UnicodeEncodeError:  # a lone surrogate: not text
-            raise ValueError("chars") from None
-        if size > CORRECTION_MAX_BYTES:
-            raise ValueError("length")
-        return value
-
-    @field_validator("applied_replacements")
-    @classmethod
-    def _ids(cls, value: list[str]) -> list[str]:
-        if any(len(i) > RULE_ID_MAX_CHARS for i in value):
-            raise ValueError("length")
-        return value
 
 
 def _checked(value: str, max_bytes: int) -> str:
@@ -269,42 +235,6 @@ def delete_my_rule(
     if not found:
         raise _not_found()
     _noted(actor, decision, _RULE, rule_id, "deleted")
-
-
-def _learned_notes(actor: Actor, decision: Decision, outcome: learning.Outcome) -> None:
-    """One row per entry learned or retired: kind, row id and outcome, never a text."""
-    for term in outcome.terms:
-        _noted(actor, decision, _TERM, term["id"], "learned")
-    for rule in outcome.rules:
-        _noted(actor, decision, _RULE, rule["id"], "learned")
-    for rule_id in outcome.retired:
-        _noted(actor, decision, _RULE, int(rule_id[1:]), "retired")
-
-
-@router.post("/me/vocabulary/corrections", dependencies=_ME_WRITE)
-async def learn_from_correction(
-    body: CorrectionBody, caller: Person,
-    actor: Actor = Depends(current_actor), decision: Decision = gate("self.vocabulary.write"),
-) -> dict[str, Any]:
-    """What the person's edit teaches (G2). 200 whatever happens to the learning itself: when
-    nothing is learned, or learning is skipped (the device's last final was not a fogar one, the
-    transcriber has no endpoint, it failed), the lists are empty. Only the request can fail: 422
-    for a body that does not fit, 403 without a person or the scope, 429 `too_many_writes` past
-    the write budget. `learned` carries the ids `/me/vocabulary` uses (to undo it by deleting
-    the row, which also blocks that pair for 60 days); `retired` the `r<id>` (as the client sent
-    them in `applied_replacements`) of the **learned** rules deleted now because the person
-    undid them twice in a row — a manual rule is never deleted by undoing it, so it is never
-    listed."""
-    outcome = await learning.correct(
-        caller.device.id, caller.device.home_id, caller.user.id, body.dictated, body.edited,
-        body.applied_replacements,
-    )
-    if outcome != learning.NOTHING:
-        await asyncio.to_thread(_learned_notes, actor, decision, outcome)
-    return {
-        "learned": {"terms": list(outcome.terms), "replacements": list(outcome.rules)},
-        "retired": list(outcome.retired),
-    }
 
 
 # --- the household's -----------------------------------------------------------------------------

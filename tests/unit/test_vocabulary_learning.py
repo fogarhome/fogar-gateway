@@ -20,6 +20,7 @@ from fogar_gateway.db.models import (
 from fogar_gateway.services import transcriber_candidates as tc
 from fogar_gateway.services import vocabulary as vocab
 from fogar_gateway.services import vocabulary_learning as learning
+from fogar_gateway.services.pending_dictations import Pending
 
 HOME = DEFAULT_HOME_ID
 ANA, BEA = "ana", "bea"
@@ -475,27 +476,7 @@ def test_prune_forgets_what_nobody_uses_but_never_a_manual_row(engine):
     assert learning.prune(NOW) == 0
 
 
-# --- only from fogar (C-G10) ----------------------------------------------------------------------------
-
-
-def test_the_last_final_of_a_device_is_remembered_for_thirty_minutes_and_bounded():
-    assert learning.FINALS_TTL_S == 30 * 60
-    now = [100.0]
-    seen = learning.LastFinals(clock=lambda: now[0])
-    assert not seen.supported("tv")  # no final yet
-    seen.note("tv", True)
-    seen.note("phone", False)
-    assert seen.supported("tv") and not seen.supported("phone")
-    now[0] += learning.FINALS_TTL_S
-    assert seen.supported("tv")
-    now[0] += 1
-    assert not seen.supported("tv")
-    seen.note("tv", True)
-    seen.note("tv", False)  # the latest final wins: a fallback to ElevenLabs
-    assert not seen.supported("tv")
-    for i in range(learning.FINALS_MAX + 5):
-        seen.note(f"d{i}", True)
-    assert len(seen._seen) == learning.FINALS_MAX and not seen.supported("d0")
+# --- the pair a dictation and its message make (D-V17..D-V19) ---------------------------------------------
 
 
 class FakeCandidates:
@@ -509,25 +490,24 @@ class FakeCandidates:
         return self.answer
 
 
-async def run(fake, *, device="dev", user=ANA, dictated=DICTATED, edited=EDITED, ids=()):
-    return await learning.correct(device, HOME, user, dictated, edited, ids, candidates=fake)
+def pending(text=DICTATED, *, user=ANA, applied=(), too_long=False):
+    return Pending("id1", HOME, user, "dev", "" if too_long else text, too_long, tuple(applied), 0.0)
 
 
-async def test_nothing_is_sent_or_counted_unless_the_last_final_was_a_fogar_one(engine):
+async def run(fake, *, user=ANA, dictated=DICTATED, edited=EDITED, ids=(), too_long=False):
+    p = pending(dictated, user=user, applied=ids, too_long=too_long)
+    return await learning.learn(p, edited, candidates=fake)
+
+
+async def test_a_dictation_over_the_limit_or_a_message_over_it_is_not_learned_from(engine):
+    """D-V19: the transcriber takes 2048 bytes per text and cutting one is text logic."""
     fake = FakeCandidates(tc.Answer((term_candidate(),), ()))
-    for noted in (None, False):  # no recent final / ElevenLabs, a fallback or an old transcriber
-        if noted is not None:
-            learning.finals.note("dev", noted)
-        for _ in range(3):
-            assert await run(fake) == learning.NOTHING
+    assert await run(fake, too_long=True) == learning.NOTHING  # the dictation outgrew the limit
+    assert await run(fake, edited=EDITED + " " + "x" * 2049) == learning.NOTHING
     assert fake.calls == [] and rows(engine, VocabularyCandidateRecord) == []
-
-    learning.finals.note("dev", True)
-    await run(fake)
-    assert len(fake.calls) == 1 and counter(engine).count == 1
-    learning.finals.note("dev", False)  # the next dictation fell back to ElevenLabs
-    await run(fake)
-    assert len(fake.calls) == 1 and counter(engine).count == 1
+    at_the_limit = "ñ" * 1024  # 2048 bytes: fine
+    await run(fake, dictated=at_the_limit, edited="ñ" * 1023 + "ab")
+    assert len(fake.calls) == 1
 
 
 class SlowCandidates(FakeCandidates):
@@ -546,28 +526,25 @@ class SlowCandidates(FakeCandidates):
 
 
 async def test_a_person_has_one_call_to_the_transcriber_at_a_time_others_run_alongside(engine):
-    learning.finals.note("dev", True)
-    learning.finals.note("dev2", True)
     mine = SlowCandidates()
     await asyncio.gather(*(run(mine) for _ in range(5)))
     assert mine.peak == 1  # five corrections of one person: one at a time
 
     both = SlowCandidates()
-    await asyncio.gather(run(both), run(both, device="dev2", user=BEA), run(both))
+    await asyncio.gather(run(both), run(both, user=BEA), run(both))
     assert both.peak == 2  # another person is not made to wait
     assert not learning._locks  # nothing is kept for people with no call in flight
 
 
 async def test_nothing_is_sent_when_the_endpoint_is_known_to_be_off_or_nothing_changed(engine):
-    learning.finals.note("dev", True)
     assert await run(FakeCandidates(unsupported=True)) == learning.NOTHING
     fake = FakeCandidates(tc.Answer((term_candidate(),), ()))
     assert await run(fake, edited=DICTATED) == learning.NOTHING
+    assert await run(fake, edited=f"  {DICTATED} \n") == learning.NOTHING  # only whitespace
     assert fake.calls == []
 
 
 async def test_it_sends_the_rules_that_were_applied_and_learns_through_the_whole_path(engine):
-    learning.finals.note("dev", True)
     mine, _ = vocab.add_rule(HOME, ANA, "a", "b")
     theirs, _ = vocab.add_rule(HOME, BEA, "c", "d")
     fake = FakeCandidates(tc.Answer((term_candidate(),), ()))
@@ -578,7 +555,6 @@ async def test_it_sends_the_rules_that_were_applied_and_learns_through_the_whole
 
 
 async def test_a_transcriber_that_fails_or_answers_nothing_learns_nothing(engine):
-    learning.finals.note("dev", True)
     assert await run(FakeCandidates(None)) == learning.NOTHING
     assert await run(FakeCandidates(tc.Answer((), ()))) == learning.NOTHING
 
@@ -587,7 +563,6 @@ async def test_a_transcriber_that_fails_or_answers_nothing_learns_nothing(engine
 
 
 async def test_no_text_reaches_a_log_while_learning_or_failing(engine, caplog, monkeypatch):
-    learning.finals.note("dev", True)
     fake = FakeCandidates(tc.Answer((term_candidate(), rule_candidate()), ()))
     with caplog.at_level(logging.DEBUG):
         for _ in range(3):  # learns the term (2nd) and the rule (3rd)

@@ -1,7 +1,8 @@
-"""Learning the vocabulary from corrections (JGW 2026-12-15, G2; D-V9..D-V13).
+"""Learning the vocabulary from corrections (JGW 2026-12-15, G2; D-V9..D-V19).
 
-The client reports a message the person edited before sending it (`correct`): what they saw,
-what they sent and which of the rules reported applied are in play. The transcriber says which
+The gateway pairs what a person dictated with the message they then sent
+(`services/pending_dictations.py`, `Pairing`): what they saw, what they sent and which of the
+rules reported applied are in play; no client has to report anything. The transcriber says which
 changes look like a mis-heard word and which rules were undone
 (`services/transcriber_candidates.py`); this module only **counts and decides**:
 
@@ -18,13 +19,15 @@ changes look like a mis-heard word and which rules were undone
   pruned daily (`prune_vocabulary_loop`); manual rows never.
 
 Only a session that went through fogar-transcriber with vocabulary support teaches (D-V13): the
-bridge and the dictation route note per device whether their last delivered final did
-(`finals`); ElevenLabs, a fallback that picked ElevenLabs, an older transcriber or no recent
-final means nothing is sent and nothing counted.
+bridge and the dictation route only remember a final that did; ElevenLabs, a fallback that
+picked ElevenLabs or an older transcriber leave nothing to pair, so nothing is sent or counted.
+A text over 2048 bytes (the transcriber's limit) is not learned from (D-V19).
 
-**Privacy: the texts, candidates and rules are personal data.** Nothing here logs one or puts
-one in an error; the failures log their type only. The learning is best-effort: whatever fails
-answers as if nothing was learned.
+**Privacy: the texts, candidates and rules are personal data.** The two texts live only in
+memory (the dictation at most ten minutes, the message only while its call runs) and are never
+written to disk, logged or put in an error; the failures log their type only. The learning is
+best-effort and in the background, never delaying a send: whatever fails is as if nothing was
+learned.
 """
 
 from __future__ import annotations
@@ -34,7 +37,6 @@ import logging
 import re
 import time
 import weakref
-from collections import OrderedDict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -50,8 +52,10 @@ from fogar_gateway.db.models import (
     VocabularyReplacementRecord,
     VocabularyTermRecord,
 )
+from fogar_gateway.models.schemas import Client
 from fogar_gateway.services import transcriber_candidates as tc
 from fogar_gateway.services import vocabulary as vocab
+from fogar_gateway.services.pending_dictations import MAX_BYTES, Pending, PendingDictations, size
 from fogar_gateway.services.reconnection import describe_error
 
 logger = logging.getLogger(__name__)
@@ -61,43 +65,15 @@ UNDO_LIMIT: Final = 2
 BLOCK_DAYS: Final = 60
 EXPIRE_DAYS: Final = 60
 PRUNE_EVERY_S: Final = 86_400
-FINALS_TTL_S: Final = 1800.0  # 30 minutes: a dictation is often corrected long after it was said
-FINALS_MAX: Final = 1024
 MAX_CANDIDATES: Final = 500  # counter rows per person; blocked ones are kept
 NEW_PER_CALL: Final = tc.MAX_CANDIDATES  # candidates looked at per correction (so new rows)
 
 
-class LastFinals:
-    """Per device: did its most recent delivered final come from a session with vocabulary
-    support (fogar-transcriber that took the lists)? In memory, bounded (`FINALS_MAX` devices,
-    the oldest forgotten) and short lived (`FINALS_TTL_S`); gone on restart, which only means a
-    correction waits for the next dictation to count."""
-
-    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
-        self._clock = clock
-        self._seen: OrderedDict[str, tuple[bool, float]] = OrderedDict()
-
-    def note(self, device_id: str, supported: bool) -> None:
-        self._seen[device_id] = (supported, self._clock())
-        self._seen.move_to_end(device_id)
-        while len(self._seen) > FINALS_MAX:
-            self._seen.popitem(last=False)
-
-    def supported(self, device_id: str) -> bool:
-        entry = self._seen.get(device_id)
-        return entry is not None and entry[0] and self._clock() - entry[1] <= FINALS_TTL_S
-
-    def reset(self) -> None:
-        self._seen.clear()
-
-
-finals = LastFinals()
-
-
 @dataclass(frozen=True)
 class Outcome:
-    """What the person is told: the rows just learned (`{id, term}`, `{id, from, to}`, the ids of
-    the `/me/vocabulary` rows, for «Deshacer») and the `r<id>` of the rules retired by undoing."""
+    """What the person is told (`vocabulary_learned` on their `/events`): the rows just learned
+    (`{id, term}`, `{id, from, to}`, the ids of the `/me/vocabulary` rows, for «Deshacer») and
+    the `r<id>` of the rules retired by undoing."""
 
     terms: tuple[dict[str, Any], ...] = ()
     rules: tuple[dict[str, Any], ...] = ()
@@ -386,19 +362,22 @@ def _person_lock(user_id: str) -> asyncio.Semaphore:
     return lock
 
 
-async def correct(
-    device_id: str, home_id: str, user_id: str, dictated: str, edited: str,
-    applied_ids: Iterable[str], *, candidates: tc.CandidatesClient = tc.client,
+async def learn(
+    p: Pending, edited: str, *, candidates: tc.CandidatesClient = tc.client
 ) -> Outcome:
-    """What a person's correction teaches. Nothing (and no call) when the text did not change,
-    when the device's last final did not come from a fogar session that took the vocabulary
-    (D-V13) or when the transcriber is known not to have the endpoint; a transcriber or database
+    """What a dictation and the message it became teach. Nothing (and no call) when the dictation
+    was too long or is the message itself, when the message is over the transcriber's limit
+    (D-V19) or when the transcriber is known not to have the endpoint; a transcriber or database
     failure also answers `NOTHING`."""
-    if dictated == edited or not finals.supported(device_id) or candidates.unsupported:
+    dictated, home_id, user_id = p.text, p.home_id, p.user_id
+    if (
+        p.too_long or not dictated or dictated.strip() == edited.strip()
+        or size(edited) > MAX_BYTES or candidates.unsupported
+    ):
         return NOTHING
     try:
         sent = await asyncio.to_thread(
-            vocab.rules_by_ids, home_id, user_id, applied_ids, tc.MAX_APPLIED
+            vocab.rules_by_ids, home_id, user_id, p.applied, tc.MAX_APPLIED
         )
         # One call to the transcriber at a time per person: a client in a loop cannot pile up
         # requests on it (the rest of its corrections wait their turn, each bounded by the
@@ -415,6 +394,71 @@ async def correct(
     except Exception as e:  # noqa: BLE001 — boundary: learning is best-effort, never an error
         logger.warning("vocabulary: learning failed (%s)", describe_error(e))
         return NOTHING
+
+
+class Pairing:
+    """The dictations waiting for their message and what happens when it is sent
+    (`app.state.vocabulary_pairing`; the bridge, the dictation route and the HTTP send paths use
+    it). `notify(user_id, event)` tells the person what was learned (their devices' `/events`)."""
+
+    def __init__(
+        self,
+        notify: Callable[[str, dict[str, Any]], None] | None = None,
+        candidates: tc.CandidatesClient | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.pending = PendingDictations(clock)
+        self._notify = notify
+        self._candidates = candidates or tc.client
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    def note_final(self, client: Client, text: str, applied: Iterable[str] = ()) -> str | None:
+        """A final of a session that took the vocabulary reached the person. Its `dictation_id`,
+        for the client to send back; None when there is nobody to learn for."""
+        try:
+            return self.pending.note(client, text, applied)
+        except Exception as e:  # noqa: BLE001 — boundary: bookkeeping never breaks a dictation
+            logger.warning("vocabulary: could not keep the dictation (%s)", describe_error(e))
+            return None
+
+    def message_sent(self, client: Client, text: str, dictation_id: str | None = None) -> None:
+        """`client` sent `text`: pair it with the dictation it answers, if any, and learn from
+        the pair in the background (this returns at once, so a send is never delayed). Call it
+        from a running event loop, once the message was accepted. Never raises."""
+        try:
+            pending = self.pending.take(client, dictation_id)
+            if pending is None:
+                return
+            task = asyncio.create_task(self._run(pending, text), name="vocabulary_learning")
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+        except Exception as e:  # noqa: BLE001 — boundary: learning never breaks a send
+            logger.warning("vocabulary: could not pair the message (%s)", describe_error(e))
+
+    async def _run(self, pending: Pending, edited: str) -> None:
+        outcome = await learn(pending, edited, candidates=self._candidates)
+        user_id = pending.user_id
+        del pending, edited  # the texts are done with
+        if outcome == NOTHING or self._notify is None:
+            return
+        try:
+            self._notify(user_id, {
+                "type": "vocabulary_learned",
+                "learned": [
+                    *({"kind": "term", **t} for t in outcome.terms),
+                    *({"kind": "rule", **r} for r in outcome.rules),
+                ],
+                "retired": list(outcome.retired),
+            })
+        except Exception as e:  # noqa: BLE001 — boundary: the notice is best-effort
+            logger.warning("vocabulary: could not tell the person (%s)", describe_error(e))
+
+    async def aclose(self) -> None:
+        """Stops the learning in flight and forgets every dictation (the lifespan teardown)."""
+        for task in list(self._tasks):
+            task.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+        self.pending.reset()
 
 
 # --- expiry ------------------------------------------------------------------------------------------
