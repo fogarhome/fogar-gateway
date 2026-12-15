@@ -346,6 +346,39 @@ class VocabularyReplacementRecord(SQLModel, table=True):
     last_used_at: datetime | None = Field(default=None)
 
 
+class VocabularyCandidateRecord(SQLModel, table=True):
+    """How many times a person has made the same correction (G2, D-V9/D-V11): the transcriber
+    proposes `heard` → `term` and the gateway counts, learning it at the threshold
+    (`services/vocabulary_learning.py`). Personal data like the vocabulary itself (never in logs or
+    `audit_events`); a learned candidate's row is deleted. `heard_key`/`term_key` are the
+    case-folded texts a duplicate is judged by. `blocked_until` is set when the person undid the
+    learned rule twice: nothing is counted until then. Pruned 60 days after `last_seen`; deleting
+    the person or the home deletes them."""
+
+    __tablename__ = "vocabulary_candidates"
+    __table_args__ = (
+        UniqueConstraint(
+            "home_id", "user_id", "kind", "heard_key", "term_key", name="uq_vocabulary_candidates_key"
+        ),
+        CheckConstraint(
+            "kind IN ('vocabulary', 'replacement')", name="ck_vocabulary_candidates_kind"
+        ),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    home_id: str = Field(foreign_key="homes.id", index=True, ondelete="CASCADE")
+    user_id: str = Field(foreign_key="users.id", index=True, ondelete="CASCADE")
+    kind: str
+    heard: str
+    heard_key: str
+    term: str
+    term_key: str
+    count: int = Field(default=0)
+    first_seen: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    last_seen: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    blocked_until: datetime | None = Field(default=None)
+
+
 class GatewayIdentityRecord(SQLModel, table=True):
     """La identidad fija del gateway (#472): `gateway_id`, un UUID que se genera una vez y no
     cambia al reiniciar ni si cambia la IP. Lo publican `/.well-known/fogar-gateway` y el TXT del
