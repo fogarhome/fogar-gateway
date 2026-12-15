@@ -118,6 +118,19 @@ def test_the_confidence_is_ignored_so_a_missing_or_odd_one_drops_nothing(extra):
     assert answer.candidates == (tc.Candidate("vocabulary", "a", "b"),)
 
 
+def test_a_candidate_is_at_most_three_words_on_each_side():
+    """A hostile transcriber cannot teach a sentence as a «word» (the texts are in what was
+    dictated and sent, so the other checks would let it through)."""
+    three, four = "uno dos tres", "uno dos tres cuatro"
+    answer = _answer([
+        {"kind": "replacement", "heard": three, "term": "a b c"},  # the limit itself fits
+        {"kind": "replacement", "heard": four, "term": "x"},
+        {"kind": "replacement", "heard": "x", "term": four},
+        {"kind": "vocabulary", "heard": four, "term": four.upper()},
+    ])
+    assert answer.candidates == (tc.Candidate("replacement", "uno dos tres", "a b c"),)
+
+
 def test_a_rule_text_may_be_longer_than_a_term():
     long = "x" * 50  # over a term's 40 bytes, under a rule's 60
     assert _answer([{"kind": "replacement", "heard": long, "term": "b", "confidence": 0.5}]).candidates

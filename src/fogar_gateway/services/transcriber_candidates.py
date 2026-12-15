@@ -9,7 +9,7 @@ the gateway's (D-V10, `services/vocabulary_learning.py`).
 never logged, and the bearer token is a `SecretStr` read at the call and only put in the header.
 A failure logs only the status code or the exception type. The answer is validated strictly (its
 size, every candidate's shape and text); whatever is malformed is dropped, unknown fields are
-ignored. Any failure is `None`: learning is best-effort and never breaks the correction call.
+ignored. Any failure is `None`: learning is best-effort and never breaks a send.
 
 The endpoint is off by default on the transcriber (404); that is remembered for
 `UNSUPPORTED_TTL_S`, so a transcriber without it is not asked again on every message.
@@ -42,6 +42,7 @@ UNSUPPORTED_TTL_S: Final = 600.0
 MAX_TEXT_BYTES: Final = 2048  # `dictated` and `edited`, the transcriber's own limit
 MAX_APPLIED: Final = 10  # rules sent
 MAX_CANDIDATES: Final = 10
+MAX_WORDS: Final = 3  # per side: a mis-heard word or short phrase, not a sentence
 MAX_RESPONSE_BYTES: Final = 64 * 1024
 _RULE_ID_MAX = 64
 _KINDS: Final = ("vocabulary", "replacement")
@@ -77,6 +78,8 @@ def _candidate(raw: Any) -> Candidate | None:
         return None
     if vocab.key_of(heard) == vocab.key_of(term):
         return None
+    if len(heard.split()) > MAX_WORDS or len(term.split()) > MAX_WORDS:
+        return None  # a transcriber must not smuggle a whole sentence in as a «word»
     return Candidate(raw["kind"], heard, term)
 
 
