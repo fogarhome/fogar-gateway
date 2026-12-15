@@ -286,10 +286,15 @@ async def learn_from_correction(
     body: CorrectionBody, caller: Person,
     actor: Actor = Depends(current_actor), decision: Decision = gate("self.vocabulary.write"),
 ) -> dict[str, Any]:
-    """What the person's edit teaches (G2). Always 200: when nothing is learned, or learning is
-    skipped (the device's last final was not a fogar one, the transcriber has no endpoint, it
-    failed), the lists are empty. `learned` carries the ids `/me/vocabulary` uses (to undo it by
-    deleting the row); `retired` the `r<id>` the client sent in `applied_replacements`."""
+    """What the person's edit teaches (G2). 200 whatever happens to the learning itself: when
+    nothing is learned, or learning is skipped (the device's last final was not a fogar one, the
+    transcriber has no endpoint, it failed), the lists are empty. Only the request can fail: 422
+    for a body that does not fit, 403 without a person or the scope, 429 `too_many_writes` past
+    the write budget. `learned` carries the ids `/me/vocabulary` uses (to undo it by deleting
+    the row, which also blocks that pair for 60 days); `retired` the `r<id>` (as the client sent
+    them in `applied_replacements`) of the **learned** rules deleted now because the person
+    undid them twice in a row — a manual rule is never deleted by undoing it, so it is never
+    listed."""
     outcome = await learning.correct(
         caller.device.id, caller.device.home_id, caller.user.id, body.dictated, body.edited,
         body.applied_replacements,
