@@ -601,7 +601,7 @@ def test_migration_tool_settings(tmp_path, monkeypatch):
 
     _point_at(monkeypatch, tmp_path / "settings.db")
     cfg = database._alembic_config()
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f0000a"]
+    assert len(ScriptDirectory.from_config(cfg).get_heads()) == 1  # the head now: test of vocabulary
     command.upgrade(cfg, "50a0e1f00009")
     engine = database.get_engine()
     new = {"device_disabled_tools", "tool_families"}
@@ -621,6 +621,51 @@ def test_migration_tool_settings(tmp_path, monkeypatch):
         assert c.execute(text("SELECT count(*) FROM tool_families")).scalar() == 0
         assert c.execute(text("PRAGMA foreign_key_check")).all() == []
     command.downgrade(cfg, "50a0e1f00009")
+    with engine.connect() as c:
+        assert not new & set(inspect(c).get_table_names())
+    database.run_migrations()
+    with engine.connect() as c:
+        assert new <= set(inspect(c).get_table_names())
+
+
+def test_migration_vocabulary(tmp_path, monkeypatch):
+    """G1: upgrade creates the two vocabulary tables (empty, CASCADE on the person and the home,
+    one unique key per owner and case-folded text, the household's NULL owner included),
+    downgrade drops them and they come back."""
+    from alembic import command
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import text
+    from sqlalchemy.exc import IntegrityError
+
+    _point_at(monkeypatch, tmp_path / "vocabulary.db")
+    cfg = database._alembic_config()
+    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f0000b"]
+    command.upgrade(cfg, "50a0e1f0000a")
+    engine = database.get_engine()
+    new = {"vocabulary_terms", "vocabulary_replacements"}
+    with engine.connect() as c:
+        assert not new & set(inspect(c).get_table_names())
+    database.run_migrations()
+    with engine.connect() as c:
+        insp = inspect(c)
+        assert new <= set(insp.get_table_names())
+        for table in new:
+            fks = {fk["constrained_columns"][0]: fk for fk in insp.get_foreign_keys(table)}
+            assert fks["home_id"]["referred_table"] == "homes"
+            assert fks["user_id"]["referred_table"] == "users"
+            assert all(fk["options"].get("ondelete") == "CASCADE" for fk in fks.values())
+        assert c.execute(text("PRAGMA foreign_key_check")).all() == []
+
+    insert = (
+        "INSERT INTO vocabulary_terms (home_id, user_id, term, term_key, source, hits, created_at) "
+        "VALUES ('home', NULL, 'Main', 'main', 'manual', 0, CURRENT_TIMESTAMP)"
+    )
+    with engine.begin() as c:
+        c.execute(text(insert))
+    with pytest.raises(IntegrityError), engine.begin() as c:  # the household's NULL owner collides
+        c.execute(text(insert))
+
+    command.downgrade(cfg, "50a0e1f0000a")
     with engine.connect() as c:
         assert not new & set(inspect(c).get_table_names())
     database.run_migrations()

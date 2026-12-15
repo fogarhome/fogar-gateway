@@ -20,10 +20,22 @@ class SttCapabilities:
 
 
 @dataclass(frozen=True)
+class Replacement:
+    """A replacement rule for the transcriber's `start.replacements`: `id` is `r<db id>`."""
+
+    id: str
+    from_text: str
+    to_text: str
+
+
+@dataclass(frozen=True)
 class SttParams:
     language: str  # ClientConfig.stt_language
     vad_threshold: float  # ClientConfig.stt_vad_thold; only fogar v1 uses it
     endpointing_ms: int | None = None  # server-side end of utterance after this pause; fogar v2
+    # Personal data (never logged), only the fogar adapter sends them; the others ignore them.
+    vocabulary: tuple[str, ...] = ()  # start.vocabulary: terms to expect, most important first
+    replacements: tuple[Replacement, ...] = ()  # start.replacements
 
 
 @dataclass(frozen=True)
