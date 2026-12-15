@@ -56,6 +56,22 @@ def test_clean_accepts_and_trims(text, limit, expected):
     assert vocab.clean(text, limit) == expected
 
 
+def test_clean_normalizes_to_nfc_before_counting_bytes():
+    nfd = "café"  # `e` + combining acute
+    assert vocab.clean(nfd, 40) == "café"
+    assert vocab.clean("ñ" * 20, 40) == "ñ" * 20  # 60 bytes decomposed, 40 composed
+
+
+def test_a_decomposed_term_collides_with_its_composed_twin(engine):
+    first, created = vocab.add_term(HOME, ANA, vocab.clean("café", 40))
+    again, created_again = vocab.add_term(HOME, ANA, vocab.clean("café", 40))
+    assert created and not created_again and again["id"] == first["id"]
+    assert [t["term"] for t in vocab.list_terms(HOME, ANA)] == ["café"]
+    vocab.add_rule(HOME, ANA, vocab.clean("café", 60), "x")
+    _, rule_created = vocab.add_rule(HOME, ANA, vocab.clean("café", 60), "x")
+    assert not rule_created
+
+
 @pytest.mark.parametrize(
     ("text", "error"),
     [

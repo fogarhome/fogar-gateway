@@ -101,11 +101,12 @@ def _db_errors(fn: Callable[_P, _R]) -> Callable[_P, _R]:
 
 
 def clean(text: object, max_bytes: int) -> str:
-    """`text` trimmed, or `InvalidText` (empty, over `max_bytes` UTF-8 bytes, or a forbidden
-    character). Never echoes the text."""
+    """`text` trimmed and NFC-normalized (so a decomposed `e` + accent is the same word as `é`
+    and counts as the bytes it will be stored with), or `InvalidText` (empty, over `max_bytes`
+    UTF-8 bytes, or a forbidden character). Never echoes the text."""
     if not isinstance(text, str):
         raise InvalidText("type")
-    value = text.strip()
+    value = unicodedata.normalize("NFC", text).strip()
     if not value:
         raise InvalidText("empty")
     if len(value.encode("utf-8", "surrogatepass")) > max_bytes:
