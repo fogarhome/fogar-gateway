@@ -9,7 +9,8 @@ client that uses Fogar Transcriber, with no cooperation from it; a client that s
 `dictation_id` back just pairs without guessing.
 
 **Privacy: the dictation is personal data.** It lives only in this process's memory, at most
-`TTL_S` (10 minutes) or until the message that takes it; it is never written to disk or to a log,
+`TTL_S` (10 minutes, counted from when the dictation began: joining a final never extends it) or
+until the message that takes it; it is never written to disk or to a log,
 and a restart forgets every one. Bounded: `MAX_PENDING` dictations, `MAX_BYTES` of text each
 (past it the joined finals start over with just the newest one when it fits; a single final that
 does not is kept only as «too long»: nothing is learned from it, D-V19).
@@ -17,7 +18,7 @@ does not is kept only as «too long»: nothing is learned from it, D-V19).
 Matching, with no text logic: with a `dictation_id` the dictation must be this person's (any of
 their devices) and unexpired, else there is none; without one, only the latest dictation of the
 **same device**. Several finals in a row from one device (a long take) are joined until the
-message is sent.
+message is sent, as long as the first has not outlived the TTL (a final after it starts a new one).
 """
 
 from __future__ import annotations
@@ -51,7 +52,7 @@ class Pending:
     text: str  # "" once too long
     too_long: bool
     applied: tuple[str, ...]
-    at: float  # the last final joined
+    started: float  # when the dictation began: the TTL counts from here, joining never extends it
 
 
 @dataclass
@@ -89,11 +90,11 @@ class PendingDictations:
             # stands alone, so a long take never swallows the ones after it.
             pending.text, pending.too_long = text, False
             pending.applied = tuple(dict.fromkeys(applied))[:MAX_APPLIED]
+            pending.started = now  # a new dictation: what came before is gone
+            self._by_id.move_to_end(pending.id)  # `_by_id` is ordered by `started`
         else:
             pending.text, pending.too_long = "", True  # this final alone is over the limit
             pending.applied = ()
-        pending.at = now
-        self._by_id.move_to_end(pending.id)
         while len(self._by_id) > MAX_PENDING:
             self._drop(next(iter(self._by_id)))
         return pending.id
@@ -123,10 +124,10 @@ class PendingDictations:
         return len(self._by_id)
 
     def _expire(self, now: float) -> None:
-        # Oldest first: `_by_id` is ordered by its last final.
+        # Oldest first: `_by_id` is ordered by when each dictation started.
         while self._by_id:
             oldest = next(iter(self._by_id.values()))
-            if now - oldest.at <= TTL_S:
+            if now - oldest.started <= TTL_S:
                 break
             self._drop(oldest.id)
 

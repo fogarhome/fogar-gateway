@@ -73,23 +73,30 @@ def test_an_id_must_be_the_persons_and_unexpired_and_nothing_else_is_tried(store
     assert store.take(phone, expired) is None and store.take(phone) is None and len(store) == 0
 
 
-def test_the_window_is_ten_minutes_from_the_last_final(store, clock):
+def test_the_window_is_ten_minutes_from_the_first_final_joining_never_extends_it(store, clock):
     phone = device()
     store.note(phone, "uno")
     clock.now[0] += pd.TTL_S
     assert store.take(phone) is not None  # the edge still counts
-    store.note(phone, "uno")
+    first = store.note(phone, "uno")
+    clock.now[0] += pd.TTL_S - 1
+    assert store.note(phone, "dos") == first  # joined just before the TTL ran out
+    clock.now[0] += 2  # 10 minutes and 1 second after the first, 2 s after the last
+    assert store.take(phone) is None and store.take(phone, first) is None and len(store) == 0
+    # A final after the TTL starts a new dictation with only its own text.
+    store.note(phone, "viejo")
     clock.now[0] += pd.TTL_S + 1
-    assert store.take(phone) is None
+    second = store.note(phone, "nuevo")
+    assert store.take(phone, second).text == "nuevo"
 
 
 def test_consecutive_finals_of_a_device_are_joined_until_sent_and_keep_their_id(store, clock):
     phone = device()
     first = store.note(phone, "  primera frase ", ["r1", "r2"])
-    clock.now[0] += pd.TTL_S - 1
+    clock.now[0] += 60
     second = store.note(phone, "segunda frase", ["r2", "r3"])
     assert second == first and len(store) == 1
-    clock.now[0] += pd.TTL_S - 1  # 10 min after the first, but not after the last: still there
+    clock.now[0] += 60
     got = store.take(phone, first)
     assert got.text == "primera frase segunda frase" and got.applied == ("r1", "r2", "r3")
     assert store.note(phone, "tercera") != first  # a new dictation after the message
