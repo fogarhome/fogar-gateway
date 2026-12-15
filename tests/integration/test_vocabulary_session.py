@@ -107,10 +107,10 @@ async def test_a_household_device_sends_only_the_household(people):
 @pytest.mark.parametrize("name", ["elevenlabs", "off", "fake"])
 async def test_only_fogar_gets_them_and_nothing_is_even_read_for_the_others(people, monkeypatch, name):
     """C-G10: ElevenLabs and off ignore them, so the session does not even read the DB."""
-    def boom(_client):
+    def boom(*_args):
         raise AssertionError("the vocabulary was read for a provider that ignores it")
 
-    monkeypatch.setattr(vocab, "lists_for_client", boom)
+    monkeypatch.setattr(vocab, "lists_for", boom)
     stt = AppliedStt(name=name)
     bridge, _ = await _open(stt, people.ana)
     assert stt.params[0].vocabulary == () and stt.params[0].replacements == ()
@@ -118,10 +118,10 @@ async def test_only_fogar_gets_them_and_nothing_is_even_read_for_the_others(peop
 
 
 async def test_a_failing_read_opens_the_session_without_the_lists(people, monkeypatch, caplog):
-    def boom(_client):
+    def boom(*_args):
         raise RuntimeError(S_PERSONAL)  # an error whose text carries a term
 
-    monkeypatch.setattr(vocab, "lists_for_client", boom)
+    monkeypatch.setattr(vocab, "lists_for", boom)
     stt = AppliedStt()
     with caplog.at_level(logging.DEBUG):
         bridge, _ = await _open(stt, people.ana)

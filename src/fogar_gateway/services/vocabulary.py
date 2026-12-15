@@ -159,11 +159,6 @@ def _make_room(session: Session, model: Any, owned: list[Any], order: list[Any])
     session.delete(victim)
 
 
-def _promote(row: Any, source: Source) -> None:
-    if source == "manual":
-        row.source = "manual"  # the person typed it: it is no longer forgettable
-
-
 # --- terms -------------------------------------------------------------------------------------
 
 
@@ -184,8 +179,8 @@ def add_term(
 ) -> tuple[dict[str, Any], bool]:
     """Stores a term already `clean`ed: `(view, created)`. One already there (any case) is
     returned as it is (a manual add makes it manual); `VocabularyFull` at the cap.
-    `on_change(session, row id)` runs in the transaction of a new row (the audit row of a
-    household write: if it raises, nothing is stored)."""
+    `on_change(session, row id)` runs in the transaction of a new row or of a learned one made
+    manual (the audit row of a household write: if it raises, nothing is stored)."""
     model = VocabularyTermRecord
     owned = _owned(model, home_id, user_id)
     key = key_of(term)
@@ -194,7 +189,10 @@ def add_term(
             existing = session.exec(select(model).where(*owned, model.term_key == key)).first()
             if existing is not None:
                 if existing.source != "manual" and source == "manual":
-                    _promote(existing, source)
+                    existing.source = "manual"  # the person typed it: no longer forgettable
+                    if on_change is not None:  # a household change: its audit row too
+                        session.flush()
+                        on_change(session, cast(int, existing.id))
                     session.commit()
                     session.refresh(existing)
                 return _term_view(existing), False
@@ -269,7 +267,10 @@ def add_rule(
                 if existing.to_text != to_text:
                     raise RuleExists
                 if existing.source != "manual" and source == "manual":
-                    _promote(existing, source)
+                    existing.source = "manual"  # the person typed it: no longer forgettable
+                    if on_change is not None:  # a household change: its audit row too
+                        session.flush()
+                        on_change(session, cast(int, existing.id))
                     session.commit()
                     session.refresh(existing)
                 return _rule_view(existing), False
@@ -377,10 +378,6 @@ def lists_for(
     return vocabulary, replacements
 
 
-def lists_for_client(client: Client) -> tuple[tuple[str, ...], tuple[Replacement, ...]]:
-    return lists_for(client.home_id, client.user_id)
-
-
 async def stt_lists(
     stt_name: str, client: Client
 ) -> tuple[tuple[str, ...], tuple[Replacement, ...]]:
@@ -391,7 +388,7 @@ async def stt_lists(
     if stt_name != "fogar":
         return (), ()
     try:
-        return await asyncio.to_thread(lists_for_client, client)
+        return await asyncio.to_thread(lists_for, client.home_id, client.user_id)
     except Exception as e:  # noqa: BLE001 — boundary: a vocabulary read never stops a voice session
         logger.warning("vocabulary: could not read the lists (%s)", describe_error(e))
         return (), ()

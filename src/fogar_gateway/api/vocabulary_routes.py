@@ -117,7 +117,7 @@ def _not_found() -> HTTPException:
 async def _person(principal: Principal = Depends(current_principal)) -> PersonalCaller:
     """The calling person: a personal device. A household device or the machine has none."""
     if not isinstance(principal, PersonalCaller):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="person_required")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail={"code": "person_required"})
     return principal
 
 

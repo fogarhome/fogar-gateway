@@ -118,7 +118,7 @@ def test_a_household_device_or_the_machine_has_no_person(client, tv, admin_heade
     for headers in (tv, admin_headers):
         for method, url, body in calls:
             r = client.request(method, url, headers=headers, **({"json": body} if body else {}))
-            assert r.status_code == 403 and r.json()["detail"] == "person_required", (method, url)
+            assert r.status_code == 403 and r.json()["detail"] == {"code": "person_required"}, (method, url)
 
 
 def test_the_scope_of_the_channel_gates_reads_and_writes(client, member, reader):
@@ -341,6 +341,27 @@ def test_a_household_write_is_refused_when_its_audit_row_cannot_be_written(
     assert r.status_code == 503 and r.json()["detail"] == {"code": "audit_unavailable"}
     monkeypatch.setattr(vocabulary_routes, "add_audit", real)
     assert client.get(HOME, headers=owner).json() == []  # no row, no change
+
+
+def test_an_admin_adding_a_learned_household_term_makes_it_manual_and_audits_it(
+    client, owner, db_engine
+):
+    vocab.add_term("home", None, "Casa", source="learned")
+    vocab.add_rule("home", None, "hogar", "casa", source="learned")
+    assert client.post(HOME, json={"term": "casa"}, headers=owner).status_code == 200
+    r = client.post(f"{HOME}/replacements", json={"from": "hogar", "to": "casa"}, headers=owner)
+    assert r.status_code == 200
+    assert client.get(HOME, headers=owner).json()[0]["source"] == "manual"
+    assert client.get(f"{HOME}/replacements", headers=owner).json()[0]["source"] == "manual"
+    with Session(db_engine) as s:
+        rows = s.exec(select(AuditEventRecord).where(
+            AuditEventRecord.action == "home.vocabulary.write")).all()
+    assert sorted((r.target, r.outcome) for r in rows) == [("rule", "added"), ("term", "added")]
+    # Asking again changes nothing and leaves no new row.
+    assert client.post(HOME, json={"term": "casa"}, headers=owner).status_code == 200
+    with Session(db_engine) as s:
+        assert len(s.exec(select(AuditEventRecord).where(
+            AuditEventRecord.action == "home.vocabulary.write")).all()) == 2
 
 
 # --- rate limit (S2) --------------------------------------------------------------------------------
