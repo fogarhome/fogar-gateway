@@ -634,13 +634,15 @@ class EventHub:
             ):
                 device.publish(data)
 
-    def tell_person(self, user_id: str, data: dict) -> None:
-        """An event for one person: each of their own devices with `/events` open gets it (with an
-        id and in its buffer, like the others). It carries the person's own data (what the gateway
-        learned of their vocabulary), so it goes to nobody else — not to the household's devices
-        nor to another person's. Synchronous, in the event loop."""
+    def tell_person(self, home_id: str, user_id: str, data: dict) -> None:
+        """An event for one person: each of their own devices **in that home** with `/events` open
+        gets it (with an id and in its buffer, like the others). It carries the person's own data
+        (what the gateway learned of their vocabulary), so it goes to nobody else — not to the
+        household's devices, to another person's, nor to a device of the same person in another
+        home. Synchronous, in the event loop."""
         for device in list(self._devices.values()):
-            if not device.closed and device.client.user_id == user_id:
+            client = device.client
+            if not device.closed and client.user_id == user_id and client.home_id == home_id:
                 device.publish(data)
 
     def close_device(self, client_id: str) -> None:

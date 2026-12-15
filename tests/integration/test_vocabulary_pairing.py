@@ -114,9 +114,15 @@ def pairing(dictation):
 
 @pytest.fixture
 def told(pairing):
-    """What the person is told: records `notify(user_id, event)` of the app's pairing."""
+    """What the person is told: records `notify(user_id, event)` of the app's pairing (the home
+    it is told in must be the dictation's)."""
     seen: list[tuple[str, dict]] = []
-    pairing._notify = lambda user_id, event: seen.append((user_id, event))
+
+    def record(home_id, user_id, event):
+        assert home_id == HOME
+        seen.append((user_id, event))
+
+    pairing._notify = record
     return seen
 
 
@@ -217,7 +223,7 @@ def test_a_new_conversation_with_a_first_message_pairs_too(dictation, people, ca
 
 async def test_the_ws_stream_send_pairs_with_or_without_the_id(people, candidates):
     told: list = []
-    pairing = learning.Pairing(notify=lambda user_id, event: told.append((user_id, event)))
+    pairing = learning.Pairing(notify=lambda home_id, user_id, event: told.append((user_id, event)))
     stt = AppliedStt(final_text=DICTATED)
     bridge, ws = await _open(stt, people.ana, pairing)
     session = stt.sessions[0]

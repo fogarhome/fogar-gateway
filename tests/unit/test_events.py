@@ -18,8 +18,8 @@ hub = notify.hub  # las fixtures de test_channel_notify (canales reales en un hu
 session = notify.session
 
 
-def _client(client_id="tablet", user_id=None) -> Client:
-    return Client(id=client_id, key_hash="k", is_active=True, user_id=user_id)
+def _client(client_id="tablet", user_id=None, home_id="home") -> Client:
+    return Client(id=client_id, key_hash="k", is_active=True, user_id=user_id, home_id=home_id)
 
 
 def _events(device: ev.DeviceEvents) -> list[tuple[int, dict]]:
@@ -267,13 +267,15 @@ async def test_tell_person_reaches_only_that_persons_own_devices(hub, events):
     laptop = events.open(_client("ana-laptop", user_id="ana"), ClientConfig())
     luis = events.open(_client("luis-phone", user_id="luis"), ClientConfig())
     tablet = events.open(_client("tablet"), ClientConfig())
+    elsewhere = events.open(_client("ana-away", user_id="ana", home_id="elsewhere"), ClientConfig())
     learned = [{"kind": "term", "id": 3, "term": "main"}]
     news = {"type": "vocabulary_learned", "learned": learned, "retired": []}
-    events.tell_person("ana", news)
+    events.tell_person("home", "ana", news)
     for device in (phone, laptop):
         [(event_id, got)] = _events(device)
         assert got == news and event_id > 0
-    assert _events(luis) == [] and _events(tablet) == []
-    events.tell_person("nobody", news)  # a person with no device open: nothing, no error
+    # Not another person's, not the household's, not the same person's device of another home.
+    assert _events(luis) == [] and _events(tablet) == [] and _events(elsewhere) == []
+    events.tell_person("home", "nobody", news)  # a person with no device open: nothing, no error
     events.close_all()
-    events.tell_person("ana", news)  # closed devices get nothing
+    events.tell_person("home", "ana", news)  # closed devices get nothing

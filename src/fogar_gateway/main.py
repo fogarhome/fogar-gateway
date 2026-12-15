@@ -263,7 +263,7 @@ async def _lifespan_body(app: FastAPI):
     app.state.events = events
     # The dictations waiting for their message, and what is learned from the pair (G2): in
     # memory only; what it learns reaches the person on their `/events`.
-    app.state.vocabulary_pairing = Pairing(notify=events.tell_person)
+    app.state.vocabulary_pairing = Pairing(notify=events.tell_person)  # (home_id, user_id, event)
     app.state.presence = presence
     # Cada conexión o desconexión de un aparato, por /events a quien puede leer /home/devices.
     presence.on_change = lambda client_id, connected, since: events.publish_home(

@@ -402,11 +402,12 @@ async def learn(
 class Pairing:
     """The dictations waiting for their message and what happens when it is sent
     (`app.state.vocabulary_pairing`; the bridge, the dictation route and the HTTP send paths use
-    it). `notify(user_id, event)` tells the person what was learned (their devices' `/events`)."""
+    it). `notify(home_id, user_id, event)` tells the person what was learned (their devices' `/events`
+    in that home)."""
 
     def __init__(
         self,
-        notify: Callable[[str, dict[str, Any]], None] | None = None,
+        notify: Callable[[str, str, dict[str, Any]], None] | None = None,
         candidates: tc.CandidatesClient | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -440,12 +441,10 @@ class Pairing:
 
     async def _run(self, pending: Pending, edited: str) -> None:
         outcome = await learn(pending, edited, candidates=self._candidates)
-        user_id = pending.user_id
-        del pending, edited  # the texts are done with
         if outcome == NOTHING or self._notify is None:
             return
         try:
-            self._notify(user_id, {
+            self._notify(pending.home_id, pending.user_id, {
                 "type": "vocabulary_learned",
                 "learned": [
                     *({"kind": "term", **t} for t in outcome.terms),
