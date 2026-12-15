@@ -52,8 +52,17 @@ def rule_candidate(heard=HEARD, term=TERM) -> tc.Candidate:
     return tc.Candidate("replacement", heard, term)
 
 
-def teach(*candidates, user=ANA, undone=(), sent=(), now=NOW) -> learning.Outcome:
-    return learning.apply(HOME, user, tc.Answer(tuple(candidates), tuple(undone)), list(sent), now)
+def teach(
+    *candidates, user=ANA, undone=(), sent=(), now=NOW, dictated=None, edited=None
+) -> learning.Outcome:
+    """By default the texts are the ones the candidates describe: what was heard, what was sent."""
+    if dictated is None:
+        dictated = " ".join(c.heard for c in candidates)
+    if edited is None:
+        edited = " ".join(c.term for c in candidates)
+    return learning.apply(
+        HOME, user, tc.Answer(tuple(candidates), tuple(undone)), list(sent), now, dictated, edited
+    )
 
 
 def rows(engine, model):
@@ -107,6 +116,26 @@ def test_the_pair_is_counted_case_insensitively_and_per_person_and_kind(engine):
     teach(rule_candidate("x", "y"), user=ANA)  # another kind: own counter
     assert len(rows(engine, VocabularyCandidateRecord)) == 3
     assert [t.term for t in rows(engine, VocabularyTermRecord)] == ["MAIN"]
+
+
+def test_a_candidate_unrelated_to_the_texts_is_dropped_whatever_the_transcriber_says(engine):
+    hostile = [
+        term_candidate("password", "Hunter2"),  # neither side is in the texts
+        term_candidate(HEARD, "Hunter2"),  # heard is there, the term was never sent
+        term_candidate("password", TERM),  # the term is there, nothing was heard like it
+        term_candidate("Zq7", TERM),  # a fragment of a word is not the word
+        rule_candidate("password", "Hunter2"),
+    ]
+    for _ in range(4):
+        assert teach(*hostile, dictated=DICTATED, edited=EDITED) == learning.NOTHING
+    assert rows(engine, VocabularyCandidateRecord) == []
+    assert rows(engine, VocabularyTermRecord) == []
+
+    # The honest pair among them still counts, case-insensitively and as whole words.
+    honest = term_candidate(HEARD.upper(), TERM.lower())
+    assert teach(*hostile, honest, dictated=DICTATED + ".", edited="(" + EDITED + ")") == learning.NOTHING
+    assert [(r.heard_key, r.count) for r in rows(engine, VocabularyCandidateRecord)] == [(HEARD.lower(), 1)]
+    assert teach(honest, dictated=DICTATED, edited=EDITED).terms
 
 
 def test_a_pair_twice_in_one_answer_counts_once(engine):

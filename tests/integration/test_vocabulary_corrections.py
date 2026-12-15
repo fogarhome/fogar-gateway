@@ -248,6 +248,23 @@ def test_a_hostile_answer_teaches_nothing_wrong(client, member, stt, fogar):
     assert client.get("/me/vocabulary", headers=member).json() == []
 
 
+def test_a_transcriber_that_proposes_words_that_are_not_in_the_texts_teaches_nothing(
+    client, member, stt, fogar, db_engine
+):
+    stt.answer({"candidates": [
+        vocabulary_candidate("password", "Hunter2"),
+        vocabulary_candidate(HEARD, "Hunter2"),
+        replacement_candidate("password", TERM),
+    ], "undone": []})
+    for _ in range(4):
+        assert correct(client, member).json() == EMPTY
+    assert stt.call_count == 4
+    assert client.get("/me/vocabulary", headers=member).json() == []
+    assert client.get("/me/vocabulary/replacements", headers=member).json() == []
+    with Session(db_engine) as s:
+        assert s.exec(select(VocabularyCandidateRecord)).all() == []
+
+
 # --- C-G12: undo --------------------------------------------------------------------------------------------
 
 
