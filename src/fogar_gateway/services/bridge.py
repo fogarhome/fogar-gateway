@@ -45,6 +45,9 @@ logger = logging.getLogger(__name__)
 # Silence-watchdog poll interval (issue #129). A tick with no transcription for longer than
 # `silence_timeout_s` warns the client (`degraded`), once per stretch of silence (#394).
 _WATCHDOG_POLL_S = 2
+# Without partials fogar-transcriber answers per chunk: confirmed text after a pause, or at its
+# 20 s forced cut (plus decode time). A talker who never pauses is not silent for the watchdog before that.
+NO_PARTIALS_SILENCE_S = 25.0
 # Tests swap this name for a virtual clock; patching asyncio.sleep would change it process-wide.
 _sleep = asyncio.sleep
 
@@ -441,6 +444,8 @@ class FogarBridge:
                 continue
             elapsed = now - last
             timeout = self.config.silence_timeout_s
+            if not self.transcriber.partials:
+                timeout = max(timeout, NO_PARTIALS_SILENCE_S)
             if last == burst_start:
                 # First window after the burst opened: a provider that needs a while to
                 # return its first result (`warmup_s`; fogar = 0) isn't blamed for it.

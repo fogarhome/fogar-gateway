@@ -133,6 +133,10 @@ class _FallbackSession:
     def last_transcript_at(self) -> float | None:
         return self._inner.last_transcript_at if self._inner is not None else None
 
+    @property
+    def partials(self) -> bool:
+        return self._inner.partials if self._inner is not None else True  # until one is picked
+
     async def start(self) -> None:
         """Never raises (port contract): both inner start()s never raise either."""
         why = "unready"

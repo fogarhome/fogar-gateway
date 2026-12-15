@@ -74,7 +74,11 @@ class TranscriberClient:
         self.last_final_server_ended = False  # the last final was endpointing/silence_timeout
 
     async def connect(
-        self, language: str = "es", token: str = "", endpointing_ms: int | None = None
+        self,
+        language: str = "es",
+        token: str = "",
+        endpointing_ms: int | None = None,
+        partials: bool = True,
     ) -> None:
         """Opens the socket and sends `start`. The frame carries the token: never logged."""
         ok = False
@@ -86,7 +90,7 @@ class TranscriberClient:
             )
 
             start: dict[str, object] = {
-                "type": "start", "protocol": PROTOCOL, "language": language, "partials": True,
+                "type": "start", "protocol": PROTOCOL, "language": language, "partials": partials,
             }
             if token:
                 start["token"] = token
@@ -94,7 +98,7 @@ class TranscriberClient:
                 start["endpointing"] = {"silence_ms": endpointing_ms}
             logger.info(
                 f"[{self.client_id}] Connecting to the transcriber (ws://{self.url}/) "
-                f"lang={language!r} endpointing_ms={endpointing_ms}"
+                f"lang={language!r} endpointing_ms={endpointing_ms} partials={partials}"
             )
             await self.ws.send(json.dumps(start))
 

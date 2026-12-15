@@ -335,13 +335,13 @@ Si lo cortas a medias, `config.env` queda como estaba más lo ya verificado, y v
 }
 ```
 
-`stt` y `tts`: `{"provider": "fogar", "url"?, "token"?}` (por defecto `127.0.0.1:8003` / `127.0.0.1:8005`, sin clave), `{"provider": "elevenlabs", "api_key"}` (la misma en los dos; si el TTS de `config.env` ya usa ElevenLabs con otra clave, la nueva del STT se verifica también para el TTS antes de guardarla, salvo con `"tts": {"provider": "off"}`) o `{"provider": "off"}`. `first_client` (opcional): `{"name", "type"}` (`ha`, `esp32`, `web`, `app` o `screen`) crea ese cliente si aún no hay ninguno; sin él o con `null`, no crea ninguno. `access` (opcional): `tailscale_serve` (por defecto `false`) activa `tailscale serve` como arriba pero sin preguntar (si hace falta permiso o HTTPS, solo lo explica y sigue: nunca ejecuta sudo) y `public_urls` (por defecto `[]`) añade esas URLs a `PUBLIC_URLS`; una URL que no valga sale con 2. Sin `access`, el paso no se ejecuta. `stt_fallback` (opcional): `"elevenlabs"` u `"off"` escribe `STT_FALLBACK`. `"elevenlabs"` solo vale con `stt` en `fogar` y una clave de ElevenLabs (del fichero o ya guardada); si el STT no queda en `fogar`, la reserva se deja en `off`. Con `--answers` no espera al dashboard ni escribe el token. Un campo que sobre, u otro que falte, es un error.
+`stt` y `tts`: `{"provider": "fogar", "url"?, "token"?}` (por defecto `127.0.0.1:8003` / `127.0.0.1:8005`, sin clave), `{"provider": "elevenlabs", "api_key"}` (la misma en los dos; si el TTS de `config.env` ya usa ElevenLabs con otra clave, la nueva del STT se verifica también para el TTS antes de guardarla, salvo con `"tts": {"provider": "off"}`) o `{"provider": "off"}`. `first_client` (opcional): `{"name", "type"}` (`ha`, `esp32`, `web`, `app` o `screen`) crea ese cliente si aún no hay ninguno; sin él o con `null`, no crea ninguno. `access` (opcional): `tailscale_serve` (por defecto `false`) activa `tailscale serve` como arriba pero sin preguntar (si hace falta permiso o HTTPS, solo lo explica y sigue: nunca ejecuta sudo) y `public_urls` (por defecto `[]`) añade esas URLs a `PUBLIC_URLS`; una URL que no valga sale con 2. Sin `access`, el paso no se ejecuta. `stt_fallback` (opcional): `"elevenlabs"` u `"off"` escribe `STT_FALLBACK`. `"elevenlabs"` solo vale con `stt` en `fogar` y una clave de ElevenLabs (del fichero o ya guardada); si el STT no queda en `fogar`, la reserva se deja en `off`. `transcriber_partials` (optional boolean, only with `stt` on `fogar`, otherwise an error): writes `TRANSCRIBER_PARTIALS`; without it, it is left as it is. Con `--answers` no espera al dashboard ni escribe el token. Un campo que sobre, u otro que falte, es un error.
 
 #### Cambiar la configuración: `fogar-gw configure`
 
 En un gateway ya instalado, `fogar-gw configure` (o «Configurar» en el menú de `fogar-gw`) enseña las partes que se pueden cambiar y hace solo la que eliges, con los mismos pasos y verificaciones que el asistente:
 
-- **Voz:** STT, TTS y la reserva a ElevenLabs (`STT_FALLBACK`).
+- **Voz:** STT, TTS, la reserva a ElevenLabs (`STT_FALLBACK`) y, con Fogar Transcriber, los subtítulos en vivo (`TRANSCRIBER_PARTIALS`).
 - **OpenClaw:** host, puerto y token.
 - **Acceso:** por dónde entrar al dashboard (Tailscale, tu dominio), como `fogar-gw access setup`.
 
@@ -572,6 +572,7 @@ Variables de entorno o, si no, de `<base>/config.env` (instalación nativa). En 
 | `PUBLIC_URLS` | — | URLs `https://` propias por las que se llega al gateway (CSV, sin ruta, parámetros ni usuario), p. ej. `https://fogar.example.com`. Vacío = ninguna |
 | `MDNS_ANNOUNCE` | `auto` | Anuncio mDNS en la LAN (`_fogar-gateway._tcp.local.`) para que Home Assistant descubra el gateway (#472): `auto` sí salvo en Docker, `on` también en Docker (con `network_mode: host`), `off` nunca (p. ej. una VPS con red privada). Ver [Descubrimiento por mDNS](#descubrimiento-por-mdns) |
 | `TRANSCRIBER_WS_URL` | `localhost:9000` | fogar-transcriber |
+| `TRANSCRIBER_PARTIALS` | `true` | Live captions: fogar-transcriber streams partial transcripts (`transcription_partial`) while speech is in progress. `false` asks it for no live guesses: clients get the confirmed text per chunk (after a pause or the 20 s cut, still as `transcription_partial`) and the final at the end of the utterance; the silence warning waits 25 s. ElevenLabs ignores it. `fogar-gw configure` → Voice asks it when the STT is Fogar Transcriber |
 | `TTS_WS_URL` | `localhost:8005` | fogar-speaker |
 | `TTS_TOKEN` | — | Token de auth para fogar-speaker; vacío si el TTS no exige clave |
 | `OPENCLAW_HOST` | `127.0.0.1` | Host de OpenClaw |
