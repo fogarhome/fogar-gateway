@@ -151,11 +151,23 @@ def test_the_least_used_is_by_hits_then_last_use_then_age(engine):
     assert "t199" not in names and "t0" in names  # same hits: the oldest use goes
 
 
-def test_a_manual_term_over_the_cap_is_refused_and_a_full_manual_list_learns_nothing(engine):
+def test_a_manual_term_at_the_cap_forgets_the_least_used_learned_one(engine):
+    """What the person types is never refused while something learned can make room."""
+    _fill_terms(engine, ANA, 150)
+    _fill_terms(engine, ANA, 50, source="learned", hits=1)
+    view, created = vocab.add_term(HOME, ANA, "escrito")
+    assert created and view["source"] == "manual"
+    names = {t["term"] for t in vocab.list_terms(HOME, ANA)}
+    assert len(names) == vocab.MAX_PER_OWNER
+    assert "escrito" in names and "learned0" not in names and "learned1" in names
+    assert all(f"manual{i}" in names for i in range(150))
+
+
+def test_a_manual_term_over_a_cap_of_manual_ones_is_refused_and_so_is_a_learned_one(engine):
     _fill_terms(engine, ANA, vocab.MAX_PER_OWNER)
-    with pytest.raises(vocab.VocabularyFull):
+    with pytest.raises(vocab.VocabularyFull):  # every row is manual: nothing may be forgotten
         vocab.add_term(HOME, ANA, "otro")
-    with pytest.raises(vocab.VocabularyFull):  # nothing learned to forget either
+    with pytest.raises(vocab.VocabularyFull):  # and a learned one is refused, as before
         vocab.add_term(HOME, ANA, "otro", source="learned")
     assert len(vocab.list_terms(HOME, ANA)) == vocab.MAX_PER_OWNER
     vocab.add_term(HOME, BEA, "otro")  # the cap is per owner
@@ -174,8 +186,14 @@ def test_rule_caps_follow_the_same_rule(engine):
     assert created
     kept = {r["from"] for r in vocab.list_rules(HOME, ANA)}
     assert "f0" not in kept and "nueva" in kept and len(kept) == vocab.MAX_PER_OWNER
+    vocab.add_rule(HOME, ANA, "otra", "y")  # manual: forgets the next learned one (f1)
+    kept = {r["from"] for r in vocab.list_rules(HOME, ANA)}
+    assert "otra" in kept and "f1" not in kept and len(kept) == vocab.MAX_PER_OWNER
+    for i in range(2, 10):  # the learned ones left make room, one each
+        vocab.add_rule(HOME, ANA, f"m{i}", "y")
+    vocab.add_rule(HOME, ANA, "ultima", "y")  # `nueva`, the last learned one, goes
     with pytest.raises(vocab.VocabularyFull):
-        vocab.add_rule(HOME, ANA, "otra", "y")
+        vocab.add_rule(HOME, ANA, "sin-sitio", "y")  # now every row is manual
 
 
 # --- rules ----------------------------------------------------------------------------------------

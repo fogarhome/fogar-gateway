@@ -18,7 +18,7 @@ A person's writes are rate limited (`WRITES_PER_MINUTE`, 429 `too_many_writes` w
 type and does not undo the change); the household's is transactional (no row, no change).
 
 A learned entry never comes through here (G2 learns server-side); everything added here is
-`manual`. A manual add at the cap is 409 `vocabulary_full`.
+`manual`. An add at the cap forgets the least used learned row; with every row manual it is 409 `vocabulary_full`.
 """
 
 import logging

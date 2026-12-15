@@ -11,8 +11,10 @@ None). The gateway stores and counts; every text rule lives in fogar-transcriber
 Limits are the transcriber's own (`clients/API_GUIDE.md`, `start.vocabulary` /
 `start.replacements`): a term 1-40 bytes, a rule's `from`/`to` 1-60 bytes, no control,
 invisible or bidi characters, trimmed. Per owner at most `MAX_PER_OWNER` terms and as many rules;
-a learned insert over the cap forgets the least used learned one (never a manual one), a manual
-one is refused (`VocabularyFull`).
+an insert at the cap, manual or learned, forgets the least used learned row (never a manual
+one), so what the person types is only refused (`VocabularyFull`) when every row is manual; a
+learned insert into an all-manual list is refused too. The cap is soft under concurrent adds
+(two inserts can both see 199 and leave 201): the count and the insert are not one atomic step.
 """
 
 from __future__ import annotations
@@ -141,17 +143,16 @@ def _rule_view(row: VocabularyReplacementRecord) -> dict[str, Any]:
     }
 
 
-def _make_room(session: Session, model: Any, owned: list[Any], source: Source, order: list[Any]) -> None:
-    """Under the cap, nothing. At it: a learned insert deletes the least used learned row
-    (C-G6), a manual one (or a learned one with nothing learned to forget) is `VocabularyFull`."""
+def _make_room(session: Session, model: Any, owned: list[Any], order: list[Any]) -> None:
+    """Under the cap, nothing. At it: the least used learned row is deleted to make room (C-G6),
+    for a manual insert as for a learned one; with nothing learned to forget it is
+    `VocabularyFull`. Soft under concurrency: two adds can both pass the count."""
     count = session.exec(select(func.count()).select_from(model).where(*owned)).one()
     if count < MAX_PER_OWNER:
         return
-    victim = None
-    if source == "learned":
-        victim = session.exec(
-            select(model).where(*owned, model.source == "learned").order_by(*order).limit(1)
-        ).first()
+    victim = session.exec(
+        select(model).where(*owned, model.source == "learned").order_by(*order).limit(1)
+    ).first()
     if victim is None:
         raise VocabularyFull
     session.delete(victim)
@@ -197,7 +198,7 @@ def add_term(
                     session.refresh(existing)
                 return _term_view(existing), False
             _make_room(
-                session, model, owned, source,
+                session, model, owned,
                 [col(model.hits), col(model.last_used_at), col(model.created_at), col(model.id)],
             )
             row = model(home_id=home_id, user_id=user_id, term=term, term_key=key, source=source)
@@ -272,7 +273,7 @@ def add_rule(
                     session.refresh(existing)
                 return _rule_view(existing), False
             _make_room(
-                session, model, owned, source,
+                session, model, owned,
                 [col(model.last_used_at), col(model.created_at), col(model.id)],
             )
             row = model(
