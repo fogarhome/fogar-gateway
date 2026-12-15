@@ -26,7 +26,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
-from typing import Any, Literal, ParamSpec, TypeVar, cast
+from typing import Any, Literal, cast
 
 from sqlalchemy import func, or_, update
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -81,17 +81,13 @@ class RuleExists(Exception):
     """A rule with this `from` already exists with another `to`: the caller deletes it first."""
 
 
-_P = ParamSpec("_P")
-_R = TypeVar("_R")
-
-
-def _db_errors(fn: Callable[_P, _R]) -> Callable[_P, _R]:
+def _db_errors[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
     """A write whose database failure says nothing: `OperationalError` becomes `VocabularyBusy`
     and is raised `from None` (no cause or context: a traceback or log line could print the
     statement's parameters, i.e. a text)."""
 
     @functools.wraps(fn)
-    def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
         try:
             return fn(*args, **kwargs)
         except OperationalError:
