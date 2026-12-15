@@ -57,4 +57,21 @@ describe('BandejaAprobaciones', () => {
     await nextTick()
     expect(el.querySelector('button')).toBeNull()
   })
+
+  it('answering the last one keeps focus in the panel, which says nothing is left', async () => {
+    const { el, store } = await mount()
+    store.board.apply(requested('a', 'c1'))
+    await nextTick()
+    el.querySelector('button')!.click()
+    await nextTick()
+    await nextTick()
+    ;(el.querySelector('#bandeja-escritorio button') as HTMLButtonElement).focus()
+    store.board.apply({ type: 'approval_resolved', id: 'a', conversation: 'c1', decision: 'approved', by: 'Ana' })
+    store.board.items = store.board.items.filter((x) => !x.outcome)
+    await nextTick()
+    await nextTick()
+    const panel = el.querySelector('#bandeja-escritorio')!
+    expect(panel.textContent).toContain('No queda nada pendiente.')
+    expect(document.activeElement).toBe(panel)
+  })
 })

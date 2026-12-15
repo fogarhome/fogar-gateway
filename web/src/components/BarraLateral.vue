@@ -142,6 +142,7 @@ async function salir(): Promise<void> {
 .barra {
   position: sticky;
   top: 0;
+  z-index: 20; /* the approvals panel opens over the page, also over its sticky composer */
   align-self: flex-start;
   flex: 0 0 232px;
   height: 100vh;

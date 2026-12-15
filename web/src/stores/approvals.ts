@@ -15,16 +15,18 @@ export const useApprovalsStore = defineStore('approvals', () => {
   let stopWatch: (() => void) | null = null
   let loads = 0
 
-  async function load(): Promise<void> {
+  /** `false` if the list could not be read (the next time /events is ready tries again). */
+  async function load(): Promise<boolean> {
     const mine = ++loads
     const knownBefore = board.value.pending.map((a) => a.id)
     try {
       const list = await getAllApprovals()
-      if (mine !== loads || !off) return
+      if (mine !== loads || !off) return true
       board.value.load(list, knownBefore)
       prune()
+      return true
     } catch {
-      // Without the list the inbox still fills through /events.
+      return false // new ones still arrive through /events
     }
   }
 
@@ -42,13 +44,14 @@ export const useApprovalsStore = defineStore('approvals', () => {
       else if (event.type.startsWith('approval_') && board.value.apply(event)) prune()
     })
     let loaded = false
+    let loading = false
     stopWatch = watch(
       () => events.connection,
-      (state) => {
-        if (state === 'ready' && !loaded) {
-          loaded = true
-          void load()
-        }
+      async (state) => {
+        if (state !== 'ready' || loaded || loading) return
+        loading = true
+        loaded = await load()
+        loading = false
       },
       { immediate: true },
     )

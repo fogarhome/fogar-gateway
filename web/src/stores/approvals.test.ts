@@ -73,4 +73,18 @@ describe('la bandeja de aprobaciones', () => {
     store.stop()
     expect(store.board.items).toEqual([])
   })
+
+  it('reads the list again on the next ready if the first read failed', async () => {
+    list.mockRejectedValueOnce(new ApiError('server', 503, 'x')).mockResolvedValue([requested('a')])
+    const store = useApprovalsStore()
+    const events = useEventsStore()
+    store.start()
+    events.connection = 'ready'
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1))
+    await nextTick()
+    events.connection = 'reconnecting'
+    await nextTick()
+    events.connection = 'ready'
+    await vi.waitFor(() => expect(store.board.items).toHaveLength(1))
+  })
 })

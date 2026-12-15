@@ -24,10 +24,10 @@ const boton = ref<HTMLButtonElement>()
 const panel = ref<HTMLElement>()
 const panelId = computed(() => `bandeja-${props.donde}`)
 
-// A one-second clock only while something is pending (for the countdown).
+// A one-second clock only while one is still in time: a lost `approval_resolved` does not keep it alive.
 let tic: ReturnType<typeof setInterval> | undefined
 watch(
-  () => store.board.pending.length > 0,
+  () => n.value > 0,
   (si) => {
     clearInterval(tic)
     tic = undefined
@@ -38,14 +38,24 @@ watch(
   },
   { immediate: true },
 )
-watch(n, (cuantas) => cuantas === 0 && (abierto.value = false))
+// The answered card leaves the panel: focus stays in the panel (which says so when nothing is left).
+watch(n, async () => {
+  if (!abierto.value) return
+  await nextTick()
+  if (!panel.value?.contains(document.activeElement)) panel.value?.focus()
+})
 watch(() => route.fullPath, () => (abierto.value = false))
 
 // A new request is announced here unless its conversation is open: there the chat already says it.
-const aviso = computed(() => {
-  const ultima = store.board.items.at(-1)
-  return ultima && ultima.conversation !== route.params.id ? store.board.announcement : ''
-})
+// Decided when it arrives, so changing page does not read an old one again.
+const aviso = ref('')
+watch(
+  () => store.board.announced,
+  () => {
+    const ultima = store.board.items.at(-1)
+    aviso.value = ultima && ultima.conversation !== route.params.id ? store.board.announcement : ''
+  },
+)
 
 function cerrar(devolverFoco = true): void {
   abierto.value = false
@@ -70,10 +80,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="bandeja">
+  <div class="bandeja" :class="{ vacia: !n && !abierto }">
     <span class="fg-solo-lector" aria-live="assertive"><span :key="store.board.announced">{{ aviso }}</span></span>
     <button
-      v-if="n"
+      v-if="n || abierto"
       ref="boton"
       type="button"
       class="contador"
@@ -84,7 +94,7 @@ onBeforeUnmount(() => {
       <span class="numero">{{ n }}</span> {{ n === 1 ? 'permiso pendiente' : 'permisos pendientes' }}
     </button>
     <section
-      v-if="abierto && n"
+      v-if="abierto"
       :id="panelId"
       ref="panel"
       class="panel"
@@ -96,6 +106,7 @@ onBeforeUnmount(() => {
         <ApprovalCard :approval="a" :now="segundo" :id-prefix="panelId" @answer="(d) => store.answer(a.id, d)" />
         <RouterLink :to="`/conversaciones/${encodeURIComponent(a.conversation)}`" class="abrir">Abrir conversación</RouterLink>
       </div>
+      <p v-if="!n" class="nada fg-meta">No queda nada pendiente.</p>
     </section>
   </div>
 </template>
@@ -103,6 +114,14 @@ onBeforeUnmount(() => {
 <style scoped>
 .bandeja {
   position: relative;
+}
+/* Nothing to show: it takes no room, so the sidebar does not move when the counter appears. */
+.bandeja.vacia {
+  display: contents;
+}
+.nada {
+  margin: 0;
+  padding: 4px 2px;
 }
 .contador {
   display: inline-flex;
