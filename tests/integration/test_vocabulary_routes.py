@@ -162,8 +162,13 @@ def test_the_limits_are_the_transcribers_in_bytes(client, member):
     assert client.post(f"{ME}/replacements", json=ok, headers=member).status_code == 201
 
 
-def test_a_non_numeric_id_is_a_422(client, member):
-    assert client.delete(f"{ME}/abc", headers=member).status_code == 422
+@pytest.mark.parametrize("bad", ["abc", "0", "-1", str(2**63), "9" * 40])
+def test_a_bad_id_is_a_422_never_a_500(client, member, owner, bad):
+    for url, headers in (
+        (f"{ME}/{bad}", member), (f"{ME}/replacements/{bad}", member),
+        (f"{HOME}/{bad}", owner), (f"{HOME}/replacements/{bad}", owner),
+    ):
+        assert client.delete(url, headers=headers).status_code == 422, url
 
 
 # --- caps (C-G6, API side) --------------------------------------------------------------------------

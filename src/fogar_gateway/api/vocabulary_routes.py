@@ -20,7 +20,7 @@ import logging
 from collections.abc import Callable
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Response, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlmodel import Session
 
@@ -41,6 +41,9 @@ from fogar_gateway.services.scopes import CONVERSATIONS_READ, CONVERSATIONS_WRIT
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["vocabulary"])
+
+# A row id in a path: bounded to SQLite's INTEGER, or an absurd one would be a 500 (OverflowError).
+RowId = Annotated[int, Path(ge=1, le=2**63 - 1)]
 
 # What an audit row of a write may say: that it happened, to which kind of entry, never its text.
 _TERM, _RULE = "term", "rule"
@@ -133,7 +136,7 @@ def add_my_term(
     "/me/vocabulary/{term_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[_WRITE]
 )
 def delete_my_term(
-    term_id: int, caller: Person,
+    term_id: RowId, caller: Person,
     actor: Actor = Depends(current_actor), decision: Decision = gate("self.vocabulary.write"),
 ) -> None:
     if not vocab.delete_term(caller.device.home_id, caller.user.id, term_id):
@@ -168,7 +171,7 @@ def add_my_rule(
     dependencies=[_WRITE],
 )
 def delete_my_rule(
-    rule_id: int, caller: Person,
+    rule_id: RowId, caller: Person,
     actor: Actor = Depends(current_actor), decision: Decision = gate("self.vocabulary.write"),
 ) -> None:
     if not vocab.delete_rule(caller.device.home_id, caller.user.id, rule_id):
@@ -238,7 +241,7 @@ def add_home_term(
     dependencies=[_HOME_READ],
 )
 def delete_home_term(
-    term_id: int, home_id: HomeId,
+    term_id: RowId, home_id: HomeId,
     actor: Actor = Depends(current_actor), decision: Decision = gate("home.vocabulary.write"),
 ) -> None:
     if not vocab.delete_term(
@@ -278,7 +281,7 @@ def add_home_rule(
     status_code=status.HTTP_204_NO_CONTENT, dependencies=[_HOME_READ],
 )
 def delete_home_rule(
-    rule_id: int, home_id: HomeId,
+    rule_id: RowId, home_id: HomeId,
     actor: Actor = Depends(current_actor), decision: Decision = gate("home.vocabulary.write"),
 ) -> None:
     if not vocab.delete_rule(
