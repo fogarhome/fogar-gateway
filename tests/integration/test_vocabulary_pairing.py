@@ -4,6 +4,7 @@ fogar final in memory and, when that person sends a message, pairs the two for t
 `POST /v1/vocabulary/candidates` (a fake one, respx). C-G14..C-G19, plus the privacy invariant:
 the texts never reach a log, `audit_events` or the disk."""
 
+import asyncio
 import json
 import logging
 import os
@@ -249,16 +250,51 @@ async def test_the_ws_stream_send_pairs_with_or_without_the_id(people, candidate
     await send_frame(dictation_id=second)
     await wait_until(lambda: candidates.call_count == 2, 3.0)
 
-    # An id that is not a string (or absurdly long) is an invalid message, like any other bad field.
-    before = candidates.call_count
-    await send_frame(dictation_id=5)
-    await send_frame(dictation_id="x" * (pd.DICTATION_ID_MAX + 1))
-    def invalid():
-        return [e for e in ws.of("error") if e["code"] == "INVALID_MESSAGE"]
+    # An id that is not `[A-Za-z0-9_-]{1,64}` is ignored, as if the frame had none: the message
+    # is sent and pairs the way it does without an id (this device's latest), never an error.
+    for bad in (5, [], "x" * (pd.DICTATION_ID_MAX + 1), "", "a b", "a/b", "é", "a\n"):
+        await session._final()
+        await wait_until(lambda: len(pairing.pending) == 1, 2.0)
+        expected = candidates.call_count + 1
+        await send_frame(dictation_id=bad)
+        await wait_until(lambda n=expected: candidates.call_count == n, 3.0)
+    assert not [e for e in ws.of("error") if e["code"] == "INVALID_MESSAGE"]
+    await bridge.close_all()
+    await pairing.aclose()
 
-    await wait_until(lambda: len(invalid()) == 2, 2.0)
-    assert all(e["fatal"] is False for e in invalid())
-    assert candidates.call_count == before
+
+async def test_the_ws_stream_send_is_paired_only_once_openclaw_accepted_it(
+    people, candidates, monkeypatch
+):
+    from fogar_gateway.services.channel import ConversationChannel
+
+    pairing = learning.Pairing()
+    stt = AppliedStt(final_text=DICTATED)
+    bridge, ws = await _open(stt, people.ana, pairing)
+    await stt.sessions[0]._final()
+    await wait_until(lambda: len(ws.of("transcription")) == 1, 2.0)
+    real = ConversationChannel.send_user_message
+
+    async def refused(self, *args, **kwargs):
+        return "orchestrator_unavailable"  # OpenClaw did not take it
+
+    async def send_frame():
+        ws.receive = AsyncMock(side_effect=[
+            {"type": "websocket.message", "text": json.dumps({"type": "send", "text": EDITED})},
+            {"type": "websocket.disconnect"},
+        ])
+        await bridge._client_input_loop()
+
+    monkeypatch.setattr(ConversationChannel, "send_user_message", refused)
+    await send_frame()
+    await wait_until(lambda: ws.of("turn_start") or ws.of("error"), 2.0)
+    await asyncio.sleep(0.2)
+    assert len(pairing.pending) == 1 and candidates.call_count == 0  # still waiting for its message
+
+    monkeypatch.setattr(ConversationChannel, "send_user_message", real)
+    await send_frame()  # accepted this time
+    await wait_until(lambda: candidates.call_count == 1, 3.0)
+    assert len(pairing.pending) == 0
     await bridge.close_all()
     await pairing.aclose()
 

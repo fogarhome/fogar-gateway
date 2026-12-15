@@ -23,6 +23,7 @@ message is sent, as long as the first has not outlived the TTL (a final after it
 
 from __future__ import annotations
 
+import re
 import secrets
 import time
 from collections import OrderedDict
@@ -37,6 +38,8 @@ MAX_PENDING: Final = 2048
 MAX_BYTES: Final = 2048  # the transcriber's own limit per text (D-V19)
 MAX_APPLIED: Final = 50
 DICTATION_ID_MAX: Final = 64
+# What a client may send back (ours are `token_urlsafe`): anything else is ignored.
+DICTATION_ID: Final = re.compile(rf"[A-Za-z0-9_-]{{1,{DICTATION_ID_MAX}}}")
 
 
 def size(text: str) -> int:

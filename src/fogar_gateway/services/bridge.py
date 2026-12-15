@@ -1,4 +1,5 @@
 import asyncio
+import functools
 import json
 import logging
 import time
@@ -17,7 +18,7 @@ from fogar_gateway.services.conversations import Conversation, SessionConversati
 from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.openclaw.registry import ClientRegistry, TurnRegistry
 from fogar_gateway.services.outbound import OutboundSender, log_send_failed
-from fogar_gateway.services.pending_dictations import DICTATION_ID_MAX
+from fogar_gateway.services.pending_dictations import DICTATION_ID
 from fogar_gateway.services.pipeline_tracker import PipelineTracker
 from fogar_gateway.services.protocol import OrchestratorProtocol
 from fogar_gateway.services.reconnection import (
@@ -781,13 +782,9 @@ class FogarBridge:
                         raw_text = json_msg.get("text", "")
                         interrupt = json_msg.get("interrupt", False)
                         dictation_id = json_msg.get("dictation_id")  # optional (G2)
-                        if (
-                            not isinstance(raw_text, str) or not isinstance(interrupt, bool)
-                            or not (
-                                dictation_id is None
-                                or (isinstance(dictation_id, str) and len(dictation_id) <= DICTATION_ID_MAX)
-                            )
-                        ):
+                        if not (isinstance(dictation_id, str) and DICTATION_ID.fullmatch(dictation_id)):
+                            dictation_id = None  # anything but a well-formed id is ignored
+                        if not isinstance(raw_text, str) or not isinstance(interrupt, bool):
                             await self._send_invalid_message()
                         else:
                             # G-r3-1: sin surrogates sueltos, que OpenClaw guardaría tal cual.
@@ -802,9 +799,15 @@ class FogarBridge:
                                 # abierto y el envío ya no corta nada más (N1).
                                 if interrupt:
                                     await self.turns.interrupt_now()
-                                self.turns.submit_send(text)
-                                if self._pairing is not None:  # in the background: never delays
-                                    self._pairing.message_sent(self.client, text, dictation_id)
+                                # Paired once OpenClaw accepted it, like the HTTP sends (a
+                                # refused one leaves its dictation for the next try).
+                                pairing = self._pairing
+                                self.turns.submit_send(
+                                    text,
+                                    on_accepted=None if pairing is None else functools.partial(
+                                        pairing.message_sent, self.client, text, dictation_id
+                                    ),
+                                )
 
                     elif json_msg.get("type") == "withdraw":
                         # Quita un mensaje pendiente de la conversación (2b): si ya no lo está,
