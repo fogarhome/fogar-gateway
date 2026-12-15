@@ -110,30 +110,38 @@ def _owners(model: Any, user_id: str) -> Any:
 
 
 def _known(home_id: str, user_id: str, c: tc.Candidate, now: datetime) -> bool:
-    """True when the person (or the household) already has what `c` would teach; its use is
-    noted so it does not expire while it keeps coming up."""
+    """True when the person (or the household) already has what `c` would teach. The use of the
+    person's **own** row is noted so it does not expire while it keeps coming up; the
+    household's rows are read-only here: one person's corrections never move what another
+    person's words rank or expire by."""
     terms: Any = VocabularyTermRecord  # `Any`: mypy types a model's columns as plain values
     rules: Any = VocabularyReplacementRecord
     with Session(get_engine()) as session:
         if c.kind == "vocabulary":
-            found = session.execute(
-                update(terms)
-                .where(terms.home_id == home_id, _owners(terms, user_id),
-                       terms.term_key == vocab.key_of(c.term))
-                .values(hits=terms.hits + 1, last_used_at=now)
-            )
-            session.commit()
-            return cast("CursorResult[Any]", found).rowcount > 0
+            found = session.exec(
+                select(terms.id, terms.user_id).where(
+                    terms.home_id == home_id, _owners(terms, user_id),
+                    terms.term_key == vocab.key_of(c.term),
+                )
+            ).all()
+            own = [row_id for row_id, owner in found if owner == user_id]
+            if own:
+                session.execute(
+                    update(terms).where(col(terms.id).in_(own))
+                    .values(hits=terms.hits + 1, last_used_at=now)
+                )
+                session.commit()
+            return bool(found)
         found = session.exec(
-            select(rules.id, rules.to_text).where(
+            select(rules.id, rules.user_id, rules.to_text).where(
                 rules.home_id == home_id, _owners(rules, user_id),
                 rules.from_key == vocab.key_of(c.heard),
             )
         ).all()
-        same = [rule_id for rule_id, to_text in found if to_text == c.term]
-        if same:
+        own = [row_id for row_id, owner, to_text in found if owner == user_id and to_text == c.term]
+        if own:
             session.execute(
-                update(rules).where(col(rules.id).in_(same)).values(last_used_at=now)
+                update(rules).where(col(rules.id).in_(own)).values(last_used_at=now)
             )
             session.commit()
         # A rule with this `from` and another `to` is not replaced by a correction: the person

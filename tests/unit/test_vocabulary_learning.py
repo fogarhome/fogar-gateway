@@ -113,15 +113,26 @@ def test_a_pair_twice_in_one_answer_counts_once(engine):
     assert counter(engine).count == 1
 
 
-def test_a_term_already_known_is_not_counted_and_its_use_is_noted(engine):
+def test_a_term_already_known_is_not_counted_and_its_own_use_is_noted(engine):
     own, _ = vocab.add_term(HOME, ANA, TERM)
     house, _ = vocab.add_term(HOME, None, TERM.upper())
     for _ in range(3):
         teach(term_candidate())
     assert rows(engine, VocabularyCandidateRecord) == []
-    assert [t.hits for t in rows(engine, VocabularyTermRecord)] == [3, 3]
-    assert all(t.last_used_at == NOW for t in rows(engine, VocabularyTermRecord))
-    assert len(rows(engine, VocabularyTermRecord)) == 2 and own["id"] != house["id"]
+    mine, theirs = rows(engine, VocabularyTermRecord)
+    assert (mine.hits, mine.last_used_at) == (3, NOW)
+    # The household's row is read-only for one person's corrections.
+    assert (theirs.hits, theirs.last_used_at) == (0, None) and own["id"] != house["id"]
+
+
+def test_a_pair_the_household_has_is_not_counted_and_nothing_of_it_is_touched(engine):
+    vocab.add_term(HOME, None, TERM)
+    vocab.add_rule(HOME, None, HEARD, TERM)
+    for _ in range(3):
+        teach(term_candidate(), rule_candidate())
+    assert rows(engine, VocabularyCandidateRecord) == []
+    [term], [rule] = rows(engine, VocabularyTermRecord), rows(engine, VocabularyReplacementRecord)
+    assert (term.hits, term.last_used_at, rule.last_used_at) == (0, None, None)
 
 
 def test_a_rule_already_known_is_not_counted_and_a_rule_with_another_to_is_left_alone(engine):
@@ -131,7 +142,7 @@ def test_a_rule_already_known_is_not_counted_and_a_rule_with_another_to_is_left_
         teach(rule_candidate(), rule_candidate("OTRA", "distinta"))
     assert rows(engine, VocabularyCandidateRecord) == []
     mine, house = rows(engine, VocabularyReplacementRecord)
-    assert mine.last_used_at == NOW and house.last_used_at is None
+    assert mine.last_used_at == NOW and house.last_used_at is None  # the household's: read-only
     assert (house.to_text, len(rows(engine, VocabularyReplacementRecord))) == ("cosa", 2)
 
 
