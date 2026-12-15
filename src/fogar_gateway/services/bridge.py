@@ -40,7 +40,7 @@ from fogar_gateway.services.stats import CloseReason, gateway_stats
 from fogar_gateway.services.teardown import Teardown, cancel_requested
 from fogar_gateway.services.text import without_lone_surrogates
 from fogar_gateway.services.turns import TurnController
-from fogar_gateway.services.vocabulary import note_applied, note_sent, stt_lists
+from fogar_gateway.services.vocabulary import note_applied, note_seen, stt_lists
 from fogar_gateway.services.vocabulary_learning import Pairing
 
 logger = logging.getLogger(__name__)
@@ -194,10 +194,6 @@ class FogarBridge:
                 ),
             )
             await self.transcriber.start()
-            # A server that took the vocabulary has the terms in use: keep the learned ones alive.
-            self._spawn_background(
-                note_sent(self.client, lists, self.transcriber), "vocabulary_usage"
-            )
             # Wired *after* the initial connect on purpose: on_state_change firing
             # CONNECTED on a normal first-time success would send a spurious
             # "restored" notice for a session where nothing ever broke.
@@ -945,8 +941,12 @@ class FogarBridge:
         # learned from; ElevenLabs and its fallback never are. It waits, in memory, for the
         # message this person sends (G2): the id goes to the client, which may send it back.
         dictation_id = None
-        if self._pairing is not None and self.transcriber and self.transcriber.vocabulary_supported:
-            dictation_id = self._pairing.note_final(self.client, text, applied)
+        if self.transcriber and self.transcriber.vocabulary_supported:
+            # The terms that really show up in it are in use: they do not expire (the text
+            # stays in memory, in this task only).
+            self._spawn_background(note_seen(self.client, text), "vocabulary_usage")
+            if self._pairing is not None:
+                dictation_id = self._pairing.note_final(self.client, text, applied)
         await self.tracker.record("transcription_final", text_len=len(text))
         # Length only: the final can carry the person's own vocabulary (personal data).
         logger.debug(f"[{self.client_id}] Transcripción final: {len(text)} caracteres")

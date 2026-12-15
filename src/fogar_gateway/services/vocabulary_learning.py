@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 import time
 import weakref
 from collections.abc import Callable, Iterable
@@ -310,11 +309,6 @@ def _kept(home_id: str, user_id: str, row_ids: list[int]) -> None:
 # --- one correction --------------------------------------------------------------------------------
 
 
-def _appears(needle: str, text: str) -> bool:
-    """`needle` is in `text` as whole words, case-insensitively."""
-    return re.search(rf"(?<!\w){re.escape(needle.casefold())}(?!\w)", text.casefold()) is not None
-
-
 def apply(
     home_id: str, user_id: str, answer: tc.Answer, sent: list[vocab.RuleRef], now: datetime,
     dictated: str, edited: str,
@@ -334,7 +328,9 @@ def apply(
     terms: list[dict[str, Any]] = []
     rules: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
-    plausible = [c for c in answer.candidates if _appears(c.heard, dictated) and _appears(c.term, edited)]
+    plausible = [
+        c for c in answer.candidates if vocab.appears(c.heard, dictated) and vocab.appears(c.term, edited)
+    ]
     for c in plausible[:NEW_PER_CALL]:
         pair = (c.kind, vocab.key_of(c.heard), vocab.key_of(c.term))
         if pair in seen:

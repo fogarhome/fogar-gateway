@@ -40,7 +40,7 @@ from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import CONVERSATIONS_WRITE
 from fogar_gateway.services.speech.ports import SttCallbacks, SttParams
-from fogar_gateway.services.vocabulary import note_applied, note_sent, stt_lists
+from fogar_gateway.services.vocabulary import note_applied, note_seen, stt_lists
 
 logger = logging.getLogger(__name__)
 
@@ -171,8 +171,12 @@ async def dictation(websocket: WebSocket) -> None:
             heard = False
             # D-V13: only a final of a session that took the vocabulary waits, in memory, for the
             # message this person sends (G2); its id goes to the client, which may send it back.
-            if text and pairing is not None and session.vocabulary_supported:
-                if dictation_id := pairing.note_final(client, text, applied):
+            if text and session.vocabulary_supported:
+                # The terms that really show up in it are in use: they do not expire.
+                seen = asyncio.create_task(note_seen(client, text), name="dictation_vocabulary_terms")
+                tasks.add(seen)
+                seen.add_done_callback(tasks.discard)
+                if pairing is not None and (dictation_id := pairing.note_final(client, text, applied)):
                     message["dictation_id"] = dictation_id  # additive and optional
             if applied:
                 message["applied_replacements"] = list(applied)  # additive and optional
@@ -212,10 +216,6 @@ async def dictation(websocket: WebSocket) -> None:
     close: CloseFrame = Close.NORMAL
     try:
         await session.start()
-        # A server that took the vocabulary has the terms in use: keep the learned ones alive.
-        used = asyncio.create_task(note_sent(client, lists, session), name="dictation_vocabulary_terms")
-        tasks.add(used)
-        used.add_done_callback(tasks.discard)
         run = asyncio.create_task(session.run(), name="dictation_stt")
         deadline = time.monotonic() + MAX_S
         while stopped is None and (left := deadline - time.monotonic()) > 0:
