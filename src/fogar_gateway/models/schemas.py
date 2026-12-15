@@ -1,5 +1,5 @@
 import re
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
@@ -146,3 +146,6 @@ class TranscriberMessage(BaseModel):
     state: str | None = None  # "busy"/"ok" in "status" (capacity, #143)
     reason: str | None = None  # in "status" busy and in "final" (endpointing, queue_full...)
     complete: bool | None = None  # False in a final that lost audio
+    # `Any` and checked where used: an odd shape here must never fail a handshake or drop a final.
+    config: Any = None  # in "ready": the active settings (`vocabulary_used`...)
+    applied_replacements: Any = None  # in "final": ids of the rules that changed its text

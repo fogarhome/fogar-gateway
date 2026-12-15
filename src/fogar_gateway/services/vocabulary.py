@@ -17,6 +17,7 @@ one is refused (`VocabularyFull`).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import unicodedata
@@ -335,6 +336,22 @@ def lists_for_client(client: Client) -> tuple[tuple[str, ...], tuple[Replacement
     return lists_for(client.home_id, client.user_id)
 
 
+async def stt_lists(
+    stt_name: str, client: Client
+) -> tuple[tuple[str, ...], tuple[Replacement, ...]]:
+    """The lists a new STT session of `client` sends: only the fogar provider takes them (a
+    fallback is named after fogar, and when it picks ElevenLabs they are simply unused), so for
+    ElevenLabs or `off` nothing is read. A failed read opens the session without them: voice
+    works, only the personalisation is missing."""
+    if stt_name != "fogar":
+        return (), ()
+    try:
+        return await asyncio.to_thread(lists_for_client, client)
+    except Exception as e:  # noqa: BLE001 — boundary: a vocabulary read never stops a voice session
+        logger.warning("vocabulary: could not read the lists (%s)", describe_error(e))
+        return (), ()
+
+
 # --- usage -----------------------------------------------------------------------------------------
 
 
@@ -358,3 +375,8 @@ def mark_rules_used(home_id: str, rule_ids: Iterable[str]) -> None:
             session.commit()
     except Exception as e:  # noqa: BLE001 — boundary: usage bookkeeping never breaks a dictation
         logger.warning("vocabulary: usage bookkeeping failed (%s)", describe_error(e))
+
+
+async def note_applied(client: Client, rule_ids: tuple[str, ...]) -> None:
+    """`mark_rules_used` from a session, in a thread."""
+    await asyncio.to_thread(mark_rules_used, client.home_id, rule_ids)

@@ -44,6 +44,9 @@ class SttCallbacks:
     on_warning: Callable[[str, str | None], Awaitable[None]]  # (code, message)
     on_status: Callable[[str, str | None], Awaitable[None]]  # ("busy"|"ok", reason)
     on_incomplete: Callable[[str | None], Awaitable[None]]  # final truncado (solo fogar)
+    # Ids of the rules that changed a final's text, called just before that final's
+    # `on_transcription` and only when there are some (only fogar reports them).
+    on_applied: Callable[[tuple[str, ...]], Awaitable[None]] | None = None
 
 
 class SttSession(Protocol):
@@ -58,6 +61,11 @@ class SttSession(Protocol):
     # 20 s cut), and the final at the end of the utterance.
     @property
     def partials(self) -> bool: ...
+    # The server took the vocabulary and the rules (fogar's `ready.config` carries
+    # `vocabulary_used` and `replacements_used`). False for ElevenLabs, off, a fallback that
+    # picked ElevenLabs, or a fogar server too old to know them: G2 learns only from a True one.
+    @property
+    def vocabulary_supported(self) -> bool: ...
 
     async def start(self) -> None: ...  # nunca lanza
     async def send_audio(self, frame: bytes) -> None: ...  # Float32 LE 16 kHz mono

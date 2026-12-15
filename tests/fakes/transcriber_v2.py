@@ -46,9 +46,15 @@ class Conn:
 
 
 class FakeTranscriberV2:
-    def __init__(self, token: str | None = None, handshake: dict | None = None) -> None:
+    def __init__(
+        self, token: str | None = None, handshake: dict | None = None, config: object = True
+    ) -> None:
         self.token = token  # if set, `start` must carry it (as the real one with AUTH_TOKEN)
         self.handshake = handshake  # replaces `ready` (e.g. an `error` frame or a v1 `ready`)
+        # `ready.config`: True = as the real server with vocabulary support (`vocabulary_used` and
+        # `replacements_used` count what `start` carried); False = an older server (no `config`
+        # at all); anything else is sent as it is (an odd shape).
+        self.config = config
         self.conns: list[Conn] = []
         self._new: asyncio.Queue[Conn] = asyncio.Queue()
         self._server = None
@@ -68,7 +74,16 @@ class FakeTranscriberV2:
             await ws.send(json.dumps({"type": "error", "message": "Invalid token", "code": "AUTH_FAILED"}))
             await ws.close(1008)
             return
-        await ws.send(json.dumps({"type": "ready", "protocol": 2, "session_id": f"s{len(self.conns) + 1}"}))
+        ready: dict = {"type": "ready", "protocol": 2, "session_id": f"s{len(self.conns) + 1}"}
+        if self.config is True:
+            ready["config"] = {
+                "language": start.get("language", "es"),
+                "vocabulary_used": len(start.get("vocabulary", [])),
+                "replacements_used": len(start.get("replacements", [])),
+            }
+        elif self.config is not False:
+            ready["config"] = self.config
+        await ws.send(json.dumps(ready))
         conn = Conn(ws, start)
         self.conns.append(conn)
         await self._new.put(conn)
