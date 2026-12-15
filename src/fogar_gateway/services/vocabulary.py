@@ -36,7 +36,7 @@ from fogar_gateway.db.database import get_engine
 from fogar_gateway.db.models import VocabularyReplacementRecord, VocabularyTermRecord
 from fogar_gateway.models.schemas import Client
 from fogar_gateway.services.reconnection import describe_error
-from fogar_gateway.services.speech.ports import Replacement
+from fogar_gateway.services.speech.ports import Replacement, SttSession
 
 logger = logging.getLogger(__name__)
 
@@ -330,10 +330,20 @@ def _ts(value: datetime | None) -> float:
     return value.timestamp() if value is not None else 0.0
 
 
-def lists_for(
-    home_id: str, user_id: str | None
-) -> tuple[tuple[str, ...], tuple[Replacement, ...]]:
-    """`(vocabulary, replacements)` for `start`, of a device: a personal one (`user_id`) gets its
+class Lists(NamedTuple):
+    """What a session's `start` carries. `term_ids` are the row ids behind `vocabulary`, in the
+    same order: when the server says it took the first N terms, those N rows are the ones used."""
+
+    vocabulary: tuple[str, ...]
+    replacements: tuple[Replacement, ...]
+    term_ids: tuple[int, ...] = ()
+
+
+NO_LISTS = Lists((), (), ())
+
+
+def lists_for(home_id: str, user_id: str | None) -> Lists:
+    """`Lists` for `start`, of a device: a personal one (`user_id`) gets its
     person's and the household's, a household one only the household's (C-G1). Personal wins a
     duplicate (case-insensitive term, same `from`).
 
@@ -367,9 +377,9 @@ def lists_for(
         for t in terms:
             same_term.setdefault(t.term_key, []).append(t)
         ranked = sorted(same_term.values(), key=lambda group: min(rank(r) for r in group))
-        vocabulary = tuple(
-            min(group, key=lambda r: r.user_id is None).term for group in ranked[:MAX_TERMS_SENT]
-        )
+        sent = [min(group, key=lambda r: r.user_id is None) for group in ranked[:MAX_TERMS_SENT]]
+        vocabulary = tuple(r.term for r in sent)
+        term_ids = tuple(cast(int, r.id) for r in sent)
 
         best_rule: dict[str, VocabularyReplacementRecord] = {}
         for r in sorted(rules, key=lambda r: (r.user_id is None, -cast(int, r.id))):
@@ -380,23 +390,21 @@ def lists_for(
                 :MAX_RULES_SENT
             ]
         )
-    return vocabulary, replacements
+    return Lists(vocabulary, replacements, term_ids)
 
 
-async def stt_lists(
-    stt_name: str, client: Client
-) -> tuple[tuple[str, ...], tuple[Replacement, ...]]:
+async def stt_lists(stt_name: str, client: Client) -> Lists:
     """The lists a new STT session of `client` sends: only the fogar provider takes them (a
     fallback is named after fogar, and when it picks ElevenLabs they are simply unused), so for
     ElevenLabs or `off` nothing is read. A failed read opens the session without them: voice
     works, only the personalisation is missing."""
     if stt_name != "fogar":
-        return (), ()
+        return NO_LISTS
     try:
         return await asyncio.to_thread(lists_for, client.home_id, client.user_id)
     except Exception as e:  # noqa: BLE001 — boundary: a vocabulary read never stops a voice session
         logger.warning("vocabulary: could not read the lists (%s)", describe_error(e))
-        return (), ()
+        return NO_LISTS
 
 
 class RuleRef(NamedTuple):
@@ -466,3 +474,37 @@ def mark_rules_used(home_id: str, rule_ids: Iterable[str]) -> None:
 async def note_applied(client: Client, rule_ids: tuple[str, ...]) -> None:
     """`mark_rules_used` from a session, in a thread."""
     await asyncio.to_thread(mark_rules_used, client.home_id, rule_ids)
+
+
+def mark_terms_used(home_id: str, term_ids: Iterable[int]) -> None:
+    """Bumps `last_used_at` of the **learned** terms behind `term_ids` (row ids, never text: the
+    transcriber only says how many it took, D-V10), so a learned word that is sent keeps from
+    expiring. One UPDATE; manual rows never expire, so they are left alone. Never raises: it is
+    bookkeeping, a failure costs a stale date and is logged by type only."""
+    ids = list(term_ids)
+    if not ids:
+        return
+    try:
+        with Session(get_engine()) as session:
+            session.execute(
+                update(VocabularyTermRecord)
+                .where(
+                    col(VocabularyTermRecord.id).in_(ids),
+                    col(VocabularyTermRecord.home_id) == home_id,
+                    col(VocabularyTermRecord.source) == "learned",
+                )
+                .values(last_used_at=datetime.now(UTC))
+            )
+            session.commit()
+    except Exception as e:  # noqa: BLE001 — boundary: usage bookkeeping never breaks a dictation
+        logger.warning("vocabulary: usage bookkeeping failed (%s)", describe_error(e))
+
+
+async def note_sent(client: Client, lists: Lists, session: SttSession) -> None:
+    """A session just started: when its server took the vocabulary (`ready.config` says so), the
+    first `vocabulary_used` terms of the list were in use, so they are marked used. `session` is
+    an `SttSession`."""
+    if session.vocabulary_supported and lists.term_ids:
+        await asyncio.to_thread(
+            mark_terms_used, client.home_id, lists.term_ids[: session.vocabulary_used]
+        )

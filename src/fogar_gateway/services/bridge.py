@@ -39,7 +39,7 @@ from fogar_gateway.services.stats import CloseReason, gateway_stats
 from fogar_gateway.services.teardown import Teardown, cancel_requested
 from fogar_gateway.services.text import without_lone_surrogates
 from fogar_gateway.services.turns import TurnController
-from fogar_gateway.services.vocabulary import note_applied, stt_lists
+from fogar_gateway.services.vocabulary import note_applied, note_sent, stt_lists
 from fogar_gateway.services.vocabulary_learning import finals
 
 logger = logging.getLogger(__name__)
@@ -172,15 +172,15 @@ class FogarBridge:
             # Las callbacks se entregan al abrir la sesión (no en run()): el bucle de
             # entrada del cliente arranca antes que run() y el primer evento no puede
             # quedarse sin destinatario.
-            vocabulary, replacements = await stt_lists(self._stt.name, self.client)
+            lists = await stt_lists(self._stt.name, self.client)
             self.transcriber = self._stt.open_session(
                 client=self.client,
                 params=SttParams(
                     language=self.config.stt_language,
                     vad_threshold=self.config.stt_vad_thold,
                     endpointing_ms=settings.STT_ENDPOINTING_MS or None,
-                    vocabulary=vocabulary,
-                    replacements=replacements,
+                    vocabulary=lists.vocabulary,
+                    replacements=lists.replacements,
                 ),
                 callbacks=SttCallbacks(
                     on_transcription=self._on_transcription,
@@ -191,6 +191,10 @@ class FogarBridge:
                 ),
             )
             await self.transcriber.start()
+            # A server that took the vocabulary has the terms in use: keep the learned ones alive.
+            self._spawn_background(
+                note_sent(self.client, lists, self.transcriber), "vocabulary_usage"
+            )
             # Wired *after* the initial connect on purpose: on_state_change firing
             # CONNECTED on a normal first-time success would send a spurious
             # "restored" notice for a session where nothing ever broke.

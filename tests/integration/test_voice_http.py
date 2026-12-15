@@ -42,6 +42,7 @@ class FakeSttSession:
         self.closed = False
         self.later = None
         self.vocabulary_supported = False  # the SttSession flag: a fogar session that took the lists
+        self.vocabulary_used = 0  # ...and how many terms it took
 
     async def start(self):
         pass

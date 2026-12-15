@@ -7,15 +7,22 @@ import asyncio
 import json
 import logging
 import time
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import update
 from sqlmodel import Session, select
 
 from fogar_gateway.db.database import get_engine
-from fogar_gateway.db.models import AuditEventRecord, VocabularyReplacementRecord
+from fogar_gateway.db.models import (
+    AuditEventRecord,
+    VocabularyReplacementRecord,
+    VocabularyTermRecord,
+)
 from fogar_gateway.models.schemas import Client
 from fogar_gateway.services import vocabulary as vocab
+from fogar_gateway.services import vocabulary_learning as learning
 from fogar_gateway.services.scopes import DEFAULT_SCOPES
 from tests.fakes.bridge import make_bridge, wait_until
 from tests.fakes.speech import FakeTts
@@ -41,15 +48,19 @@ class AppliedSession(FakeSttSession):
 
 
 class AppliedStt(FakeStt):
-    def __init__(self, name="fogar", applied=(), **kw):
+    def __init__(self, name="fogar", applied=(), takes=1000, older=False, **kw):
         super().__init__(name=name, **kw)
         self.applied = applied
+        self.takes = takes
+        self.older = older  # an older transcriber: its `ready` does not know the lists
 
     def open_session(self, *, client, params, callbacks):
         self.params.append(params)
         session = AppliedSession(callbacks, self.answer, self.final_text, **self.session_kw)
         session.applied = self.applied
-        session.vocabulary_supported = self.name == "fogar"
+        session.vocabulary_supported = self.name == "fogar" and not self.older
+        # As the real server's `ready.config`: how many of the terms it took (a cap of its own).
+        session.vocabulary_used = min(len(params.vocabulary), self.takes) if session.vocabulary_supported else 0
         self.sessions.append(session)
         return session
 
@@ -168,6 +179,46 @@ async def test_an_empty_final_drops_the_applied_ids_instead_of_leaking_them(peop
     await bridge._sender.aclose(1.0)
 
 
+def _learned_terms(people):
+    """Two learned terms of Ana's, both created 61 days ago (so due to expire): `Zq7Vieja` is
+    older than `Zq7Nueva`, which is therefore sent first among the learned ones."""
+    ids = [vocab.add_term(HOME, people.ana, t, "learned")[0]["id"] for t in ("Zq7Vieja", "Zq7Nueva")]
+    with Session(get_engine()) as s:
+        s.exec(update(VocabularyTermRecord).values(created_at=datetime.now(UTC) - timedelta(days=61)))
+        s.commit()
+    return ids
+
+
+def _term_used(term_id: int):
+    with Session(get_engine()) as s:
+        return s.get(VocabularyTermRecord, term_id).last_used_at
+
+
+async def test_the_terms_a_fogar_session_took_are_marked_used_and_survive_the_expiry(people):
+    old, new = _learned_terms(people)
+    stt = AppliedStt(takes=4)  # the server took 4 of the terms sent: 3 manual and the newest learned
+    bridge, _ = await _open(stt, people.ana)
+    assert stt.params[0].vocabulary[:4] == ("Ana2", S_PERSONAL, S_HOUSE, "Zq7Nueva")
+    async with asyncio.timeout(3):
+        while _term_used(new) is None:
+            await asyncio.sleep(0.02)
+    assert _term_used(old) is None  # sent, but past what the server took
+    assert learning.prune(datetime.now(UTC)) == 1  # `Zq7Vieja` expires, the used one does not
+    with Session(get_engine()) as s:
+        assert s.get(VocabularyTermRecord, new) is not None and s.get(VocabularyTermRecord, old) is None
+    await bridge._sender.aclose(1.0)
+
+
+@pytest.mark.parametrize("stt", [AppliedStt(older=True), AppliedStt(name="elevenlabs")],
+                         ids=["older-transcriber", "elevenlabs"])
+async def test_without_vocabulary_support_no_term_is_marked_used(people, stt):
+    _, new = _learned_terms(people)
+    bridge, _ = await _open(stt, people.ana)
+    await asyncio.sleep(0.2)  # the bookkeeping would run in the background
+    assert _term_used(new) is None
+    await bridge._sender.aclose(1.0)
+
+
 def _last_used(rule_id: str):
     with Session(get_engine()) as s:
         return s.get(VocabularyReplacementRecord, int(rule_id[1:])).last_used_at
@@ -243,6 +294,17 @@ def test_dictation_delivers_applied_replacements_and_bumps_their_use(dictation, 
     # And a final with nothing applied has no key.
     dictation.use(AppliedStt())
     assert _take(dictation, dictation.tokens["ana"]) == {"type": "transcription", "text": "hola"}
+
+
+def test_dictation_marks_the_terms_the_server_took_as_used(dictation, people):
+    _, new = _learned_terms(people)
+    dictation.use(AppliedStt(takes=4))
+    _take(dictation, dictation.tokens["ana"])
+    for _ in range(100):  # the bump runs in the background
+        if _term_used(new) is not None:
+            break
+        time.sleep(0.02)
+    assert _term_used(new) is not None
 
 
 # --- privacy -------------------------------------------------------------------------------------------

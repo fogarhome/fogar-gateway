@@ -238,11 +238,11 @@ def test_lists_for_a_personal_device_has_the_person_and_the_household_but_never_
     vocab.add_rule(HOME, ANA, "a", "A")
     vocab.add_rule(HOME, BEA, "b", "B")
     vocab.add_rule(HOME, None, "c", "C")
-    terms, rules = vocab.lists_for(HOME, ANA)
+    terms, rules, _ = vocab.lists_for(HOME, ANA)
     assert terms == ("AnaTerm", "CasaTerm")  # personal before household
     assert [(r.from_text, r.to_text) for r in rules] == [("a", "A"), ("c", "C")]
     # A household device (no person): only the household's.
-    terms, rules = vocab.lists_for(HOME, None)
+    terms, rules, _ = vocab.lists_for(HOME, None)
     assert terms == ("CasaTerm",) and [r.from_text for r in rules] == ["c"]
 
 
@@ -261,7 +261,7 @@ def test_terms_are_ordered_manual_first_then_by_use(engine):
         add("manual-mine", ANA, "manual")
         add("learned-house-hot", None, "learned", hits=50)
         s.commit()
-    terms, _ = vocab.lists_for(HOME, ANA)
+    terms, *_ = vocab.lists_for(HOME, ANA)
     assert terms == (  # a tie goes to the person: manual-mine before manual-house
         "manual-mine", "manual-house", "learned-house-hot", "learned-hot", "learned-recent",
         "learned-cold",
@@ -273,7 +273,7 @@ def test_a_tie_goes_to_the_newest_so_a_fresh_manual_term_is_sent_first(engine):
         vocab.add_term(HOME, ANA, term)
     for from_ in ("r1", "r2", "r3"):
         vocab.add_rule(HOME, ANA, from_, "x")
-    terms, rules = vocab.lists_for(HOME, ANA)
+    terms, rules, _ = vocab.lists_for(HOME, ANA)
     assert terms == ("fresh", "old2", "old1")
     assert [r.from_text for r in rules] == ["r3", "r2", "r1"]
 
@@ -283,7 +283,7 @@ def test_the_person_wins_a_duplicate_term_and_rule(engine):
     vocab.add_term(HOME, ANA, "main", source="learned")
     vocab.add_rule(HOME, None, "Mine", "casa")
     vocab.add_rule(HOME, ANA, "mine", "main")
-    terms, rules = vocab.lists_for(HOME, ANA)
+    terms, rules, _ = vocab.lists_for(HOME, ANA)
     assert terms == ("main",)  # the person's spelling, though the household's is manual
     assert [(r.from_text, r.to_text) for r in rules] == [("mine", "main")]
     assert vocab.lists_for(HOME, None)[0] == ("Main",)
@@ -296,7 +296,7 @@ def test_a_term_in_both_lists_ranks_by_its_best_source_and_is_spelled_as_the_per
     with Session(engine) as s:
         s.exec(update(VocabularyTermRecord).where(VocabularyTermRecord.term == "hot").values(hits=9))
         s.commit()
-    terms, _ = vocab.lists_for(HOME, ANA)
+    terms, *_ = vocab.lists_for(HOME, ANA)
     assert terms == ("alfa", "hot")  # manual somewhere beats the hot learned one; no duplicate
 
 
@@ -314,7 +314,7 @@ def test_the_lists_are_capped_and_rule_ids_are_r_plus_the_row_id(engine):
                 source="manual",
             ))
         s.commit()
-    terms, rules = vocab.lists_for(HOME, ANA)
+    terms, rules, _ = vocab.lists_for(HOME, ANA)
     assert len(terms) == vocab.MAX_TERMS_SENT == 100
     assert len(rules) == vocab.MAX_RULES_SENT == 200
     assert all(r.from_text.startswith("p") for r in rules)  # personal first, so they fill it
@@ -335,6 +335,41 @@ def test_mark_rules_used_bumps_only_known_ids_of_the_home(engine):
     assert rows[view["id"]] is not None and rows[other["id"]] is None
     vocab.mark_rules_used("another-home", [f"r{other['id']}"])
     assert vocab.list_rules(HOME, BEA)[0]["last_used_at"] is None
+
+
+def test_the_lists_keep_the_row_ids_of_the_terms_in_the_order_sent(engine):
+    mine = vocab.add_term(HOME, ANA, "mine", "learned")[0]
+    house = vocab.add_term(HOME, None, "house")[0]
+    both_house = vocab.add_term(HOME, None, "Both")[0]
+    both_mine = vocab.add_term(HOME, ANA, "both", "learned")[0]
+    vocab.add_term(HOME, BEA, "theirs")
+    lists = vocab.lists_for(HOME, ANA)
+    assert lists.vocabulary == ("both", "house", "mine")  # manual first, then the learned ones
+    # The id is the row that was spelled out: the person's copy of a term in both lists.
+    assert lists.term_ids == (both_mine["id"], house["id"], mine["id"])
+    assert both_house["id"] not in lists.term_ids
+    assert len(lists.term_ids) == len(lists.vocabulary)
+
+
+def test_mark_terms_used_bumps_only_learned_terms_of_the_home_by_id(engine):
+    learned = vocab.add_term(HOME, ANA, "learned", "learned")[0]
+    manual = vocab.add_term(HOME, ANA, "manual")[0]
+    other = vocab.add_term(HOME, BEA, "other", "learned")[0]
+    vocab.mark_terms_used(HOME, [learned["id"], manual["id"], 99999])
+    used = {t["id"]: t["last_used_at"] for t in vocab.list_terms(HOME, ANA)}
+    assert used[learned["id"]] is not None and used[manual["id"]] is None  # manual never expires
+    vocab.mark_terms_used("another-home", [other["id"]])
+    vocab.mark_terms_used(HOME, [])
+    assert vocab.list_terms(HOME, BEA)[0]["last_used_at"] is None
+
+
+def test_mark_terms_used_never_raises(engine, monkeypatch, caplog):
+    def boom():
+        raise RuntimeError("SENTINEL-TEXT")
+
+    monkeypatch.setattr(vocab, "get_engine", boom)
+    vocab.mark_terms_used(HOME, [1])
+    assert "SENTINEL-TEXT" not in caplog.text and "RuntimeError" in caplog.text
 
 
 def test_mark_rules_used_never_raises(engine, monkeypatch, caplog):
