@@ -1311,6 +1311,19 @@ Sin audio 10 s, o pasados 120 s, la toma termina como con `end`. Con el STT apag
 
 **Escuchar una respuesta ya terminada: `POST /conversations/{id}/messages/{message_id}/speech`**, con el `id` de esa respuesta en el historial: el `message_id` de su `turn_end` (§5, #465) si lo trae, o si no el de `GET …/messages`. El `message_id` de un `POST …/messages` (y el `id` de su `message` por `/events`) es el de tu mensaje, no el de la respuesta, y aquí da 404. Devuelve en streaming el audio como cuerpo de la respuesta (`audio/L16;rate=24000;channels=1`, el mismo PCM). No pasa por `/events`. El TTS solo se paga cuando alguien pulsa «escuchar». `404 message_not_found` si no es una respuesta del agente que puedas ver; `503 tts_unavailable` con el TTS `off` o caído. Si el TTS deja de dar audio 30 s (`PUSH_TTS_DRAIN_TIMEOUT_S`), el cuerpo termina ahí.
 
+### Learning from the person's corrections: `POST /me/vocabulary/corrections`
+
+A client that lets the person edit a dictated text before sending it can let the gateway learn from the edit. Only a **personal device** (`conversations:write`; a household device or the machine is `403 person_required`) and only when the person's last dictated `transcription` on that device came from the Fogar Transcriber with vocabulary support: with ElevenLabs, a fallback to it or an older transcriber the answer is the empty one and nothing is counted.
+
+```json
+{"dictated": "haz un rebase sobre Mine", "edited": "haz un rebase sobre main", "applied_replacements": ["r12"]}
+```
+
+- `dictated`: what the person saw (the `transcription` text); `edited`: what they finally sent. **Send only the changed fragments with a few words of context, never whole documents**: each is at most 2048 bytes. `applied_replacements`: the ids the `transcription` carried (at most 20; unknown or other people's ids are ignored). The 422 for a body that does not fit never echoes a text.
+- Answer `200`: `{"learned": {"terms": [{"id", "term"}], "replacements": [{"id", "from", "to"}]}, "retired": ["r12"]}`, all empty when nothing was learned or learning was skipped (also when the transcriber is down). Use it for the «Aprendido · Deshacer» notice: `learned[].id` is the row id of `/me/vocabulary` and `/me/vocabulary/replacements`, so **Deshacer** is a `DELETE` of that row; `retired` are the `r<id>` of rules the person has undone twice (learned ones are deleted and not relearned for 60 days).
+- A term is learned the second time the same correction is made, a replacement rule the third; what is learned and unused for 60 days is forgotten. The call shares the person's write budget (30 a minute, `429 too_many_writes`).
+- Nothing of the texts is ever logged or written to `audit_events`; the audit row only says that a row was learned or retired.
+
 ---
 
 ## 17. Puente de Home Assistant (`/ws/ha`)
