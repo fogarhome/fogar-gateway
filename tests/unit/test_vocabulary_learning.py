@@ -189,6 +189,55 @@ def test_a_learned_term_with_everything_manual_at_the_cap_is_refused_and_keeps_c
     assert counter(engine).count == 2  # still due: learned as soon as there is room
 
 
+# --- the counters of a person are bounded (S1) ----------------------------------------------------
+
+
+def _fill_candidates(engine, n, *, blocked=0, user=ANA):
+    """`n` counter rows of `user`: `c0` is the oldest; the first `blocked` ones are blocked."""
+    with Session(engine) as s:
+        for i in range(n):
+            seen = NOW - timedelta(days=n - i)
+            s.add(VocabularyCandidateRecord(
+                home_id=HOME, user_id=user, kind="vocabulary", heard=f"h{i}", heard_key=f"h{i}",
+                term=f"c{i}", term_key=f"c{i}", count=1, first_seen=seen, last_seen=seen,
+                blocked_until=NOW + timedelta(days=5) if i < blocked else None,
+            ))
+        s.commit()
+
+
+def test_a_person_keeps_at_most_500_counters_and_the_oldest_unblocked_goes_first(engine):
+    assert learning.MAX_CANDIDATES == 500
+    _fill_candidates(engine, 500, blocked=2)
+    _fill_candidates(engine, 3, user=BEA)  # another person's rows are not counted nor touched
+    teach(term_candidate())
+    mine = [r for r in rows(engine, VocabularyCandidateRecord) if r.user_id == ANA]
+    assert len(mine) == 500
+    terms = {r.term for r in mine}
+    assert TERM in terms
+    assert {"c0", "c1"} <= terms  # blocked, however old: kept
+    assert "c2" not in terms and "c3" in terms  # the oldest unblocked one made room
+    assert len([r for r in rows(engine, VocabularyCandidateRecord) if r.user_id == BEA]) == 3
+    teach(rule_candidate())
+    teach(rule_candidate())  # a pair already counted needs no room: nothing else is forgotten
+    assert len([r for r in rows(engine, VocabularyCandidateRecord) if r.user_id == ANA]) == 500
+    assert counter(engine, "replacement").count == 2
+    assert "c3" not in {r.term for r in rows(engine, VocabularyCandidateRecord)}  # gone with the 1st
+    assert "c4" in {r.term for r in rows(engine, VocabularyCandidateRecord)}
+
+
+def test_with_every_counter_blocked_at_the_cap_nothing_new_is_counted(engine):
+    _fill_candidates(engine, 500, blocked=500)
+    assert teach(term_candidate(), term_candidate()) == learning.NOTHING
+    assert len(rows(engine, VocabularyCandidateRecord)) == 500
+    assert TERM not in {r.term for r in rows(engine, VocabularyCandidateRecord)}
+
+
+def test_a_correction_makes_at_most_ten_new_counters(engine):
+    many = [term_candidate(f"heard{i}", f"word{i}") for i in range(30)]
+    teach(*many)
+    assert len(rows(engine, VocabularyCandidateRecord)) == 10
+
+
 # --- undo (C-G12) ------------------------------------------------------------------------------------
 
 

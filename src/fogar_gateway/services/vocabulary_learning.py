@@ -61,6 +61,8 @@ EXPIRE_DAYS: Final = 60
 PRUNE_EVERY_S: Final = 86_400
 FINALS_TTL_S: Final = 1800.0  # 30 minutes: a dictation is often corrected long after it was said
 FINALS_MAX: Final = 1024
+MAX_CANDIDATES: Final = 500  # counter rows per person; blocked ones are kept
+NEW_PER_CALL: Final = tc.MAX_CANDIDATES  # candidates looked at per correction (so new rows)
 
 
 class LastFinals:
@@ -133,13 +135,13 @@ def _known(home_id: str, user_id: str, c: tc.Candidate, now: datetime) -> bool:
                 )
                 session.commit()
             return bool(found)
-        found = session.exec(
+        same_from = session.exec(
             select(rules.id, rules.user_id, rules.to_text).where(
                 rules.home_id == home_id, _owners(rules, user_id),
                 rules.from_key == vocab.key_of(c.heard),
             )
         ).all()
-        own = [row_id for row_id, owner, to_text in found if owner == user_id and to_text == c.term]
+        own = [row_id for row_id, owner, to_text in same_from if owner == user_id and to_text == c.term]
         if own:
             session.execute(
                 update(rules).where(col(rules.id).in_(own)).values(last_used_at=now)
@@ -147,7 +149,7 @@ def _known(home_id: str, user_id: str, c: tc.Candidate, now: datetime) -> bool:
             session.commit()
         # A rule with this `from` and another `to` is not replaced by a correction: the person
         # edits or deletes it themselves, so nothing is counted for it either.
-        return bool(found)
+        return bool(same_from)
 
 
 def _count(home_id: str, user_id: str, c: tc.Candidate, now: datetime) -> bool:
@@ -164,7 +166,7 @@ def _count(home_id: str, user_id: str, c: tc.Candidate, now: datetime) -> bool:
         heard_key=vocab.key_of(c.heard), term=c.term, term_key=vocab.key_of(c.term),
         count=1, first_seen=now, last_seen=now,
     )
-    upsert = upsert.on_conflict_do_update(
+    upsert_row = upsert.on_conflict_do_update(
         index_elements=[table.c.home_id, table.c.user_id, table.c.kind, table.c.heard_key,
                         table.c.term_key],
         set_={
@@ -173,10 +175,70 @@ def _count(home_id: str, user_id: str, c: tc.Candidate, now: datetime) -> bool:
             "blocked_until": case((blocked, table.c.blocked_until), else_=None),
         },
     ).returning(table.c.count, table.c.blocked_until)
+    cands: Any = VocabularyCandidateRecord
     with Session(get_engine()) as session:
-        count, still_blocked = session.execute(upsert).one()
+        known = session.exec(
+            select(cands.id).where(
+                cands.home_id == home_id, cands.user_id == user_id, cands.kind == c.kind,
+                cands.heard_key == vocab.key_of(c.heard), cands.term_key == vocab.key_of(c.term),
+            )
+        ).first()
+        if known is None and not _make_room(session, home_id, user_id, now):
+            return False  # a person with nothing but blocked pairs at the cap counts nothing new
+        count, still_blocked = session.execute(upsert_row).one()
         session.commit()
     return still_blocked is None and count >= THRESHOLD[c.kind]
+
+
+def _make_room(session: Session, home_id: str, user_id: str, now: datetime) -> bool:
+    """A person keeps at most `MAX_CANDIDATES` rows: at the cap the oldest one not blocked (by
+    `last_seen`) is deleted for a new one. False when they are all blocked. Soft under
+    concurrency, like the cap of the terms."""
+    cands: Any = VocabularyCandidateRecord
+    mine = (cands.home_id == home_id, cands.user_id == user_id)
+    if session.exec(select(func.count()).select_from(cands).where(*mine)).one() < MAX_CANDIDATES:
+        return True
+    oldest = session.exec(
+        select(cands.id)
+        .where(*mine, or_(col(cands.blocked_until).is_(None), cands.blocked_until <= now))
+        .order_by(cands.last_seen, cands.id).limit(1)
+    ).first()
+    if oldest is None:
+        return False
+    session.execute(delete(cands).where(col(cands.id) == oldest))
+    return True
+
+
+def _block(
+    session: Session, home_id: str, user_id: str, kind: str, heard: str, term: str, now: datetime
+) -> None:
+    """Blocks a pair for `BLOCK_DAYS` (nothing is counted for it until then), in the caller's
+    transaction: one upsert, whatever row there was. The block outranks the cap: with every row
+    blocked it is still written."""
+    table: Any = VocabularyCandidateRecord.__table__  # type: ignore[attr-defined]
+    until = now + timedelta(days=BLOCK_DAYS)
+    heard_key, term_key = vocab.key_of(heard), vocab.key_of(term)
+    exists = session.execute(
+        select(table.c.id).where(
+            table.c.home_id == home_id, table.c.user_id == user_id, table.c.kind == kind,
+            table.c.heard_key == heard_key, table.c.term_key == term_key,
+        )
+    ).first()
+    if exists is None:
+        _make_room(session, home_id, user_id, now)
+    session.execute(
+        sqlite_insert(table)
+        .values(
+            home_id=home_id, user_id=user_id, kind=kind, heard=heard, heard_key=heard_key,
+            term=term, term_key=term_key, count=0, first_seen=now, last_seen=now,
+            blocked_until=until,
+        )
+        .on_conflict_do_update(
+            index_elements=[table.c.home_id, table.c.user_id, table.c.kind, table.c.heard_key,
+                            table.c.term_key],
+            set_={"count": 0, "last_seen": now, "blocked_until": until},
+        )
+    )
 
 
 def _forget(home_id: str, user_id: str, c: tc.Candidate) -> None:
@@ -213,7 +275,7 @@ def _learn(home_id: str, user_id: str, c: tc.Candidate) -> dict[str, Any] | None
 def _undo(home_id: str, user_id: str, ref: vocab.RuleRef, now: datetime) -> bool:
     """The person reverted rule `ref`: one more undo; a learned rule at `UNDO_LIMIT` is deleted
     and its pair blocked for `BLOCK_DAYS`. True when it was retired."""
-    rules, cands = VocabularyReplacementRecord, VocabularyCandidateRecord
+    rules = VocabularyReplacementRecord
     with Session(get_engine()) as session:
         rule = session.exec(
             select(rules).where(rules.id == ref.row_id, rules.home_id == home_id,
@@ -224,23 +286,7 @@ def _undo(home_id: str, user_id: str, ref: vocab.RuleRef, now: datetime) -> bool
         rule.undo_count += 1
         retired = rule.undo_count >= UNDO_LIMIT and rule.source == "learned"
         if retired:
-            blocked = session.exec(
-                select(cands).where(
-                    cands.home_id == home_id, cands.user_id == user_id,
-                    cands.kind == "replacement", cands.heard_key == rule.from_key,
-                    cands.term_key == vocab.key_of(rule.to_text),
-                )
-            ).first()
-            if blocked is None:
-                blocked = cands(
-                    home_id=home_id, user_id=user_id, kind="replacement", heard=rule.from_text,
-                    heard_key=rule.from_key, term=rule.to_text,
-                    term_key=vocab.key_of(rule.to_text), first_seen=now, last_seen=now,
-                )
-                session.add(blocked)
-            blocked.count = 0
-            blocked.last_seen = now
-            blocked.blocked_until = now + timedelta(days=BLOCK_DAYS)
+            _block(session, home_id, user_id, "replacement", rule.from_text, rule.to_text, now)
             session.delete(rule)
         session.commit()
         return retired
@@ -261,7 +307,7 @@ def apply(
     terms: list[dict[str, Any]] = []
     rules: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
-    for c in answer.candidates:
+    for c in answer.candidates[:NEW_PER_CALL]:
         pair = (c.kind, vocab.key_of(c.heard), vocab.key_of(c.term))
         if pair in seen:
             continue  # the transcriber says each pair once; a pair is never counted twice at once
