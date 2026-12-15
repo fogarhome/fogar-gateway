@@ -45,6 +45,19 @@ def _reset_gateway_stats():
 
 
 @pytest.fixture(autouse=True)
+def _reset_vocabulary_learning():
+    """Which devices last heard a fogar final and whether the transcriber has the candidates
+    endpoint are per process (G2): they must not leak between tests."""
+    from fogar_gateway.services import transcriber_candidates, vocabulary_learning
+
+    vocabulary_learning.finals.reset()
+    transcriber_candidates.client.reset()
+    yield
+    vocabulary_learning.finals.reset()
+    transcriber_candidates.client.reset()
+
+
+@pytest.fixture(autouse=True)
 def _reset_audit_state():
     """El límite de filas de deny por actor y minuto y los contadores de la auditoría son de
     proceso: no deben filtrarse entre tests."""

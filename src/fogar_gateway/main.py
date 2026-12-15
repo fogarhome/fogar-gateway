@@ -99,6 +99,7 @@ from fogar_gateway.services.tools.calls import ToolCalls
 from fogar_gateway.services.tools.catalog import ToolCatalog
 from fogar_gateway.services.tools.plugin_link import PluginLink
 from fogar_gateway.services.tools.store import load_settings as load_tool_settings
+from fogar_gateway.services.vocabulary_learning import prune_vocabulary_loop
 
 configure_logging(settings.LOG_FORMAT)
 logger = logging.getLogger(__name__)
@@ -281,6 +282,10 @@ async def _lifespan_body(app: FastAPI):
     )
     # La auditoría unificada de la autorización: se poda al arrancar y una vez al día.
     app.state.audit_prune = asyncio.create_task(prune_audit_loop(), name="audit-prune")
+    # What was learned and nobody uses (G2), and the candidates not seen in a while: same rhythm.
+    app.state.vocabulary_prune = asyncio.create_task(
+        prune_vocabulary_loop(), name="vocabulary-prune"
+    )
     # Las herramientas de los aparatos para el agente (#480): el catálogo vivo, las llamadas y el
     # enlace con el plugin Fogar de OpenClaw, y la poda diaria de su registro.
     tool_catalog = ToolCatalog()
@@ -361,6 +366,7 @@ async def _lifespan_body(app: FastAPI):
             await td.cancel(app.state.ha_actions_prune, "poda del registro de la casa")
             await td.cancel(app.state.tools_prune, "poda del registro de herramientas")
             await td.cancel(app.state.audit_prune, "poda de la auditoría")
+            await td.cancel(app.state.vocabulary_prune, "caducidad del vocabulario")
             await td.cancel(app.state.plugin_check, "consulta de versiones del plugin")
             await td.step(plugin_updates.aclose(), "instalación del plugin Fogar")
             # Antes que OpenClaw: sus llamadas en vuelo se cierran y se registran.

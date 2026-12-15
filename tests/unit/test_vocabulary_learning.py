@@ -1,0 +1,369 @@
+"""Learning from corrections (G2): `services/vocabulary_learning.py` — thresholds (C-G11), undo
+and the 60-day block (C-G12), expiry, only-from-fogar (C-G10) and privacy (C-G13)."""
+
+import logging
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from sqlmodel import Session, SQLModel, create_engine, select
+
+from fogar_gateway.db import database
+from fogar_gateway.db.models import (
+    DEFAULT_HOME_ID,
+    UserRecord,
+    VocabularyCandidateRecord,
+    VocabularyReplacementRecord,
+    VocabularyTermRecord,
+)
+from fogar_gateway.services import transcriber_candidates as tc
+from fogar_gateway.services import vocabulary as vocab
+from fogar_gateway.services import vocabulary_learning as learning
+
+HOME = DEFAULT_HOME_ID
+ANA, BEA = "ana", "bea"
+NOW = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
+# Unique strings that must never reach a log.
+HEARD, TERM = "Zq7Oido", "Zq7Main"
+DICTATED, EDITED = "haz un rebase sobre Zq7Oido", "haz un rebase sobre Zq7Main"
+
+
+@pytest.fixture()
+def engine(monkeypatch, tmp_path):
+    eng = create_engine(
+        f"sqlite:///{tmp_path / 'gateway.db'}", connect_args={"check_same_thread": False},
+        hide_parameters=True,
+    )
+    SQLModel.metadata.create_all(eng)
+    monkeypatch.setattr(database, "_engine", eng)
+    with Session(eng) as s:
+        for uid in (ANA, BEA):
+            s.add(UserRecord(id=uid, username=uid, display_name=uid, password_hash="x"))
+        s.commit()
+    yield eng
+    eng.dispose()
+
+
+def term_candidate(heard=HEARD, term=TERM) -> tc.Candidate:
+    return tc.Candidate("vocabulary", heard, term, 0.5)
+
+
+def rule_candidate(heard=HEARD, term=TERM) -> tc.Candidate:
+    return tc.Candidate("replacement", heard, term, 0.5)
+
+
+def teach(*candidates, user=ANA, undone=(), sent=(), now=NOW) -> learning.Outcome:
+    return learning.apply(HOME, user, tc.Answer(tuple(candidates), tuple(undone)), list(sent), now)
+
+
+def rows(engine, model):
+    with Session(engine) as s:
+        return list(s.exec(select(model).order_by(model.id)).all())
+
+
+def counter(engine, kind="vocabulary"):
+    found = [r for r in rows(engine, VocabularyCandidateRecord) if r.kind == kind]
+    return found[0] if found else None
+
+
+# --- thresholds (C-G11) ----------------------------------------------------------------------------
+
+
+def test_a_term_is_learned_the_second_time_not_the_first(engine):
+    assert teach(term_candidate()) == learning.NOTHING
+    assert rows(engine, VocabularyTermRecord) == []
+    assert counter(engine).count == 1
+
+    outcome = teach(term_candidate())
+    [term] = rows(engine, VocabularyTermRecord)
+    assert (term.term, term.source, term.user_id) == (TERM, "learned", ANA)
+    assert outcome.terms == ({"id": term.id, "term": TERM},)
+    assert outcome.rules == () and outcome.retired == ()
+    assert counter(engine) is None  # a learned candidate's row is gone
+
+
+def test_a_rule_is_learned_the_third_time(engine):
+    for _ in range(2):
+        assert teach(rule_candidate()) == learning.NOTHING
+    assert rows(engine, VocabularyReplacementRecord) == []
+    assert counter(engine, "replacement").count == 2
+
+    outcome = teach(rule_candidate())
+    [rule] = rows(engine, VocabularyReplacementRecord)
+    assert (rule.from_text, rule.to_text, rule.source, rule.user_id) == (HEARD, TERM, "learned", ANA)
+    assert outcome.rules == ({"id": rule.id, "from": HEARD, "to": TERM},)
+    assert outcome.terms == ()
+    # The learned rule is what `start` carries from now on.
+    assert [r.from_text for r in vocab.lists_for(HOME, ANA)[1]] == [HEARD]
+
+
+def test_the_pair_is_counted_case_insensitively_and_per_person_and_kind(engine):
+    teach(term_candidate("Mine", "main"))
+    teach(term_candidate("mine", "MAIN"))  # the same pair in other case
+    assert [t.term for t in rows(engine, VocabularyTermRecord)] == ["MAIN"]
+
+    teach(term_candidate("x", "y"), user=ANA)
+    teach(term_candidate("x", "y"), user=BEA)  # another person: own counter
+    teach(rule_candidate("x", "y"), user=ANA)  # another kind: own counter
+    assert len(rows(engine, VocabularyCandidateRecord)) == 3
+    assert [t.term for t in rows(engine, VocabularyTermRecord)] == ["MAIN"]
+
+
+def test_a_pair_twice_in_one_answer_counts_once(engine):
+    teach(term_candidate(), term_candidate())
+    assert counter(engine).count == 1
+
+
+def test_a_term_already_known_is_not_counted_and_its_use_is_noted(engine):
+    own, _ = vocab.add_term(HOME, ANA, TERM)
+    house, _ = vocab.add_term(HOME, None, TERM.upper())
+    for _ in range(3):
+        teach(term_candidate())
+    assert rows(engine, VocabularyCandidateRecord) == []
+    assert [t.hits for t in rows(engine, VocabularyTermRecord)] == [3, 3]
+    assert all(t.last_used_at == NOW for t in rows(engine, VocabularyTermRecord))
+    assert len(rows(engine, VocabularyTermRecord)) == 2 and own["id"] != house["id"]
+
+
+def test_a_rule_already_known_is_not_counted_and_a_rule_with_another_to_is_left_alone(engine):
+    vocab.add_rule(HOME, ANA, HEARD, TERM)
+    vocab.add_rule(HOME, None, "otra", "cosa")
+    for _ in range(3):
+        teach(rule_candidate(), rule_candidate("OTRA", "distinta"))
+    assert rows(engine, VocabularyCandidateRecord) == []
+    mine, house = rows(engine, VocabularyReplacementRecord)
+    assert mine.last_used_at == NOW and house.last_used_at is None
+    assert (house.to_text, len(rows(engine, VocabularyReplacementRecord))) == ("cosa", 2)
+
+
+# --- caps reuse G1's rules ---------------------------------------------------------------------------
+
+
+def test_a_learned_term_at_the_cap_forgets_the_least_used_learned_one(engine):
+    for i in range(vocab.MAX_PER_OWNER):
+        vocab.add_term(HOME, ANA, f"w{i}", "learned" if i else "manual")
+    teach(term_candidate())
+    teach(term_candidate())
+    terms = [t.term for t in rows(engine, VocabularyTermRecord)]
+    assert len(terms) == vocab.MAX_PER_OWNER and TERM in terms and "w0" in terms and "w1" not in terms
+
+
+def test_a_learned_term_with_everything_manual_at_the_cap_is_refused_and_keeps_counting(engine):
+    for i in range(vocab.MAX_PER_OWNER):
+        vocab.add_term(HOME, ANA, f"w{i}")
+    teach(term_candidate())
+    assert teach(term_candidate()) == learning.NOTHING
+    assert len(rows(engine, VocabularyTermRecord)) == vocab.MAX_PER_OWNER
+    assert counter(engine).count == 2  # still due: learned as soon as there is room
+
+
+# --- undo (C-G12) ------------------------------------------------------------------------------------
+
+
+def _learned_rule(engine, user=ANA):
+    view, _ = vocab.add_rule(HOME, user, HEARD, TERM, "learned")
+    return vocab.RuleRef(f"r{view['id']}", view["id"], HEARD, TERM, mine=user is not None)
+
+
+def test_two_undos_retire_a_learned_rule_and_block_the_pair_for_sixty_days(engine):
+    ref = _learned_rule(engine)
+    assert teach(undone=[ref.id], sent=[ref]) == learning.NOTHING  # one undo: kept
+    assert rows(engine, VocabularyReplacementRecord)[0].undo_count == 1
+
+    outcome = teach(undone=[ref.id], sent=[ref])
+    assert outcome.retired == (ref.id,)
+    assert rows(engine, VocabularyReplacementRecord) == []
+    blocked = counter(engine, "replacement")
+    assert blocked.blocked_until == NOW + timedelta(days=60) and blocked.count == 0
+
+    # The same correction, as often as it comes, does not bring the rule back during the block…
+    soon = NOW + timedelta(days=59)
+    for _ in range(5):
+        assert teach(rule_candidate(), now=soon) == learning.NOTHING
+    assert rows(engine, VocabularyReplacementRecord) == []
+    assert counter(engine, "replacement").count == 0
+    # …and counts again once it has run out.
+    later = NOW + timedelta(days=61)
+    for _ in range(2):
+        assert teach(rule_candidate(), now=later) == learning.NOTHING
+    assert teach(rule_candidate(), now=later).rules
+
+
+def test_a_manual_rule_is_never_deleted_by_undoing_it(engine):
+    view, _ = vocab.add_rule(HOME, ANA, HEARD, TERM)
+    ref = vocab.RuleRef(f"r{view['id']}", view["id"], HEARD, TERM, mine=True)
+    for _ in range(4):
+        assert teach(undone=[ref.id], sent=[ref]).retired == ()
+    [rule] = rows(engine, VocabularyReplacementRecord)
+    assert rule.source == "manual" and rule.undo_count == 4
+    assert rows(engine, VocabularyCandidateRecord) == []  # nothing blocked either
+
+
+def test_the_households_rule_is_not_retired_by_one_persons_undo(engine):
+    ref = _learned_rule(engine, user=None)
+    for _ in range(3):
+        assert teach(undone=[ref.id], sent=[ref]).retired == ()
+    assert rows(engine, VocabularyReplacementRecord)[0].undo_count == 0
+
+
+def test_only_a_rule_that_was_sent_can_be_undone(engine):
+    ref = _learned_rule(engine)
+    for _ in range(3):
+        teach(undone=[ref.id], sent=[])  # the transcriber named a rule it was not given
+        teach(undone=["r999999", "junk"], sent=[ref])
+    assert rows(engine, VocabularyReplacementRecord)[0].undo_count == 0
+
+
+def test_another_persons_rule_is_not_resolved_and_not_touched(engine):
+    theirs, _ = vocab.add_rule(HOME, BEA, "a", "b", "learned")
+    mine, _ = vocab.add_rule(HOME, ANA, "c", "d", "learned")
+    house, _ = vocab.add_rule(HOME, None, "e", "f")
+    ids = [f"r{theirs['id']}", f"r{mine['id']}", f"r{house['id']}", "r", "rx", "r1;", " r1", f"r{2**64}"]
+    got = vocab.rules_by_ids(HOME, ANA, ids, 10)
+    assert [(r.id, r.mine) for r in got] == [(f"r{mine['id']}", True), (f"r{house['id']}", False)]
+    assert vocab.rules_by_ids(HOME, ANA, [f"r{mine['id']}"] * 5 + [f"r{house['id']}"], 1)[0].mine
+    assert len(vocab.rules_by_ids(HOME, ANA, [f"r{mine['id']}", f"r{house['id']}"], 1)) == 1
+    assert vocab.rules_by_ids("elsewhere", ANA, [f"r{mine['id']}"], 10) == []
+
+
+# --- expiry ---------------------------------------------------------------------------------------------
+
+
+def test_prune_forgets_what_nobody_uses_but_never_a_manual_row(engine):
+    old, recent = NOW - timedelta(days=61), NOW - timedelta(days=59)
+    with Session(engine) as s:
+        def term(text, source, created, used=None):
+            s.add(VocabularyTermRecord(
+                home_id=HOME, user_id=ANA, term=text, term_key=text.lower(), source=source,
+                created_at=created, last_used_at=used,
+            ))
+
+        def rule(text, source, created, used=None):
+            s.add(VocabularyReplacementRecord(
+                home_id=HOME, user_id=ANA, from_text=text, from_key=text.lower(), to_text="x",
+                source=source, created_at=created, last_used_at=used,
+            ))
+
+        for add in (term, rule):
+            add("manual-old", "manual", old)  # kept: typed by the person
+            add("learned-stale", "learned", old)  # never used, created long ago
+            add("learned-lapsed", "learned", old, old)  # last used long ago
+            add("learned-used", "learned", old, recent)  # created long ago but used lately
+            add("learned-new", "learned", recent)
+        for heard, seen, blocked in (
+            ("stale", old, None), ("fresh", recent, None), ("expired-block", old, old),
+            ("blocked", old, NOW + timedelta(days=3)),
+        ):
+            s.add(VocabularyCandidateRecord(
+                home_id=HOME, user_id=ANA, kind="vocabulary", heard=heard, heard_key=heard,
+                term="t", term_key="t", count=1, first_seen=seen, last_seen=seen,
+                blocked_until=blocked,
+            ))
+        s.commit()
+
+    assert learning.prune(NOW) == 2 * 2 + 2
+    kept = {"manual-old", "learned-used", "learned-new"}
+    assert {t.term for t in rows(engine, VocabularyTermRecord)} == kept
+    assert {r.from_text for r in rows(engine, VocabularyReplacementRecord)} == kept
+    assert {c.heard for c in rows(engine, VocabularyCandidateRecord)} == {"fresh", "blocked"}
+    assert learning.prune(NOW) == 0
+
+
+# --- only from fogar (C-G10) ----------------------------------------------------------------------------
+
+
+def test_the_last_final_of_a_device_is_remembered_for_ten_minutes_and_bounded():
+    now = [100.0]
+    seen = learning.LastFinals(clock=lambda: now[0])
+    assert not seen.supported("tv")  # no final yet
+    seen.note("tv", True)
+    seen.note("phone", False)
+    assert seen.supported("tv") and not seen.supported("phone")
+    now[0] += learning.FINALS_TTL_S
+    assert seen.supported("tv")
+    now[0] += 1
+    assert not seen.supported("tv")
+    seen.note("tv", True)
+    seen.note("tv", False)  # the latest final wins: a fallback to ElevenLabs
+    assert not seen.supported("tv")
+    for i in range(learning.FINALS_MAX + 5):
+        seen.note(f"d{i}", True)
+    assert len(seen._seen) == learning.FINALS_MAX and not seen.supported("d0")
+
+
+class FakeCandidates:
+    """Stands for `CandidatesClient`: records its calls."""
+
+    def __init__(self, answer=None, unsupported=False):
+        self.answer, self.unsupported, self.calls = answer, unsupported, []
+
+    async def fetch(self, dictated, edited, applied):
+        self.calls.append((dictated, edited, list(applied)))
+        return self.answer
+
+
+async def run(fake, *, device="dev", user=ANA, dictated=DICTATED, edited=EDITED, ids=()):
+    return await learning.correct(device, HOME, user, dictated, edited, ids, candidates=fake)
+
+
+async def test_nothing_is_sent_or_counted_unless_the_last_final_was_a_fogar_one(engine):
+    fake = FakeCandidates(tc.Answer((term_candidate(),), ()))
+    for noted in (None, False):  # no recent final / ElevenLabs, a fallback or an old transcriber
+        if noted is not None:
+            learning.finals.note("dev", noted)
+        for _ in range(3):
+            assert await run(fake) == learning.NOTHING
+    assert fake.calls == [] and rows(engine, VocabularyCandidateRecord) == []
+
+    learning.finals.note("dev", True)
+    await run(fake)
+    assert len(fake.calls) == 1 and counter(engine).count == 1
+    learning.finals.note("dev", False)  # the next dictation fell back to ElevenLabs
+    await run(fake)
+    assert len(fake.calls) == 1 and counter(engine).count == 1
+
+
+async def test_nothing_is_sent_when_the_endpoint_is_known_to_be_off_or_nothing_changed(engine):
+    learning.finals.note("dev", True)
+    assert await run(FakeCandidates(unsupported=True)) == learning.NOTHING
+    fake = FakeCandidates(tc.Answer((term_candidate(),), ()))
+    assert await run(fake, edited=DICTATED) == learning.NOTHING
+    assert fake.calls == []
+
+
+async def test_it_sends_the_rules_that_were_applied_and_learns_through_the_whole_path(engine):
+    learning.finals.note("dev", True)
+    mine, _ = vocab.add_rule(HOME, ANA, "a", "b")
+    theirs, _ = vocab.add_rule(HOME, BEA, "c", "d")
+    fake = FakeCandidates(tc.Answer((term_candidate(),), ()))
+    await run(fake, ids=[f"r{mine['id']}", f"r{theirs['id']}", "r0"])
+    assert fake.calls[0][2] == [(f"r{mine['id']}", "a", "b")]  # another person's rule is not sent
+    outcome = await run(fake)
+    assert [t["term"] for t in outcome.terms] == [TERM]
+
+
+async def test_a_transcriber_that_fails_or_answers_nothing_learns_nothing(engine):
+    learning.finals.note("dev", True)
+    assert await run(FakeCandidates(None)) == learning.NOTHING
+    assert await run(FakeCandidates(tc.Answer((), ()))) == learning.NOTHING
+
+
+# --- privacy (C-G13) ---------------------------------------------------------------------------------------
+
+
+async def test_no_text_reaches_a_log_while_learning_or_failing(engine, caplog, monkeypatch):
+    learning.finals.note("dev", True)
+    fake = FakeCandidates(tc.Answer((term_candidate(), rule_candidate()), ()))
+    with caplog.at_level(logging.DEBUG):
+        for _ in range(3):  # learns the term (2nd) and the rule (3rd)
+            await run(fake)
+        # A failure whose message carries a text is logged by type only.
+        def boom(*_a):
+            raise RuntimeError(f"{DICTATED} {HEARD} {TERM}")
+
+        monkeypatch.setattr(learning, "apply", boom)
+        assert await run(fake) == learning.NOTHING
+        monkeypatch.setattr(vocab, "rules_by_ids", boom)
+        assert await run(fake) == learning.NOTHING
+        learning.prune(NOW)
+    assert "RuntimeError" in caplog.text
+    assert not any(s in caplog.text for s in (DICTATED, EDITED, HEARD, TERM, "Zq7")), caplog.text

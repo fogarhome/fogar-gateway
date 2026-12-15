@@ -26,7 +26,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
-from typing import Any, Literal, cast
+from typing import Any, Literal, NamedTuple, cast
 
 from sqlalchemy import func, or_, update
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -388,6 +388,44 @@ async def stt_lists(
     except Exception as e:  # noqa: BLE001 — boundary: a vocabulary read never stops a voice session
         logger.warning("vocabulary: could not read the lists (%s)", describe_error(e))
         return (), ()
+
+
+class RuleRef(NamedTuple):
+    """A rule a final reported applied, as the client names it back: `id` is `r<db id>`; `mine` is
+    False for the household's (a person never retires those by undoing)."""
+
+    id: str
+    row_id: int
+    from_text: str
+    to_text: str
+    mine: bool
+
+
+def rules_by_ids(home_id: str, user_id: str, ids: Iterable[str], limit: int) -> list[RuleRef]:
+    """The rules `ids` (`r<db id>`) name that are this person's own or the household's, in the
+    order given, each once, at most `limit`. Another person's id, a malformed one or one that no
+    longer exists is skipped silently: the caller cannot tell them apart (C-G5)."""
+    wanted: dict[int, str] = {}
+    for i in ids:
+        if (m := _RULE_ID.fullmatch(i)) and int(m.group(1)) not in wanted and int(m.group(1)) < 2**63:
+            wanted[int(m.group(1))] = i
+        if len(wanted) >= limit:
+            break
+    if not wanted:
+        return []
+    model = VocabularyReplacementRecord
+    with Session(get_engine()) as session:
+        rows = session.exec(
+            select(model).where(
+                col(model.id).in_(list(wanted)), model.home_id == home_id,
+                or_(col(model.user_id).is_(None), col(model.user_id) == user_id),
+            )
+        ).all()
+    by_id = {cast(int, r.id): r for r in rows}
+    return [
+        RuleRef(name, rid, by_id[rid].from_text, by_id[rid].to_text, by_id[rid].user_id is not None)
+        for rid, name in wanted.items() if rid in by_id
+    ]
 
 
 # --- usage -----------------------------------------------------------------------------------------
