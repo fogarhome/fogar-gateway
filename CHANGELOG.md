@@ -1,5 +1,42 @@
 # Changelog
 
+## [5.15.0](https://github.com/fogarhome/fogar-gateway/compare/v5.14.0...v5.15.0) (2026-12-15)
+
+### Features
+
+* «Subtítulos en vivo» switch in the dashboard voice settings ([#566](https://github.com/fogarhome/fogar-gateway/issues/566)) ([06ff4ca](https://github.com/fogarhome/fogar-gateway/commit/06ff4ca2557df94126653efa908e4d66361ae619)), references [#560](https://github.com/fogarhome/fogar-gateway/issues/560) [#561](https://github.com/fogarhome/fogar-gateway/issues/561)
+* **api:** applied voice saves record the new providers and host:port values ([776605f](https://github.com/fogarhome/fogar-gateway/commit/776605f8f6c10e0fd6fb21d35371955666aa34bf))
+* **api:** live captions (TRANSCRIBER_PARTIALS) in the dashboard voice settings ([e311942](https://github.com/fogarhome/fogar-gateway/commit/e311942356e0df92549aa982eabbd365e0a209f9))
+* **api:** only the owner changes voice providers or addresses ([1d48c38](https://github.com/fogarhome/fogar-gateway/commit/1d48c38cfeedaae3b247a22dbc40689fd9d0ba28))
+* **api:** voice settings and restart for the dashboard ([#562](https://github.com/fogarhome/fogar-gateway/issues/562)) ([5f915b1](https://github.com/fogarhome/fogar-gateway/commit/5f915b1cc77afd022cefa3f2f996fbeb3f5ee736))
+* **api:** voice settings from the dashboard (GET/verify/PUT /system/config/voice, POST /system/restart) ([9a2b701](https://github.com/fogarhome/fogar-gateway/commit/9a2b701c175e253b73878f9bf9a0634fc102499b))
+* **authz:** register system.config.read, system.config.write and system.restart ([288d3ac](https://github.com/fogarhome/fogar-gateway/commit/288d3ac39ba1eaf3a8cf4b3c6d835c6241a89f9f))
+* **system:** supervisor module to ask systemd or Docker for a gateway restart ([4d8e493](https://github.com/fogarhome/fogar-gateway/commit/4d8e493148884ac187a42251ec68c83f6ed0215b))
+* voice settings in the dashboard, applied with a restart button ([#564](https://github.com/fogarhome/fogar-gateway/issues/564)) ([9667e19](https://github.com/fogarhome/fogar-gateway/commit/9667e19774452c5ae379b70f31acb1e84c66adea)), references [#562](https://github.com/fogarhome/fogar-gateway/issues/562) [#563](https://github.com/fogarhome/fogar-gateway/issues/563) [#562](https://github.com/fogarhome/fogar-gateway/issues/562) [#563](https://github.com/fogarhome/fogar-gateway/issues/563) [#560](https://github.com/fogarhome/fogar-gateway/issues/560)
+* **web:** «Subtítulos en vivo» switch in Ajustes → Voz ([ada3b0a](https://github.com/fogarhome/fogar-gateway/commit/ada3b0a137fe824d1c37dd1c0f71ea927f231f46))
+* **web:** Ajustes → Voz section (providers, addresses, keys, verify, save, restart) ([241c488](https://github.com/fogarhome/fogar-gateway/commit/241c488751d7716560460a8f6102b328fafd6689))
+* **web:** provider label by kind (Fogar Transcriber for STT, Fogar Speaker for TTS) ([8960c68](https://github.com/fogarhome/fogar-gateway/commit/8960c68e21feff272c8c075e213ad81e02abde20))
+* **web:** voice settings API client and form rules ([01c39a5](https://github.com/fogarhome/fogar-gateway/commit/01c39a5632737a311bb0c254804b39840723731a))
+* **web:** voice settings in the dashboard (Ajustes → Voz) ([#563](https://github.com/fogarhome/fogar-gateway/issues/563)) ([040c406](https://github.com/fogarhome/fogar-gateway/commit/040c406526a87b71da268b913e08ee1ba411976c)), references [#562](https://github.com/fogarhome/fogar-gateway/issues/562) [#562](https://github.com/fogarhome/fogar-gateway/issues/562) [#560](https://github.com/fogarhome/fogar-gateway/issues/560)
+* **web:** write-only secret field and confirmation dialog components ([6ead426](https://github.com/fogarhome/fogar-gateway/commit/6ead426fda3136aa46ad79f260dd4d44e3e7aaed))
+
+### Bug Fixes
+
+* **api:** a saved STT_FALLBACK=elevenlabs without a key no longer blocks unrelated saves ([c2d2d9a](https://github.com/fogarhome/fogar-gateway/commit/c2d2d9ae9eb5df8b880f8f484cb6806fa9760184))
+* **api:** a saved voice secret is only sent to the address it was saved for ([cbd5e45](https://github.com/fogarhome/fogar-gateway/commit/cbd5e457bfc6e17caafa8bf8cdf56fdea9d15460))
+* **api:** audit every voice probe and never probe link-local or metadata addresses ([4159081](https://github.com/fogarhome/fogar-gateway/commit/41590813eb6b723b55ac685db3931c6a207ca518))
+* **api:** check the etag before the applied rows and answer a failing write with 500 write_failed ([ba9180b](https://github.com/fogarhome/fogar-gateway/commit/ba9180b93048770ce2ef3a269f173cc38f496ef2))
+* **api:** failure audit rows write all key chunks like applied ([496a684](https://github.com/fogarhome/fogar-gateway/commit/496a684bbfb3a74e11e91060c687c9c3edc65e0b))
+* **api:** keep secrets out of os.environ when validating a voice change ([eeb2dc8](https://github.com/fogarhome/fogar-gateway/commit/eeb2dc8a0e71fff52213cc65539e6542e0775ff5))
+* **api:** one restart at a time, at least 15 s apart, whoever asks ([30b42db](https://github.com/fogarhome/fogar-gateway/commit/30b42db3f3afe23ad2b725cb0fecb32461497ef6))
+* **api:** security review round 2 on voice settings and restart ([43ce424](https://github.com/fogarhome/fogar-gateway/commit/43ce424bc07a115dcf2b17ccecdc098c8a3741b1))
+* **api:** throttle a voice save only after the 428 and config_file_missing checks ([434a77f](https://github.com/fogarhome/fogar-gateway/commit/434a77f579b566d94056d3670c2ebf0177d6cc9c))
+* **api:** validate voice settings without touching os.environ ([5ec4237](https://github.com/fogarhome/fogar-gateway/commit/5ec4237e9d1704dc62f917f31f1c0d69f1322464))
+* **api:** verify details neither echo the address nor mask saved secrets ([a38f3fb](https://github.com/fogarhome/fogar-gateway/commit/a38f3fbbe0878632b63f05cbfcce42ce72532370))
+* **api:** voice secrets only over a secure transport ([594c9c4](https://github.com/fogarhome/fogar-gateway/commit/594c9c49033e25714215ab5bcf98e56c0f64964c))
+* **supervisor:** detect systemd only when systemctl exists ([1db4f84](https://github.com/fogarhome/fogar-gateway/commit/1db4f84159281eb6847f6547b252c5cbc77a1868))
+* **web:** voice settings review findings ([c38ab05](https://github.com/fogarhome/fogar-gateway/commit/c38ab05868b869a6ed3a9b706cb98e7331aa6aed))
+
 ## [5.14.0](https://github.com/fogarhome/fogar-gateway/compare/v5.13.2...v5.14.0) (2026-12-15)
 
 ### Features

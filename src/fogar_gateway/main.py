@@ -15,6 +15,8 @@ from fogar_gateway._version import __version__
 from fogar_gateway.api.announce_routes import router as announce_router
 from fogar_gateway.api.approval_routes import router as approval_router
 from fogar_gateway.api.auth_routes import router as auth_router
+from fogar_gateway.api.config_routes import ConfigState
+from fogar_gateway.api.config_routes import router as config_router
 from fogar_gateway.api.conversation_routes import router as conversation_router
 from fogar_gateway.api.dictation_routes import router as dictation_router
 from fogar_gateway.api.events_routes import router as events_router
@@ -132,6 +134,8 @@ async def lifespan(app: FastAPI):
 
 @asynccontextmanager
 async def _lifespan_body(app: FastAPI):
+    # config.env as it is when this process starts: `pending_restart` is «it is no longer this».
+    app.state.config_state = ConfigState()
     run_migrations()
     logger.info("BD inicializada")
     # Identificador fijo del gateway (#472): lo publican /.well-known y el anuncio mDNS.
@@ -454,6 +458,7 @@ app.include_router(openai_router)  # HTTP /v1/*
 app.include_router(health_router)  # HTTP /healthz, /ready
 app.include_router(auth_router)  # HTTP /auth/* (M20)
 app.include_router(system_router)  # HTTP /system/* (5.0)
+app.include_router(config_router)  # HTTP /system/config/voice, /system/restart (dashboard voice settings)
 app.include_router(home_router)  # HTTP /home, /home/users, /home/devices (5.0)
 app.include_router(announce_router)  # HTTP /home/devices/{id}/say (#471)
 app.include_router(vocabulary_router)  # HTTP /me/vocabulary*, /homes/{id}/vocabulary* (G1)

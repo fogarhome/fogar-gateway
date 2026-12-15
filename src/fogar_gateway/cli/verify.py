@@ -246,7 +246,7 @@ def _own_rejected(name: str, token: str) -> str:
     return f"{name} rechazó la conexión sin clave: este servicio exige clave."
 
 
-def _bad_url(url: str) -> bool:
+def bad_url(url: str) -> bool:
     return not url or "://" in url  # los ajustes guardan host:puerto, sin protocolo
 
 
@@ -319,7 +319,7 @@ async def verify_openclaw(host: str, port: int, token: str) -> Verdict:
 
 async def verify_fogar_stt(url: str, token: str) -> Verdict:
     name = "El servicio de STT"
-    if _bad_url(url):
+    if bad_url(url):
         return Verdict(False, "invalid", "La dirección del servicio de STT es host:puerto, sin ws://.")
     if (bad := _config_problem()) is not None:
         return bad
@@ -350,7 +350,7 @@ async def verify_fogar_stt(url: str, token: str) -> Verdict:
 
 async def verify_fogar_tts(url: str, token: str) -> Verdict:
     name = "El servicio de TTS"
-    if _bad_url(url):
+    if bad_url(url):
         return Verdict(False, "invalid", "La dirección del servicio de TTS es host:puerto, sin ws://.")
     if (bad := _config_problem()) is not None:
         return bad
