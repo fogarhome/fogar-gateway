@@ -33,6 +33,7 @@ import asyncio
 import logging
 import re
 import time
+import weakref
 from collections import OrderedDict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -374,6 +375,17 @@ def apply(
     )
 
 
+# The lock of each person with a call in flight or waiting; forgotten when nobody holds it.
+_locks: weakref.WeakValueDictionary[str, asyncio.Semaphore] = weakref.WeakValueDictionary()
+
+
+def _person_lock(user_id: str) -> asyncio.Semaphore:
+    lock = _locks.get(user_id)
+    if lock is None:
+        lock = _locks[user_id] = asyncio.Semaphore(1)
+    return lock
+
+
 async def correct(
     device_id: str, home_id: str, user_id: str, dictated: str, edited: str,
     applied_ids: Iterable[str], *, candidates: tc.CandidatesClient = tc.client,
@@ -388,9 +400,13 @@ async def correct(
         sent = await asyncio.to_thread(
             vocab.rules_by_ids, home_id, user_id, applied_ids, tc.MAX_APPLIED
         )
-        answer = await candidates.fetch(
-            dictated, edited, [(r.id, r.from_text, r.to_text) for r in sent]
-        )
+        # One call to the transcriber at a time per person: a client in a loop cannot pile up
+        # requests on it (the rest of its corrections wait their turn, each bounded by the
+        # client's own timeout).
+        async with _person_lock(user_id):
+            answer = await candidates.fetch(
+                dictated, edited, [(r.id, r.from_text, r.to_text) for r in sent]
+            )
         if answer is None:
             return NOTHING
         return await asyncio.to_thread(

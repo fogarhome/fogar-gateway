@@ -48,6 +48,29 @@ async def test_it_posts_the_texts_and_the_applied_rules_with_the_bearer_token():
     assert answer == tc.Answer((tc.Candidate("vocabulary", HEARD, TERM),), ("r1",))
 
 
+async def test_one_shared_client_that_ignores_the_environment_is_closed_by_aclose(monkeypatch):
+    # A proxy in the environment must never get the texts or the bearer token.
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.test:3128")
+    monkeypatch.setenv("ALL_PROXY", "http://proxy.test:3128")
+    client = tc.CandidatesClient()
+    assert client._http is None  # created lazily
+    with respx.mock:
+        respx.post(URL).respond(200, json=good())
+        await client.fetch(DICTATED, EDITED, [])
+        shared = client._http
+        await client.fetch(DICTATED, EDITED, [])
+    assert shared is not None and client._http is shared  # not one per call
+    assert shared.trust_env is False
+    await client.aclose()
+    assert shared.is_closed and client._http is None
+    await client.aclose()  # idempotent
+    with respx.mock:  # and it is made again if it is used after
+        respx.post(URL).respond(200, json=good())
+        assert await client.fetch(DICTATED, EDITED, []) is not None
+    assert client._http is not None and client._http is not shared
+    await client.aclose()
+
+
 async def test_without_a_token_no_authorization_header_is_sent(monkeypatch):
     monkeypatch.setattr(settings, "TRANSCRIBER_TOKEN", SecretStr(""))
     with respx.mock:

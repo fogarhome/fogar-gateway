@@ -13,6 +13,10 @@ ignored. Any failure is `None`: learning is best-effort and never breaks the cor
 
 The endpoint is off by default on the transcriber (404); that is remembered for
 `UNSUPPORTED_TTL_S`, so a transcriber without it is not asked again on every message.
+
+The call is plain `http://`, like the WebSocket to the same host (`TRANSCRIBER_WS_URL`): the
+transcriber is expected on the loopback or the LAN, never across the internet. One shared
+client (`trust_env=False`, closed in the lifespan teardown).
 """
 
 from __future__ import annotations
@@ -103,6 +107,21 @@ class CandidatesClient:
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
         self._unsupported_until = 0.0
+        self._http: httpx.AsyncClient | None = None
+
+    def _session(self) -> httpx.AsyncClient:
+        """The one shared HTTP client, created on first use (not per call: no connection set-up on
+        every correction) and closed by `aclose` in the lifespan teardown. `trust_env=False`: the
+        transcriber is on the loopback or the LAN, so `HTTP(S)_PROXY`, `NO_PROXY` and `.netrc`
+        of the environment must never route the person's texts or the bearer token elsewhere."""
+        if self._http is None:
+            self._http = httpx.AsyncClient(timeout=TIMEOUT_S, trust_env=False)
+        return self._http
+
+    async def aclose(self) -> None:
+        http, self._http = self._http, None
+        if http is not None:
+            await http.aclose()
 
     @property
     def unsupported(self) -> bool:
@@ -110,7 +129,9 @@ class CandidatesClient:
         return self._clock() < self._unsupported_until
 
     def reset(self) -> None:
+        """For tests: forgets the 404 and the shared client (without closing it)."""
         self._unsupported_until = 0.0
+        self._http = None
 
     async def fetch(
         self, dictated: str, edited: str, applied: Sequence[tuple[str, str, str]]
@@ -128,17 +149,19 @@ class CandidatesClient:
             headers["Authorization"] = f"Bearer {token}"
         url = f"http://{settings.TRANSCRIBER_WS_URL}{PATH}"
         try:
-            async with asyncio.timeout(TIMEOUT_S), httpx.AsyncClient(timeout=TIMEOUT_S) as http:
-                async with http.stream("POST", url, json=body, headers=headers) as response:
-                    if response.status_code != 200:
-                        self._rejected(response.status_code)
+            async with (
+                asyncio.timeout(TIMEOUT_S),
+                self._session().stream("POST", url, json=body, headers=headers) as response,
+            ):
+                if response.status_code != 200:
+                    self._rejected(response.status_code)
+                    return None
+                buf = bytearray()
+                async for chunk in response.aiter_bytes():
+                    buf += chunk
+                    if len(buf) > MAX_RESPONSE_BYTES:
+                        logger.warning("vocabulary candidates: answer over the cap")
                         return None
-                    buf = bytearray()
-                    async for chunk in response.aiter_bytes():
-                        buf += chunk
-                        if len(buf) > MAX_RESPONSE_BYTES:
-                            logger.warning("vocabulary candidates: answer over the cap")
-                            return None
         except Exception as e:  # noqa: BLE001 — boundary: the transcriber is best-effort
             # The type only: an httpx error's text can hold the URL, never the texts, but the
             # rule here is that nothing of this call is logged but its outcome.

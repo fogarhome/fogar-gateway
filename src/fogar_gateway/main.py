@@ -99,6 +99,7 @@ from fogar_gateway.services.tools.calls import ToolCalls
 from fogar_gateway.services.tools.catalog import ToolCatalog
 from fogar_gateway.services.tools.plugin_link import PluginLink
 from fogar_gateway.services.tools.store import load_settings as load_tool_settings
+from fogar_gateway.services.transcriber_candidates import client as candidates_client
 from fogar_gateway.services.vocabulary_learning import prune_vocabulary_loop
 
 configure_logging(settings.LOG_FORMAT)
@@ -367,6 +368,7 @@ async def _lifespan_body(app: FastAPI):
             await td.cancel(app.state.tools_prune, "poda del registro de herramientas")
             await td.cancel(app.state.audit_prune, "poda de la auditoría")
             await td.cancel(app.state.vocabulary_prune, "caducidad del vocabulario")
+            await td.step(candidates_client.aclose(), "cliente de candidatos del transcriptor")
             await td.cancel(app.state.plugin_check, "consulta de versiones del plugin")
             await td.step(plugin_updates.aclose(), "instalación del plugin Fogar")
             # Antes que OpenClaw: sus llamadas en vuelo se cierran y se registran.

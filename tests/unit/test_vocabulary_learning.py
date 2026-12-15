@@ -1,6 +1,7 @@
 """Learning from corrections (G2): `services/vocabulary_learning.py` — thresholds (C-G11), undo
 and the 60-day block (C-G12), expiry, only-from-fogar (C-G10) and privacy (C-G13)."""
 
+import asyncio
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -527,6 +528,34 @@ async def test_nothing_is_sent_or_counted_unless_the_last_final_was_a_fogar_one(
     learning.finals.note("dev", False)  # the next dictation fell back to ElevenLabs
     await run(fake)
     assert len(fake.calls) == 1 and counter(engine).count == 1
+
+
+class SlowCandidates(FakeCandidates):
+    """Tracks how many calls are in flight at once."""
+
+    def __init__(self):
+        super().__init__(tc.Answer((), ()))
+        self.now = self.peak = 0
+
+    async def fetch(self, dictated, edited, applied):
+        self.now += 1
+        self.peak = max(self.peak, self.now)
+        await asyncio.sleep(0.02)
+        self.now -= 1
+        return self.answer
+
+
+async def test_a_person_has_one_call_to_the_transcriber_at_a_time_others_run_alongside(engine):
+    learning.finals.note("dev", True)
+    learning.finals.note("dev2", True)
+    mine = SlowCandidates()
+    await asyncio.gather(*(run(mine) for _ in range(5)))
+    assert mine.peak == 1  # five corrections of one person: one at a time
+
+    both = SlowCandidates()
+    await asyncio.gather(run(both), run(both, device="dev2", user=BEA), run(both))
+    assert both.peak == 2  # another person is not made to wait
+    assert not learning._locks  # nothing is kept for people with no call in flight
 
 
 async def test_nothing_is_sent_when_the_endpoint_is_known_to_be_off_or_nothing_changed(engine):
