@@ -18,15 +18,16 @@ one is refused (`VocabularyFull`).
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import re
 import unicodedata
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
-from typing import Any, Literal, cast
+from typing import Any, Literal, ParamSpec, TypeVar, cast
 
 from sqlalchemy import func, or_, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlmodel import Session, col, select
 
 from fogar_gateway.db.database import get_engine
@@ -65,8 +66,36 @@ class VocabularyFull(Exception):
     """The owner is at `MAX_PER_OWNER` and nothing may be forgotten to make room."""
 
 
+class VocabularyBusy(Exception):
+    """The database could not take the write now (locked, unavailable). Carries nothing: the
+    driver's error is dropped, its text could hold a vocabulary text."""
+
+
+class VocabularyConflict(Exception):
+    """The write kept failing a constraint after a retry. Carries nothing, as `VocabularyBusy`."""
+
+
 class RuleExists(Exception):
     """A rule with this `from` already exists with another `to`: the caller deletes it first."""
+
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _db_errors(fn: Callable[_P, _R]) -> Callable[_P, _R]:
+    """A write whose database failure says nothing: `OperationalError` becomes `VocabularyBusy`
+    and is raised `from None` (no cause or context: a traceback or log line could print the
+    statement's parameters, i.e. a text)."""
+
+    @functools.wraps(fn)
+    def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        try:
+            return fn(*args, **kwargs)
+        except OperationalError:
+            raise VocabularyBusy from None
+
+    return wrapper
 
 
 def clean(text: object, max_bytes: int) -> str:
@@ -146,6 +175,7 @@ def list_terms(home_id: str, user_id: str | None) -> list[dict[str, Any]]:
         return [_term_view(r) for r in rows]
 
 
+@_db_errors
 def add_term(
     home_id: str, user_id: str | None, term: str, source: Source = "manual", *,
     on_change: OnChange | None = None,
@@ -180,13 +210,14 @@ def add_term(
             except IntegrityError:
                 session.rollback()  # a concurrent insert of the same key won: read it next round
                 if attempt:
-                    raise
+                    raise VocabularyConflict from None
                 continue
             session.refresh(row)
             return _term_view(row), True
     raise AssertionError("unreachable")  # pragma: no cover
 
 
+@_db_errors
 def delete_term(
     home_id: str, user_id: str | None, term_id: int, *, on_change: OnChange | None = None
 ) -> bool:
@@ -219,6 +250,7 @@ def list_rules(home_id: str, user_id: str | None) -> list[dict[str, Any]]:
         return [_rule_view(r) for r in rows]
 
 
+@_db_errors
 def add_rule(
     home_id: str, user_id: str | None, from_text: str, to_text: str, source: Source = "manual",
     *, on_change: OnChange | None = None,
@@ -256,13 +288,14 @@ def add_rule(
             except IntegrityError:
                 session.rollback()
                 if attempt:
-                    raise
+                    raise VocabularyConflict from None
                 continue
             session.refresh(row)
             return _rule_view(row), True
     raise AssertionError("unreachable")  # pragma: no cover
 
 
+@_db_errors
 def delete_rule(
     home_id: str, user_id: str | None, rule_id: int, *, on_change: OnChange | None = None
 ) -> bool:

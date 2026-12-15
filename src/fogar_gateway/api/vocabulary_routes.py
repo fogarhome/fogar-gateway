@@ -17,7 +17,8 @@ A learned entry never comes through here (G2 learns server-side); everything add
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Response, status
@@ -77,12 +78,24 @@ def _checked(value: str, max_bytes: int) -> str:
         raise ValueError(e.error) from None  # the code only, never the text (the 422 has no `input`)
 
 
-def _full() -> HTTPException:
-    return HTTPException(status.HTTP_409_CONFLICT, detail={"code": "vocabulary_full"})
+def _error(status_code: int, code: str) -> HTTPException:
+    return HTTPException(status_code, detail={"code": code})
 
 
-def _rule_exists() -> HTTPException:
-    return HTTPException(status.HTTP_409_CONFLICT, detail={"code": "rule_exists"})
+@contextmanager
+def _vocab_errors() -> Iterator[None]:
+    """The service's failures as their HTTP answers, always `from None`: nothing that could hold
+    a text (the driver's error, its statement) is kept as a cause."""
+    try:
+        yield
+    except vocab.VocabularyFull:
+        raise _error(status.HTTP_409_CONFLICT, "vocabulary_full") from None
+    except vocab.RuleExists:
+        raise _error(status.HTTP_409_CONFLICT, "rule_exists") from None
+    except vocab.VocabularyConflict:
+        raise _error(status.HTTP_409_CONFLICT, "vocabulary_conflict") from None
+    except vocab.VocabularyBusy:
+        raise _error(status.HTTP_503_SERVICE_UNAVAILABLE, "database_busy") from None
 
 
 def _not_found() -> HTTPException:
@@ -122,10 +135,8 @@ def add_my_term(
     body: TermBody, response: Response, caller: Person,
     actor: Actor = Depends(current_actor), decision: Decision = gate("self.vocabulary.write"),
 ) -> dict[str, Any]:
-    try:
+    with _vocab_errors():
         view, created = vocab.add_term(caller.device.home_id, caller.user.id, body.term)
-    except vocab.VocabularyFull:
-        raise _full() from None
     response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
     if created:
         _noted(actor, decision, _TERM, view["id"], "added")
@@ -139,7 +150,9 @@ def delete_my_term(
     term_id: RowId, caller: Person,
     actor: Actor = Depends(current_actor), decision: Decision = gate("self.vocabulary.write"),
 ) -> None:
-    if not vocab.delete_term(caller.device.home_id, caller.user.id, term_id):
+    with _vocab_errors():
+        found = vocab.delete_term(caller.device.home_id, caller.user.id, term_id)
+    if not found:
         raise _not_found()
     _noted(actor, decision, _TERM, term_id, "deleted")
 
@@ -154,12 +167,8 @@ def add_my_rule(
     body: RuleBody, response: Response, caller: Person,
     actor: Actor = Depends(current_actor), decision: Decision = gate("self.vocabulary.write"),
 ) -> dict[str, Any]:
-    try:
+    with _vocab_errors():
         view, created = vocab.add_rule(caller.device.home_id, caller.user.id, body.from_, body.to)
-    except vocab.VocabularyFull:
-        raise _full() from None
-    except vocab.RuleExists:
-        raise _rule_exists() from None
     response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
     if created:
         _noted(actor, decision, _RULE, view["id"], "added")
@@ -174,7 +183,9 @@ def delete_my_rule(
     rule_id: RowId, caller: Person,
     actor: Actor = Depends(current_actor), decision: Decision = gate("self.vocabulary.write"),
 ) -> None:
-    if not vocab.delete_rule(caller.device.home_id, caller.user.id, rule_id):
+    with _vocab_errors():
+        found = vocab.delete_rule(caller.device.home_id, caller.user.id, rule_id)
+    if not found:
         raise _not_found()
     _noted(actor, decision, _RULE, rule_id, "deleted")
 
@@ -226,12 +237,10 @@ def add_home_term(
     body: TermBody, response: Response, home_id: HomeId,
     actor: Actor = Depends(current_actor), decision: Decision = gate("home.vocabulary.write"),
 ) -> dict[str, Any]:
-    try:
+    with _vocab_errors():
         view, created = vocab.add_term(
             home_id, None, body.term, on_change=_audit_in(actor, decision, _TERM, "added")
         )
-    except vocab.VocabularyFull:
-        raise _full() from None
     response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
     return view
 
@@ -244,9 +253,11 @@ def delete_home_term(
     term_id: RowId, home_id: HomeId,
     actor: Actor = Depends(current_actor), decision: Decision = gate("home.vocabulary.write"),
 ) -> None:
-    if not vocab.delete_term(
-        home_id, None, term_id, on_change=_audit_in(actor, decision, _TERM, "deleted")
-    ):
+    with _vocab_errors():
+        found = vocab.delete_term(
+            home_id, None, term_id, on_change=_audit_in(actor, decision, _TERM, "deleted")
+        )
+    if not found:
         raise _not_found()
 
 
@@ -263,15 +274,11 @@ def add_home_rule(
     body: RuleBody, response: Response, home_id: HomeId,
     actor: Actor = Depends(current_actor), decision: Decision = gate("home.vocabulary.write"),
 ) -> dict[str, Any]:
-    try:
+    with _vocab_errors():
         view, created = vocab.add_rule(
             home_id, None, body.from_, body.to,
             on_change=_audit_in(actor, decision, _RULE, "added"),
         )
-    except vocab.VocabularyFull:
-        raise _full() from None
-    except vocab.RuleExists:
-        raise _rule_exists() from None
     response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
     return view
 
@@ -284,7 +291,9 @@ def delete_home_rule(
     rule_id: RowId, home_id: HomeId,
     actor: Actor = Depends(current_actor), decision: Decision = gate("home.vocabulary.write"),
 ) -> None:
-    if not vocab.delete_rule(
-        home_id, None, rule_id, on_change=_audit_in(actor, decision, _RULE, "deleted")
-    ):
+    with _vocab_errors():
+        found = vocab.delete_rule(
+            home_id, None, rule_id, on_change=_audit_in(actor, decision, _RULE, "deleted")
+        )
+    if not found:
         raise _not_found()

@@ -332,3 +332,51 @@ def test_a_household_write_is_refused_when_its_audit_row_cannot_be_written(
     assert r.status_code == 503 and r.json()["detail"] == {"code": "audit_unavailable"}
     monkeypatch.setattr(vocabulary_routes, "add_audit", real)
     assert client.get(HOME, headers=owner).json() == []  # no row, no change
+
+
+# --- database errors never carry a text (S1) -------------------------------------------------------
+
+SENTINEL = "Zq7Centinela"
+
+
+def test_a_constraint_failure_that_repeats_is_409_and_leaks_no_text(
+    client, owner, db_engine, monkeypatch, caplog
+):
+    """A real IntegrityError (the audit hook inserts a twin of the row) twice in a row: the
+    answer and the logs carry no part of the statement's parameters."""
+    from fogar_gateway.api import vocabulary_routes
+    from fogar_gateway.db.models import VocabularyTermRecord
+
+    def twin(session, *_a, **_k):
+        session.add(VocabularyTermRecord(
+            home_id="home", user_id=None, term=SENTINEL, term_key=SENTINEL.casefold(),
+            source="manual",
+        ))
+        session.flush()
+
+    monkeypatch.setattr(vocabulary_routes, "add_audit", twin)
+    caplog.set_level(logging.DEBUG)
+    r = client.post(HOME, json={"term": SENTINEL}, headers=owner)
+    assert r.status_code == 409 and r.json()["detail"] == {"code": "vocabulary_conflict"}
+    assert SENTINEL not in r.text and SENTINEL not in caplog.text
+    assert db_engine.hide_parameters is True
+
+
+@pytest.mark.parametrize("path", ["me", "home"])
+def test_a_busy_database_is_503_and_leaks_no_text(client, owner, member, monkeypatch, caplog, path):
+    from sqlalchemy.exc import OperationalError
+
+    def locked(*_a, **_k):
+        # as a driver error built with its parameters (an engine without `hide_parameters`)
+        raise OperationalError("INSERT INTO vocabulary_terms", {"term": SENTINEL}, Exception("locked"))
+
+    monkeypatch.setattr(vocab, "_make_room", locked)
+    caplog.set_level(logging.DEBUG)
+    url, headers = (ME, member) if path == "me" else (HOME, owner)
+    for r in (
+        client.post(url, json={"term": SENTINEL}, headers=headers),
+        client.post(f"{url}/replacements", json={"from": SENTINEL, "to": "x"}, headers=headers),
+    ):
+        assert r.status_code == 503 and r.json()["detail"] == {"code": "database_busy"}
+        assert SENTINEL not in r.text
+    assert SENTINEL not in caplog.text

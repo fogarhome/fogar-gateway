@@ -26,7 +26,8 @@ NBSP, ZWSP, RLO, LRI, RLM, BOM, LINE_SEP = (
 @pytest.fixture()
 def engine(monkeypatch, tmp_path):
     eng = create_engine(
-        f"sqlite:///{tmp_path / 'gateway.db'}", connect_args={"check_same_thread": False}
+        f"sqlite:///{tmp_path / 'gateway.db'}", connect_args={"check_same_thread": False},
+        hide_parameters=True,  # as get_engine()
     )
     SQLModel.metadata.create_all(eng)
     monkeypatch.setattr(database, "_engine", eng)
