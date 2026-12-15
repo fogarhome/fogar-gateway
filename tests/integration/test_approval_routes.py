@@ -1,4 +1,4 @@
-"""`POST /approvals/{id}` and `GET /conversations/{id}/approvals`: who may answer is decided by
+"""`POST /approvals/{id}`, `GET /approvals` and `GET /conversations/{id}/approvals`: who may answer is decided by
 `authorize` with the answering actor (chat UI piece 2), with a fake OpenClaw."""
 
 import json
@@ -263,6 +263,7 @@ def test_inbox_lists_every_pending_one_the_caller_sees(client, world, db_engine)
 
 def test_inbox_respects_the_devices_allowed_agents(client, world, db_engine):
     _ask(world, world.household)
+    assert len(client.get("/approvals", headers=world.salon).json()) == 1
     with Session(db_engine) as s:
         row = s.get(ClientRecord, "salon")
         row.allowed_agents = json.dumps(["other"])
