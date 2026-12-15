@@ -49,6 +49,7 @@ class AppliedStt(FakeStt):
         self.params.append(params)
         session = AppliedSession(callbacks, self.answer, self.final_text, **self.session_kw)
         session.applied = self.applied
+        session.vocabulary_supported = self.name == "fogar"
         self.sessions.append(session)
         return session
 

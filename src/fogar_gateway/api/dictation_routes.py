@@ -41,6 +41,7 @@ from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import CONVERSATIONS_WRITE
 from fogar_gateway.services.speech.ports import SttCallbacks, SttParams
 from fogar_gateway.services.vocabulary import note_applied, stt_lists
+from fogar_gateway.services.vocabulary_learning import finals
 
 logger = logging.getLogger(__name__)
 
@@ -168,6 +169,8 @@ async def dictation(websocket: WebSocket) -> None:
         message: dict = {"type": "transcription" if is_final else "transcription_partial", "text": text}
         if is_final:
             heard = False
+            if text:  # D-V13: only a final that reached the person says where it came from
+                finals.note(client.id, session.vocabulary_supported)
             if applied:
                 message["applied_replacements"] = list(applied)  # additive and optional
             applied = ()

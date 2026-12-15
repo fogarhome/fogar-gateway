@@ -40,6 +40,7 @@ from fogar_gateway.services.teardown import Teardown, cancel_requested
 from fogar_gateway.services.text import without_lone_surrogates
 from fogar_gateway.services.turns import TurnController
 from fogar_gateway.services.vocabulary import note_applied, stt_lists
+from fogar_gateway.services.vocabulary_learning import finals
 
 logger = logging.getLogger(__name__)
 
@@ -924,6 +925,9 @@ class FogarBridge:
             await self.tracker.record("transcription_partial", text_len=len(text))
             return  # partials never reach the orchestrator
 
+        # D-V13: a correction teaches only if this device's last final came from a session that
+        # took the vocabulary (fogar-transcriber); ElevenLabs and its fallback never do.
+        finals.note(self.client.id, bool(self.transcriber and self.transcriber.vocabulary_supported))
         await self.tracker.record("transcription_final", text_len=len(text))
         # Length only: the final can carry the person's own vocabulary (personal data).
         logger.debug(f"[{self.client_id}] Transcripción final: {len(text)} caracteres")
