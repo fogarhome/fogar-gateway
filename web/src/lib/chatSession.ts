@@ -1,7 +1,7 @@
 import { computed, reactive } from 'vue'
 import { ApiError } from '@/api/http'
 import type { ConversationLive } from '@/api/types'
-import { answerErrorText, ApprovalBoard, type ApprovalDecision } from './approvals'
+import { ApprovalBoard, type ApprovalDecision } from './approvals'
 import { ChatLog, type ServerMessage } from './chat'
 import type { GatewayEvent, StreamState } from './events'
 import { turnErrorText } from './labels'
@@ -197,22 +197,7 @@ export function createChatSession(conversationId: string, deps: ChatDeps) {
     },
     /** Answers an approval; its result arrives for everyone as `approval_resolved`. */
     async answer(approvalId: string, decision: ApprovalDecision): Promise<void> {
-      const item = state.approvals.items.find((a) => a.id === approvalId)
-      if (!item || item.outcome || item.answering) return
-      item.answering = decision
-      item.error = null
-      try {
-        // On success `answering` stays until `approval_resolved` closes the card: no second click.
-        await deps.answerApproval(approvalId, decision)
-      } catch (e) {
-        item.answering = null
-        if (e instanceof ApiError && (e.status === 404 || e.status === 409)) {
-          // The gateway says it is no longer pending: close it here too.
-          state.approvals.apply({ type: 'approval_resolved', id: approvalId, decision: 'resolved', by: null })
-          return
-        }
-        item.error = answerErrorText(e)
-      }
+      await state.approvals.answer(approvalId, decision, deps.answerApproval)
     },
     /** Lo dicho se ha vuelto a leer: fuera lo terminado antes de pedirlo (`keys`). */
     historyReloaded(keys: string[]): void {

@@ -81,6 +81,8 @@ export const withdrawMessage = (id: string, messageId: string) =>
   api<void>(`/conversations/${enc(id)}/messages/${enc(messageId)}`, { method: 'DELETE' })
 /** The pending approvals of a conversation (docs/client-protocol.md §20), shaped like `approval_requested`. */
 export const getApprovals = (id: string) => api<unknown[]>(`/conversations/${enc(id)}/approvals`)
+/** Every pending approval this device can see, across conversations (§20): the inbox. */
+export const getAllApprovals = () => api<unknown[]>('/approvals')
 /** Answers an approval; the result reaches everyone as `approval_resolved`. */
 export const answerApproval = (approvalId: string, decision: 'approve' | 'deny') =>
   api<{ id: string; decision: string }>(`/approvals/${enc(approvalId)}`, {

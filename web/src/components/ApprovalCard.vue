@@ -7,14 +7,15 @@ import { computed } from 'vue'
 import { GRACE_MS, outcomeText, timeLeft, type Approval, type ApprovalDecision } from '@/lib/approvals'
 import FgBoton from './FgBoton.vue'
 
-const props = defineProps<{ approval: Approval; now: number }>()
+// `idPrefix`: the same approval can be on screen twice (the chat and the inbox), each with its own ids.
+const props = withDefaults(defineProps<{ approval: Approval; now: number; idPrefix?: string }>(), { idPrefix: 'aprobacion' })
 const emit = defineEmits<{ answer: [decision: ApprovalDecision] }>()
 
 const left = computed(() => (props.approval.outcome ? null : timeLeft(props.approval.expiresAt, props.now)))
 // Past its time but OpenClaw has not closed it yet: no buttons, its `approval_resolved` is on its way.
 const open = computed(() => !props.approval.outcome && left.value !== null)
 const lapsed = computed(() => !props.approval.outcome && props.now > props.approval.expiresAt + GRACE_MS)
-const titleId = computed(() => `aprobacion-${props.approval.id}`)
+const titleId = computed(() => `${props.idPrefix}-${props.approval.id}`)
 </script>
 
 <template>
