@@ -947,7 +947,10 @@ class TurnController:
             elif result is not None:
                 self._last_sent = result.finished
                 if ticket is not None and ticket.on_accepted is not None and not ticket.cut:
-                    ticket.on_accepted()  # OpenClaw took it (G2: pairs it with its dictation)
+                    try:  # OpenClaw took it (G2: pairs it with its dictation)
+                        ticket.on_accepted()
+                    except Exception as e:  # noqa: BLE001 — a hook must never end the send loop
+                        logger.warning("send: on_accepted failed (%s)", describe_error(e))
 
     async def withdraw(self, message_id: str) -> bool:
         """Quita un mensaje pendiente de la conversación (2b), lo enviara quien lo enviara:
