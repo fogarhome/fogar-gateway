@@ -271,7 +271,8 @@ def test_prune_forgets_what_nobody_uses_but_never_a_manual_row(engine):
 # --- only from fogar (C-G10) ----------------------------------------------------------------------------
 
 
-def test_the_last_final_of_a_device_is_remembered_for_ten_minutes_and_bounded():
+def test_the_last_final_of_a_device_is_remembered_for_thirty_minutes_and_bounded():
+    assert learning.FINALS_TTL_S == 30 * 60
     now = [100.0]
     seen = learning.LastFinals(clock=lambda: now[0])
     assert not seen.supported("tv")  # no final yet

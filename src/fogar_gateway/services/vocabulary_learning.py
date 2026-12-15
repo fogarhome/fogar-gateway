@@ -58,7 +58,7 @@ UNDO_LIMIT: Final = 2
 BLOCK_DAYS: Final = 60
 EXPIRE_DAYS: Final = 60
 PRUNE_EVERY_S: Final = 86_400
-FINALS_TTL_S: Final = 600.0
+FINALS_TTL_S: Final = 1800.0  # 30 minutes: a dictation is often corrected long after it was said
 FINALS_MAX: Final = 1024
 
 
