@@ -311,6 +311,10 @@ class Approvals:
         """The conversation of one closed a short while ago (for a 409 instead of a 404)."""
         return self._resolved.get(approval_id)
 
+    def pending(self) -> list[Approval]:
+        """All pending ones, oldest first (at most `MAX_PENDING`)."""
+        return list(self._by_id.values())
+
     def pending_for(self, conversation_id: str) -> list[Approval]:
         return [a for a in self._by_id.values() if a.conversation.id == conversation_id]
 

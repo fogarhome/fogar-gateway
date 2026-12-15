@@ -246,3 +246,32 @@ def test_list_pending_of_a_visible_conversation(client, world):
     assert r.status_code == 200 and [a["id"] for a in r.json()] == [approval]
     assert r.json()[0]["type"] == "approval_requested"
     assert client.get("/conversations/conv-ana/approvals", headers=world.owner).status_code == 404
+
+
+def test_inbox_lists_every_pending_one_the_caller_sees(client, world, db_engine):
+    mine = _ask(world, world.private_ana, source="oc-1")
+    house = _ask(world, world.household, source="oc-2")
+    ids = lambda h: [a["id"] for a in client.get("/approvals", headers=h).json()]  # noqa: E731
+    assert ids(world.ana) == [mine, house]  # oldest first
+    assert ids(world.reader) == [mine, house]  # conversations:read is enough
+    assert ids(world.owner) == [house]  # never someone else's private conversation
+    assert ids(world.salon) == [house]
+    machine = client.get("/approvals", headers={"x-admin-token": ADMIN_TOKEN}).json()
+    assert [a["id"] for a in machine] == [mine, house]
+    assert machine[0] == world.approvals.get(mine).requested()  # shaped like approval_requested
+
+
+def test_inbox_respects_the_devices_allowed_agents(client, world, db_engine):
+    _ask(world, world.household)
+    with Session(db_engine) as s:
+        row = s.get(ClientRecord, "salon")
+        row.allowed_agents = json.dumps(["other"])
+        s.add(row)
+        s.commit()
+    assert client.get("/approvals", headers=world.salon).json() == []  # like /events' attach
+
+
+def test_inbox_needs_read_scope(client, world, db_engine):
+    writer = _device(db_engine, "solo-voz", ["home:read"], None)
+    assert client.get("/approvals", headers=writer).status_code == 403
+    assert client.get("/approvals").status_code == 401

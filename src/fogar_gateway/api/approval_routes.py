@@ -3,6 +3,10 @@ approval_routes.py
 ~~~~~~~~~~~~~~~~~~
 Approvals in the chat (chat UI piece 2, `services/approvals.py`).
 
+- `GET /approvals` (`conversations:read`): every pending one the caller can see, at most
+  `MAX_PENDING` (64), oldest first, shaped like `approval_requested`: the same filter as
+  `/events` (`visible_to` and the device's `allowed_agents`). For an inbox across conversations,
+  on start or after a `resync`.
 - `GET /conversations/{id}/approvals` (`conversations:read`): the pending ones of a conversation
   the caller can see (404 if not), shaped like `approval_requested`. To render them when opening
   the conversation; new ones arrive via `/ws/stream` and `/events`.
@@ -25,6 +29,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from fogar_gateway.api.conversation_routes import _caller_config
 from fogar_gateway.api.deps import (
     Caller,
     PersonalCaller,
@@ -40,6 +45,7 @@ from fogar_gateway.services.approvals import Answer, ApprovalError
 from fogar_gateway.services.audit import AuditUnavailable, audit, audit_required
 from fogar_gateway.services.authz import ACTIONS, Actor, Resource
 from fogar_gateway.services.conversations import Conversation
+from fogar_gateway.services.events import agent_allowed
 from fogar_gateway.services.scopes import CONVERSATIONS_READ, CONVERSATIONS_WRITE
 
 router = APIRouter(tags=["approvals"])
@@ -84,6 +90,19 @@ def _by(principal: Principal) -> str | None:
     if isinstance(principal, Caller):
         return principal.device.name
     return None
+
+
+@router.get("/approvals", dependencies=[gate(_READ)])
+async def list_all_approvals(
+    request: Request, principal: Principal = Depends(require_scope(CONVERSATIONS_READ)),
+) -> list[dict[str, Any]]:
+    # Like `DeviceEvents.attach`: what reaches this device live via `/events`, nothing more.
+    config = await _caller_config(principal) if isinstance(principal, Caller) else None
+    return [
+        a.requested() for a in request.app.state.approvals.pending()
+        if _sees(principal, a.conversation)
+        and (config is None or agent_allowed(config, a.conversation.session_key))
+    ]
 
 
 @router.get("/conversations/{conversation_id}/approvals", dependencies=[gate(_READ)])
