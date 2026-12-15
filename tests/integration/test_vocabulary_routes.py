@@ -31,6 +31,15 @@ ME = "/me/vocabulary"
 ZWSP, RLO, LRI = (chr(c) for c in (0x200B, 0x202E, 0x2066))  # zero-width space, bidi override/isolate
 
 
+@pytest.fixture(autouse=True)
+def _fresh_write_budget():
+    from fogar_gateway.api import vocabulary_routes
+
+    vocabulary_routes._writes.clear()
+    yield
+    vocabulary_routes._writes.clear()
+
+
 @pytest.fixture
 def reader(db_engine):
     """A person with only `conversations:read`."""
@@ -332,6 +341,35 @@ def test_a_household_write_is_refused_when_its_audit_row_cannot_be_written(
     assert r.status_code == 503 and r.json()["detail"] == {"code": "audit_unavailable"}
     monkeypatch.setattr(vocabulary_routes, "add_audit", real)
     assert client.get(HOME, headers=owner).json() == []  # no row, no change
+
+
+# --- rate limit (S2) --------------------------------------------------------------------------------
+
+
+def test_a_persons_writes_are_rate_limited_per_person(client, member, owner, db_engine, monkeypatch):
+    from fogar_gateway.api import vocabulary_routes as routes
+
+    now = [1000.0]
+    monkeypatch.setattr(routes, "_clock", lambda: now[0])
+    n = routes.WRITES_PER_MINUTE
+    for i in range(n):
+        assert client.post(ME, json={"term": f"t{i}"}, headers=member).status_code == 201
+        now[0] += 0.5
+    r = client.post(ME, json={"term": "extra"}, headers=member)
+    assert r.status_code == 429 and r.json()["detail"] == {"code": "too_many_writes"}
+    assert r.headers["Retry-After"] == str(int(60 - n * 0.5))  # until the oldest leaves the window
+    # Deletes and rules count too; reads, the household's routes and another person do not.
+    assert client.post(f"{ME}/replacements", json={"from": "a", "to": "b"}, headers=member).status_code == 429
+    assert client.delete(f"{ME}/1", headers=member).status_code == 429
+    assert client.get(ME, headers=member).status_code == 200
+    assert client.post(ME, json={"term": "mine"}, headers=owner).status_code == 201
+    assert client.post(HOME, json={"term": "casa"}, headers=owner).status_code == 201
+    with Session(db_engine) as s:  # a refused write leaves no row, the others keep theirs
+        audited = s.exec(select(AuditEventRecord).where(
+            AuditEventRecord.action == "self.vocabulary.write")).all()
+    assert len(audited) == n + 1
+    now[0] += 60
+    assert client.post(ME, json={"term": "extra"}, headers=member).status_code == 201
 
 
 # --- database errors never carry a text (S1) -------------------------------------------------------

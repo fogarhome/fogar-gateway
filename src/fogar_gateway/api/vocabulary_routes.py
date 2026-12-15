@@ -12,11 +12,20 @@ and no `audit_events` row ever carries one, and no error echoes what was submitt
   (`home:read` + the `manage` actions, like the rest of `/home`; the row of a write goes in the
   transaction of the change). A home that is not yours is 404.
 
+A person's writes are rate limited (`WRITES_PER_MINUTE`, 429 `too_many_writes` with
+`Retry-After`): the limiter is in memory, per person, and forgotten on restart. The audit of a
+`/me` write is best-effort (`audit_sync` never raises: a failure to write the row is logged by
+type and does not undo the change); the household's is transactional (no row, no change).
+
 A learned entry never comes through here (G2 learns server-side); everything added here is
 `manual`. A manual add at the cap is 409 `vocabulary_full`.
 """
 
 import logging
+import math
+import threading
+import time
+from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Annotated, Any
@@ -113,8 +122,38 @@ async def _person(principal: Principal = Depends(current_principal)) -> Personal
 
 
 Person = Annotated[PersonalCaller, Depends(_person)]
+
+WRITES_PER_MINUTE = 30
+_WINDOW_S = 60.0
+_clock: Callable[[], float] = time.monotonic  # replaced in tests
+_writes: dict[str, deque[float]] = {}  # person id -> times of the writes in the last window
+_writes_lock = threading.Lock()
+
+
+async def _write_budget(caller: Person) -> None:
+    """Counts a write of the person; the one over `WRITES_PER_MINUTE` in a minute is a 429.
+    A shortcut: a sliding window in memory per person, enough to stop a loop from filling the
+    table or the audit; nothing is persisted."""
+    now = _clock()
+    with _writes_lock:
+        window = _writes.setdefault(caller.user.id, deque())
+        while window and window[0] <= now - _WINDOW_S:
+            window.popleft()
+        if len(window) >= WRITES_PER_MINUTE:
+            wait = math.ceil(window[0] + _WINDOW_S - now)
+            raise HTTPException(
+                status.HTTP_429_TOO_MANY_REQUESTS, detail={"code": "too_many_writes"},
+                headers={"Retry-After": str(max(1, wait))},
+            )
+        window.append(now)
+        if len(_writes) > 1024:  # people who stopped writing: forget them
+            for uid in [u for u, w in _writes.items() if not w or w[-1] <= now - _WINDOW_S]:
+                del _writes[uid]
+
+
 _READ = Depends(require_scope(CONVERSATIONS_READ))
 _WRITE = Depends(require_scope(CONVERSATIONS_WRITE))
+_ME_WRITE = [_WRITE, Depends(_write_budget)]
 
 
 def _noted(actor: Actor, decision: Decision, kind: str, row_id: int | None, outcome: str) -> None:
@@ -130,7 +169,7 @@ def my_terms(caller: Person) -> list[dict[str, Any]]:
     return vocab.list_terms(caller.device.home_id, caller.user.id)
 
 
-@router.post("/me/vocabulary", dependencies=[_WRITE])
+@router.post("/me/vocabulary", dependencies=_ME_WRITE)
 def add_my_term(
     body: TermBody, response: Response, caller: Person,
     actor: Actor = Depends(current_actor), decision: Decision = gate("self.vocabulary.write"),
@@ -144,7 +183,7 @@ def add_my_term(
 
 
 @router.delete(
-    "/me/vocabulary/{term_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[_WRITE]
+    "/me/vocabulary/{term_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=_ME_WRITE
 )
 def delete_my_term(
     term_id: RowId, caller: Person,
@@ -162,7 +201,7 @@ def my_rules(caller: Person) -> list[dict[str, Any]]:
     return vocab.list_rules(caller.device.home_id, caller.user.id)
 
 
-@router.post("/me/vocabulary/replacements", dependencies=[_WRITE])
+@router.post("/me/vocabulary/replacements", dependencies=_ME_WRITE)
 def add_my_rule(
     body: RuleBody, response: Response, caller: Person,
     actor: Actor = Depends(current_actor), decision: Decision = gate("self.vocabulary.write"),
@@ -177,7 +216,7 @@ def add_my_rule(
 
 @router.delete(
     "/me/vocabulary/replacements/{rule_id}", status_code=status.HTTP_204_NO_CONTENT,
-    dependencies=[_WRITE],
+    dependencies=_ME_WRITE,
 )
 def delete_my_rule(
     rule_id: RowId, caller: Person,
