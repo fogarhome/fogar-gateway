@@ -8,9 +8,9 @@ changes look like a mis-heard word and which rules were undone
 - A `vocabulary` candidate becomes a learned term the 2nd time the same pair is proposed, a
   `replacement` one a learned rule the 3rd (`THRESHOLD`). A pair already known (a term or a rule
   with that `from`, the person's or the household's) is not counted: its use is noted instead.
-  Nothing is counted for a pair the person blocked (see below). Low-confidence candidates would
-  count once if learned from the first time (D-V9), but that needs the transcriber's T3 and its
-  `confidence` is not acted on yet.
+  Nothing is counted for a pair the person blocked (see below). D-V9's first-time learning of
+  a doubtful hearing waits for the transcriber's T3 (a `low_confidence` flag of its own: the
+  `confidence` it sends today is sound similarity, not Whisper's, and is ignored).
 - A rule the person undoes `UNDO_LIMIT` times is deleted if it was learned (a manual one is
   never deleted: the person typed it) and its pair is blocked for `BLOCK_DAYS`. The household's
   rules are never retired by one person's undo.

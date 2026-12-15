@@ -20,7 +20,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import math
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -49,7 +48,10 @@ class Candidate:
     kind: str  # "vocabulary" | "replacement"
     heard: str
     term: str
-    confidence: float
+    # The transcriber also sends a `confidence`: how alike the two sound, not how sure Whisper
+    # was, so it says nothing about whether the word was mis-heard. It is ignored (a missing or
+    # odd one drops nothing); the first-time learning of D-V9 will come from a separate
+    # `low_confidence` flag (transcriber T3).
 
 
 @dataclass(frozen=True)
@@ -63,12 +65,6 @@ def _candidate(raw: Any) -> Candidate | None:
     word: `term` up to 40 bytes for a vocabulary term, 60 for a rule's `from`/`to`."""
     if not isinstance(raw, dict) or raw.get("kind") not in _KINDS:
         return None
-    confidence = raw.get("confidence")
-    if (
-        isinstance(confidence, bool) or not isinstance(confidence, int | float)
-        or not math.isfinite(confidence) or not 0 <= confidence <= 1
-    ):
-        return None
     limit = vocab.TERM_MAX_BYTES if raw["kind"] == "vocabulary" else vocab.RULE_MAX_BYTES
     try:
         heard = vocab.clean(raw.get("heard"), limit)
@@ -77,7 +73,7 @@ def _candidate(raw: Any) -> Candidate | None:
         return None
     if vocab.key_of(heard) == vocab.key_of(term):
         return None
-    return Candidate(raw["kind"], heard, term, float(confidence))
+    return Candidate(raw["kind"], heard, term)
 
 
 def parse(body: bytes) -> Answer | None:

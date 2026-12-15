@@ -45,7 +45,7 @@ async def test_it_posts_the_texts_and_the_applied_rules_with_the_bearer_token():
         "dictated": DICTATED, "edited": EDITED,
         "applied": [{"id": "r1", "from": "mina", "to": "main"}],
     }
-    assert answer == tc.Answer((tc.Candidate("vocabulary", HEARD, TERM, 0.5),), ("r1",))
+    assert answer == tc.Answer((tc.Candidate("vocabulary", HEARD, TERM),), ("r1",))
 
 
 async def test_without_a_token_no_authorization_header_is_sent(monkeypatch):
@@ -80,15 +80,19 @@ def test_malformed_candidates_are_dropped_and_unknown_fields_ignored():
         {"kind": "vocabulary", "heard": "a", "term": "", "confidence": 0.5},  # empty
         {"kind": "vocabulary", "heard": "a\x00", "term": "b", "confidence": 0.5},  # control
         {"kind": "vocabulary", "heard": "Main", "term": "main", "confidence": 0.5},  # same word
-        {"kind": "vocabulary", "heard": "a", "term": "b", "confidence": 1.5},  # out of range
-        {"kind": "vocabulary", "heard": "a", "term": "b", "confidence": True},
-        {"kind": "vocabulary", "heard": "a", "term": "b", "confidence": "high"},
-        {"kind": "vocabulary", "heard": "a", "term": "b"},  # no confidence
         {"kind": "vocabulary", "heard": 1, "term": "b", "confidence": 0.5},
         "text", 5, None,
     ])
     assert answer is not None
-    assert answer.candidates == (tc.Candidate("replacement", "Zq7Oido", "Zq7Main", 1.0),)
+    assert answer.candidates == (tc.Candidate("replacement", "Zq7Oido", "Zq7Main"),)
+
+
+@pytest.mark.parametrize("extra", [{}, {"confidence": 1.5}, {"confidence": True},
+                                   {"confidence": "high"}, {"confidence": None}])
+def test_the_confidence_is_ignored_so_a_missing_or_odd_one_drops_nothing(extra):
+    # It is sound similarity, not Whisper's confidence: no reason to refuse a candidate for it.
+    answer = _answer([{"kind": "vocabulary", "heard": "a", "term": "b", **extra}])
+    assert answer.candidates == (tc.Candidate("vocabulary", "a", "b"),)
 
 
 def test_a_rule_text_may_be_longer_than_a_term():

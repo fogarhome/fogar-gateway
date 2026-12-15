@@ -44,11 +44,11 @@ def engine(monkeypatch, tmp_path):
 
 
 def term_candidate(heard=HEARD, term=TERM) -> tc.Candidate:
-    return tc.Candidate("vocabulary", heard, term, 0.5)
+    return tc.Candidate("vocabulary", heard, term)
 
 
 def rule_candidate(heard=HEARD, term=TERM) -> tc.Candidate:
-    return tc.Candidate("replacement", heard, term, 0.5)
+    return tc.Candidate("replacement", heard, term)
 
 
 def teach(*candidates, user=ANA, undone=(), sent=(), now=NOW) -> learning.Outcome:
