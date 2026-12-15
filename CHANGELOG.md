@@ -1,5 +1,19 @@
 # Changelog
 
+## [5.14.0](https://github.com/fogarhome/fogar-gateway/compare/v5.13.2...v5.14.0) (2026-12-15)
+
+### Features
+
+* **cli:** ask about live captions for Fogar Transcriber ([b740e47](https://github.com/fogarhome/fogar-gateway/commit/b740e47213cab18dcf2e8bb87aa60a69ba79123a))
+* **speech:** TRANSCRIBER_PARTIALS option for Fogar Transcriber ([#558](https://github.com/fogarhome/fogar-gateway/issues/558)) ([a1b7d71](https://github.com/fogarhome/fogar-gateway/commit/a1b7d713c7b229f8b4bce99211fa23baeb0bbf99)), references [#423](https://github.com/fogarhome/fogar-gateway/issues/423)
+* **speech:** TRANSCRIBER_PARTIALS option for Fogar Transcriber ([#560](https://github.com/fogarhome/fogar-gateway/issues/560)) ([a62a0ac](https://github.com/fogarhome/fogar-gateway/commit/a62a0ac5784c322258a6f1a4803f7f5a978758eb))
+* **speech:** TRANSCRIBER_PARTIALS turns fogar-transcriber's partials off ([e97c8a4](https://github.com/fogarhome/fogar-gateway/commit/e97c8a4d46a8511c9d1e3d2adbe0ddfc7febdcf5))
+
+### Bug Fixes
+
+* **bridge:** the silence watchdog waits 25 s when the STT session has no partials ([9730204](https://github.com/fogarhome/fogar-gateway/commit/97302049c591b896e4e587c5b5e4077c321df089))
+* **dictation:** a session without partials expects a final for the audio it heard ([af85edf](https://github.com/fogarhome/fogar-gateway/commit/af85edf317f3ba3d951eeefb2d6c277b7d401e6f))
+
 ## [5.13.2](https://github.com/fogarhome/fogar-gateway/compare/v5.13.1...v5.13.2) (2026-12-15)
 
 ### Bug Fixes
