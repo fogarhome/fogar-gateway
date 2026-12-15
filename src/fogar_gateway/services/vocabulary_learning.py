@@ -124,21 +124,21 @@ def _known(home_id: str, user_id: str, c: tc.Candidate, now: datetime) -> bool:
             )
             session.commit()
             return cast("CursorResult[Any]", found).rowcount > 0
-        key = vocab.key_of(c.heard)
-        found = session.execute(
-            update(rules)
-            .where(rules.home_id == home_id, _owners(rules, user_id), rules.from_key == key,
-                   rules.to_text == c.term)
-            .values(last_used_at=now)
-        )
-        other = session.exec(
-            select(rules.id).where(rules.home_id == home_id, _owners(rules, user_id),
-                                   rules.from_key == key)
-        ).first()
-        session.commit()
+        found = session.exec(
+            select(rules.id, rules.to_text).where(
+                rules.home_id == home_id, _owners(rules, user_id),
+                rules.from_key == vocab.key_of(c.heard),
+            )
+        ).all()
+        same = [rule_id for rule_id, to_text in found if to_text == c.term]
+        if same:
+            session.execute(
+                update(rules).where(col(rules.id).in_(same)).values(last_used_at=now)
+            )
+            session.commit()
         # A rule with this `from` and another `to` is not replaced by a correction: the person
         # edits or deletes it themselves, so nothing is counted for it either.
-        return cast("CursorResult[Any]", found).rowcount > 0 or other is not None
+        return bool(found)
 
 
 def _count(home_id: str, user_id: str, c: tc.Candidate, now: datetime) -> bool:

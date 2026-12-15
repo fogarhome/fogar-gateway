@@ -407,7 +407,8 @@ def rules_by_ids(home_id: str, user_id: str, ids: Iterable[str], limit: int) -> 
     longer exists is skipped silently: the caller cannot tell them apart (C-G5)."""
     wanted: dict[int, str] = {}
     for i in ids:
-        if (m := _RULE_ID.fullmatch(i)) and int(m.group(1)) not in wanted and int(m.group(1)) < 2**63:
+        # `_RULE_ID` caps the digits at 18: always inside SQLite's INTEGER.
+        if (m := _RULE_ID.fullmatch(i)) and int(m.group(1)) not in wanted:
             wanted[int(m.group(1))] = i
         if len(wanted) >= limit:
             break
