@@ -391,6 +391,33 @@ def test_a_household_device_has_no_person_so_nothing_is_kept(
     assert len(pairing.pending) == 0
 
 
+# --- a device or a person that is cut leaves nothing waiting ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "cut", ["retire", "deactivate_device", "rotate_key", "deactivate_user", "delete_user"]
+)
+def test_cutting_a_device_or_a_person_forgets_their_waiting_dictations(
+    dictation, people, pairing, admin_headers, cut
+):
+    dictate(dictation, ana_stt())
+    dictate(dictation, ana_stt(), who="house")  # the household's keeps nothing: no person
+    assert len(pairing.pending) == 1
+    c = dictation.client
+    if cut == "retire":
+        r = c.delete("/home/devices/movil-ana", headers=admin_headers)
+    elif cut == "deactivate_device":
+        r = c.patch("/home/devices/movil-ana", json={"is_active": False}, headers=admin_headers)
+    elif cut == "rotate_key":
+        r = c.post("/home/devices/movil-ana/rotate-key", headers=admin_headers)
+    elif cut == "deactivate_user":
+        r = c.patch(f"/home/users/{people.ana}", json={"is_active": False}, headers=admin_headers)
+    else:
+        r = c.delete(f"/home/users/{people.ana}", headers=admin_headers)
+    assert r.status_code in (200, 204), r.text
+    assert len(pairing.pending) == 0
+
+
 # --- C-G19: the corrections endpoint is gone ---------------------------------------------------------------------------
 
 

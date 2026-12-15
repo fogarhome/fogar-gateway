@@ -148,6 +148,20 @@ def test_ids_are_opaque_random_and_short(store):
     assert all(i.replace("-", "").replace("_", "").isalnum() for i in ids)
 
 
+def test_forget_drops_the_dictations_of_a_device_or_a_person_and_only_those(store):
+    store.note(device("movil-ana"), "uno")
+    store.note(device("portatil-ana"), "dos")
+    store.note(device("movil-bea", user="bea"), "tres")
+    store.note(device("tablet-bea", user="bea"), "cuatro")
+    store.forget()  # no device and no person: nothing
+    assert len(store) == 4
+    store.forget(device_id="movil-ana")
+    assert store.take(device("movil-ana")) is None and len(store) == 3
+    store.forget(user_id="bea")  # all of Bea's, whatever the device
+    assert len(store) == 1 and not {d for d in store._by_device if d != "portatil-ana"}
+    assert store.take(device("portatil-ana")).text == "dos"
+
+
 def test_reset_forgets_everything(store):
     store.note(device(), "hola")
     store.reset()

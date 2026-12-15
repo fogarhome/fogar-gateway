@@ -439,6 +439,15 @@ class Pairing:
         except Exception as e:  # noqa: BLE001 — boundary: learning never breaks a send
             logger.warning("vocabulary: could not pair the message (%s)", describe_error(e))
 
+    def forget(self, device_id: str | None = None, user_id: str | None = None) -> None:
+        """A device was retired, deactivated or re-keyed, or a person deactivated or deleted:
+        the dictations waiting for them are dropped, not left for a later message. (A learning
+        already in flight finishes: its message was sent before.) Never raises."""
+        try:
+            self.pending.forget(device_id, user_id)
+        except Exception as e:  # noqa: BLE001 — boundary: bookkeeping never breaks a revocation
+            logger.warning("vocabulary: could not forget the dictations (%s)", describe_error(e))
+
     async def _run(self, pending: Pending, edited: str) -> None:
         outcome = await learn(pending, edited, candidates=self._candidates)
         if outcome == NOTHING or self._notify is None:

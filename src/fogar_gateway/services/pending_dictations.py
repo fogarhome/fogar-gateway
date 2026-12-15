@@ -116,6 +116,13 @@ class PendingDictations:
         self._drop(pending.id)
         return pending
 
+    def forget(self, device_id: str | None = None, user_id: str | None = None) -> None:
+        """Drops every dictation of that device or of that person (a device retired, deactivated
+        or re-keyed; a person deactivated or deleted): nothing of theirs waits any longer."""
+        for pending in list(self._by_id.values()):
+            if pending.device_id == device_id or pending.user_id == user_id:
+                self._drop(pending.id)
+
     def reset(self) -> None:
         self._by_id.clear()
         self._by_device.clear()
