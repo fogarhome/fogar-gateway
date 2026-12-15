@@ -33,6 +33,14 @@ PROBES = {
         "/home/ha/policies/light.salon", headers=h),
     "DELETE /home/pairing/{pairing_id}": lambda c, h, x: c.delete(f"/home/pairing/{x['pairing']}", headers=h),
     "DELETE /home/users/{user_id}": lambda c, h, x: c.delete(f"/home/users/{x['user']}", headers=h),
+    "DELETE /homes/{home_id}/vocabulary/{term_id}": lambda c, h, x: c.delete(
+        f"/homes/home/vocabulary/{x['term']}", headers=h),
+    "DELETE /homes/{home_id}/vocabulary/replacements/{rule_id}": lambda c, h, x: c.delete(
+        f"/homes/home/vocabulary/replacements/{x['rule']}", headers=h),
+    "POST /homes/{home_id}/vocabulary": lambda c, h, x: c.post(
+        "/homes/home/vocabulary", json={"term": "Otro"}, headers=h),
+    "POST /homes/{home_id}/vocabulary/replacements": lambda c, h, x: c.post(
+        "/homes/home/vocabulary/replacements", json={"from": "a", "to": "b"}, headers=h),
     "PATCH /home": lambda c, h, x: c.patch("/home", json={"name": "Casa nueva"}, headers=h),
     "PATCH /home/devices/{client_id}": lambda c, h, x: c.patch(
         f"/home/devices/{x['device']}", json={"name": "Otro nombre"}, headers=h),
@@ -100,9 +108,13 @@ def context(client, owner, ready, db_engine, mock_registry, admin_headers):
     )
     pairing = client.post("/home/pairing", json={}, headers=owner).json()["id"]
     client.put("/home/ha/policies/light.salon", json={"mode": "all_delicate"}, headers=owner)  # que borrar
+    term = client.post("/homes/home/vocabulary", json={"term": "Fogar"}, headers=owner).json()["id"]
+    rule = client.post(
+        "/homes/home/vocabulary/replacements", json={"from": "mine", "to": "main"}, headers=owner
+    ).json()["id"]
     return {
         "device": device, "pairing": pairing, "machine": admin_headers,
-        "user": _add_user(db_engine, "otra"),
+        "user": _add_user(db_engine, "otra"), "term": term, "rule": rule,
     }
 
 

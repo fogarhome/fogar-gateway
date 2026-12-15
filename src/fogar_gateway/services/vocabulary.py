@@ -20,9 +20,9 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from sqlalchemy import func, or_, update
 from sqlalchemy.exc import IntegrityError
@@ -37,6 +37,7 @@ from fogar_gateway.services.speech.ports import Replacement
 logger = logging.getLogger(__name__)
 
 Source = Literal["manual", "learned"]
+OnChange = Callable[[Session, int], None]  # runs in the transaction of a write (`session`, row id)
 
 TERM_MAX_BYTES = 40
 RULE_MAX_BYTES = 60
@@ -145,10 +146,13 @@ def list_terms(home_id: str, user_id: str | None) -> list[dict[str, Any]]:
 
 
 def add_term(
-    home_id: str, user_id: str | None, term: str, source: Source = "manual"
+    home_id: str, user_id: str | None, term: str, source: Source = "manual", *,
+    on_change: OnChange | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Stores a term already `clean`ed: `(view, created)`. One already there (any case) is
-    returned as it is (a manual add makes it manual); `VocabularyFull` at the cap."""
+    returned as it is (a manual add makes it manual); `VocabularyFull` at the cap.
+    `on_change(session, row id)` runs in the transaction of a new row (the audit row of a
+    household write: if it raises, nothing is stored)."""
     model = VocabularyTermRecord
     owned = _owned(model, home_id, user_id)
     key = key_of(term)
@@ -168,6 +172,9 @@ def add_term(
             row = model(home_id=home_id, user_id=user_id, term=term, term_key=key, source=source)
             session.add(row)
             try:
+                if on_change is not None:
+                    session.flush()
+                    on_change(session, cast(int, row.id))
                 session.commit()
             except IntegrityError:
                 session.rollback()  # a concurrent insert of the same key won: read it next round
@@ -179,7 +186,9 @@ def add_term(
     raise AssertionError("unreachable")  # pragma: no cover
 
 
-def delete_term(home_id: str, user_id: str | None, term_id: int) -> bool:
+def delete_term(
+    home_id: str, user_id: str | None, term_id: int, *, on_change: OnChange | None = None
+) -> bool:
     """False if it is not this owner's (or does not exist): the same 404 for both."""
     with Session(get_engine()) as session:
         row = session.exec(
@@ -190,6 +199,8 @@ def delete_term(home_id: str, user_id: str | None, term_id: int) -> bool:
         if row is None:
             return False
         session.delete(row)
+        if on_change is not None:
+            on_change(session, term_id)
         session.commit()
         return True
 
@@ -208,7 +219,8 @@ def list_rules(home_id: str, user_id: str | None) -> list[dict[str, Any]]:
 
 
 def add_rule(
-    home_id: str, user_id: str | None, from_text: str, to_text: str, source: Source = "manual"
+    home_id: str, user_id: str | None, from_text: str, to_text: str, source: Source = "manual",
+    *, on_change: OnChange | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Like `add_term`, for a rule already `clean`ed. The same `from` (any case) with the same
     `to` is the same rule; with another `to` it is `RuleExists`."""
@@ -236,6 +248,9 @@ def add_rule(
             )
             session.add(row)
             try:
+                if on_change is not None:
+                    session.flush()
+                    on_change(session, cast(int, row.id))
                 session.commit()
             except IntegrityError:
                 session.rollback()
@@ -247,7 +262,9 @@ def add_rule(
     raise AssertionError("unreachable")  # pragma: no cover
 
 
-def delete_rule(home_id: str, user_id: str | None, rule_id: int) -> bool:
+def delete_rule(
+    home_id: str, user_id: str | None, rule_id: int, *, on_change: OnChange | None = None
+) -> bool:
     with Session(get_engine()) as session:
         row = session.exec(
             select(VocabularyReplacementRecord).where(
@@ -258,6 +275,8 @@ def delete_rule(home_id: str, user_id: str | None, rule_id: int) -> bool:
         if row is None:
             return False
         session.delete(row)
+        if on_change is not None:
+            on_change(session, rule_id)
         session.commit()
         return True
 

@@ -62,6 +62,9 @@ _ALL: Final = (
     Action("self.me.update", "operate"),
     Action("self.devices.retire", "operate"),
     Action("self.logout", "operate"),
+    # The person's own speech vocabulary (`/me/vocabulary`): a write leaves a row (ids only).
+    Action("self.vocabulary.read", "read"),
+    Action("self.vocabulary.write", "operate"),
     # Administración: `manage` (home:admin en el aparato y rol admin/owner, o la máquina).
     Action("audit.read", "manage", read_only=True),
     Action("system.orchestrator.reconnect", "manage"),
@@ -92,6 +95,10 @@ _ALL: Final = (
     Action("ha.policies.delete", "manage"),
     Action("ha.actions.read", "manage", read_only=True),
     Action("tools.calls.read", "manage", read_only=True),
+    # The household's speech vocabulary (`/homes/{id}/vocabulary`): the row of a write goes in its
+    # transaction (ids only, never a text).
+    Action("home.vocabulary.read", "manage", read_only=True),
+    Action("home.vocabulary.write", "manage"),
 )
 ACTIONS: Final[Mapping[str, Action]] = MappingProxyType({a.id: a for a in _ALL})
 
