@@ -420,6 +420,18 @@ def test_an_admin_can_turn_live_captions_off_and_the_file_is_what_config_set_lea
     assert "TRANSCRIBER_PARTIALS=true\n" in env.path.read_text()
 
 
+@pytest.mark.parametrize("raw, value", [
+    ("on", True), ("off", False), ("1", True), ("0", False), ("True", True), ("FALSE", False),
+])
+def test_a_saved_non_canonical_live_captions_value_reads_back_and_is_not_rewritten(env, admin, raw, value):
+    """config.env written by hand: GET shows the bool and saving the same bool changes nothing."""
+    env.path.write_text(BASE_CONFIG + f"TRANSCRIBER_PARTIALS={raw}\n")
+    assert env.client.get(GET, headers=admin).json()["stt"]["partials"] is value
+    before = env.path.read_bytes()
+    r = _put(env, admin, {"transcriber_partials": value})
+    assert r.status_code == 200 and r.json()["changed"] == [] and env.path.read_bytes() == before
+
+
 def test_live_captions_alone_are_not_probed_and_the_same_value_writes_nothing(env, admin, db_engine):
     r = env.client.post(VERIFY, json={"transcriber_partials": False}, headers=admin)
     assert r.status_code == 200 and r.json() == {"ok": True, "results": []} and env.probes.calls == []
