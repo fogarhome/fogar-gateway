@@ -331,8 +331,9 @@ def lists_for(
     duplicate (case-insensitive term, same `from`).
 
     Terms (at most `MAX_TERMS_SENT`): manual first, then the most used (hits, then last used);
-    the person's before the household's on a tie. Rules (at most `MAX_RULES_SENT`): the
-    person's first, then the household's, each by age; ids are `r<db id>`."""
+    the person's before the household's on a tie, then the newest first (what was just added is
+    never the one cut at the cap). Rules (at most `MAX_RULES_SENT`): the person's first, then
+    the household's, each newest first; ids are `r<db id>`."""
     with Session(get_engine()) as session:
         def mine(model: Any) -> Any:
             owner: Any = col(model.user_id).is_(None)
@@ -352,16 +353,20 @@ def lists_for(
             best_term.setdefault(t.term_key, t)
         ranked = sorted(
             best_term.values(),
-            key=lambda r: (r.source != "manual", -r.hits, -_ts(r.last_used_at), r.user_id is None, r.id),
+            key=lambda r: (
+                r.source != "manual", -r.hits, -_ts(r.last_used_at), r.user_id is None, -cast(int, r.id)
+            ),
         )
         vocabulary = tuple(r.term for r in ranked[:MAX_TERMS_SENT])
 
         best_rule: dict[str, VocabularyReplacementRecord] = {}
-        for r in sorted(rules, key=lambda r: (r.user_id is None, r.id)):
+        for r in sorted(rules, key=lambda r: (r.user_id is None, -cast(int, r.id))):
             best_rule.setdefault(r.from_key, r)
         replacements = tuple(
             Replacement(f"r{r.id}", r.from_text, r.to_text)
-            for r in sorted(best_rule.values(), key=lambda r: (r.user_id is None, r.id))[:MAX_RULES_SENT]
+            for r in sorted(best_rule.values(), key=lambda r: (r.user_id is None, -cast(int, r.id)))[
+                :MAX_RULES_SENT
+            ]
         )
     return vocabulary, replacements
 

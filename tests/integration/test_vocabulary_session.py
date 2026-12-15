@@ -88,7 +88,7 @@ async def test_a_personal_device_sends_its_person_and_the_household(people):
     stt = AppliedStt()
     bridge, _ = await _open(stt, people.ana)
     params = stt.params[0]
-    assert params.vocabulary == (S_PERSONAL, "Ana2", S_HOUSE)  # personal first on a tie
+    assert params.vocabulary == ("Ana2", S_PERSONAL, S_HOUSE)  # the person first, newest first
     assert [(r.id, r.from_text, r.to_text) for r in params.replacements] == [
         (people.ana_rule, S_FROM, S_TO), (people.house_rule, "casa", "hogar"),
     ]
@@ -214,7 +214,7 @@ def test_dictation_sends_the_lists_of_the_device(dictation, people):
     _take(dictation, dictation.tokens["ana"])
     _take(dictation, dictation.tokens["house"])
     personal, household = stt.params
-    assert personal.vocabulary == (S_PERSONAL, "Ana2", S_HOUSE)
+    assert personal.vocabulary == ("Ana2", S_PERSONAL, S_HOUSE)
     assert [r.id for r in personal.replacements] == [people.ana_rule, people.house_rule]
     assert household.vocabulary == (S_HOUSE,)
     assert [r.id for r in household.replacements] == [people.house_rule]

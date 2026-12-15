@@ -251,6 +251,16 @@ def test_terms_are_ordered_manual_first_then_by_use(engine):
     )
 
 
+def test_a_tie_goes_to_the_newest_so_a_fresh_manual_term_is_sent_first(engine):
+    for term in ("old1", "old2", "fresh"):
+        vocab.add_term(HOME, ANA, term)
+    for from_ in ("r1", "r2", "r3"):
+        vocab.add_rule(HOME, ANA, from_, "x")
+    terms, rules = vocab.lists_for(HOME, ANA)
+    assert terms == ("fresh", "old2", "old1")
+    assert [r.from_text for r in rules] == ["r3", "r2", "r1"]
+
+
 def test_the_person_wins_a_duplicate_term_and_rule(engine):
     vocab.add_term(HOME, None, "Main", source="manual")
     vocab.add_term(HOME, ANA, "main", source="learned")
@@ -281,9 +291,9 @@ def test_the_lists_are_capped_and_rule_ids_are_r_plus_the_row_id(engine):
     assert len(rules) == vocab.MAX_RULES_SENT == 200
     assert all(r.from_text.startswith("p") for r in rules)  # personal first, so they fill it
     with Session(engine) as s:
-        first = s.exec(select(VocabularyReplacementRecord).where(
-            VocabularyReplacementRecord.from_text == "p0")).one()
-    assert rules[0] == Replacement(f"r{first.id}", "p0", "x")
+        newest = s.exec(select(VocabularyReplacementRecord).where(
+            VocabularyReplacementRecord.from_text == "p199")).one()
+    assert rules[0] == Replacement(f"r{newest.id}", "p199", "x")  # newest first
 
 
 # --- usage ------------------------------------------------------------------------------------------
