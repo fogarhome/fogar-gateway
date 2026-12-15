@@ -84,7 +84,7 @@ def parse(body: bytes) -> Answer | None:
     """The validated answer, or None when the body is not the contract's JSON object."""
     try:
         data = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):  # not JSON / nested deeper than the parser allows
         return None
     if not isinstance(data, dict):
         return None

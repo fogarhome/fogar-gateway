@@ -110,6 +110,18 @@ def test_an_answer_that_is_not_an_object_is_none(body):
     assert tc.parse(body) is None
 
 
+def test_a_hostile_deeply_nested_body_is_none_not_an_error(monkeypatch):
+    # Deeper than the parser's recursion allows (where that limit sits depends on the Python:
+    # the 64 KiB cap keeps a real body under it today, but `parse` does not rely on that).
+    assert tc.parse(b"[" * 400_000 + b"]" * 400_000) is None
+
+    def too_deep(_body):
+        raise RecursionError
+
+    monkeypatch.setattr(tc.json, "loads", too_deep)
+    assert tc.parse(b"[[[]]]") is None
+
+
 def test_a_wrong_shape_inside_the_object_gives_empty_lists():
     assert tc.parse(b'{"candidates": 5, "undone": "r1"}') == tc.Answer((), ())
     assert tc.parse(b"{}") == tc.Answer((), ())
