@@ -38,7 +38,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, cast
 
-from sqlalchemy import CursorResult, delete, func, or_, update
+from sqlalchemy import CursorResult, case, delete, func, or_, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import Session, col, select
 
 from fogar_gateway.db.database import get_engine
@@ -151,30 +152,31 @@ def _known(home_id: str, user_id: str, c: tc.Candidate, now: datetime) -> bool:
 
 def _count(home_id: str, user_id: str, c: tc.Candidate, now: datetime) -> bool:
     """Counts one more time `c` was proposed; True when it just reached its threshold (and was
-    not blocked). Its row stays until `_learn` succeeds."""
-    model = VocabularyCandidateRecord
-    key = (vocab.key_of(c.heard), vocab.key_of(c.term))
+    not blocked). Its row stays until `_learn` succeeds.
+
+    One atomic upsert, so two corrections at once lose no count and a concurrent first insert
+    is no `IntegrityError`. While the pair is blocked nothing moves; once the block ran out it
+    counts again, from where it was."""
+    table: Any = VocabularyCandidateRecord.__table__  # type: ignore[attr-defined]
+    blocked = table.c.blocked_until > now  # of the existing row: a block still running
+    upsert = sqlite_insert(table).values(
+        home_id=home_id, user_id=user_id, kind=c.kind, heard=c.heard,
+        heard_key=vocab.key_of(c.heard), term=c.term, term_key=vocab.key_of(c.term),
+        count=1, first_seen=now, last_seen=now,
+    )
+    upsert = upsert.on_conflict_do_update(
+        index_elements=[table.c.home_id, table.c.user_id, table.c.kind, table.c.heard_key,
+                        table.c.term_key],
+        set_={
+            "count": case((blocked, table.c.count), else_=table.c.count + 1),
+            "last_seen": case((blocked, table.c.last_seen), else_=now),
+            "blocked_until": case((blocked, table.c.blocked_until), else_=None),
+        },
+    ).returning(table.c.count, table.c.blocked_until)
     with Session(get_engine()) as session:
-        row = session.exec(
-            select(model).where(
-                model.home_id == home_id, model.user_id == user_id, model.kind == c.kind,
-                model.heard_key == key[0], model.term_key == key[1],
-            )
-        ).first()
-        if row is None:
-            row = model(
-                home_id=home_id, user_id=user_id, kind=c.kind, heard=c.heard, heard_key=key[0],
-                term=c.term, term_key=key[1], first_seen=now, last_seen=now,
-            )
-            session.add(row)
-        elif row.blocked_until is not None:
-            if row.blocked_until > now:
-                return False
-            row.blocked_until = None  # the block ran out: it counts again, from where it was
-        row.count += 1
-        row.last_seen = now
+        count, still_blocked = session.execute(upsert).one()
         session.commit()
-        return row.count >= THRESHOLD[c.kind]
+    return still_blocked is None and count >= THRESHOLD[c.kind]
 
 
 def _forget(home_id: str, user_id: str, c: tc.Candidate) -> None:

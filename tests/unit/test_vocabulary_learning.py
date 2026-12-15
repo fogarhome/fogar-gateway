@@ -2,6 +2,7 @@
 and the 60-day block (C-G12), expiry, only-from-fogar (C-G10) and privacy (C-G13)."""
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -111,6 +112,27 @@ def test_the_pair_is_counted_case_insensitively_and_per_person_and_kind(engine):
 def test_a_pair_twice_in_one_answer_counts_once(engine):
     teach(term_candidate(), term_candidate())
     assert counter(engine).count == 1
+
+
+def test_counting_is_one_atomic_upsert_and_loses_no_count_under_concurrency(engine):
+    c = term_candidate()
+    assert learning._count(HOME, ANA, c, NOW) is False  # first time: the row is inserted
+    assert learning._count(HOME, ANA, c, NOW) is True  # second: the same row is updated
+    [row] = rows(engine, VocabularyCandidateRecord)
+    assert row.count == 2
+
+    other = rule_candidate()
+    with ThreadPoolExecutor(max_workers=8) as pool:  # no IntegrityError, no lost update
+        results = list(pool.map(lambda _: learning._count(HOME, ANA, other, NOW), range(8)))
+    assert results.count(True) == 6  # the 3rd to the 8th reach the threshold of 3
+    assert counter(engine, "replacement").count == 8
+    assert len(rows(engine, VocabularyCandidateRecord)) == 2
+
+
+def test_a_pair_twice_in_one_answer_does_not_abort_the_correction(engine):
+    teach(term_candidate(), term_candidate("Other", "Thing"), term_candidate())
+    assert sorted(r.term for r in rows(engine, VocabularyCandidateRecord)) == ["Thing", TERM]
+    assert [r.count for r in rows(engine, VocabularyCandidateRecord)] == [1, 1]
 
 
 def test_a_term_already_known_is_not_counted_and_its_own_use_is_noted(engine):
