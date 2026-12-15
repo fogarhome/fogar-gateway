@@ -11,7 +11,8 @@ client that uses Fogar Transcriber, with no cooperation from it; a client that s
 **Privacy: the dictation is personal data.** It lives only in this process's memory, at most
 `TTL_S` (10 minutes) or until the message that takes it; it is never written to disk or to a log,
 and a restart forgets every one. Bounded: `MAX_PENDING` dictations, `MAX_BYTES` of text each
-(past it the dictation is kept only as «too long»: nothing is learned from it, D-V19).
+(past it the joined finals start over with just the newest one when it fits; a single final that
+does not is kept only as «too long»: nothing is learned from it, D-V19).
 
 Matching, with no text logic: with a `dictation_id` the dictation must be this person's (any of
 their devices) and unexpired, else there is none; without one, only the latest dictation of the
@@ -79,13 +80,18 @@ class PendingDictations:
             )
             self._by_id[pending.id] = pending
             self._by_device[client.id] = pending.id
-        if not pending.too_long:
-            joined = f"{pending.text} {text}" if pending.text else text
-            if size(joined) > MAX_BYTES:
-                pending.text, pending.too_long = "", True
-            else:
-                pending.text = joined
-        pending.applied = tuple(dict.fromkeys((*pending.applied, *applied)))[:MAX_APPLIED]
+        joined = f"{pending.text} {text}" if pending.text else text
+        if size(joined) <= MAX_BYTES:
+            pending.text, pending.too_long = joined, False
+            pending.applied = tuple(dict.fromkeys((*pending.applied, *applied)))[:MAX_APPLIED]
+        elif size(text) <= MAX_BYTES:
+            # The take outgrew the limit: what came before is dropped and the newest final
+            # stands alone, so a long take never swallows the ones after it.
+            pending.text, pending.too_long = text, False
+            pending.applied = tuple(dict.fromkeys(applied))[:MAX_APPLIED]
+        else:
+            pending.text, pending.too_long = "", True  # this final alone is over the limit
+            pending.applied = ()
         pending.at = now
         self._by_id.move_to_end(pending.id)
         while len(self._by_id) > MAX_PENDING:

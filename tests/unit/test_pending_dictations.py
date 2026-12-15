@@ -101,16 +101,26 @@ def test_a_household_device_or_an_empty_final_leaves_nothing(store):
     assert len(store) == 0
 
 
-def test_a_dictation_over_the_limit_is_kept_only_as_too_long(store):
+def test_a_take_over_the_limit_starts_over_with_the_newest_final(store):
     phone = device()
-    first = store.note(phone, "ñ" * 1024)  # 2048 bytes: the limit itself fits
+    first = store.note(phone, "ñ" * 1024, ["r1"])  # 2048 bytes: the limit itself fits
     assert store._by_id[first].too_long is False
-    assert store.note(phone, "x") == first  # one more byte
+    assert store.note(phone, "x", ["r2"]) == first  # one more byte: the old text goes
     got = store.take(phone)
-    assert got.too_long is True and got.text == ""  # the text is gone, not just ignored
-    # Joined finals keep being too long until it is sent.
-    first = store.note(phone, "ñ" * 1025)
-    store.note(phone, "a")
+    assert (got.text, got.too_long, got.applied) == ("x", False, ("r2",))
+    store.note(phone, "y")
+    assert store.note(phone, "z") and store.take(phone).text == "y z"  # and joins again
+
+
+def test_a_single_final_over_the_limit_is_kept_only_as_too_long_until_one_fits(store):
+    phone = device()
+    first = store.note(phone, "ñ" * 1025, ["r1"])
+    assert store._by_id[first].too_long is True and store._by_id[first].text == ""  # gone
+    assert store.note(phone, "ñ" * 1025) == first  # still too long
+    assert store.note(phone, "corto", ["r2"]) == first  # a later one that fits is not swallowed
+    got = store.take(phone)
+    assert (got.text, got.too_long, got.applied) == ("corto", False, ("r2",))
+    store.note(phone, "ñ" * 1025)
     assert store.take(phone).too_long is True
 
 
