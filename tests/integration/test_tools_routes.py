@@ -1,6 +1,7 @@
 """Rutas de las herramientas de los aparatos (#480): catálogo, resultados, registro y perfiles."""
 
 import json
+import threading
 import time
 from datetime import UTC, datetime
 
@@ -15,6 +16,7 @@ from fogar_gateway.db.models import (
 )
 from fogar_gateway.services import events as ev
 from fogar_gateway.services.auth import hash_key
+from fogar_gateway.services.tools import catalog as tools_catalog
 from fogar_gateway.services.tools.catalog import ToolCatalog, ToolSpec
 from tests.integration.conftest import ADMIN_TOKEN, CLIENT_ID, VALID_KEY
 from tests.integration.test_auth import _add_user
@@ -408,16 +410,29 @@ def test_other_patch_only_starts_grace(client, profiled, admin_headers):
     assert reg.provider_of("tv_open", time.monotonic() + 60) is None
 
 
-def test_events_close_marks_offline(client, tv):
-    _with_events(client, lambda: _put(client))  # al salir, el stream se cierra
+def test_events_close_marks_offline(client, tv, monkeypatch):
+    """Closing the last `/events` puts the tools in the reconnect grace (#480).
+
+    #565: the server's SSE generator only runs its `finally` when it wakes up (it may be asleep
+    in a 15 s keepalive wait), so *when* `disconnected` happens depends on the runner. The test
+    waits for the call itself (no short deadline) and judges the grace at the instant it was
+    recorded, never with a later wall clock that could already be past `GRACE_S`."""
     reg = client.app.state.tool_catalog
-    deadline = time.monotonic() + 3
-    while time.monotonic() < deadline:
-        found = reg.provider_of("tv_open", time.monotonic())
-        if found is not None and found[2] is False:
-            return
-        time.sleep(0.05)
-    raise AssertionError("el catálogo debería estar en la gracia")
+    gone = threading.Event()
+    real = reg.disconnected
+
+    def disconnected(client_id, now):
+        real(client_id, now)
+        gone.set()
+
+    monkeypatch.setattr(reg, "disconnected", disconnected)
+    _with_events(client, lambda: _put(client))  # on exit the stream closes
+    assert gone.wait(timeout=60), "/events never reported the device as gone"
+    gone_at = reg._entries[CLIENT_ID].gone_at
+    assert gone_at is not None
+    found = reg.provider_of("tv_open", gone_at)  # the instant it went away: in the grace
+    assert found is not None and found[2] is False
+    assert reg.provider_of("tv_open", gone_at + tools_catalog.GRACE_S + 1) is None  # then gone
 
 
 # ---------------------------------------------------------------- revisión
