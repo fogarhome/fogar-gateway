@@ -5,6 +5,7 @@ import { api } from '@/api/http'
 import { useClientsStore } from '@/stores/clients'
 import { useLiveStore } from '@/stores/live'
 import { useSessionStore } from '@/stores/session'
+import BandejaAprobaciones from './BandejaAprobaciones.vue'
 import FgIcono, { type IconoNombre } from './FgIcono.vue'
 import FgPalabra from './FgPalabra.vue'
 
@@ -103,6 +104,7 @@ async function salir(): Promise<void> {
       <FgPalabra class="palabra" />
       <span class="fg-meta">Gateway</span>
     </RouterLink>
+    <BandejaAprobaciones donde="escritorio" />
     <div class="enlaces">
       <RouterLink v-for="s in secciones" :key="s.to" :to="s.to" :aria-current="s.activa ? 'page' : undefined">
         <FgIcono :nombre="s.icono" />{{ s.texto }}<small v-if="s.cuenta">{{ s.cuenta }}</small>
@@ -117,6 +119,7 @@ async function salir(): Promise<void> {
 
   <header class="cabecera">
     <RouterLink :to="session.isAdmin ? '/' : '/conversaciones'" aria-label="Fogar Gateway, inicio"><FgPalabra class="palabra" /></RouterLink>
+    <BandejaAprobaciones donde="movil" class="bandeja-movil" />
     <button type="button" class="menu-boton" :aria-expanded="menu" aria-controls="menu-movil" aria-label="Menú" @click="menu = !menu">
       <FgIcono :nombre="menu ? 'cerrar' : 'menu'" />
     </button>
@@ -139,6 +142,7 @@ async function salir(): Promise<void> {
 .barra {
   position: sticky;
   top: 0;
+  z-index: 20; /* the approvals panel opens over the page, also over its sticky composer */
   align-self: flex-start;
   flex: 0 0 232px;
   height: 100vh;
@@ -250,6 +254,10 @@ async function salir(): Promise<void> {
     padding: 0 8px 0 16px;
     background: var(--noche);
     border-bottom: 1px solid var(--veta);
+  }
+  .bandeja-movil {
+    margin-left: auto;
+    margin-right: 8px;
   }
   .cabecera .palabra {
     height: 24px;

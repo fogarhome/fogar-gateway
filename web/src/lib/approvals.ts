@@ -30,6 +30,8 @@ export interface ApprovalResolved {
 
 export interface Approval {
   id: string
+  /** The conversation it belongs to («Abrir conversación» in the inbox). */
+  conversation: string
   kind: 'exec' | 'plugin'
   title: string
   summary: string
@@ -54,6 +56,7 @@ function isRequested(value: unknown): value is ApprovalRequested {
   return (
     !!v &&
     typeof v.id === 'string' &&
+    typeof v.conversation === 'string' &&
     (v.kind === 'exec' || v.kind === 'plugin') &&
     typeof v.title === 'string' &&
     typeof v.summary === 'string' &&
@@ -93,6 +96,7 @@ export class ApprovalBoard {
     if (this.find(r.id) || this.closed.has(r.id)) return false
     this.items.push({
       id: r.id,
+      conversation: r.conversation,
       kind: r.kind,
       title: r.title,
       summary: r.summary,
@@ -152,6 +156,28 @@ export class ApprovalBoard {
 
   get pending(): Approval[] {
     return this.items.filter((a) => !a.outcome)
+  }
+
+  /**
+   * Answers one through `send` (`POST /approvals/{id}`). On success it stays `answering` until
+   * `approval_resolved` closes it for everyone: no second click. A 404 or 409 closes it here too.
+   */
+  async answer(id: string, decision: ApprovalDecision, send: (id: string, decision: ApprovalDecision) => Promise<unknown>): Promise<void> {
+    const item = this.find(id)
+    if (!item || item.outcome || item.answering) return
+    item.answering = decision
+    item.error = null
+    try {
+      await send(id, decision)
+    } catch (e) {
+      item.answering = null
+      if (e instanceof ApiError && (e.status === 404 || e.status === 409)) {
+        // The gateway says it is no longer pending.
+        this.apply({ type: 'approval_resolved', id, decision: 'resolved', by: null })
+        return
+      }
+      item.error = answerErrorText(e)
+    }
   }
 }
 

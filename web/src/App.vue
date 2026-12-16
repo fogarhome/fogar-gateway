@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import BarraLateral from './components/BarraLateral.vue'
 import FgAvisos from './components/FgAvisos.vue'
 import { useClientsStore } from './stores/clients'
+import { useApprovalsStore } from './stores/approvals'
 import { useLiveStore } from './stores/live'
 import { api, ApiError } from './api/http'
 import { type SessionUser, useSessionStore } from './stores/session'
@@ -13,6 +14,7 @@ const router = useRouter()
 const session = useSessionStore()
 const live = useLiveStore()
 const clients = useClientsStore()
+const approvals = useApprovalsStore()
 
 const isPublic = computed(() => Boolean(route.meta.public))
 // El nombre de la casa (de /auth/me, con cualquier rol): para saber en cuál estás.
@@ -26,6 +28,16 @@ watch(
       live.start(() => void router.replace('/conectar'))
       void clients.refresh()
     } else live.halt()
+  },
+  { immediate: true },
+)
+
+// The approvals inbox (§20), for anyone signed in: what OpenClaw asks in every conversation they see.
+watch(
+  () => session.token,
+  (token) => {
+    approvals.stop() // another token is another device: start over
+    if (token) approvals.start()
   },
   { immediate: true },
 )
