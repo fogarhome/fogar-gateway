@@ -1,5 +1,18 @@
 # Changelog
 
+## [5.17.0](https://github.com/fogarhome/fogar-gateway/compare/v5.16.0...v5.17.0) (2026-12-16)
+
+### Features
+
+* **api:** GET /approvals, every pending approval the caller can see ([8e6d15e](https://github.com/fogarhome/fogar-gateway/commit/8e6d15e1f3af5adf79057dc85ddde12372896b4d))
+* **api:** GET /approvals, la bandeja de aprobaciones de todas las conversaciones ([#568](https://github.com/fogarhome/fogar-gateway/issues/568)) ([d484a34](https://github.com/fogarhome/fogar-gateway/commit/d484a347f415ee26ae0cd73aad3e89bb5d3faf5c))
+* **web:** approvals inbox in the header, for every conversation ([5a2e2c0](https://github.com/fogarhome/fogar-gateway/commit/5a2e2c046174578d23c617e6b395c49d2d039e14))
+* **web:** bandeja de aprobaciones en la cabecera ([#569](https://github.com/fogarhome/fogar-gateway/issues/569)) ([81840dc](https://github.com/fogarhome/fogar-gateway/commit/81840dc963dd20ed73de61ef75ca17d789524e71))
+
+### Bug Fixes
+
+* **web:** inbox review: announce once, keep focus, retry first read, above the composer ([0964615](https://github.com/fogarhome/fogar-gateway/commit/096461520f8f060a7bfc1f47dd062e2c90e87930))
+
 ## [5.16.0](https://github.com/fogarhome/fogar-gateway/compare/v5.15.0...v5.16.0) (2026-12-16)
 
 ### Features
