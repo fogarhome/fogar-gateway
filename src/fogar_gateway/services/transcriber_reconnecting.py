@@ -60,6 +60,8 @@ class ReconnectingTranscriberClient:
         self._run_task: asyncio.Task | None = None
         self._language = params.language
         self._endpointing_ms = params.endpointing_ms
+        self._vocabulary = params.vocabulary  # personal data: sent in every `start`, never logged
+        self._replacements = params.replacements
         self._token = token
         self.partials = partials  # SttSession: whether this session streams partials
         # E-r3-1: a drop mid-utterance loses its head; its tail must not pass as an order.
@@ -73,6 +75,16 @@ class ReconnectingTranscriberClient:
     def last_transcript_at(self) -> float | None:
         return self._client._last_transcription_at
 
+    @property
+    def vocabulary_supported(self) -> bool:
+        """The connected server's `ready` carried `vocabulary_used` and `replacements_used`."""
+        return self._client.vocabulary_supported
+
+    @property
+    def vocabulary_used(self) -> int:
+        """How many of the terms sent the connected server took (its `ready.config`)."""
+        return self._client.vocabulary_used
+
     def _set_state(self, state: ConnectionState) -> None:
         self._health.set_state(state)
 
@@ -82,6 +94,8 @@ class ReconnectingTranscriberClient:
             token=self._token,
             endpointing_ms=self._endpointing_ms,
             partials=self.partials,
+            vocabulary=self._vocabulary,
+            replacements=self._replacements,
         )
         self._last_sent = time.monotonic()
 
@@ -142,6 +156,9 @@ class ReconnectingTranscriberClient:
             if is_final:
                 await self._phrase_lost()
             return  # partials of a cut utterance are dropped with it
+        applied = self._client.last_final_applied if is_final else ()
+        if applied and self._callbacks.on_applied is not None:
+            await self._callbacks.on_applied(applied)
         await self._callbacks.on_transcription(text, is_final)
 
     async def _on_incomplete(self, reason: str | None) -> None:

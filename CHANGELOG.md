@@ -1,5 +1,17 @@
 # Changelog
 
+## [5.16.0](https://github.com/fogarhome/fogar-gateway/compare/v5.15.0...v5.16.0) (2026-12-16)
+
+### Features
+
+* **vocabulary:** learn from the dictation the gateway pairs with the next message ([#570](https://github.com/fogarhome/fogar-gateway/issues/570)) ([bd9cdb5](https://github.com/fogarhome/fogar-gateway/commit/bd9cdb5fbd3b5b9ea18f94ba9e12e074b5c36173)), references [#134](https://github.com/fogarhome/fogar-gateway/issues/134)
+* **vocabulary:** per-person and household vocabulary, sent to fogar-transcriber ([#567](https://github.com/fogarhome/fogar-gateway/issues/567)) ([16fcb5a](https://github.com/fogarhome/fogar-gateway/commit/16fcb5a92bb40c914964e8d458870ea36675ee6d)), references [#134](https://github.com/fogarhome/fogar-gateway/issues/134)
+* **vocabulary:** per-user vocabulary and learning for Fogar Transcriber ([#571](https://github.com/fogarhome/fogar-gateway/issues/571)) ([dfce2db](https://github.com/fogarhome/fogar-gateway/commit/dfce2db05124d9394ac7c741bd52a2446fe84494)), references [#567](https://github.com/fogarhome/fogar-gateway/issues/567) [#570](https://github.com/fogarhome/fogar-gateway/issues/570) [#134](https://github.com/fogarhome/fogar-gateway/issues/134) [#567](https://github.com/fogarhome/fogar-gateway/issues/567) [#570](https://github.com/fogarhome/fogar-gateway/issues/570) [#567](https://github.com/fogarhome/fogar-gateway/issues/567) [#570](https://github.com/fogarhome/fogar-gateway/issues/570) [#570](https://github.com/fogarhome/fogar-gateway/issues/570) [#565](https://github.com/fogarhome/fogar-gateway/issues/565)
+
+### Bug Fixes
+
+* **turns:** a failing on_accepted hook never ends the send loop ([c110d7d](https://github.com/fogarhome/fogar-gateway/commit/c110d7dfcd05237a28d2111811378dcecfd883cf))
+
 ## [5.15.0](https://github.com/fogarhome/fogar-gateway/compare/v5.14.0...v5.15.0) (2026-12-15)
 
 ### Features

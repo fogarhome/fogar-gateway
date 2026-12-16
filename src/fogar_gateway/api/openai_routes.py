@@ -242,6 +242,11 @@ async def chat_completions(
         """El turno cuenta en su conversación en cuanto OpenClaw acepta su chat.send (aunque
         el cliente se vaya después); un rechazo previo no cuenta."""
         await note_turn_safely(conversations, conversation_id)
+        # G2: no id on /v1, so only the latest dictation of this very device is paired; learned
+        # from in the background.
+        pairing = getattr(request.app.state, "vocabulary_pairing", None)
+        if pairing is not None:
+            pairing.message_sent(caller.client, text)
 
     tracker = _make_http_tracker(f"http:{completion_id}", session_registry, client_id)
     session_registry.register(tracker)

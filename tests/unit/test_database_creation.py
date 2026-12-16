@@ -81,3 +81,10 @@ def test_get_engine_refuses_too(home):
 def test_require_database_skips_an_already_open_engine(home, monkeypatch):
     monkeypatch.setattr(database, "_engine", MagicMock())  # p. ej. el inyectado en integración
     database.require_database()
+
+
+def test_the_engine_hides_statement_parameters(home, monkeypatch):
+    """A failed statement's error must not carry its parameters (personal vocabulary texts)."""
+    monkeypatch.setattr(database, "CREATE_DB", True)
+    database.run_migrations()
+    assert database.get_engine().hide_parameters is True

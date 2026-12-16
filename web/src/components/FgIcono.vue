@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Iconos de interfaz: SVG lineales de trazo 1,75 redondeado en currentColor (fogar-brand: «propuesto»).
 // Decorativos: el texto de al lado o el aria-label del botón dice qué son.
-export type IconoNombre = 'estado' | 'sesiones' | 'clientes' | 'menu' | 'mas' | 'buscar' | 'izquierda' | 'derecha' | 'cerrar' | 'copiar' | 'conversaciones' | 'enviar' | 'parar' | 'personas' | 'dispositivos' | 'casa' | 'ajustes' | 'pr' | 'pr-borrador' | 'pr-fusionada' | 'pr-cerrada' | 'issue' | 'issue-cerrada'
+export type IconoNombre = 'estado' | 'sesiones' | 'clientes' | 'menu' | 'mas' | 'buscar' | 'izquierda' | 'derecha' | 'cerrar' | 'copiar' | 'conversaciones' | 'enviar' | 'parar' | 'personas' | 'dispositivos' | 'vocabulario' | 'casa' | 'ajustes' | 'pr' | 'pr-borrador' | 'pr-fusionada' | 'pr-cerrada' | 'issue' | 'issue-cerrada'
 
 defineProps<{ nombre: IconoNombre; tam?: number }>()
 </script>
@@ -44,6 +44,7 @@ defineProps<{ nombre: IconoNombre; tam?: number }>()
     <template v-else-if="nombre === 'pr-cerrada'"><circle cx="6" cy="6" r="2.5" /><circle cx="6" cy="18" r="2.5" /><circle cx="18" cy="18" r="2.5" /><path d="M6 8.5v7M18 15.5V11M15.5 4.5l5 5M20.5 4.5l-5 5" /></template>
     <template v-else-if="nombre === 'issue'"><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="1.5" /></template>
     <template v-else-if="nombre === 'issue-cerrada'"><circle cx="12" cy="12" r="8" /><path d="M8.5 12.2l2.4 2.4 4.6-5" /></template>
+    <template v-else-if="nombre === 'vocabulario'"><path d="M5 4.5h10a3 3 0 0 1 3 3V20H8a3 3 0 0 1-3-3V4.5z" /><path d="M9 9h5M9 12.5h5" /></template>
     <template v-else-if="nombre === 'dispositivos'"><rect x="7" y="2.5" width="10" height="19" rx="2" /><path d="M11 18.5h2" /></template>
   </svg>
 </template>

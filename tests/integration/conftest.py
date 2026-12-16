@@ -54,6 +54,7 @@ def db_engine(monkeypatch, tmp_path):
     engine = create_engine(
         f"sqlite:///{tmp_path / 'gateway.db'}",
         connect_args={"check_same_thread": False},
+        hide_parameters=True,  # as get_engine(): no statement parameters in an error's text
     )
     SQLModel.metadata.create_all(engine)
     monkeypatch.setattr(db.database, "_engine", engine)

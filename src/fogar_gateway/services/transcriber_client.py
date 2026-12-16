@@ -10,7 +10,8 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
+from typing import cast
 
 import websockets
 from pydantic import ValidationError
@@ -26,6 +27,7 @@ from fogar_gateway.services.reconnection import (
     safe_code,
     send_or_abort,
 )
+from fogar_gateway.services.speech.ports import Replacement
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +74,14 @@ class TranscriberClient:
         # final's `reason`, and a server-ended final must not settle one of our commits.
         self._pending_finals = 0
         self.last_final_server_ended = False  # the last final was endpointing/silence_timeout
+        # Vocabulary and rules (personal data: only counts are ever logged). `vocabulary_supported`:
+        # the last `ready` carried `vocabulary_used` and `replacements_used`, so this server knows
+        # them (an older one ignores unknown `start` fields and never says). `last_final_applied`:
+        # the ids the last final reports, kept to those this connection sent.
+        self.vocabulary_supported = False
+        self.vocabulary_used = 0  # `ready.config.vocabulary_used`: how many terms it took (0 = none)
+        self._sent_rule_ids: frozenset[str] = frozenset()
+        self.last_final_applied: tuple[str, ...] = ()
 
     async def connect(
         self,
@@ -79,10 +89,48 @@ class TranscriberClient:
         token: str = "",
         endpointing_ms: int | None = None,
         partials: bool = True,
+        vocabulary: Sequence[str] = (),
+        replacements: Sequence[Replacement] = (),
     ) -> None:
-        """Opens the socket and sends `start`. The frame carries the token: never logged."""
+        """Opens the socket and sends `start`. The frame carries the token, the vocabulary and
+        the rules: none of them is ever logged (the vocabulary and rules only as counts).
+
+        A transcriber that rejects the `start` with `INVALID_CONFIG` while it carried vocabulary
+        or rules (a limit of its own that ours does not match) is tried ONCE more, in the same
+        attempt, without them: voice works, only the personalisation is missing (and
+        `vocabulary_supported` stays False for that connection). Only the code and the counts
+        are logged."""
+        try:
+            await self._connect(
+                language, token, endpointing_ms, partials, vocabulary, replacements
+            )
+        except TranscriberHandshakeError as e:
+            if e.code != "INVALID_CONFIG" or not (vocabulary or replacements):
+                raise
+            logger.warning(
+                f"[{self.client_id}] Transcriber rejected the start (INVALID_CONFIG) with "
+                f"vocabulary={len(vocabulary)} replacements={len(replacements)}: "
+                "retrying without them"
+            )
+            await self._connect(language, token, endpointing_ms, partials, (), ())
+            self.vocabulary_supported = False
+            self.vocabulary_used = 0
+
+    async def _connect(
+        self,
+        language: str,
+        token: str,
+        endpointing_ms: int | None,
+        partials: bool,
+        vocabulary: Sequence[str],
+        replacements: Sequence[Replacement],
+    ) -> None:
         ok = False
         self._confirmed, self._last_partial, self._pending_finals = "", None, 0
+        self.vocabulary_supported = False
+        self.vocabulary_used = 0
+        self.last_final_applied = ()
+        self._sent_rule_ids = frozenset(r.id for r in replacements)
         try:
             # E-r8-1: close_timeout=1 (not the default 10 s) when closing after a failed connect.
             self.ws = await websockets.connect(
@@ -96,9 +144,16 @@ class TranscriberClient:
                 start["token"] = token
             if endpointing_ms:
                 start["endpointing"] = {"silence_ms": endpointing_ms}
+            if vocabulary:
+                start["vocabulary"] = list(vocabulary)
+            if replacements:
+                start["replacements"] = [
+                    {"id": r.id, "from": r.from_text, "to": r.to_text} for r in replacements
+                ]
             logger.info(
                 f"[{self.client_id}] Connecting to the transcriber (ws://{self.url}/) "
-                f"lang={language!r} endpointing_ms={endpointing_ms} partials={partials}"
+                f"lang={language!r} endpointing_ms={endpointing_ms} partials={partials} "
+                f"vocabulary={len(vocabulary)} replacements={len(replacements)}"
             )
             await self.ws.send(json.dumps(start))
 
@@ -112,7 +167,15 @@ class TranscriberClient:
             if msg.type == "ready" and msg.protocol == PROTOCOL:
                 self._is_ready = True
                 self._session_id = msg.session_id
-                logger.info(f"[{self.client_id}] Transcriber ready. session_id={self._session_id!r}")
+                cfg = msg.config if isinstance(msg.config, dict) else {}
+                used = (cfg.get("vocabulary_used"), cfg.get("replacements_used"))
+                self.vocabulary_supported = all(type(n) is int and n >= 0 for n in used)
+                self.vocabulary_used = cast(int, used[0]) if self.vocabulary_supported else 0
+                logger.info(
+                    f"[{self.client_id}] Transcriber ready. session_id={self._session_id!r} "
+                    f"vocabulary_used={used[0] if self.vocabulary_supported else None} "
+                    f"replacements_used={used[1] if self.vocabulary_supported else None}"
+                )
                 ok = True
             elif msg.type == "error":
                 # Only the code: the transcriber's `message` never reaches logs or last_error (#238).
@@ -221,6 +284,12 @@ class TranscriberClient:
                     self.last_final_server_ended = t_msg.reason in _SERVER_ENDED
                     if not self.last_final_server_ended:
                         self._pending_finals = max(0, self._pending_finals - 1)
+                    # Only ids this connection sent (the server's frame is untrusted), once each.
+                    applied = t_msg.applied_replacements
+                    self.last_final_applied = tuple(dict.fromkeys(
+                        i for i in (applied if isinstance(applied, list) else ())
+                        if isinstance(i, str) and i in self._sent_rule_ids
+                    ))
                     if text:
                         self._last_transcription_at = time.monotonic()
                     if t_msg.complete is False:

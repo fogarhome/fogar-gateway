@@ -137,6 +137,14 @@ class _FallbackSession:
     def partials(self) -> bool:
         return self._inner.partials if self._inner is not None else True  # until one is picked
 
+    @property
+    def vocabulary_supported(self) -> bool:
+        return self._inner.vocabulary_supported if self._inner is not None else False
+
+    @property
+    def vocabulary_used(self) -> int:
+        return self._inner.vocabulary_used if self._inner is not None else 0
+
     async def start(self) -> None:
         """Never raises (port contract): both inner start()s never raise either."""
         why = "unready"

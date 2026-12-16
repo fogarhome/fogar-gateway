@@ -30,6 +30,8 @@ class OffSttSession:
         self.state = ConnectionState.DEGRADED
         self.on_state_change: Callable[[ConnectionState], None] | None = None
         self.partials = True  # nothing to wait for either way
+        self.vocabulary_supported = False  # no upstream: nothing takes a vocabulary
+        self.vocabulary_used = 0
 
     @property
     def last_transcript_at(self) -> float | None:
