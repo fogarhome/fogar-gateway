@@ -525,10 +525,12 @@ class RunInfo:
 class SendTicket:
     """One `send` of a session on its way to the channel (2b.3 review N2). `cut`: a client
     `cancel` read after it covers it (it is not sent, or its run is aborted on its ack, never
-    announced); `sending`: it is past the send lock, in `chat.send`."""
+    announced); `sending`: it is past the send lock, in `chat.send`; `on_accepted`: runs once
+    OpenClaw accepted it (sync, must not raise)."""
 
     cut: bool = False
     sending: bool = False
+    on_accepted: Callable[[], None] | None = None
 
 
 class ChannelBusy(RuntimeError):

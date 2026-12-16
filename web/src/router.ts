@@ -14,6 +14,8 @@ export const router = createRouter({
     { path: '/clientes/:id', name: 'cliente', component: () => import('./views/ClienteView.vue'), meta: { admin: true } },
     { path: '/personas', name: 'personas', component: () => import('./views/PersonasView.vue'), meta: { admin: true } },
     { path: '/dispositivos', name: 'dispositivos', component: () => import('./views/DispositivosView.vue') },
+    // Mi vocabulario: lo de cada persona (sin `meta.admin`, como Mis dispositivos); lo del hogar lo muestra solo a quien cuida de él.
+    { path: '/vocabulario', name: 'vocabulario', component: () => import('./views/VocabularioView.vue') },
     { path: '/ajustes', name: 'ajustes', component: () => import('./views/AjustesView.vue'), meta: { admin: true } },
     ...SECCIONES.map((s) => ({ path: `/ajustes/${s.id}`, name: `ajustes-${s.id}`, component: s.vista, meta: { admin: true } })),
     {

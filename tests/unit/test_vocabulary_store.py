@@ -261,7 +261,7 @@ def test_terms_are_ordered_manual_first_then_by_use(engine):
         add("manual-mine", ANA, "manual")
         add("learned-house-hot", None, "learned", hits=50)
         s.commit()
-    terms, _ = vocab.lists_for(HOME, ANA)
+    terms, *_ = vocab.lists_for(HOME, ANA)
     assert terms == (  # a tie goes to the person: manual-mine before manual-house
         "manual-mine", "manual-house", "learned-house-hot", "learned-hot", "learned-recent",
         "learned-cold",
@@ -296,7 +296,7 @@ def test_a_term_in_both_lists_ranks_by_its_best_source_and_is_spelled_as_the_per
     with Session(engine) as s:
         s.exec(update(VocabularyTermRecord).where(VocabularyTermRecord.term == "hot").values(hits=9))
         s.commit()
-    terms, _ = vocab.lists_for(HOME, ANA)
+    terms, *_ = vocab.lists_for(HOME, ANA)
     assert terms == ("alfa", "hot")  # manual somewhere beats the hot learned one; no duplicate
 
 
@@ -335,6 +335,41 @@ def test_mark_rules_used_bumps_only_known_ids_of_the_home(engine):
     assert rows[view["id"]] is not None and rows[other["id"]] is None
     vocab.mark_rules_used("another-home", [f"r{other['id']}"])
     assert vocab.list_rules(HOME, BEA)[0]["last_used_at"] is None
+
+
+def test_mark_terms_seen_bumps_only_the_terms_that_appear_as_whole_words(engine):
+    for term, source, owner in [
+        ("Zq7Mine", "learned", ANA), ("manual", "manual", ANA), ("absent", "learned", ANA),
+        ("main", "learned", ANA), ("casa nueva", "manual", None), ("zq7mine", "learned", BEA),
+    ]:
+        vocab.add_term(HOME, owner, term, source)
+
+    def seen(owner):  # term -> (hits, used?)
+        return {
+            t["term"]: (t["hits"], t["last_used_at"] is not None)
+            for t in vocab.list_terms(HOME, owner)
+        }
+
+    vocab.mark_terms_seen(HOME, ANA, "dime ZQ7MINE y la Casa Nueva, el MANUAL; maintain")
+    assert seen(ANA) == {
+        "Zq7Mine": (1, True), "manual": (1, True),
+        "absent": (0, False), "main": (0, False),  # not there, or not as a whole word
+    }
+    assert seen(None) == {"casa nueva": (1, True)}  # the household's own too
+    assert seen(BEA) == {"zq7mine": (0, False)}  # another person's: untouched
+    vocab.mark_terms_seen("another-home", ANA, "Zq7Mine")
+    vocab.mark_terms_seen(HOME, None, "Zq7Mine casa nueva")  # a household device: its terms only
+    assert seen(ANA)["Zq7Mine"] == (1, True) and seen(None) == {"casa nueva": (2, True)}
+
+
+def test_mark_terms_seen_never_raises_and_never_logs_the_text(engine, monkeypatch, caplog):
+    def boom():
+        raise RuntimeError("SENTINEL-TEXT")
+
+    monkeypatch.setattr(vocab, "get_engine", boom)
+    vocab.mark_terms_seen(HOME, ANA, "SENTINEL-FINAL")
+    assert "SENTINEL-FINAL" not in caplog.text
+    assert "SENTINEL-TEXT" not in caplog.text and "RuntimeError" in caplog.text
 
 
 def test_mark_rules_used_never_raises(engine, monkeypatch, caplog):

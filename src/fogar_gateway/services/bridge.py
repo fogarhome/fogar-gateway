@@ -1,4 +1,5 @@
 import asyncio
+import functools
 import json
 import logging
 import time
@@ -17,6 +18,7 @@ from fogar_gateway.services.conversations import Conversation, SessionConversati
 from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.openclaw.registry import ClientRegistry, TurnRegistry
 from fogar_gateway.services.outbound import OutboundSender, log_send_failed
+from fogar_gateway.services.pending_dictations import DICTATION_ID
 from fogar_gateway.services.pipeline_tracker import PipelineTracker
 from fogar_gateway.services.protocol import OrchestratorProtocol
 from fogar_gateway.services.reconnection import (
@@ -39,7 +41,8 @@ from fogar_gateway.services.stats import CloseReason, gateway_stats
 from fogar_gateway.services.teardown import Teardown, cancel_requested
 from fogar_gateway.services.text import without_lone_surrogates
 from fogar_gateway.services.turns import TurnController
-from fogar_gateway.services.vocabulary import note_applied, stt_lists
+from fogar_gateway.services.vocabulary import note_applied, note_seen, stt_lists
+from fogar_gateway.services.vocabulary_learning import Pairing
 
 logger = logging.getLogger(__name__)
 
@@ -85,12 +88,14 @@ class FogarBridge:
         sender: OutboundSender,
         turn_registry: TurnRegistry,
         channel_hub: ChannelHub | None = None,
+        pairing: Pairing | None = None,
     ):
         # Contada al crearse: toda sesión que luego cierra close_all() cuenta como abierta,
         # también la que falla antes de run() (1011, ready fallido…).
         gateway_stats.session_opened()
         self.client = client
         self.config = config
+        self._pairing = pairing  # G2: dictations waiting for their message (None: no learning)
         self.client_id = client.id  # nombre legible del cliente (hab_sito, fogar_desktop…)
         self.client_ws = client_ws
         # All client-bound writes go through the sender so their order across tasks
@@ -171,15 +176,15 @@ class FogarBridge:
             # Las callbacks se entregan al abrir la sesión (no en run()): el bucle de
             # entrada del cliente arranca antes que run() y el primer evento no puede
             # quedarse sin destinatario.
-            vocabulary, replacements = await stt_lists(self._stt.name, self.client)
+            lists = await stt_lists(self._stt.name, self.client)
             self.transcriber = self._stt.open_session(
                 client=self.client,
                 params=SttParams(
                     language=self.config.stt_language,
                     vad_threshold=self.config.stt_vad_thold,
                     endpointing_ms=settings.STT_ENDPOINTING_MS or None,
-                    vocabulary=vocabulary,
-                    replacements=replacements,
+                    vocabulary=lists.vocabulary,
+                    replacements=lists.replacements,
                 ),
                 callbacks=SttCallbacks(
                     on_transcription=self._on_transcription,
@@ -776,6 +781,9 @@ class FogarBridge:
                         # entra en la cola de OpenClaw; `interrupt` corta antes el turno activo
                         raw_text = json_msg.get("text", "")
                         interrupt = json_msg.get("interrupt", False)
+                        dictation_id = json_msg.get("dictation_id")  # optional (G2)
+                        if not (isinstance(dictation_id, str) and DICTATION_ID.fullmatch(dictation_id)):
+                            dictation_id = None  # anything but a well-formed id is ignored
                         if not isinstance(raw_text, str) or not isinstance(interrupt, bool):
                             await self._send_invalid_message()
                         else:
@@ -791,7 +799,15 @@ class FogarBridge:
                                 # abierto y el envío ya no corta nada más (N1).
                                 if interrupt:
                                     await self.turns.interrupt_now()
-                                self.turns.submit_send(text)
+                                # Paired once OpenClaw accepted it, like the HTTP sends (a
+                                # refused one leaves its dictation for the next try).
+                                pairing = self._pairing
+                                self.turns.submit_send(
+                                    text,
+                                    on_accepted=None if pairing is None else functools.partial(
+                                        pairing.message_sent, self.client, text, dictation_id
+                                    ),
+                                )
 
                     elif json_msg.get("type") == "withdraw":
                         # Quita un mensaje pendiente de la conversación (2b): si ya no lo está,
@@ -924,12 +940,24 @@ class FogarBridge:
             await self.tracker.record("transcription_partial", text_len=len(text))
             return  # partials never reach the orchestrator
 
+        # D-V13: only a final from a session that took the vocabulary (fogar-transcriber) can be
+        # learned from; ElevenLabs and its fallback never are. It waits, in memory, for the
+        # message this person sends (G2): the id goes to the client, which may send it back.
+        dictation_id = None
+        if self.transcriber and self.transcriber.vocabulary_supported:
+            # The terms that really show up in it are in use: they do not expire (the text
+            # stays in memory, in this task only).
+            self._spawn_background(note_seen(self.client, text), "vocabulary_usage")
+            if self._pairing is not None:
+                dictation_id = self._pairing.note_final(self.client, text, applied)
         await self.tracker.record("transcription_final", text_len=len(text))
         # Length only: the final can carry the person's own vocabulary (personal data).
         logger.debug(f"[{self.client_id}] Transcripción final: {len(text)} caracteres")
         message: dict[str, Any] = {"type": "transcription", "text": text}
         if applied:
             message["applied_replacements"] = list(applied)  # additive and optional
+        if dictation_id:
+            message["dictation_id"] = dictation_id  # additive and optional
         try:
             await self._sender.send_json(message)
         except Exception as e:  # noqa: BLE001 — frontera: envío a un cliente que puede haberse ido

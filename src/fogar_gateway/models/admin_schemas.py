@@ -354,6 +354,10 @@ class MessageCreate(BaseModel):
     interrupt: bool = False
     # 5c: voz para el turno que lo responde, solo para este aparato y por su /events.
     speak: bool = False
+    # G2 (optional): the `dictation_id` of the `transcription` this message came from, so the
+    # gateway pairs it without guessing. Opaque; one that is not this person's or has expired
+    # just pairs nothing.
+    dictation_id: Annotated[str, StringConstraints(min_length=1, max_length=64)] | None = None
 
 
 class CancelTurn(BaseModel):

@@ -26,7 +26,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
-from typing import Any, Literal, cast
+from typing import Any, Literal, NamedTuple, cast
 
 from sqlalchemy import func, or_, update
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -42,6 +42,7 @@ logger = logging.getLogger(__name__)
 
 Source = Literal["manual", "learned"]
 OnChange = Callable[[Session, int], None]  # runs in the transaction of a write (`session`, row id)
+BeforeDelete = Callable[[Session, Any], None]  # runs in the transaction of a delete (`session`, row)
 
 TERM_MAX_BYTES = 40
 RULE_MAX_BYTES = 60
@@ -215,9 +216,12 @@ def add_term(
 
 @_db_errors
 def delete_term(
-    home_id: str, user_id: str | None, term_id: int, *, on_change: OnChange | None = None
+    home_id: str, user_id: str | None, term_id: int, *, on_change: OnChange | None = None,
+    before_delete: BeforeDelete | None = None,
 ) -> bool:
-    """False if it is not this owner's (or does not exist): the same 404 for both."""
+    """False if it is not this owner's (or does not exist): the same 404 for both.
+    `before_delete(session, row)` runs in the transaction of the delete (G2: a learned row the
+    person deletes blocks its pair)."""
     with Session(get_engine()) as session:
         row = session.exec(
             select(VocabularyTermRecord).where(
@@ -227,6 +231,8 @@ def delete_term(
         if row is None:
             return False
         session.delete(row)
+        if before_delete is not None:
+            before_delete(session, row)
         if on_change is not None:
             on_change(session, term_id)
         session.commit()
@@ -296,7 +302,8 @@ def add_rule(
 
 @_db_errors
 def delete_rule(
-    home_id: str, user_id: str | None, rule_id: int, *, on_change: OnChange | None = None
+    home_id: str, user_id: str | None, rule_id: int, *, on_change: OnChange | None = None,
+    before_delete: BeforeDelete | None = None,
 ) -> bool:
     with Session(get_engine()) as session:
         row = session.exec(
@@ -308,6 +315,8 @@ def delete_rule(
         if row is None:
             return False
         session.delete(row)
+        if before_delete is not None:
+            before_delete(session, row)
         if on_change is not None:
             on_change(session, rule_id)
         session.commit()
@@ -321,10 +330,18 @@ def _ts(value: datetime | None) -> float:
     return value.timestamp() if value is not None else 0.0
 
 
-def lists_for(
-    home_id: str, user_id: str | None
-) -> tuple[tuple[str, ...], tuple[Replacement, ...]]:
-    """`(vocabulary, replacements)` for `start`, of a device: a personal one (`user_id`) gets its
+class Lists(NamedTuple):
+    """What a session's `start` carries."""
+
+    vocabulary: tuple[str, ...]
+    replacements: tuple[Replacement, ...]
+
+
+NO_LISTS = Lists((), ())
+
+
+def lists_for(home_id: str, user_id: str | None) -> Lists:
+    """`Lists` for `start`, of a device: a personal one (`user_id`) gets its
     person's and the household's, a household one only the household's (C-G1). Personal wins a
     duplicate (case-insensitive term, same `from`).
 
@@ -358,9 +375,8 @@ def lists_for(
         for t in terms:
             same_term.setdefault(t.term_key, []).append(t)
         ranked = sorted(same_term.values(), key=lambda group: min(rank(r) for r in group))
-        vocabulary = tuple(
-            min(group, key=lambda r: r.user_id is None).term for group in ranked[:MAX_TERMS_SENT]
-        )
+        sent = [min(group, key=lambda r: r.user_id is None) for group in ranked[:MAX_TERMS_SENT]]
+        vocabulary = tuple(r.term for r in sent)
 
         best_rule: dict[str, VocabularyReplacementRecord] = {}
         for r in sorted(rules, key=lambda r: (r.user_id is None, -cast(int, r.id))):
@@ -371,23 +387,60 @@ def lists_for(
                 :MAX_RULES_SENT
             ]
         )
-    return vocabulary, replacements
+    return Lists(vocabulary, replacements)
 
 
-async def stt_lists(
-    stt_name: str, client: Client
-) -> tuple[tuple[str, ...], tuple[Replacement, ...]]:
+async def stt_lists(stt_name: str, client: Client) -> Lists:
     """The lists a new STT session of `client` sends: only the fogar provider takes them (a
     fallback is named after fogar, and when it picks ElevenLabs they are simply unused), so for
     ElevenLabs or `off` nothing is read. A failed read opens the session without them: voice
     works, only the personalisation is missing."""
     if stt_name != "fogar":
-        return (), ()
+        return NO_LISTS
     try:
         return await asyncio.to_thread(lists_for, client.home_id, client.user_id)
     except Exception as e:  # noqa: BLE001 — boundary: a vocabulary read never stops a voice session
         logger.warning("vocabulary: could not read the lists (%s)", describe_error(e))
-        return (), ()
+        return NO_LISTS
+
+
+class RuleRef(NamedTuple):
+    """A rule a final reported applied, as the client names it back: `id` is `r<db id>`; `mine` is
+    False for the household's (a person never retires those by undoing)."""
+
+    id: str
+    row_id: int
+    from_text: str
+    to_text: str
+    mine: bool
+
+
+def rules_by_ids(home_id: str, user_id: str, ids: Iterable[str], limit: int) -> list[RuleRef]:
+    """The rules `ids` (`r<db id>`) name that are this person's own or the household's, in the
+    order given, each once, at most `limit`. Another person's id, a malformed one or one that no
+    longer exists is skipped silently: the caller cannot tell them apart (C-G5)."""
+    wanted: dict[int, str] = {}
+    for i in ids:
+        # `_RULE_ID` caps the digits at 18: always inside SQLite's INTEGER.
+        if (m := _RULE_ID.fullmatch(i)) and int(m.group(1)) not in wanted:
+            wanted[int(m.group(1))] = i
+        if len(wanted) >= limit:
+            break
+    if not wanted:
+        return []
+    model = VocabularyReplacementRecord
+    with Session(get_engine()) as session:
+        rows = session.exec(
+            select(model).where(
+                col(model.id).in_(list(wanted)), model.home_id == home_id,
+                or_(col(model.user_id).is_(None), col(model.user_id) == user_id),
+            )
+        ).all()
+    by_id = {cast(int, r.id): r for r in rows}
+    return [
+        RuleRef(name, rid, by_id[rid].from_text, by_id[rid].to_text, by_id[rid].user_id is not None)
+        for rid, name in wanted.items() if rid in by_id
+    ]
 
 
 # --- usage -----------------------------------------------------------------------------------------
@@ -418,3 +471,44 @@ def mark_rules_used(home_id: str, rule_ids: Iterable[str]) -> None:
 async def note_applied(client: Client, rule_ids: tuple[str, ...]) -> None:
     """`mark_rules_used` from a session, in a thread."""
     await asyncio.to_thread(mark_rules_used, client.home_id, rule_ids)
+
+
+def appears(needle: str, text: str) -> bool:
+    """`needle` is in `text` as whole words, case-insensitively."""
+    return re.search(rf"(?<!\w){re.escape(needle.casefold())}(?!\w)", text.casefold()) is not None
+
+
+def mark_terms_seen(home_id: str, user_id: str | None, text: str) -> None:
+    """A final reached the person: the terms of theirs (and of the household's) that really show
+    up in it, as whole words, get `hits` and `last_used_at` bumped, so a learned word that keeps
+    being said never expires (being merely *sent* in `start` does not count, D-V10). One SELECT
+    and one UPDATE by ids. Never raises and never logs the text: it is bookkeeping, a failure
+    costs a stale date and is logged by type only."""
+    try:
+        owner: Any = col(VocabularyTermRecord.user_id).is_(None)
+        if user_id is not None:
+            owner = or_(owner, col(VocabularyTermRecord.user_id) == user_id)
+        with Session(get_engine()) as session:
+            found = session.exec(
+                select(VocabularyTermRecord.id, VocabularyTermRecord.term).where(
+                    col(VocabularyTermRecord.home_id) == home_id, owner
+                )
+            ).all()
+            ids = [row_id for row_id, term in found if appears(term, text)]
+            if ids:
+                session.execute(
+                    update(VocabularyTermRecord)
+                    .where(col(VocabularyTermRecord.id).in_(ids))
+                    .values(
+                        hits=col(VocabularyTermRecord.hits) + 1, last_used_at=datetime.now(UTC)
+                    )
+                )
+                session.commit()
+    except Exception as e:  # noqa: BLE001 — boundary: usage bookkeeping never breaks a dictation
+        logger.warning("vocabulary: usage bookkeeping failed (%s)", describe_error(e))
+
+
+async def note_seen(client: Client, text: str) -> None:
+    """`mark_terms_seen` from a session, in a thread. Call it only for a final of a session whose
+    server took the vocabulary (`vocabulary_supported`)."""
+    await asyncio.to_thread(mark_terms_seen, client.home_id, client.user_id, text)

@@ -11,6 +11,7 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable, Sequence
+from typing import cast
 
 import websockets
 from pydantic import ValidationError
@@ -78,6 +79,7 @@ class TranscriberClient:
         # them (an older one ignores unknown `start` fields and never says). `last_final_applied`:
         # the ids the last final reports, kept to those this connection sent.
         self.vocabulary_supported = False
+        self.vocabulary_used = 0  # `ready.config.vocabulary_used`: how many terms it took (0 = none)
         self._sent_rule_ids: frozenset[str] = frozenset()
         self.last_final_applied: tuple[str, ...] = ()
 
@@ -112,6 +114,7 @@ class TranscriberClient:
             )
             await self._connect(language, token, endpointing_ms, partials, (), ())
             self.vocabulary_supported = False
+            self.vocabulary_used = 0
 
     async def _connect(
         self,
@@ -125,6 +128,7 @@ class TranscriberClient:
         ok = False
         self._confirmed, self._last_partial, self._pending_finals = "", None, 0
         self.vocabulary_supported = False
+        self.vocabulary_used = 0
         self.last_final_applied = ()
         self._sent_rule_ids = frozenset(r.id for r in replacements)
         try:
@@ -166,6 +170,7 @@ class TranscriberClient:
                 cfg = msg.config if isinstance(msg.config, dict) else {}
                 used = (cfg.get("vocabulary_used"), cfg.get("replacements_used"))
                 self.vocabulary_supported = all(type(n) is int and n >= 0 for n in used)
+                self.vocabulary_used = cast(int, used[0]) if self.vocabulary_supported else 0
                 logger.info(
                     f"[{self.client_id}] Transcriber ready. session_id={self._session_id!r} "
                     f"vocabulary_used={used[0] if self.vocabulary_supported else None} "

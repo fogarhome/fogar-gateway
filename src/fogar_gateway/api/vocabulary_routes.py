@@ -17,8 +17,11 @@ A person's writes are rate limited (`WRITES_PER_MINUTE`, 429 `too_many_writes` w
 `/me` write is best-effort (`audit_sync` never raises: a failure to write the row is logged by
 type and does not undo the change); the household's is transactional (no row, no change).
 
-A learned entry never comes through here (G2 learns server-side); everything added here is
-`manual`. An add at the cap forgets the least used learned row; with every row manual it is 409 `vocabulary_full`.
+A learned entry never comes through the add routes (G2 learns server-side, by pairing what a
+person dictated with the message they send: `services/pending_dictations.py`, and tells them on
+their `/events`); everything added here is `manual`. Deleting a *learned* own row withdraws it
+and blocks its pair for 60 days. An add at the cap forgets the least used learned row; with
+every row manual it is 409 `vocabulary_full`.
 """
 
 import logging
@@ -44,6 +47,7 @@ from fogar_gateway.api.deps import (
 from fogar_gateway.db.database import get_engine
 from fogar_gateway.db.models import HomeRecord
 from fogar_gateway.services import vocabulary as vocab
+from fogar_gateway.services import vocabulary_learning as learning
 from fogar_gateway.services.audit import add_audit, audit_sync
 from fogar_gateway.services.authz import Actor, Decision, Principal
 from fogar_gateway.services.scopes import CONVERSATIONS_READ, CONVERSATIONS_WRITE, HOME_READ
@@ -190,7 +194,9 @@ def delete_my_term(
     actor: Actor = Depends(current_actor), decision: Decision = gate("self.vocabulary.write"),
 ) -> None:
     with _vocab_errors():
-        found = vocab.delete_term(caller.device.home_id, caller.user.id, term_id)
+        found = vocab.delete_term(
+            caller.device.home_id, caller.user.id, term_id, before_delete=learning.block_learned
+        )
     if not found:
         raise _not_found()
     _noted(actor, decision, _TERM, term_id, "deleted")
@@ -223,7 +229,9 @@ def delete_my_rule(
     actor: Actor = Depends(current_actor), decision: Decision = gate("self.vocabulary.write"),
 ) -> None:
     with _vocab_errors():
-        found = vocab.delete_rule(caller.device.home_id, caller.user.id, rule_id)
+        found = vocab.delete_rule(
+            caller.device.home_id, caller.user.id, rule_id, before_delete=learning.block_learned
+        )
     if not found:
         raise _not_found()
     _noted(actor, decision, _RULE, rule_id, "deleted")

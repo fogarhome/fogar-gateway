@@ -80,6 +80,11 @@ class ReconnectingTranscriberClient:
         """The connected server's `ready` carried `vocabulary_used` and `replacements_used`."""
         return self._client.vocabulary_supported
 
+    @property
+    def vocabulary_used(self) -> int:
+        """How many of the terms sent the connected server took (its `ready.config`)."""
+        return self._client.vocabulary_used
+
     def _set_state(self, state: ConnectionState) -> None:
         self._health.set_state(state)
 

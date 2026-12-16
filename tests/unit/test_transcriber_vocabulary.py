@@ -72,6 +72,18 @@ async def test_ready_config_says_whether_the_server_took_them():
             assert (await _supported_after_drop(fake, r)) is True
 
 
+async def test_ready_config_says_how_many_terms_it_took():
+    async with FakeTranscriberV2() as fake, _Running(_session(fake)) as r:
+        await fake.next_conn()
+        assert r.s.vocabulary_used == len(VOCAB)  # `ready.config.vocabulary_used`
+    async with FakeTranscriberV2(config={"language": "es"}) as fake, _Running(_session(fake)) as r:
+        await fake.next_conn()
+        assert r.s.vocabulary_used == 0  # an older server: nothing known
+    async with FakeTranscriberV2(reject_lists=True) as fake, _Running(_session(fake)) as r:
+        await fake.next_conn()
+        assert r.s.vocabulary_used == 0  # retried without the lists: none taken
+
+
 async def _supported_after_drop(fake, r) -> bool:
     conn = fake.conns[-1]
     await conn.close(1011)

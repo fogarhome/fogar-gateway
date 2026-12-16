@@ -40,7 +40,7 @@ from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import CONVERSATIONS_WRITE
 from fogar_gateway.services.speech.ports import SttCallbacks, SttParams
-from fogar_gateway.services.vocabulary import note_applied, stt_lists
+from fogar_gateway.services.vocabulary import note_applied, note_seen, stt_lists
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +117,7 @@ async def dictation(websocket: WebSocket) -> None:
         await send_close(websocket, Close.MISSING_SCOPE)
         return
     stt = websocket.scope["app"].state.speech.stt
+    pairing = getattr(websocket.scope["app"].state, "vocabulary_pairing", None)
     if stt.name == "off":
         await send_close(websocket, Close.SPEECH_UNAVAILABLE)
         return
@@ -168,6 +169,15 @@ async def dictation(websocket: WebSocket) -> None:
         message: dict = {"type": "transcription" if is_final else "transcription_partial", "text": text}
         if is_final:
             heard = False
+            # D-V13: only a final of a session that took the vocabulary waits, in memory, for the
+            # message this person sends (G2); its id goes to the client, which may send it back.
+            if text and session.vocabulary_supported:
+                # The terms that really show up in it are in use: they do not expire.
+                seen = asyncio.create_task(note_seen(client, text), name="dictation_vocabulary_terms")
+                tasks.add(seen)
+                seen.add_done_callback(tasks.discard)
+                if pairing is not None and (dictation_id := pairing.note_final(client, text, applied)):
+                    message["dictation_id"] = dictation_id  # additive and optional
             if applied:
                 message["applied_replacements"] = list(applied)  # additive and optional
             applied = ()
@@ -186,7 +196,7 @@ async def dictation(websocket: WebSocket) -> None:
     async def ignore(*_args) -> None:
         return None
 
-    vocabulary, replacements = await stt_lists(stt.name, client)  # before taking the device's slot
+    lists = await stt_lists(stt.name, client)  # before taking the device's slot
     previous = _live.get(client.id)
     if previous is not None:
         previous(Close.SPEECH_UNAVAILABLE)  # un dictado por aparato: gana el nuevo
@@ -195,7 +205,7 @@ async def dictation(websocket: WebSocket) -> None:
         client=client,
         params=SttParams(
             language=config.stt_language, vad_threshold=config.stt_vad_thold,
-            vocabulary=vocabulary, replacements=replacements,
+            vocabulary=lists.vocabulary, replacements=lists.replacements,
         ),
         callbacks=SttCallbacks(
             on_transcription=on_transcription, on_warning=ignore, on_status=ignore,

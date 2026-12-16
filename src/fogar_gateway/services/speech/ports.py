@@ -66,6 +66,10 @@ class SttSession(Protocol):
     # picked ElevenLabs, or a fogar server too old to know them: G2 learns only from a True one.
     @property
     def vocabulary_supported(self) -> bool: ...
+    # How many of the terms sent the server took (`ready.config.vocabulary_used`): the first
+    # that many of the list, which is sent most important first. 0 when not `vocabulary_supported`.
+    @property
+    def vocabulary_used(self) -> int: ...
 
     async def start(self) -> None: ...  # nunca lanza
     async def send_audio(self, frame: bytes) -> None: ...  # Float32 LE 16 kHz mono
