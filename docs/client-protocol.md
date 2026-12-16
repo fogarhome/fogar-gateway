@@ -1842,6 +1842,12 @@ When OpenClaw needs permission to run a command (`exec`) or for a plugin action 
 
 - **Live:** `approval_requested` and `approval_resolved` (§12) reach every `/ws/stream` session and every `/events` stream that has that conversation open, in order with the rest of the messages. They belong to no turn: they carry no `turn_id`.
 - **On opening a conversation:** `GET /conversations/{id}/approvals` (`conversations:read`) returns the pending ones, shaped like `approval_requested`. `404` if the caller cannot see that conversation.
+- **All of them, across conversations:** `GET /approvals` (`conversations:read`) returns every pending one the caller can see, oldest first, at most 64 (the gateway's limit), shaped like `approval_requested`. It uses the same filter as `/events`: conversations the caller can see (never another member's private one) and, for a device with `allowed_agents`, only those of its agents; the machine (`ADMIN_TOKEN`) sees all. (`GET /conversations/{id}/approvals` does not apply `allowed_agents`: the inbox may leave out one that the conversation itself shows.) For an inbox: call it on start and after a `resync`, then follow `/events`. Seeing one does not mean the caller may answer it (`risk`, below). Example:
+
+  ```json
+  [{"type":"approval_requested","id":"9f2c…","conversation":"c-1","kind":"exec","title":"Ejecutar un comando","summary":"ls -la /tmp","risk":"high","expires_at":"2026-12-15T18:02:00+00:00"},
+   {"type":"approval_requested","id":"41ab…","conversation":"c-7","kind":"plugin","title":"Enviar el correo","summary":"","risk":"normal","expires_at":"2026-12-15T18:05:00+00:00"}]
+  ```
 - The `id` is the gateway's; OpenClaw's never leaves. `title` and `summary` (the command, for an `exec`) come from OpenClaw already stripped of control, bidi and invisible characters, and truncated (120 and 500 characters). Render them as text, never as Markdown or HTML.
 - `risk: "high"`: **every `exec`** (a command on OpenClaw's machine) and every plugin whose severity is not `info` or `warning` (OpenClaw's default): `critical`, an unknown value or none. Only an admin or owner can approve it (see below).
 - They expire when OpenClaw says so (`expires_at`); the gateway sets no deadline of its own. While the conversation has a pending one, its turn does not expire by `TURN_TIMEOUT_S`.
@@ -1868,4 +1874,4 @@ Needs `conversations:write`. Strict body: `{"decision": "approve" | "deny"}`. Th
 
 Each applied answer is recorded in the audit log (`approvals.resolve` or `approvals.resolve.sensitive`, with its outcome). Neither the command nor the title go to the logs.
 
-**Limits:** at most 8 pending per conversation and 64 in the gateway (the rest are only visible in OpenClaw). No push: an approval only reaches a device that has the chat or `/events` open.
+**Limits:** at most 8 pending per conversation and 64 in the gateway (the rest are only visible in OpenClaw). No push: an approval only reaches a device that has the chat or `/events` open (or asks `GET /approvals`).

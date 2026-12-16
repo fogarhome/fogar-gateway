@@ -121,7 +121,7 @@ def turn_payload(turn: ChannelTurn, client_id: str) -> dict:
     }
 
 
-def _agent_allowed(config: ClientConfig, session_key: str) -> bool:
+def agent_allowed(config: ClientConfig, session_key: str) -> bool:
     """Como `TurnController.agent_allowed`: el agente de la clave está en `allowed_agents`."""
     allowed = config.allowed_agents
     parts = session_key.split(":")
@@ -133,7 +133,7 @@ def _agent_allowed(config: ClientConfig, session_key: str) -> bool:
 def push_shown(config: ClientConfig, session_key: str) -> bool:
     """Si un aviso llega a este aparato: con `push_enabled` y de un agente permitido (como
     TurnController). Lo comparten /events y la instantánea de `GET /conversations/{id}`."""
-    return config.push_enabled and _agent_allowed(config, session_key)
+    return config.push_enabled and agent_allowed(config, session_key)
 
 
 class _SpeechTurn:
@@ -272,7 +272,7 @@ class _Adapter:
         return self._device.config.push_enabled
 
     def agent_allowed(self, session_key: str) -> bool:
-        return _agent_allowed(self._device.config, session_key)
+        return agent_allowed(self._device.config, session_key)
 
     def on_turn_start(self, turn: ChannelTurn) -> None:
         if turn.origin == "push":
@@ -432,7 +432,7 @@ class DeviceEvents:
         conversation = channel.conversation
         if not conversation.visible_to(self.client.home_id, self.client.user_id):
             return None
-        if not _agent_allowed(self.config, channel.session_key):
+        if not agent_allowed(self.config, channel.session_key):
             return None  # como el 4020 del WebSocket: una conversación de un agente que no puede usar
         adapter = _Adapter(self, channel)
         self._adapters[channel.session_key] = adapter
@@ -670,7 +670,7 @@ class TransientSender:
         self.conversation_id = conversation_id
 
     def agent_allowed(self, session_key: str) -> bool:
-        return _agent_allowed(self._config, session_key)
+        return agent_allowed(self._config, session_key)
 
     def on_turn_start(self, turn: ChannelTurn) -> None:
         pass
