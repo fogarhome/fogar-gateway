@@ -35,6 +35,7 @@ from fogar_gateway.api.routes import router as stream_router
 from fogar_gateway.api.system_routes import router as system_router
 from fogar_gateway.api.tools_routes import prune_calls_loop
 from fogar_gateway.api.tools_routes import router as tools_router
+from fogar_gateway.api.vocabulary_routes import router as vocabulary_router
 from fogar_gateway.api.web_routes import WEB_DIR, web_available
 from fogar_gateway.api.web_routes import router as web_router
 from fogar_gateway.core.body_limit import BodySizeLimitMiddleware
@@ -98,6 +99,8 @@ from fogar_gateway.services.tools.calls import ToolCalls
 from fogar_gateway.services.tools.catalog import ToolCatalog
 from fogar_gateway.services.tools.plugin_link import PluginLink
 from fogar_gateway.services.tools.store import load_settings as load_tool_settings
+from fogar_gateway.services.transcriber_candidates import client as candidates_client
+from fogar_gateway.services.vocabulary_learning import Pairing, prune_vocabulary_loop
 
 configure_logging(settings.LOG_FORMAT)
 logger = logging.getLogger(__name__)
@@ -258,6 +261,9 @@ async def _lifespan_body(app: FastAPI):
     app.state.channel_hub = channel_hub
     events = EventHub(channel_hub, tts=lambda: speech.tts)  # /events de cada aparato (5.0, #412)
     app.state.events = events
+    # The dictations waiting for their message, and what is learned from the pair (G2): in
+    # memory only; what it learns reaches the person on their `/events`.
+    app.state.vocabulary_pairing = Pairing(notify=events.tell_person)  # (home_id, user_id, event)
     app.state.presence = presence
     # Cada conexión o desconexión de un aparato, por /events a quien puede leer /home/devices.
     presence.on_change = lambda client_id, connected, since: events.publish_home(
@@ -280,6 +286,10 @@ async def _lifespan_body(app: FastAPI):
     )
     # La auditoría unificada de la autorización: se poda al arrancar y una vez al día.
     app.state.audit_prune = asyncio.create_task(prune_audit_loop(), name="audit-prune")
+    # What was learned and nobody uses (G2), and the candidates not seen in a while: same rhythm.
+    app.state.vocabulary_prune = asyncio.create_task(
+        prune_vocabulary_loop(), name="vocabulary-prune"
+    )
     # Las herramientas de los aparatos para el agente (#480): el catálogo vivo, las llamadas y el
     # enlace con el plugin Fogar de OpenClaw, y la poda diaria de su registro.
     tool_catalog = ToolCatalog()
@@ -360,6 +370,9 @@ async def _lifespan_body(app: FastAPI):
             await td.cancel(app.state.ha_actions_prune, "poda del registro de la casa")
             await td.cancel(app.state.tools_prune, "poda del registro de herramientas")
             await td.cancel(app.state.audit_prune, "poda de la auditoría")
+            await td.cancel(app.state.vocabulary_prune, "caducidad del vocabulario")
+            await td.step(app.state.vocabulary_pairing.aclose(), "aprendizaje del vocabulario")
+            await td.step(candidates_client.aclose(), "cliente de candidatos del transcriptor")
             await td.cancel(app.state.plugin_check, "consulta de versiones del plugin")
             await td.step(plugin_updates.aclose(), "instalación del plugin Fogar")
             # Antes que OpenClaw: sus llamadas en vuelo se cierran y se registran.
@@ -460,6 +473,7 @@ app.include_router(system_router)  # HTTP /system/* (5.0)
 app.include_router(config_router)  # HTTP /system/config/voice, /system/restart (dashboard voice settings)
 app.include_router(home_router)  # HTTP /home, /home/users, /home/devices (5.0)
 app.include_router(announce_router)  # HTTP /home/devices/{id}/say (#471)
+app.include_router(vocabulary_router)  # HTTP /me/vocabulary*, /homes/{id}/vocabulary* (G1)
 app.include_router(ha_home_router)  # HTTP /home/ha (#462, copia de la casa de HA)
 app.include_router(ha_control_router)  # HTTP /home/ha (#464, control, ajustes y registro)
 app.include_router(tools_router)  # HTTP /tools/*, /home/tools/calls (#480)

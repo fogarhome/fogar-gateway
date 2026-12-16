@@ -264,6 +264,7 @@ async def _send(
     *,
     interrupt: bool = False,
     speak: bool = False,
+    dictation_id: str | None = None,
 ) -> str:
     """Manda `text` al canal de la conversación como un `send` del WebSocket y devuelve su
     `message_id` (el `runId` del ack). El emisor es el adaptador del `/events` del aparato, o
@@ -294,6 +295,9 @@ async def _send(
             channel.unsubscribe(transient)
             hub.drop_if_idle(channel.session_key, channel)
     if isinstance(result, RunInfo):
+        pairing = getattr(request.app.state, "vocabulary_pairing", None)
+        if pairing is not None:  # G2: the dictation this answers, learned from in the background
+            pairing.message_sent(caller.device, text, dictation_id)
         if speak and device is not None:
             device.mark_speak(result.run_id, channel)  # 5c: su respuesta suena por su /events
         return result.run_id
@@ -352,7 +356,7 @@ async def post_message(
     config = await _caller_config(caller)
     message_id = await _send(
         request, caller, config, conversation, body.text, interrupt=body.interrupt,
-        speak=body.speak,
+        speak=body.speak, dictation_id=body.dictation_id,
     )
     return JSONResponse({"message_id": message_id}, status_code=status.HTTP_202_ACCEPTED)
 

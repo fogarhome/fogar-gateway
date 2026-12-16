@@ -292,6 +292,8 @@ async def update_user(
     view, cut, deactivated = await asyncio.to_thread(_update, user_id, body, actor)
     for device_id in cut:
         (close_client_sessions if deactivated else close_client_events)(request.app, device_id)
+    if deactivated:
+        forget_dictations(request.app, user_id=user_id)
     return view
 
 
@@ -350,6 +352,7 @@ async def delete_user(
     devices, live = await asyncio.to_thread(_delete, user_id, actor)
     for device_id in devices:
         close_client_sessions(request.app, device_id)
+    forget_dictations(request.app, user_id=user_id)
     for device_id in live:  # borrados con su persona; los ya retirados ya se anunciaron
         device_feed.publish(request.app, device_feed.removed_event(device_id), personal=True)
     conversations = getattr(request.app.state, "conversations", None)
@@ -870,6 +873,7 @@ def close_client_sessions(app: FastAPI, client_id: str) -> None:
     for bridge in app.state.client_registry.for_client(client_id):
         bridge.revoke()
     dictation_routes.revoke(client_id)
+    forget_dictations(app, device_id=client_id)
     close_client_events(app, client_id)
     tools_routes.drop_device(app, client_id)  # #480: retirado o con otra clave, sin gracia
     ha_link = getattr(app.state, "ha_link", None)
@@ -878,6 +882,16 @@ def close_client_sessions(app: FastAPI, client_id: str) -> None:
         task = asyncio.get_running_loop().create_task(ha_link.revoke(client_id))
         _ha_revocations.add(task)
         task.add_done_callback(_ha_revocations.discard)
+
+
+def forget_dictations(
+    app: FastAPI, *, device_id: str | None = None, user_id: str | None = None
+) -> None:
+    """G2: the dictations kept in memory for that device or person are dropped when it is cut
+    (a retired, deactivated or re-keyed device; a deactivated or deleted person)."""
+    pairing = getattr(app.state, "vocabulary_pairing", None)
+    if pairing is not None:
+        pairing.forget(device_id, user_id)
 
 
 # Las revocaciones del puente en vuelo: una referencia para que el GC no las corte a medias.

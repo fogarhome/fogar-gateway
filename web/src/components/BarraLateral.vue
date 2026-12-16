@@ -57,6 +57,14 @@ const secciones = computed<{ to: string; texto: string; icono: IconoNombre; cuen
       activa: route.path.startsWith('/dispositivos'),
       admin: false,
     },
+    {
+      to: '/vocabulario',
+      texto: 'Mi vocabulario',
+      icono: 'vocabulario' as const,
+      cuenta: null,
+      activa: route.path.startsWith('/vocabulario'),
+      admin: false,
+    },
     { to: '/ajustes', texto: 'Ajustes', icono: 'ajustes' as const, cuenta: null, activa: route.path.startsWith('/ajustes'), admin: true },
   ]
   // Un miembro ve lo suyo y lo común: sin el estado, las sesiones, los clientes, las personas ni los ajustes.
@@ -64,9 +72,9 @@ const secciones = computed<{ to: string; texto: string; icono: IconoNombre; cuen
   return todas.filter((s) => session.isAdmin || !s.admin || ('casa' in s && session.canSeeCasa))
 })
 
-// En el móvil caben cuatro abajo: a quien cuida del hogar, las de siempre; Casa, Personas y Mis
-// dispositivos y Ajustes van al menú de la cabecera.
-const EN_MENU = ['/casa', '/personas', '/dispositivos', '/ajustes']
+// En el móvil caben cuatro abajo: a quien cuida del hogar, las de siempre; Casa, Personas, Mis
+// dispositivos, Mi vocabulario y Ajustes van al menú de la cabecera.
+const EN_MENU = ['/casa', '/personas', '/dispositivos', '/vocabulario', '/ajustes']
 const inferior = computed(() => (session.isAdmin ? secciones.value.filter((s) => !EN_MENU.includes(s.to)) : secciones.value))
 const enMenu = computed(() => secciones.value.filter((s) => !inferior.value.includes(s)))
 

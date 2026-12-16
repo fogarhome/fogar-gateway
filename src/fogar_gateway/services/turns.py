@@ -827,16 +827,17 @@ class TurnController:
 
     # ── Turno del usuario ─────────────────────────────────────────────────
 
-    def submit_send(self, text: str) -> None:
+    def submit_send(self, text: str, on_accepted: Callable[[], None] | None = None) -> None:
         """Un `send` del cliente (el bucle de entrada, 2b.3): a la cola de envíos de la sesión,
         sin esperar. Una sola tarea los envía en su orden de llegada (`start_user_turn`); uno
         que espera (detrás del turno de /v1) no tiene id ni sale nada al cable hasta que se
         envía, y el bucle de entrada sigue leyendo (audio, `cancel`, `withdraw`). «Enviar
-        ahora» es `interrupt_now` y después esto: el envío no vuelve a cortar nada (N1)."""
+        ahora» es `interrupt_now` y después esto: el envío no vuelve a cortar nada (N1).
+        `on_accepted` corre (sync, sin lanzar) cuando OpenClaw lo ha aceptado."""
         if self._closing:
             logger.info(f"[{self._client_id}] send ignorado: la sesión se está cerrando.")
             return
-        self._sends.append((text, SendTicket()))
+        self._sends.append((text, SendTicket(on_accepted=on_accepted)))
         if self._send_task is None or self._send_task.done():
             self._send_task = self._spawn(self._send_loop(), "turn_sends")
 
@@ -945,6 +946,11 @@ class TurnController:
                 await self._refuse_send(result)
             elif result is not None:
                 self._last_sent = result.finished
+                if ticket is not None and ticket.on_accepted is not None and not ticket.cut:
+                    try:  # OpenClaw took it (G2: pairs it with its dictation)
+                        ticket.on_accepted()
+                    except Exception as e:  # noqa: BLE001 — a hook must never end the send loop
+                        logger.warning("send: on_accepted failed (%s)", describe_error(e))
 
     async def withdraw(self, message_id: str) -> bool:
         """Quita un mensaje pendiente de la conversación (2b), lo enviara quien lo enviara:

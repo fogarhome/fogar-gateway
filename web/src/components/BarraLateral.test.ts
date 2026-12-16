@@ -49,14 +49,14 @@ describe('BarraLateral: «Casa» para quien puede verla (#464)', () => {
     const el = montar({})
     useSessionStore().signIn('tok', 'd1', MIEMBRO, false, ['conversations:write', 'home:control'])
     await nextTick()
-    expect(enlaces(el)).toEqual(['Conversaciones', 'Casa', 'Mis dispositivos'])
+    expect(enlaces(el)).toEqual(['Conversaciones', 'Casa', 'Mis dispositivos', 'Mi vocabulario'])
   })
 
   it('un miembro sin home:read ni home:control no la ve', async () => {
     const el = montar({})
     useSessionStore().signIn('tok', 'd1', MIEMBRO, false, ['conversations:write'])
     await nextTick()
-    expect(enlaces(el)).toEqual(['Conversaciones', 'Mis dispositivos'])
+    expect(enlaces(el)).toEqual(['Conversaciones', 'Mis dispositivos', 'Mi vocabulario'])
   })
 
   it('quien cuida del hogar (manage) la sigue viendo', async () => {
@@ -84,6 +84,6 @@ describe('BarraLateral: «Casa» para quien puede verla (#464)', () => {
     const el = montar({})
     useSessionStore().signIn('tok', 'd1', { ...MIEMBRO, role: 'admin' }, false, ['conversations:write'], ['read', 'operate'])
     await nextTick()
-    expect(enlaces(el)).toEqual(['Conversaciones', 'Mis dispositivos'])
+    expect(enlaces(el)).toEqual(['Conversaciones', 'Mis dispositivos', 'Mi vocabulario'])
   })
 })

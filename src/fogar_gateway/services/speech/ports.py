@@ -20,10 +20,22 @@ class SttCapabilities:
 
 
 @dataclass(frozen=True)
+class Replacement:
+    """A replacement rule for the transcriber's `start.replacements`: `id` is `r<db id>`."""
+
+    id: str
+    from_text: str
+    to_text: str
+
+
+@dataclass(frozen=True)
 class SttParams:
     language: str  # ClientConfig.stt_language
     vad_threshold: float  # ClientConfig.stt_vad_thold; only fogar v1 uses it
     endpointing_ms: int | None = None  # server-side end of utterance after this pause; fogar v2
+    # Personal data (never logged), only the fogar adapter sends them; the others ignore them.
+    vocabulary: tuple[str, ...] = ()  # start.vocabulary: terms to expect, most important first
+    replacements: tuple[Replacement, ...] = ()  # start.replacements
 
 
 @dataclass(frozen=True)
@@ -32,6 +44,9 @@ class SttCallbacks:
     on_warning: Callable[[str, str | None], Awaitable[None]]  # (code, message)
     on_status: Callable[[str, str | None], Awaitable[None]]  # ("busy"|"ok", reason)
     on_incomplete: Callable[[str | None], Awaitable[None]]  # final truncado (solo fogar)
+    # Ids of the rules that changed a final's text, called just before that final's
+    # `on_transcription` and only when there are some (only fogar reports them).
+    on_applied: Callable[[tuple[str, ...]], Awaitable[None]] | None = None
 
 
 class SttSession(Protocol):
@@ -46,6 +61,15 @@ class SttSession(Protocol):
     # 20 s cut), and the final at the end of the utterance.
     @property
     def partials(self) -> bool: ...
+    # The server took the vocabulary and the rules (fogar's `ready.config` carries
+    # `vocabulary_used` and `replacements_used`). False for ElevenLabs, off, a fallback that
+    # picked ElevenLabs, or a fogar server too old to know them: G2 learns only from a True one.
+    @property
+    def vocabulary_supported(self) -> bool: ...
+    # How many of the terms sent the server took (`ready.config.vocabulary_used`): the first
+    # that many of the list, which is sent most important first. 0 when not `vocabulary_supported`.
+    @property
+    def vocabulary_used(self) -> int: ...
 
     async def start(self) -> None: ...  # nunca lanza
     async def send_audio(self, frame: bytes) -> None: ...  # Float32 LE 16 kHz mono

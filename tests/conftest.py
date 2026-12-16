@@ -45,6 +45,20 @@ def _reset_gateway_stats():
 
 
 @pytest.fixture(autouse=True)
+def _reset_vocabulary_learning():
+    """Whether the transcriber has the candidates endpoint, and the per-person locks of the
+    learning, are per process (G2): they must not leak between tests. (The dictations waiting
+    for their message live in `app.state.vocabulary_pairing`: one per app.)"""
+    from fogar_gateway.services import transcriber_candidates, vocabulary_learning
+
+    transcriber_candidates.client.reset()
+    vocabulary_learning._locks.clear()
+    yield
+    transcriber_candidates.client.reset()
+    vocabulary_learning._locks.clear()
+
+
+@pytest.fixture(autouse=True)
 def _reset_audit_state():
     """El límite de filas de deny por actor y minuto y los contadores de la auditoría son de
     proceso: no deben filtrarse entre tests."""

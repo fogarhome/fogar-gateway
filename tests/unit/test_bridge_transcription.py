@@ -245,7 +245,8 @@ async def test_final_transcription_is_not_logged_at_info(bridge, caplog):
     assert not any("TOP-SECRET-SUFFIX" in m for m in bridge_info_logs)
 
 
-async def test_final_transcription_is_debug_only_and_truncated(bridge, caplog):
+async def test_final_transcription_is_debug_only_and_logs_the_length_not_the_text(bridge, caplog):
+    """The final can carry the person's own vocabulary: only its length is logged."""
     text = "0123456789" * 4 + "TOP-SECRET-SUFFIX"
 
     with caplog.at_level(logging.DEBUG, logger="fogar_gateway.services.bridge"):
@@ -254,8 +255,8 @@ async def test_final_transcription_is_debug_only_and_truncated(bridge, caplog):
     records = [record for record in caplog.records if "Transcripción final:" in record.getMessage()]
     assert len(records) == 1
     assert records[0].levelno == logging.DEBUG
-    assert text[:40] in records[0].getMessage()
-    assert text[40:] not in records[0].getMessage()
+    assert str(len(text)) in records[0].getMessage()
+    assert text[:10] not in caplog.text and "TOP-SECRET-SUFFIX" not in caplog.text
 
 
 async def test_final_does_not_start_active_turn(bridge):
