@@ -95,18 +95,19 @@ def _in_checkout(exe: Path) -> bool:
 
 def pick_exe(explicit: Path | None) -> Path:
     """El `fogar-gw` de uv tool. Sin resolver el symlink: así sobrevive a `uv tool upgrade`."""
-    if explicit is not None:
-        # Un nombre suelto se busca en el PATH; una ruta se hace absoluta y normalizada (systemd
-        # rechaza `..`) con abspath, que no resuelve el symlink.
-        found = shutil.which(explicit) if os.sep not in str(explicit) else os.path.abspath(explicit)
-        if found is None:
-            raise ApiError(f"No encuentro `{explicit}` en el PATH; indica su ruta con --exe.", 1)
-        return Path(found)
-    found = shutil.which("fogar-gw")
+    # Una ruta se hace absoluta y normalizada (systemd rechaza `..`) con abspath, que no resuelve
+    # el symlink, y se acepta tal cual: la eligió el usuario.
+    if explicit is not None and os.sep in str(explicit):
+        return Path(os.path.abspath(explicit))
+    # Un nombre suelto se busca en el PATH como el caso por defecto, con la misma comprobación de
+    # clon (#360); abspath porque una entrada relativa del PATH deja una ruta relativa (#361).
+    found = shutil.which(explicit or "fogar-gw")
     if found is None:
+        if explicit is not None:
+            raise ApiError(f"No encuentro `{explicit}` en el PATH; indica su ruta con --exe.", 1)
         raise ApiError("No encuentro `fogar-gw` en el PATH; instálalo con `uv tool install` "
                        "o indica la ruta con --exe.", 1)
-    exe = Path(found)
+    exe = Path(os.path.abspath(found))
     if _in_checkout(exe):
         raise ApiError(f"{exe} está dentro de un clon o es una instalación editable: la unidad "
                        "se rompería al mover o borrar el clon. Instala con `uv tool install` "

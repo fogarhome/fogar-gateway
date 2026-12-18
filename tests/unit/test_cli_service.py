@@ -125,6 +125,26 @@ def test_exe_inside_checkout_is_rejected(monkeypatch, tmp_path, kind):
     assert service.pick_exe(exe) == exe  # explícito: se acepta
 
 
+def test_exe_bare_name_inside_checkout_is_rejected(monkeypatch, tmp_path):
+    """#360: `--exe fogar-gw` pasa por la misma comprobación de clon que el caso por defecto."""
+    (tmp_path / "clone").mkdir()
+    (tmp_path / "clone/pyproject.toml").write_text("")
+    exe = _tool_env(tmp_path / "clone/.venv")
+    monkeypatch.setattr(service.shutil, "which", lambda name: str(exe))
+    with pytest.raises(api.ApiError, match="--exe"):
+        service.pick_exe(Path("fogar-gw"))
+
+
+@pytest.mark.parametrize("explicit", [None, Path("fogar-gw")])
+def test_pick_exe_makes_a_relative_path_entry_absolute(monkeypatch, tmp_path, explicit):
+    """#361: con `PATH=rel/bin` which() devuelve una ruta relativa y la unidad dependería del cwd."""
+    exe = _tool_env(tmp_path / "rel", editable=False)
+    exe.chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", "rel/bin")
+    assert service.pick_exe(explicit) == exe
+
+
 def test_pick_exe_without_fogar_gw_fails(monkeypatch):
     monkeypatch.setattr(service.shutil, "which", lambda name: None)
     with pytest.raises(api.ApiError, match="--exe") as e:
