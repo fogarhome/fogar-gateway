@@ -112,34 +112,39 @@ def test_drops_database_url_and_uid_gid(env):
     assert text.startswith("# Docker\nexport ADMIN_TOKEN='tok en'\n\nOPENCLAW_HOST=\"host:1\"\n")
 
 
-def test_warns_that_tz_is_dropped_and_the_cutoff_follows_the_host(env):
-    """#362: sin TZ la nativa corta el día con la zona del host, no la del contenedor."""
-    docker, _ = env
-    r = run(docker)
-    assert r.exit_code == 0, r.output
-    assert any("TZ quitada" in w and "timedatectl" in w for w in json.loads(r.output)["warnings"])
-    text = (docker / ".env").read_text().replace("TZ=Europe/Madrid\n", "")
-    (docker / ".env").write_text(text)
-    shutil.rmtree(env[1])
-    assert not any("TZ quitada" in w for w in json.loads(run(docker).output)["warnings"])
+def test_always_warns_that_the_cutoff_follows_the_host_timezone(env):
+    """#362: compose defaults TZ to Europe/Madrid, so the warning is due with or without TZ in the .env."""
+    docker, native = env
+    for with_tz in (True, False):
+        if not with_tz:
+            shutil.rmtree(native)
+            text = (docker / ".env").read_text().replace("TZ=Europe/Madrid\n", "")
+            (docker / ".env").write_text(text)
+        r = run(docker)
+        assert r.exit_code == 0, r.output
+        assert any("zona horaria del host" in w and "timedatectl" in w
+                   for w in json.loads(r.output)["warnings"]), with_tz
 
 
 def test_human_output_shows_the_warnings(env):
     docker, _ = env
     r = CliRunner().invoke(cli, ["migrate", "--from-docker", str(docker)])
     assert r.exit_code == 0, r.output
-    assert "TZ quitada" in r.output and r.output.rstrip().endswith("Siguiente paso: fogar-gw install")
+    assert "zona horaria del host" in r.output
+    assert r.output.rstrip().endswith("Siguiente paso: fogar-gw install")
 
 
 def test_warns_about_a_trusted_proxies_the_gateway_rejects(env):
-    """#373: se copia tal cual, pero el aviso llega ahora y no con el 401 de /v1."""
+    """#373: copied as is, but the warning arrives now instead of with the 401 on /v1."""
     docker, native = env
     with open(docker / ".env", "a") as f:
         f.write("TRUSTED_PROXIES=127.0.0.1,not-an-ip\n")
     r = run(docker)
-    assert r.exit_code == 0, r.output  # avisa, no aborta
+    assert r.exit_code == 0, r.output  # warns, does not abort
     warnings = json.loads(r.output)["warnings"]
-    assert any(w.startswith("La configuración migrada tiene un fallo: TRUSTED_PROXIES") for w in warnings)
+    assert ("La configuración migrada tiene un fallo: TRUSTED_PROXIES: Entradas no válidas: "
+            "«not-an-ip» (no es una IP ni un CIDR). Mientras tanto ningún peer cuenta como proxy "
+            "(los logs enseñan su IP). Revísala con `fogar-gw config validate`.") in warnings
     assert "not-an-ip" in (native / "config.env").read_text()
 
 

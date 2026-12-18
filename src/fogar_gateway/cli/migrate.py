@@ -131,17 +131,17 @@ def _config_errors(path: Path) -> list[str]:
         os.environ.update(saved)
 
 
-def _warnings(dropped: list[str]) -> list[str]:
-    """Lo que la migración no puede arreglar sola y el usuario debe saber; nunca aborta."""
-    found = []
-    if "TZ" in (d.upper() for d in dropped):
-        found.append("TZ quitada: la instalación nativa usa la zona horaria del host (míralo con "
-                     "`timedatectl`), y con ella se cuenta el corte del día de las conversaciones "
-                     "(CONVERSATION_DAY_START_HOUR); puede diferir de la del contenedor.")
-    # Lo que `config validate` marca como fallo (p. ej. un TRUSTED_PROXIES que el gateway rechaza
-    # y deja /v1 en fallo cerrado) se avisa ahora, no cuando Home Assistant recibe un 401 (#373).
-    found += [f"La configuración migrada tiene un fallo: {p}. Revísala con `fogar-gw config validate`."
-              for p in cfg.problems()[0]]
+def _warnings() -> list[str]:
+    """What the migration cannot fix by itself and the user should know; never aborts."""
+    # Always (#362): docker-compose.yml defaults TZ to Europe/Madrid, so a .env without TZ gets
+    # the same shift on a native host in UTC.
+    found = ["La instalación nativa usa la zona horaria del host (míralo con `timedatectl`), no la "
+             "del contenedor (la TZ del .env o Europe/Madrid por defecto): con ella se cuenta el "
+             "corte del día de las conversaciones (CONVERSATION_DAY_START_HOUR)."]
+    # What `config validate` marks as a failure (e.g. a TRUSTED_PROXIES the gateway rejects, which
+    # leaves /v1 fail-closed) is reported now, not when Home Assistant gets a 401 (#373).
+    found += [f"La configuración migrada tiene un fallo: {p.rstrip('.')}. "
+              "Revísala con `fogar-gw config validate`." for p in cfg.problems()[0]]
     return found
 
 
@@ -259,7 +259,7 @@ def migrate(ctx: click.Context, source: Path) -> None:
                 except OSError:  # no vacía: no es nuestra
                     pass
 
-    warnings = _warnings(dropped)
+    warnings = _warnings()
     if out.as_json:
         out.json({"from": str(source), "config": {"path": str(config), "dropped": dropped, "added": added},
                   "db": {"path": str(db), "revision": revision, "clients": clients},
