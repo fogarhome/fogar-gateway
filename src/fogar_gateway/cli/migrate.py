@@ -131,6 +131,20 @@ def _config_errors(path: Path) -> list[str]:
         os.environ.update(saved)
 
 
+def _warnings() -> list[str]:
+    """What the migration cannot fix by itself and the user should know; never aborts."""
+    # Always (#362): docker-compose.yml defaults TZ to Europe/Madrid, so a .env without TZ gets
+    # the same shift on a native host in UTC.
+    found = ["La instalación nativa usa la zona horaria del host (míralo con `timedatectl`), no la "
+             "del contenedor (la TZ del .env o Europe/Madrid por defecto): con ella se cuenta el "
+             "corte del día de las conversaciones (CONVERSATION_DAY_START_HOUR)."]
+    # What `config validate` marks as a failure (e.g. a TRUSTED_PROXIES the gateway rejects, which
+    # leaves /v1 fail-closed) is reported now, not when Home Assistant gets a 401 (#373).
+    found += [f"La configuración migrada tiene un fallo: {p.rstrip('.')}. "
+              "Revísala con `fogar-gw config validate`." for p in cfg.problems()[0]]
+    return found
+
+
 def _read_env(path: Path) -> str:
     try:
         return path.read_text()
@@ -245,12 +259,15 @@ def migrate(ctx: click.Context, source: Path) -> None:
                 except OSError:  # no vacía: no es nuestra
                     pass
 
+    warnings = _warnings()
     if out.as_json:
         out.json({"from": str(source), "config": {"path": str(config), "dropped": dropped, "added": added},
                   "db": {"path": str(db), "revision": revision, "clients": clients},
-                  "openclaw_device": str(device) if device_copied else None})
+                  "openclaw_device": str(device) if device_copied else None, "warnings": warnings})
         return
     out.pairs([("origen", source), ("configuración", config), ("quitado", ", ".join(dropped) or "nada"),
                ("añadido", ", ".join(added) or "nada"), ("BD", f"{db} · migración {revision} · {clients} clientes"),
                *([("identidad OpenClaw", device)] if device_copied else [])])
+    for w in warnings:
+        out.warn(w)
     out.message("Siguiente paso: fogar-gw install")

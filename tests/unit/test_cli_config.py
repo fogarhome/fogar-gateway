@@ -565,6 +565,20 @@ def test_set_fixes_an_invalid_value_already_in_config_env(home):
     assert _env(home).read_text() == f"ADMIN_TOKEN={SECRET}\nTURN_TIMEOUT_S=120\n"
 
 
+def test_set_and_unset_on_an_unreadable_config_env_fail_with_a_message(home):
+    """#359: a config.env that is not UTF-8 broke the core.config import and `config set/unset`
+    ended in a traceback. In a fresh process, like the test above."""
+    _env(home).write_bytes(b"ADMIN_TOKEN=" + SECRET.encode() + b"\nLOG_LEVEL=\xff\xfe\n")  # not UTF-8
+    before = _env(home).read_bytes()
+    for args in (("set", "TURN_TIMEOUT_S", "120"), ("unset", "TURN_TIMEOUT_S")):
+        r = subprocess.run([sys.executable, "-m", "fogar_gateway.cli", "config", *args], cwd=ROOT,
+                           capture_output=True, text=True, env=os.environ)
+        out = r.stdout + r.stderr
+        assert r.returncode == 1 and "No se puede leer" in out and "UnicodeDecodeError" in out, out
+        assert "Traceback" not in out
+    assert _env(home).read_bytes() == before
+
+
 def test_set_only_rejects_its_own_field_and_warns_about_the_rest(home, monkeypatch):
     """F-r7-1: `set`/`unset` solo rechazan que el propio ajuste quede inválido; corregir uno
     siempre se puede, y lo que falla en otros ajustes solo se avisa (sin valores)."""

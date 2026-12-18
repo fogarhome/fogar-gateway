@@ -93,24 +93,27 @@ def _in_checkout(exe: Path) -> bool:
                for f in real.parent.parent.glob(site))
 
 
-def pick_exe(explicit: Path | None) -> Path:
-    """El `fogar-gw` de uv tool. Sin resolver el symlink: así sobrevive a `uv tool upgrade`."""
-    if explicit is not None:
-        # Un nombre suelto se busca en el PATH; una ruta se hace absoluta y normalizada (systemd
-        # rechaza `..`) con abspath, que no resuelve el symlink.
-        found = shutil.which(explicit) if os.sep not in str(explicit) else os.path.abspath(explicit)
-        if found is None:
-            raise ApiError(f"No encuentro `{explicit}` en el PATH; indica su ruta con --exe.", 1)
-        return Path(found)
-    found = shutil.which("fogar-gw")
+def pick_exe(explicit: str | Path | None) -> Path:
+    """El `fogar-gw` de uv tool. Sin resolver el symlink: así sobrevive a `uv tool upgrade`.
+
+    `explicit` is --exe as the user typed it: a `Path` would normalise `./fogar-gw` to a bare name."""
+    # An explicit path (anything with a separator) is made absolute and normalised (systemd
+    # rejects `..`) with abspath, which keeps symlinks, and is accepted as is: the user chose it.
+    if explicit is not None and os.sep in str(explicit):
+        return Path(os.path.abspath(explicit))
+    # A bare name is looked up on PATH like the default and gets the same clone check (#360);
+    # abspath because a relative PATH entry would leave a relative ExecStart (#361).
+    found = shutil.which(explicit or "fogar-gw")
     if found is None:
+        if explicit is not None:
+            raise ApiError(f"No encuentro `{explicit}` en el PATH; indica su ruta con --exe.", 1)
         raise ApiError("No encuentro `fogar-gw` en el PATH; instálalo con `uv tool install` "
                        "o indica la ruta con --exe.", 1)
-    exe = Path(found)
+    exe = Path(os.path.abspath(found))
     if _in_checkout(exe):
         raise ApiError(f"{exe} está dentro de un clon o es una instalación editable: la unidad "
                        "se rompería al mover o borrar el clon. Instala con `uv tool install` "
-                       "o indica otro ejecutable con --exe.", 1)
+                       "o indica otro ejecutable, o su ruta (con una /), con --exe.", 1)
     return exe
 
 
@@ -205,9 +208,9 @@ def _out(ctx: click.Context) -> Out:
 
 
 @click.command()
-@click.option("--exe", type=click.Path(path_type=Path), help="Ejecutable `fogar-gw` de la unidad.")
+@click.option("--exe", type=click.Path(), help="Ejecutable `fogar-gw` de la unidad.")
 @click.pass_context
-def install(ctx: click.Context, exe: Path | None) -> None:
+def install(ctx: click.Context, exe: str | None) -> None:
     """Instala y arranca el servicio."""
     from fogar_gateway.cli import config as cfg
 
@@ -225,9 +228,9 @@ def install(ctx: click.Context, exe: Path | None) -> None:
     if not active and not port_free():
         raise ApiError(f"El puerto {_port()} está ocupado: ¿hay otro gateway (el contenedor)? "
                        "Páralo antes de instalar el servicio.", 1)
-    exe = pick_exe(exe)
+    exe_path = pick_exe(exe)
     home = paths.home()
-    text = render_unit(exe, home)
+    text = render_unit(exe_path, home)
     if unit.exists() and unit.read_text() == text:
         state = "unchanged"
     else:
@@ -248,9 +251,9 @@ def install(ctx: click.Context, exe: Path | None) -> None:
                   f"Ejecuta `loginctl enable-linger {user}`.")
     wait_healthy(ctx.find_root().obj["url"])
     if out.as_json:
-        out.json({"unit": str(unit), "exe": str(exe), "home": str(home), "state": state})
+        out.json({"unit": str(unit), "exe": str(exe_path), "home": str(home), "state": state})
         return
-    out.pairs([("unidad", unit), ("ejecutable", exe), ("base", home), ("estado", STATE_ES[state])])
+    out.pairs([("unidad", unit), ("ejecutable", exe_path), ("base", home), ("estado", STATE_ES[state])])
     out.message("Servicio en marcha.")
 
 

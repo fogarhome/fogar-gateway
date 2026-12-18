@@ -551,6 +551,7 @@ Qué hace `migrate` (`src/fogar_gateway/cli/migrate.py`):
 - Exige la misma revisión de Alembic a los dos lados; si no, se niega y dice qué desplegar.
 - Se niega si el contenedor sigue en marcha mientras el gateway de Docker tenga el candado sobre `data/gateway.lock` (por defecto sí; no con `SINGLE_PROCESS_LOCK=false`), si `<base>` ya tiene `config.env` o BD (o restos `-journal`/`-wal`/`-shm`), o si el `DATABASE_URL` del `.env` no apunta a `/app/data/gateway.db`.
 - Del `.env` quita `DATABASE_URL`, `GATEWAY_UID`, `GATEWAY_GID` y `TZ` (la nativa usa la zona del host), y añade `LOG_FORMAT=json` si falta (la imagen lo fijaba). Una clave del `.env` que no sea un ajuste del gateway hace que se niegue ("La configuración migrada no es válida"): quítala antes y repite.
+- Al acabar avisa (sin abortar, y en `--json` como `warnings`) de que el corte del día de las conversaciones pasa a la zona horaria del host (en Docker era la `TZ` del `.env` o Europe/Madrid), y de lo que `fogar-gw config validate` marcaría como fallo en el `config.env` migrado (p. ej. un `TRUSTED_PROXIES` con entradas no válidas, que deja `/v1` sin proxies de confianza).
 - Crea `<base>` y `data/` con permisos 700 y `config.env` y la BD con 600. No migra los datos más allá de `data/gateway.db`: si montabas más cosas en el volumen, cópialas a mano.
 
 ### Desarrollo en la misma máquina que producción

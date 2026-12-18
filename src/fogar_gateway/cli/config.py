@@ -52,15 +52,17 @@ def _config_module() -> Any:
     from pydantic import ValidationError
     from pydantic_settings import SettingsError
 
+    # OSError/UnicodeDecodeError: an unreadable config.env breaks the import just the same (#359).
+    broken = (ValidationError, SettingsError, OSError, UnicodeDecodeError)
     try:
         return importlib.import_module("fogar_gateway.core.config")
-    except (ValidationError, SettingsError):
+    except broken:
         spec = importlib.util.find_spec("fogar_gateway.core.config")
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
         try:
             spec.loader.exec_module(module)
-        except (ValidationError, SettingsError):
+        except broken:
             pass  # el error lo da load() con campo + tipo
         return module
 
@@ -448,12 +450,20 @@ def problems(*, isolated: bool = False) -> tuple[list[str], bool]:
     return problems, False
 
 
+def _read_text(path: Path) -> str:
+    try:
+        return path.read_text()
+    except (OSError, UnicodeDecodeError) as e:
+        raise api.ApiError(f"No se puede leer {path} ({type(e).__name__}); revisa sus permisos "
+                           "y que esté en UTF-8.", 1) from None
+
+
 def _resolve_name(name: str, *, retired: bool = False) -> str:
     module = _config_module()
     fields = module.Settings.model_fields
     key = name.upper()
     if retired and key not in fields and paths.config_file().is_file() and any(
-        _line_re(key).match(line) for line in paths.config_file().read_text().splitlines()
+        _line_re(key).match(line) for line in _read_text(paths.config_file()).splitlines()
     ):
         return key  # `unset` quita un ajuste retirado que sigue en config.env
     if key not in fields:
@@ -519,7 +529,7 @@ def write_edits(edits: Mapping[str, str | None]) -> bool:
     from dotenv import dotenv_values
 
     path = _config_path()
-    old = path.read_text()
+    old = _read_text(path)
     new = old
     for key, value in edits.items():
         new = _edit(new, key, value)
