@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.17.2](https://github.com/fogarhome/fogar-gateway/compare/v5.17.1...v5.17.2) (2026-12-18)
+
+### Bug Fixes
+
+* bounded session events, body cap only with a body, no credentials in DEBUG frames, 404 on stale writes ([#341](https://github.com/fogarhome/fogar-gateway/issues/341), [#357](https://github.com/fogarhome/fogar-gateway/issues/357), [#339](https://github.com/fogarhome/fogar-gateway/issues/339), [#379](https://github.com/fogarhome/fogar-gateway/issues/379)) ([#578](https://github.com/fogarhome/fogar-gateway/issues/578)) ([7ec607e](https://github.com/fogarhome/fogar-gateway/commit/7ec607efddfb674f316095c5f7700987f96acd68)), closes [#335](https://github.com/fogarhome/fogar-gateway/issues/335), references [#367](https://github.com/fogarhome/fogar-gateway/issues/367)
+
 ## [5.17.1](https://github.com/fogarhome/fogar-gateway/compare/v5.17.0...v5.17.1) (2026-12-18)
 
 ### Bug Fixes
