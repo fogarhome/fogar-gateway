@@ -1,5 +1,6 @@
 import logging
 import time
+from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -10,6 +11,10 @@ if TYPE_CHECKING:
     from fogar_gateway.services.session_registry import SessionRegistry, SessionStatus
 
 logger = logging.getLogger(__name__)
+
+# A persistent session (the TV's) records one event per STT partial for days: keep the latest
+# ones so the registry (100 sessions, walked by /admin/sessions) stays bounded (#341).
+MAX_EVENTS = 2000
 
 
 @dataclass(frozen=True)
@@ -35,7 +40,7 @@ class PipelineTracker:
         self.client_id = client_id
         self.input_mode = input_mode
         self.output_mode = list(output_mode)
-        self.events: list[PipelineEvent] = []
+        self.events: deque[PipelineEvent] = deque(maxlen=MAX_EVENTS)
         self._sender = sender  # None: nothing is sent to a client (HTTP sessions)
         self._registry = registry
         self._started_at: float = time.monotonic()

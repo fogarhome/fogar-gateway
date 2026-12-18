@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
@@ -18,7 +19,7 @@ class SessionRecord:
     started_at: datetime
     ended_at: datetime | None
     status: SessionStatus
-    events: "list[PipelineEvent]"
+    events: "Sequence[PipelineEvent]"
     tracker: "PipelineTracker"
 
 
