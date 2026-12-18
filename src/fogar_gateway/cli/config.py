@@ -52,7 +52,7 @@ def _config_module() -> Any:
     from pydantic import ValidationError
     from pydantic_settings import SettingsError
 
-    # OSError/UnicodeDecodeError: un config.env ilegible rompe el import igual (#359).
+    # OSError/UnicodeDecodeError: an unreadable config.env breaks the import just the same (#359).
     broken = (ValidationError, SettingsError, OSError, UnicodeDecodeError)
     try:
         return importlib.import_module("fogar_gateway.core.config")

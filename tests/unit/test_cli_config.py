@@ -566,8 +566,8 @@ def test_set_fixes_an_invalid_value_already_in_config_env(home):
 
 
 def test_set_and_unset_on_an_unreadable_config_env_fail_with_a_message(home):
-    """#359: un config.env que no es UTF-8 rompía el import de core.config y `config set/unset`
-    acababan en traceback. En un proceso nuevo, por lo mismo que el test anterior."""
+    """#359: a config.env that is not UTF-8 broke the core.config import and `config set/unset`
+    ended in a traceback. In a fresh process, like the test above."""
     _env(home).write_bytes(b"ADMIN_TOKEN=" + SECRET.encode() + b"\nLOG_LEVEL=\xff\xfe\n")  # not UTF-8
     before = _env(home).read_bytes()
     for args in (("set", "TURN_TIMEOUT_S", "120"), ("unset", "TURN_TIMEOUT_S")):
