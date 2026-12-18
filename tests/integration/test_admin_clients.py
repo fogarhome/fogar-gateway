@@ -175,6 +175,27 @@ def test_patch_deactivate(http):
     assert r.json()["is_active"] is False
 
 
+def test_patch_of_a_device_deleted_meanwhile_is_404(http, db_engine, monkeypatch):
+    """#379: a person's removal cascades to their devices; if it lands between the PATCH reading
+    the row and writing it, the UPDATE matches nothing (StaleDataError): 404, not an error."""
+    from fogar_gateway.api import home_routes
+    from fogar_gateway.db.models import ClientRecord
+
+    created = http.post("/home/devices", json={"name": "Gone"}, headers=HEADERS).json()
+    real = home_routes._get_device_for
+
+    def read_then_delete(session, client_id, actor, action_id):
+        found = real(session, client_id, actor, action_id)
+        with Session(db_engine) as other:
+            other.delete(other.get(ClientRecord, client_id))
+            other.commit()
+        return found
+
+    monkeypatch.setattr(home_routes, "_get_device_for", read_then_delete)
+    r = http.patch(f"/home/devices/{created['id']}", json={"name": "New"}, headers=HEADERS)
+    assert r.status_code == 404, r.text
+
+
 # --- DELETE ---
 
 
