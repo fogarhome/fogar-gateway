@@ -10,6 +10,7 @@ from fogar_gateway.core.logging import (
     HaEntityAccessFilter,
     HealthzAccessFilter,
     JsonFormatter,
+    WebSocketFrameFilter,
     configure_logging,
 )
 
@@ -178,3 +179,14 @@ def test_websocket_frames_and_headers_never_reach_the_uvicorn_log():
     assert "s3cr3t" not in out.getvalue()
     assert "kept: other DEBUG output" in out.getvalue()
 
+
+def test_configure_logging_installs_the_frame_filter_once():
+    configure_logging("text")
+    configure_logging("text")
+    filters = logging.getLogger("uvicorn.error").filters
+    assert sum(isinstance(f, WebSocketFrameFilter) for f in filters) == 1
+
+
+def test_frame_filter_tolerates_a_record_whose_msg_is_not_a_string():
+    record = logging.LogRecord("uvicorn.error", logging.DEBUG, __file__, 1, {"a": 1}, None, None)
+    assert WebSocketFrameFilter().filter(record) is True  # an unhashable msg must not raise

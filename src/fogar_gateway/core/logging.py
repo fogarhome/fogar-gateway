@@ -60,7 +60,11 @@ class WebSocketFrameFilter(logging.Filter):
     _FORMATS = frozenset({"< %s", "> %s", "< %s: %s", "> %s: %s"})
 
     def filter(self, record: logging.LogRecord) -> bool:
-        return not (record.levelno == logging.DEBUG and record.msg in self._FORMATS)
+        return not (
+            record.levelno == logging.DEBUG
+            and isinstance(record.msg, str)
+            and record.msg in self._FORMATS
+        )
 
 
 class HaEntityAccessFilter(logging.Filter):
@@ -96,7 +100,9 @@ def configure_logging(fmt: Literal["text", "json"]) -> None:
         for name in _UVICORN_LOGGERS:
             for h in logging.getLogger(name).handlers:
                 h.setFormatter(formatter)
-    logging.getLogger("uvicorn.error").addFilter(WebSocketFrameFilter())
+    uvicorn_error = logging.getLogger("uvicorn.error")
+    if not any(isinstance(f, WebSocketFrameFilter) for f in uvicorn_error.filters):
+        uvicorn_error.addFilter(WebSocketFrameFilter())
     access = logging.getLogger("uvicorn.access")
     access.addFilter(HealthzAccessFilter())
     access.addFilter(HaEntityAccessFilter())
