@@ -121,7 +121,7 @@ def test_warns_that_tz_is_dropped_and_the_cutoff_follows_the_host(env):
     text = (docker / ".env").read_text().replace("TZ=Europe/Madrid\n", "")
     (docker / ".env").write_text(text)
     shutil.rmtree(env[1])
-    assert json.loads(run(docker).output)["warnings"] == []
+    assert not any("TZ quitada" in w for w in json.loads(run(docker).output)["warnings"])
 
 
 def test_human_output_shows_the_warnings(env):
@@ -129,6 +129,18 @@ def test_human_output_shows_the_warnings(env):
     r = CliRunner().invoke(cli, ["migrate", "--from-docker", str(docker)])
     assert r.exit_code == 0, r.output
     assert "TZ quitada" in r.output and r.output.rstrip().endswith("Siguiente paso: fogar-gw install")
+
+
+def test_warns_about_a_trusted_proxies_the_gateway_rejects(env):
+    """#373: se copia tal cual, pero el aviso llega ahora y no con el 401 de /v1."""
+    docker, native = env
+    with open(docker / ".env", "a") as f:
+        f.write("TRUSTED_PROXIES=127.0.0.1,not-an-ip\n")
+    r = run(docker)
+    assert r.exit_code == 0, r.output  # avisa, no aborta
+    warnings = json.loads(r.output)["warnings"]
+    assert any(w.startswith("La configuración migrada tiene un fallo: TRUSTED_PROXIES") for w in warnings)
+    assert "not-an-ip" in (native / "config.env").read_text()
 
 
 def test_drops_retired_settings(env):

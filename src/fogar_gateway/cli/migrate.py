@@ -138,6 +138,10 @@ def _warnings(dropped: list[str]) -> list[str]:
         found.append("TZ quitada: la instalación nativa usa la zona horaria del host (míralo con "
                      "`timedatectl`), y con ella se cuenta el corte del día de las conversaciones "
                      "(CONVERSATION_DAY_START_HOUR); puede diferir de la del contenedor.")
+    # Lo que `config validate` marca como fallo (p. ej. un TRUSTED_PROXIES que el gateway rechaza
+    # y deja /v1 en fallo cerrado) se avisa ahora, no cuando Home Assistant recibe un 401 (#373).
+    found += [f"La configuración migrada tiene un fallo: {p}. Revísala con `fogar-gw config validate`."
+              for p in cfg.problems()[0]]
     return found
 
 
