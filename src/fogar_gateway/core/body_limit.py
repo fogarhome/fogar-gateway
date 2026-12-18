@@ -5,18 +5,22 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 # No route takes more than a few KiB; 1 MiB matches the WebSocket message cap of `serve`.
 MAX_BODY_BYTES = 1024 * 1024
+# The methods whose routes parse a body (DELETE too: `DELETE /auth/devices/{id}` takes an
+# optional one). The rest reach the app with their own `receive`: no body is buffered (#357).
+_BODY_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
 class BodySizeLimitMiddleware:
     """Reads the whole HTTP body first, counting the bytes actually received (Content-Length
     may be absent or lie, e.g. chunked), and answers 413 without calling the app if it is over
-    MAX_BODY_BYTES. WebSocket and lifespan scopes pass through untouched."""
+    MAX_BODY_BYTES. WebSocket and lifespan scopes, and the methods that take no body (GET, HEAD,
+    OPTIONS), pass through untouched."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
+        if scope["type"] != "http" or scope["method"] not in _BODY_METHODS:
             await self.app(scope, receive, send)
             return
         chunks: list[bytes] = []
