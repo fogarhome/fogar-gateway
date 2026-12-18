@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.17.1](https://github.com/fogarhome/fogar-gateway/compare/v5.17.0...v5.17.1) (2026-12-18)
+
+### Bug Fixes
+
+* **cli:** small installer and migrate fixes ([#359](https://github.com/fogarhome/fogar-gateway/issues/359), [#360](https://github.com/fogarhome/fogar-gateway/issues/360), [#361](https://github.com/fogarhome/fogar-gateway/issues/361), [#362](https://github.com/fogarhome/fogar-gateway/issues/362), [#373](https://github.com/fogarhome/fogar-gateway/issues/373)) ([#577](https://github.com/fogarhome/fogar-gateway/issues/577)) ([17754ff](https://github.com/fogarhome/fogar-gateway/commit/17754ff342b313f6b5c25a9a94d962894b5c8914))
+
 ## [5.17.0](https://github.com/fogarhome/fogar-gateway/compare/v5.16.0...v5.17.0) (2026-12-16)
 
 ### Features
