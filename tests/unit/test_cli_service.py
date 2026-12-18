@@ -125,6 +125,26 @@ def test_exe_inside_checkout_is_rejected(monkeypatch, tmp_path, kind):
     assert service.pick_exe(exe) == exe  # explícito: se acepta
 
 
+def test_exe_bare_name_inside_checkout_is_rejected(monkeypatch, tmp_path):
+    """#360: `--exe fogar-gw` gets the same clone check as the default."""
+    (tmp_path / "clone").mkdir()
+    (tmp_path / "clone/pyproject.toml").write_text("")
+    exe = _tool_env(tmp_path / "clone/.venv")
+    monkeypatch.setattr(service.shutil, "which", lambda name: str(exe))
+    with pytest.raises(api.ApiError, match="--exe"):
+        service.pick_exe(Path("fogar-gw"))
+
+
+@pytest.mark.parametrize("explicit", [None, Path("fogar-gw")])
+def test_pick_exe_makes_a_relative_path_entry_absolute(monkeypatch, tmp_path, explicit):
+    """#361: with `PATH=rel/bin` which() returns a relative path and the unit would depend on the cwd."""
+    exe = _tool_env(tmp_path / "rel", editable=False)
+    exe.chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", "rel/bin")
+    assert service.pick_exe(explicit) == exe
+
+
 def test_pick_exe_without_fogar_gw_fails(monkeypatch):
     monkeypatch.setattr(service.shutil, "which", lambda name: None)
     with pytest.raises(api.ApiError, match="--exe") as e:
@@ -325,6 +345,19 @@ def test_install_writes_unit_and_enables(svc):
     assert json.loads(r.stdout) == {"unit": str(svc.unit), "exe": EXE, "home": str(svc.home),
                                     "state": "installed"}
     assert not list(svc.unit.parent.glob("*.tmp*"))  # escritura atómica sin restos
+
+
+def test_install_exe_with_a_dot_slash_is_an_explicit_path(svc, monkeypatch):
+    """click.Path(path_type=Path) turned `./fogar-gw` into the bare name `fogar-gw`: any --exe with a
+    / must be taken as a path, even inside a checkout."""
+    (svc.tmp / "clone").mkdir()
+    (svc.tmp / "clone/pyproject.toml").write_text("")
+    exe = _tool_env(svc.tmp / "clone/.venv")
+    monkeypatch.chdir(exe.parent)
+    monkeypatch.setattr(service.shutil, "which", lambda name: None)  # a bare name would not be found
+    r = run("install", "--exe", "./fogar-gw")
+    assert r.exit_code == 0, r.output
+    assert f"ExecStart={exe} serve" in svc.unit.read_text()
 
 
 def test_install_same_unit_is_noop(svc):
