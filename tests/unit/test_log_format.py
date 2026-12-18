@@ -1,3 +1,4 @@
+import io
 import json
 import logging
 import sys
@@ -9,6 +10,7 @@ from fogar_gateway.core.logging import (
     HaEntityAccessFilter,
     HealthzAccessFilter,
     JsonFormatter,
+    WebSocketFrameFilter,
     configure_logging,
 )
 
@@ -153,3 +155,38 @@ def test_configure_logging_masks_entities_and_still_drops_healthz(fmt, capsys):
     err = capsys.readouterr().err
     assert "/home/ha/entities/-/actions" in err and "/home/ha/policies/-" in err
     assert "salon" not in err and "entrada" not in err and "healthz" not in err
+
+
+def test_websocket_frames_and_headers_never_reach_the_uvicorn_log():
+    """#339: `websockets` logs each frame to `uvicorn.error` at DEBUG; the first one of
+    `/ws/stream` carries the credential."""
+    from websockets.frames import Frame, Opcode
+    from websockets.protocol import State
+    from websockets.server import ServerProtocol
+
+    configure_logging("text")
+    uvicorn_error = logging.getLogger("uvicorn.error")
+    uvicorn_error.setLevel(logging.DEBUG)
+    out = io.StringIO()  # configure_logging replaced the root handlers (caplog's among them)
+    uvicorn_error.addHandler(logging.StreamHandler(out))
+    handshake = b'{"protocol": 5, "token": "s3cr3t-credential-0123456789abcdefghij"}'
+    protocol = ServerProtocol(logger=uvicorn_error)
+    protocol.state = State.OPEN
+    protocol.receive_data(Frame(Opcode.TEXT, handshake).serialize(mask=True))
+    uvicorn_error.debug("< %s: %s", "authorization", "Bearer s3cr3t")
+    uvicorn_error.debug("kept: %s", "other DEBUG output")
+
+    assert "s3cr3t" not in out.getvalue()
+    assert "kept: other DEBUG output" in out.getvalue()
+
+
+def test_configure_logging_installs_the_frame_filter_once():
+    configure_logging("text")
+    configure_logging("text")
+    filters = logging.getLogger("uvicorn.error").filters
+    assert sum(isinstance(f, WebSocketFrameFilter) for f in filters) == 1
+
+
+def test_frame_filter_tolerates_a_record_whose_msg_is_not_a_string():
+    record = logging.LogRecord("uvicorn.error", logging.DEBUG, __file__, 1, {"a": 1}, None, None)
+    assert WebSocketFrameFilter().filter(record) is True  # an unhashable msg must not raise

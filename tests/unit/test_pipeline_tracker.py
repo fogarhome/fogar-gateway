@@ -2,7 +2,7 @@
 
 from unittest.mock import AsyncMock, MagicMock
 
-from fogar_gateway.services.pipeline_tracker import PipelineTracker
+from fogar_gateway.services.pipeline_tracker import MAX_EVENTS, PipelineTracker
 from tests.fakes.bridge import DirectSender
 
 
@@ -45,7 +45,7 @@ async def test_tracker_without_sender_records_and_sends_nothing():
         registry=MagicMock(),
     )  # fmt: skip
     event = await tracker.record("llm_start")
-    assert tracker.events == [event]
+    assert list(tracker.events) == [event]
 
 
 async def test_push_tts_metrics_do_not_skew_the_user_turn_latencies():
@@ -71,3 +71,15 @@ async def test_push_tts_metrics_do_not_skew_the_user_turn_latencies():
     await t.record("tts_first_chunk", origin="push")
     assert t.tts_first_chunk_ms() is not None
     assert t.turn_e2e_ms() == user_e2e
+
+
+async def test_events_keep_only_the_latest_ones():
+    """#341: a multi-day session records a partial per STT chunk; the log is bounded."""
+    tracker = _tracker(MagicMock())
+    for i in range(MAX_EVENTS + 10):
+        await tracker.record("transcription_partial", n=i)
+    await tracker.close("completed")
+
+    assert len(tracker.events) == MAX_EVENTS
+    assert tracker.events[-1].stage == "session_end"
+    assert tracker.events[0].meta["n"] == 11  # the oldest ones were dropped

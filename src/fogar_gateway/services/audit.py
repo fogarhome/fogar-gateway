@@ -26,6 +26,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final, cast
 
 from sqlalchemy import CursorResult, and_, delete, or_
+from sqlalchemy.orm.exc import StaleDataError
 from sqlmodel import Session, col, select
 
 from fogar_gateway.db.database import get_engine
@@ -223,6 +224,10 @@ def add_audit(session: Session, actor: Actor, decision: Decision, **fields: Any)
     try:
         session.add(_row(actor, decision, now=datetime.now(UTC), **fields))
         session.flush()
+    except StaleDataError:
+        # Not an audit failure: the flush also writes the change, whose row went away since it
+        # was read (#379). The app answers 404; no false alarm, no counter.
+        raise
     except Exception as e:  # noqa: BLE001 — frontera: se cuenta y se loguea por tipo
         counters["failed"] += 1
         logger.error("audit: no se pudo apuntar (%s)", describe_error(e))
