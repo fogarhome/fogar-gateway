@@ -51,6 +51,18 @@ class HealthzAccessFilter(logging.Filter):
         return not (isinstance(args, tuple) and len(args) >= 3 and args[2] == "/healthz")
 
 
+class WebSocketFrameFilter(logging.Filter):
+    """Drops what `websockets` writes to `uvicorn.error` at DEBUG for each frame and handshake
+    header (`< TEXT '{"token": "…`, `< authorization: …`): the start of the first frame of
+    `/ws/stream` is the credential, and uvicorn's `--log-level debug` would print it (#339).
+    The rest of uvicorn's DEBUG output stays."""
+
+    _FORMATS = frozenset({"< %s", "> %s", "< %s: %s", "> %s: %s"})
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not (record.levelno == logging.DEBUG and record.msg in self._FORMATS)
+
+
 class HaEntityAccessFilter(logging.Filter):
     """Quita el `entity_id` del log de acceso de uvicorn (#464): es contenido de Home Assistant
     y va en la URL de `/home/ha/entities/…/actions` y `/home/ha/policies/…`. Todo lo que sigue
@@ -84,6 +96,7 @@ def configure_logging(fmt: Literal["text", "json"]) -> None:
         for name in _UVICORN_LOGGERS:
             for h in logging.getLogger(name).handlers:
                 h.setFormatter(formatter)
+    logging.getLogger("uvicorn.error").addFilter(WebSocketFrameFilter())
     access = logging.getLogger("uvicorn.access")
     access.addFilter(HealthzAccessFilter())
     access.addFilter(HaEntityAccessFilter())
