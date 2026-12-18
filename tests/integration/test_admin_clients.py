@@ -175,11 +175,19 @@ def test_patch_deactivate(http):
     assert r.json()["is_active"] is False
 
 
-def test_patch_of_a_device_deleted_meanwhile_is_404(http, db_engine, monkeypatch):
-    """#379: a person's removal cascades to their devices; if it lands between the PATCH reading
-    the row and writing it, the UPDATE matches nothing (StaleDataError): 404, not an error."""
+@pytest.mark.parametrize("method, path, body", [
+    ("patch", "", {"name": "New"}),
+    ("post", "/rotate-key", None),
+])
+def test_a_write_to_a_device_deleted_meanwhile_is_404(http, db_engine, monkeypatch, method, path, body):
+    """#379: a person's removal cascades to their devices; if it lands between the route reading
+    the row and writing it, the UPDATE matches nothing (StaleDataError): 404, with no `home.*` audit row
+    and no false audit alarm (not 503 `audit_unavailable`, not 500)."""
+    from sqlmodel import col, func, select
+
     from fogar_gateway.api import home_routes
-    from fogar_gateway.db.models import ClientRecord
+    from fogar_gateway.db.models import AuditEventRecord, ClientRecord
+    from fogar_gateway.services import audit
 
     created = http.post("/home/devices", json={"name": "Gone"}, headers=HEADERS).json()
     real = home_routes._get_device_for
@@ -191,9 +199,19 @@ def test_patch_of_a_device_deleted_meanwhile_is_404(http, db_engine, monkeypatch
             other.commit()
         return found
 
+    def audit_rows():
+        with Session(db_engine) as s:
+            return s.exec(
+                select(func.count()).select_from(AuditEventRecord).where(col(AuditEventRecord.action).like("home.%"))
+            ).one()
+
     monkeypatch.setattr(home_routes, "_get_device_for", read_then_delete)
-    r = http.patch(f"/home/devices/{created['id']}", json={"name": "New"}, headers=HEADERS)
+    rows, failed = audit_rows(), audit.counters["failed"]
+    r = getattr(http, method)(f"/home/devices/{created['id']}{path}", json=body, headers=HEADERS)
     assert r.status_code == 404, r.text
+    assert audit_rows() == rows
+    assert audit.counters["failed"] == failed
+
 
 
 # --- DELETE ---

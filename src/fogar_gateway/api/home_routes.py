@@ -50,7 +50,6 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, 
 from pydantic import BaseModel
 from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm.exc import StaleDataError
 from sqlmodel import Session, col, select
 
 from fogar_gateway.api import dictation_routes, system_routes, tools_routes
@@ -834,11 +833,6 @@ def update_client(
     for field, value in _lists_to_json(patch).items():
         setattr(rec, field, value)
     session.add(rec)
-    try:
-        session.flush()
-    except StaleDataError:  # the row went away since it was read (its person was deleted, #379)
-        session.rollback()
-        raise HTTPException(status_code=404, detail="Client not found") from None
     add_audit(session, actor, decision, resource_type="device", resource_id=client_id, detail=delta)
     session.commit()
     session.refresh(rec)

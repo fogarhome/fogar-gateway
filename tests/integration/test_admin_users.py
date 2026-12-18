@@ -269,3 +269,43 @@ def test_home_patch_validates(http, admin_headers):
     assert http.patch("/home", json={"x": 1}, headers=admin_headers).status_code == 422
     r = http.patch("/home", json={"name": "Casa", "agent": None}, headers=admin_headers)
     assert r.json() == {"id": "home", "name": "Casa", "agent": None, "notify_client_id": None}
+
+
+@pytest.mark.parametrize("method, path, body", [
+    ("patch", "", {"display_name": "New"}),
+    ("put", "/password", {"password": PW + " nueva"}),
+])
+def test_a_write_to_a_person_deleted_meanwhile_is_404(
+    http, admin_headers, db_engine, owner_id, monkeypatch, method, path, body
+):
+    """#379: the person goes away between the route reading them and writing: 404, no audit row
+    and no false audit alarm (not 503 `audit_unavailable`)."""
+    from sqlmodel import col, func
+
+    from fogar_gateway.api import home_routes
+    from fogar_gateway.db.models import AuditEventRecord
+    from fogar_gateway.services import audit
+
+    ana = _create(http, admin_headers, "ana").json()["id"]
+    real = home_routes._get
+
+    def read_then_delete(session, user_id):
+        found = real(session, user_id)
+        with Session(db_engine) as other:
+            other.delete(other.get(UserRecord, user_id))
+            other.commit()
+        return found
+
+    def audit_rows():
+        with Session(db_engine) as s:
+            return s.exec(
+                select(func.count()).select_from(AuditEventRecord).where(col(AuditEventRecord.action).like("home.%"))
+            ).one()
+
+    monkeypatch.setattr(home_routes, "_get", read_then_delete)
+    rows, failed = audit_rows(), audit.counters["failed"]
+    r = getattr(http, method)(f"/home/users/{ana}{path}", json=body, headers=admin_headers)
+    assert r.status_code == 404, r.text
+    assert audit_rows() == rows
+    assert audit.counters["failed"] == failed
+

@@ -9,6 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.orm.exc import StaleDataError
 
 from fogar_gateway import access, paths
 from fogar_gateway._version import __version__
@@ -456,6 +457,13 @@ async def _validation_error_handler(request: Request, exc: RequestValidationErro
 async def _audit_unavailable_handler(request: Request, exc: AuditUnavailable):
     # Un acto de `manage` que no se pudo apuntar no se hace (ADR §2.7): mismo cuerpo que `/home/ha`.
     return JSONResponse(status_code=503, content={"detail": {"code": "audit_unavailable"}})
+
+
+@app.exception_handler(StaleDataError)
+async def _stale_data_handler(request: Request, exc: StaleDataError):
+    # The row a route was changing was deleted meanwhile (a person's removal cascades to their
+    # devices, #379): the same 404 as if it had been gone when the route started.
+    return JSONResponse(status_code=404, content={"detail": "Not found"})
 
 
 app.add_middleware(RequestIdMiddleware)
