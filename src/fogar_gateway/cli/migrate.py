@@ -131,6 +131,16 @@ def _config_errors(path: Path) -> list[str]:
         os.environ.update(saved)
 
 
+def _warnings(dropped: list[str]) -> list[str]:
+    """Lo que la migración no puede arreglar sola y el usuario debe saber; nunca aborta."""
+    found = []
+    if "TZ" in (d.upper() for d in dropped):
+        found.append("TZ quitada: la instalación nativa usa la zona horaria del host (míralo con "
+                     "`timedatectl`), y con ella se cuenta el corte del día de las conversaciones "
+                     "(CONVERSATION_DAY_START_HOUR); puede diferir de la del contenedor.")
+    return found
+
+
 def _read_env(path: Path) -> str:
     try:
         return path.read_text()
@@ -245,12 +255,15 @@ def migrate(ctx: click.Context, source: Path) -> None:
                 except OSError:  # no vacía: no es nuestra
                     pass
 
+    warnings = _warnings(dropped)
     if out.as_json:
         out.json({"from": str(source), "config": {"path": str(config), "dropped": dropped, "added": added},
                   "db": {"path": str(db), "revision": revision, "clients": clients},
-                  "openclaw_device": str(device) if device_copied else None})
+                  "openclaw_device": str(device) if device_copied else None, "warnings": warnings})
         return
     out.pairs([("origen", source), ("configuración", config), ("quitado", ", ".join(dropped) or "nada"),
                ("añadido", ", ".join(added) or "nada"), ("BD", f"{db} · migración {revision} · {clients} clientes"),
                *([("identidad OpenClaw", device)] if device_copied else [])])
+    for w in warnings:
+        out.warn(w)
     out.message("Siguiente paso: fogar-gw install")

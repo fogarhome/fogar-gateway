@@ -112,6 +112,25 @@ def test_drops_database_url_and_uid_gid(env):
     assert text.startswith("# Docker\nexport ADMIN_TOKEN='tok en'\n\nOPENCLAW_HOST=\"host:1\"\n")
 
 
+def test_warns_that_tz_is_dropped_and_the_cutoff_follows_the_host(env):
+    """#362: sin TZ la nativa corta el día con la zona del host, no la del contenedor."""
+    docker, _ = env
+    r = run(docker)
+    assert r.exit_code == 0, r.output
+    assert any("TZ quitada" in w and "timedatectl" in w for w in json.loads(r.output)["warnings"])
+    text = (docker / ".env").read_text().replace("TZ=Europe/Madrid\n", "")
+    (docker / ".env").write_text(text)
+    shutil.rmtree(env[1])
+    assert json.loads(run(docker).output)["warnings"] == []
+
+
+def test_human_output_shows_the_warnings(env):
+    docker, _ = env
+    r = CliRunner().invoke(cli, ["migrate", "--from-docker", str(docker)])
+    assert r.exit_code == 0, r.output
+    assert "TZ quitada" in r.output and r.output.rstrip().endswith("Siguiente paso: fogar-gw install")
+
+
 def test_drops_retired_settings(env):
     """Un .env de la 4.x con ajustes que la 5.0 ya no usa: no pasan al config nuevo."""
     docker, native = env
