@@ -58,6 +58,20 @@ describe('BandejaAprobaciones', () => {
     expect(el.querySelector('button')).toBeNull()
   })
 
+  it('announces a normal request politely and only a high-risk one assertively', async () => {
+    const { el, store } = await mount()
+    const regions = () => ({
+      assertive: el.querySelector('[aria-live="assertive"]')!.textContent,
+      polite: el.querySelector('[aria-live="polite"]')!.textContent,
+    })
+    store.board.apply(requested('a', 'c1'))
+    await nextTick()
+    expect(regions()).toEqual({ assertive: '', polite: 'Fogar pide permiso: Pide <b>a</b>.' })
+    store.board.apply(requested('b', 'c2', 'high'))
+    await nextTick()
+    expect(regions()).toEqual({ assertive: 'Fogar pide permiso: Pide <b>b</b>.', polite: '' })
+  })
+
   it('answering the last one keeps focus in the panel, which says nothing is left', async () => {
     const { el, store } = await mount()
     store.board.apply(requested('a', 'c1'))
