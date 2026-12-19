@@ -317,7 +317,7 @@ def test_another_homes_conversation_never_reaches_the_inbox_nor_can_be_answered(
     theirs = _ask(world, foreign, source="oc-2")
     ids = lambda h: [a["id"] for a in client.get("/approvals", headers=h).json()]  # noqa: E731
     assert ids(world.salon) == [mine] and ids(other) == [theirs]  # each home sees only its own
-    assert ids(world.owner) == [mine]  # not even the owner of the other home's household
+    assert ids(world.owner) == [mine]  # this home's owner: sees this home's household one, never the other home's
     assert _post(client, theirs, world.salon).status_code == 404
     assert _post(client, mine, other).status_code == 404
     assert world.oc.calls == [] and world.approvals.get(theirs) is not None
