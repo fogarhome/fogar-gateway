@@ -312,6 +312,15 @@ def _ask_in(approvals: Approvals, conversation: str, n: int) -> None:
     approvals.on_event("exec.approval.requested", payload)
 
 
+async def test_pending_puts_the_one_that_expires_first_on_top_whatever_arrived_first():
+    approvals, _, _ = make()
+    for n, expires in enumerate((EXPIRES + 5000, EXPIRES, EXPIRES + 5000, EXPIRES + 1000)):
+        payload = fixture("exec_requested")
+        payload["id"], payload["expiresAtMs"] = f"oc-{n}", expires
+        approvals.on_event("exec.approval.requested", payload)
+    assert [a.source_id for a in approvals.pending()] == ["oc-1", "oc-3", "oc-0", "oc-2"]  # a tie: arrival
+
+
 async def test_one_conversation_does_not_take_every_slot():
     approvals, _, _ = make()
     for n in range(MAX_PER_CONVERSATION + 3):

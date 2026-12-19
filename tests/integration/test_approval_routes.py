@@ -252,7 +252,7 @@ def test_inbox_lists_every_pending_one_the_caller_sees(client, world, db_engine)
     mine = _ask(world, world.private_ana, source="oc-1")
     house = _ask(world, world.household, source="oc-2")
     ids = lambda h: [a["id"] for a in client.get("/approvals", headers=h).json()]  # noqa: E731
-    assert ids(world.ana) == [mine, house]  # oldest first
+    assert ids(world.ana) == [mine, house]  # same expiry window: arrival order
     assert ids(world.reader) == [mine, house]  # conversations:read is enough
     assert ids(world.owner) == [house]  # never someone else's private conversation
     assert ids(world.salon) == [house]

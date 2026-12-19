@@ -4,7 +4,7 @@ approval_routes.py
 Approvals in the chat (chat UI piece 2, `services/approvals.py`).
 
 - `GET /approvals` (`conversations:read`): every pending one the caller can see, at most
-  `MAX_PENDING` (64), oldest first, shaped like `approval_requested`: the same filter as
+  `MAX_PENDING` (64), the one that expires first on top, shaped like `approval_requested`: the same filter as
   `/events` (`visible_to` and the device's `allowed_agents`). For an inbox across conversations,
   on start or after a `resync`.
 - `GET /conversations/{id}/approvals` (`conversations:read`): the pending ones of a conversation
