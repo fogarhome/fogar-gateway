@@ -8,7 +8,13 @@ from types import SimpleNamespace
 import pytest
 from sqlmodel import Session, select
 
-from fogar_gateway.db.models import AuditEventRecord, ClientRecord, ConversationRecord
+from fogar_gateway.db.models import (
+    DEFAULT_HOME_ID,
+    AuditEventRecord,
+    ClientRecord,
+    ConversationRecord,
+    HomeRecord,
+)
 from fogar_gateway.services.approvals import Approvals
 from fogar_gateway.services.audit import AuditUnavailable
 from fogar_gateway.services.auth import hash_key
@@ -20,17 +26,19 @@ from tests.unit.test_approvals import OpenClaw, fixture
 CHAT = ["conversations:read", "conversations:write"]
 
 
-def _device(db_engine, cid: str, scopes: list[str], user_id: str | None) -> dict:
+def _device(db_engine, cid: str, scopes: list[str], user_id: str | None, home_id: str = DEFAULT_HOME_ID) -> dict:
     with Session(db_engine) as s:
         s.add(ClientRecord(id=cid, name=cid.title(), key_hash=hash_key(f"key-{cid}"), user_id=user_id,
-                           scopes=json.dumps(scopes)))
+                           home_id=home_id, scopes=json.dumps(scopes)))
         s.commit()
     return {"authorization": f"Bearer key-{cid}"}
 
 
-def _conversation(db_engine, client, cid: str, device: str, owner: str | None) -> Conversation:
+def _conversation(
+    db_engine, client, cid: str, device: str, owner: str | None, home_id: str = DEFAULT_HOME_ID
+) -> Conversation:
     with Session(db_engine) as s:
-        rec = ConversationRecord(id=cid, client_id=device, owner_user_id=owner, agent="main",
+        rec = ConversationRecord(id=cid, client_id=device, owner_user_id=owner, home_id=home_id, agent="main",
                                  session_key=f"agent:main:fogar:{cid}", kind="created")
         s.add(rec)
         s.commit()
@@ -297,3 +305,31 @@ def test_inbox_needs_read_scope(client, world, db_engine):
     writer = _device(db_engine, "solo-voz", ["home:read"], None)
     assert client.get("/approvals", headers=writer).status_code == 403
     assert client.get("/approvals").status_code == 401
+
+
+def test_another_homes_conversation_never_reaches_the_inbox_nor_can_be_answered(client, world, db_engine):
+    with Session(db_engine) as s:
+        s.add(HomeRecord(id="otra", name="Otra casa"))
+        s.commit()
+    other = _device(db_engine, "otra-sala", CHAT, None, home_id="otra")
+    foreign = _conversation(db_engine, client, "conv-otra", "otra-sala", None, home_id="otra")
+    mine = _ask(world, world.household, source="oc-1")
+    theirs = _ask(world, foreign, source="oc-2")
+    ids = lambda h: [a["id"] for a in client.get("/approvals", headers=h).json()]  # noqa: E731
+    assert ids(world.salon) == [mine] and ids(other) == [theirs]  # each home sees only its own
+    assert ids(world.owner) == [mine]  # not even the owner of the other home's household
+    assert _post(client, theirs, world.salon).status_code == 404
+    assert _post(client, mine, other).status_code == 404
+    assert world.oc.calls == [] and world.approvals.get(theirs) is not None
+    assert [a["id"] for a in client.get("/approvals", headers={"x-admin-token": ADMIN_TOKEN}).json()] == [mine, theirs]
+
+
+def test_a_resolved_approval_leaves_the_inbox(client, world):
+    first = _ask(world, world.household, source="oc-1")
+    second = _ask(world, world.household, source="oc-2")
+    ids = lambda: [a["id"] for a in client.get("/approvals", headers=world.salon).json()]  # noqa: E731
+    assert ids() == [first, second]
+    assert _post(client, first, world.salon, "deny").status_code == 200
+    assert ids() == [second]
+    assert _post(client, second, world.salon).status_code == 200
+    assert ids() == []
