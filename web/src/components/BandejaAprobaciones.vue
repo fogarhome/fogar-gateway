@@ -51,13 +51,13 @@ watch(() => route.fullPath, () => (abierto.value = false))
 // A new request is announced here unless its conversation is open: there the chat already says it.
 // Decided when it arrives, so changing page does not read an old one again.
 const aviso = ref('')
-const avisoAlto = ref(false)
+const announceHigh = ref(false)
 watch(
   () => store.board.announced,
   () => {
     const ultima = store.board.items.at(-1)
     aviso.value = ultima && ultima.conversation !== route.params.id ? store.board.announcement : ''
-    avisoAlto.value = ultima?.risk === 'high'
+    announceHigh.value = store.board.announcedHigh // not the last item: a load can add several
   },
 )
 
@@ -87,8 +87,8 @@ onBeforeUnmount(() => {
 <template>
   <div class="bandeja" :class="{ vacia: !n && !abierto }">
     <!-- Only a high-risk request interrupts the screen reader; a normal one waits its turn. -->
-    <span class="fg-solo-lector" aria-live="assertive"><span :key="store.board.announced">{{ avisoAlto ? aviso : '' }}</span></span>
-    <span class="fg-solo-lector" aria-live="polite"><span :key="store.board.announced">{{ avisoAlto ? '' : aviso }}</span></span>
+    <span class="fg-solo-lector" aria-live="assertive"><span :key="store.board.announced">{{ announceHigh ? aviso : '' }}</span></span>
+    <span class="fg-solo-lector" aria-live="polite"><span :key="store.board.announced">{{ announceHigh ? '' : aviso }}</span></span>
     <button
       v-if="n || abierto"
       ref="boton"

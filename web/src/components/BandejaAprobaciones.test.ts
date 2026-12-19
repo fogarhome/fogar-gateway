@@ -83,6 +83,14 @@ describe('BandejaAprobaciones', () => {
     expect(regions()).toEqual({ assertive: 'Fogar pide permiso: Pide <b>b</b>.', polite: '' })
   })
 
+  it('a list with a high-risk request is assertive even when it is not the last one', async () => {
+    const { el, store } = await mount()
+    store.board.load([requested('h', 'c1', 'high'), requested('n', 'c2')])
+    await nextTick()
+    expect(el.querySelector('[aria-live="assertive"]')!.textContent).toBe('Fogar pide permiso para 2 cosas.')
+    expect(el.querySelector('[aria-live="polite"]')!.textContent).toBe('')
+  })
+
   it('answering the last one keeps focus in the panel, which says nothing is left', async () => {
     const { el, store } = await mount()
     store.board.apply(requested('a', 'c1'))
