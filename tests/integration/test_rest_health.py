@@ -78,6 +78,27 @@ def test_ready_cache_keeps_the_503(client, mock_orchestrator):
     assert mock_orchestrator.ping.await_count == 1
 
 
+def test_concurrent_ready_requests_share_one_probe(client, mock_orchestrator):
+    """#338: with a slow outage every GET that arrives while the probe runs must wait for it,
+    not start its own."""
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    calls = 0
+
+    async def slow_ping():
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.5)
+        return False
+
+    mock_orchestrator.ping = slow_ping
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        responses = list(pool.map(lambda _: client.get("/ready"), range(3)))
+    assert [r.status_code for r in responses] == [503, 503, 503]
+    assert calls == 1
+
+
 def test_lifespan_runs_migrations(client, _skip_lifespan_migrations):
     # The fixture stubs run_migrations out; this pins that startup still calls it.
     assert _skip_lifespan_migrations == [None]
