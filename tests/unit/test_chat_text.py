@@ -487,3 +487,27 @@ def test_multi_message_final_that_matches_nothing_is_not_reemitted(caplog):
     t.feed(_delta("SECRETO dos", "SECRETO dos"))
     assert t.feed(_final("SECRETO tres")) == ""
     assert "SECRETO" not in caplog.text
+
+
+def test_growing_snapshot_scans_only_its_new_tail_for_surrogates(monkeypatch):
+    """#376: a snapshot that extends `current` is not rescanned in full on every frame."""
+    from fogar_gateway.services.openclaw import chat_text
+
+    scanned = []
+    real = chat_text._SURROGATE
+
+    class Spy:
+        def search(self, text):
+            scanned.append(len(text))
+            return real.search(text)
+
+    monkeypatch.setattr(chat_text, "_SURROGATE", Spy())
+    t = ChatTextTracker()
+    text = "a" * 10_000
+    assert t.feed(_delta("", message=text)) == text
+    scanned.clear()
+    assert t.feed(_delta("", message=text + "bc")) == "bc"
+    assert scanned == [2]
+    # A half emoji in the new tail is still found; the one in the prefix is remembered.
+    assert t.feed(_delta("", message=text + "bc\ud83d")) == ""
+    assert t.feed(_delta("", message=text + "bc\U0001f600")) == "\U0001f600"
