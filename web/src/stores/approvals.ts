@@ -45,17 +45,21 @@ export const useApprovalsStore = defineStore('approvals', () => {
     })
     let loaded = false
     let loading = false
-    stopWatch = watch(
-      () => events.connection,
-      async (state) => {
-        if (state === 'stopped') loaded = false // a stream reopened later has no replay: read again
-        if (state !== 'ready' || loaded || loading) return
-        loading = true
-        loaded = await load()
-        loading = false
-      },
-      { immediate: true },
-    )
+    let epoch = 0 // bumped on every stop: a read that began before it must not count as the new stream's
+    const sync = async (state: string): Promise<void> => {
+      if (state === 'stopped') {
+        loaded = false // a stream reopened later has no replay: read again
+        epoch += 1
+      }
+      if (state !== 'ready' || loaded || loading) return
+      loading = true
+      const mine = epoch
+      const ok = await load()
+      loading = false
+      if (mine === epoch) loaded = ok
+      else if (events.connection === 'ready') await sync('ready') // it came back while that read ran
+    }
+    stopWatch = watch(() => events.connection, sync, { immediate: true })
   }
 
   function stop(): void {
