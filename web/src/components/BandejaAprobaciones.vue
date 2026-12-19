@@ -7,10 +7,12 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { isOpen } from '@/lib/approvals'
 import { useApprovalsStore } from '@/stores/approvals'
+import { useEventsStore } from '@/stores/events'
 import ApprovalCard from './ApprovalCard.vue'
 
 const props = defineProps<{ donde: string }>()
 const store = useApprovalsStore()
+const events = useEventsStore()
 const route = useRoute()
 
 const segundo = ref(Date.now())
@@ -66,6 +68,7 @@ function cerrar(devolverFoco = true): void {
 async function alternar(): Promise<void> {
   abierto.value = !abierto.value
   if (abierto.value) {
+    events.ensure() // a 401/403 stopped the stream for good: opening the panel is the retry
     await nextTick()
     panel.value?.focus()
   }

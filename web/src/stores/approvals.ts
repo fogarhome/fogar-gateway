@@ -48,6 +48,7 @@ export const useApprovalsStore = defineStore('approvals', () => {
     stopWatch = watch(
       () => events.connection,
       async (state) => {
+        if (state === 'stopped') loaded = false // a stream reopened later has no replay: read again
         if (state !== 'ready' || loaded || loading) return
         loading = true
         loaded = await load()

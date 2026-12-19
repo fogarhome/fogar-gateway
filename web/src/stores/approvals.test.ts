@@ -57,6 +57,21 @@ describe('la bandeja de aprobaciones', () => {
     expect(list).toHaveBeenCalledTimes(2) // a plain reconnect resumes: no new read
   })
 
+  it('reads the list again when /events comes back after being stopped (a new stream has no replay)', async () => {
+    list.mockResolvedValue([requested('a')])
+    const store = useApprovalsStore()
+    const events = useEventsStore()
+    store.start()
+    events.connection = 'ready'
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1))
+    events.connection = 'stopped' // a 401/403
+    await nextTick()
+    list.mockResolvedValue([requested('a'), requested('b')])
+    events.connection = 'ready' // the panel was opened: `ensure()` made a new stream
+    await vi.waitFor(() => expect(store.board.items.map((a) => a.id)).toEqual(['a', 'b']))
+    expect(list).toHaveBeenCalledTimes(2)
+  })
+
   it('answers with the chat rules and stops on sign-out', async () => {
     list.mockResolvedValue([requested('a')])
     post.mockRejectedValue(new ApiError('forbidden', 403, 'missing_scope'))
