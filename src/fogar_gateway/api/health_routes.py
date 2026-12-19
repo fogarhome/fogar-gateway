@@ -15,6 +15,7 @@ but does not count for the aggregate `status`: otherwise a monitor that tolerate
 
 import asyncio
 import logging
+import time
 
 from fastapi import APIRouter, Request, Response
 
@@ -24,6 +25,9 @@ from fogar_gateway.services.reconnection import describe_error
 logger = logging.getLogger(__name__)
 
 router = APIRouter(dependencies=[PUBLIC])
+
+# /ready is public: without a cache every GET probes the transcriber, the speaker and OpenClaw (#338).
+READY_TTL_S = 3.0
 
 
 @router.get("/healthz")
@@ -52,6 +56,12 @@ async def _ping_tts(request: Request) -> str:
 
 @router.get("/ready")
 async def ready(request: Request, response: Response) -> dict:
+    state = request.app.state
+    cached = getattr(state, "ready_cache", None)
+    # Keyed on `speech`, which every lifespan builds anew: a cache never outlives its app run.
+    if cached is not None and cached[0] is state.speech and time.monotonic() - cached[1] < READY_TTL_S:
+        response.status_code = cached[2]
+        return cached[3]
     results = await asyncio.gather(
         _ping_orchestrator(request),
         _ping_transcriber(request),
@@ -81,4 +91,6 @@ async def ready(request: Request, response: Response) -> dict:
     else:
         status = "ok"
 
-    return {"status": status, "services": services}
+    body = {"status": status, "services": services}
+    state.ready_cache = (speech, time.monotonic(), response.status_code, body)
+    return body

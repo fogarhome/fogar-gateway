@@ -53,6 +53,31 @@ def test_ready_transcriber_down_returns_200_degraded(client, mock_services):
     assert body["services"]["transcriber"] == "unavailable"
 
 
+def test_ready_is_cached_for_a_few_seconds(client, mock_services, mock_orchestrator, monkeypatch):
+    """#338: a public GET must not probe the services every time; it does again after the TTL."""
+    from fogar_gateway.api import health_routes
+
+    mock_orchestrator.ping = AsyncMock(return_value=True)
+    probe = mock_services.get("http://localhost:8005/ready")
+    first = client.get("/ready")
+    second = client.get("/ready")
+    assert second.json() == first.json()
+    assert mock_orchestrator.ping.await_count == 1
+    assert probe.call_count == 1
+
+    monkeypatch.setattr(health_routes, "READY_TTL_S", 0.0)
+    client.get("/ready")
+    assert mock_orchestrator.ping.await_count == 2
+    assert probe.call_count == 2
+
+
+def test_ready_cache_keeps_the_503(client, mock_orchestrator):
+    mock_orchestrator.ping = AsyncMock(return_value=False)
+    assert client.get("/ready").status_code == 503
+    assert client.get("/ready").status_code == 503
+    assert mock_orchestrator.ping.await_count == 1
+
+
 def test_lifespan_runs_migrations(client, _skip_lifespan_migrations):
     # The fixture stubs run_migrations out; this pins that startup still calls it.
     assert _skip_lifespan_migrations == [None]
