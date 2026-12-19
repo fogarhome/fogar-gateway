@@ -11,7 +11,8 @@ Approvals in the chat (chat UI piece 2, `services/approvals.py`).
   the caller can see (404 if not), shaped like `approval_requested`. To render them when opening
   the conversation; new ones arrive via `/ws/stream` and `/events`.
 - `POST /approvals/{id}` (`conversations:write`), body `{"decision": "approve" | "deny"}`. In
-  this order: 422 `invalid_params` (`field`, `error`), 404 `approval_not_found` (it does not
+  this order: 422 `invalid_params` (`field`, `error`), 401 `not_authenticated` (a device retired
+  meanwhile: its policy is read again for `allowed_agents`), 404 `approval_not_found` (it does not
   exist or belongs to a conversation the caller cannot see or to an agent outside the device's
   `allowed_agents`), 409 `already_resolved` (another
   answer, OpenClaw or the expiry won), 403 `missing_scope` (`authorize` with the answering
