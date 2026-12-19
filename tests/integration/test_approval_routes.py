@@ -261,15 +261,36 @@ def test_inbox_lists_every_pending_one_the_caller_sees(client, world, db_engine)
     assert machine[0] == world.approvals.get(mine).requested()  # shaped like approval_requested
 
 
+def _allow_agents(db_engine, device: str, agents: list[str]) -> None:
+    with Session(db_engine) as s:
+        row = s.get(ClientRecord, device)
+        row.allowed_agents = json.dumps(agents)
+        s.add(row)
+        s.commit()
+
+
 def test_inbox_respects_the_devices_allowed_agents(client, world, db_engine):
     _ask(world, world.household)
     assert len(client.get("/approvals", headers=world.salon).json()) == 1
-    with Session(db_engine) as s:
-        row = s.get(ClientRecord, "salon")
-        row.allowed_agents = json.dumps(["other"])
-        s.add(row)
-        s.commit()
+    _allow_agents(db_engine, "salon", ["other"])
     assert client.get("/approvals", headers=world.salon).json() == []  # like /events' attach
+
+
+def test_a_device_cannot_answer_an_approval_of_an_agent_it_may_not_use(client, world, db_engine):
+    approval = _ask(world, world.household)  # agent "main"
+    _allow_agents(db_engine, "salon", ["other"])
+    r = _post(client, approval, world.salon)
+    assert r.status_code == 404 and r.json()["detail"] == {"code": "approval_not_found"}
+    assert world.oc.calls == [] and world.approvals.get(approval) is not None
+    _allow_agents(db_engine, "salon", ["main"])  # with the agent allowed, the same answer works
+    assert _post(client, approval, world.salon).status_code == 200
+
+
+def test_a_closed_approval_of_a_forbidden_agent_is_404_not_409(client, world, db_engine):
+    approval = _ask(world, world.household)
+    assert _post(client, approval, world.salon).status_code == 200
+    _allow_agents(db_engine, "salon", ["other"])
+    assert _post(client, approval, world.salon).status_code == 404  # does not reveal it existed
 
 
 def test_inbox_needs_read_scope(client, world, db_engine):
