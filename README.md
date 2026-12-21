@@ -478,7 +478,7 @@ Solo en Linux con systemd. `fogar-gw install` crea `~/.config/systemd/user/fogar
 
 ### Actualizar
 
-Las migraciones de la BD se aplican solas al arrancar y no hay vuelta atrás automática de versión: copia `<base>/data/gateway.db` antes. Después, vuelve a ejecutar el instalador: instala la última release encima, reinicia el servicio y pasa `fogar-gw doctor`, sin preguntar (`FOGAR_VERSION=X.Y.Z` para otra versión).
+Las migraciones de la BD se aplican solas al arrancar y no hay vuelta atrás automática de versión: copia `<base>/data/gateway.db` antes, con el servicio parado (`fogar-gw stop`). La BD va en modo WAL: con el gateway en marcha, lo último escrito puede estar aún en `gateway.db-wal`, y una copia del fichero solo no lo lleva. Después, vuelve a ejecutar el instalador: instala la última release encima, reinicia el servicio y pasa `fogar-gw doctor`, sin preguntar (`FOGAR_VERSION=X.Y.Z` para otra versión).
 
 ```bash
 curl -fsSL https://github.com/fogarhome/fogar-gateway/releases/latest/download/install.sh | sh

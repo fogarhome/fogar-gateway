@@ -19,13 +19,28 @@ _ALEMBIC_INI = Path(__file__).resolve().parents[1] / "alembic.ini"
 CREATE_DB = False
 
 
+# Lo que espera una conexión a que otra suelte la BD antes de dar `database is locked` (el de
+# sqlite3 son 5 s): al arrancar reconectan todos los aparatos a la vez (green-house, 2026-12-21).
+BUSY_TIMEOUT_S = 30
+
+
 @event.listens_for(Engine, "connect")
-def _sqlite_foreign_keys(dbapi_connection, _record) -> None:
-    """Claves foráneas en cada conexión SQLite (M19): SQLite no las aplica por defecto, y
-    `conversations.client_id` borra en cascada con su cliente y rechaza un cliente que no
-    existe. Las migraciones las desactivan en su conexión (migrations/env.py)."""
+def _sqlite_pragmas(dbapi_connection, _record) -> None:
+    """En cada conexión SQLite:
+
+    - `busy_timeout` primero, para que el cambio a WAL también espere.
+    - WAL (se guarda en el fichero): una lectura nunca espera a una escritura ni la bloquea; solo
+      dos escrituras se turnan. `synchronous=NORMAL` es lo seguro con WAL y ahorra un fsync por
+      commit (un apagón puede perder el último commit, nunca corromper la BD).
+    - Claves foráneas (M19): SQLite no las aplica por defecto, y `conversations.client_id` borra
+      en cascada con su cliente y rechaza un cliente que no existe. Las migraciones las
+      desactivan en su conexión (migrations/env.py).
+    """
     if isinstance(dbapi_connection, sqlite3.Connection):
         cursor = dbapi_connection.cursor()
+        cursor.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_S * 1000}")
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA synchronous=NORMAL")
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()
 

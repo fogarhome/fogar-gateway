@@ -236,11 +236,13 @@ def svc(monkeypatch, tmp_path):
     calls: list[tuple[str, ...]] = []
 
     state = SimpleNamespace(home=home, calls=calls, unit=service.unit_path(), tmp=tmp_path,
-                            active=False)
+                            active=False, show="ActiveState=active\nSubState=running\nNRestarts=0\n")
 
     def fake(*args, check=True):
         if args[0] == "is-active":  # no cuenta como acción: solo sondea
             return subprocess.CompletedProcess(args, 0 if state.active else 3, "", "")
+        if args[0] == "show":  # tampoco: wait_healthy mira si el proceso sigue vivo
+            return subprocess.CompletedProcess(args, 0, state.show, "")
         calls.append(args)
         return subprocess.CompletedProcess(args, 0, "", "")
 
@@ -409,7 +411,7 @@ def test_install_warns_without_linger(svc, monkeypatch):
 
 def test_install_fails_with_hint_when_not_healthy(svc, monkeypatch):
     monkeypatch.setattr(service, "_probe", lambda url: False)
-    monkeypatch.setattr(service, "HEALTH_TIMEOUT_S", 0.05)
+    svc.show = "ActiveState=failed\nSubState=failed\nNRestarts=0\n"
     monkeypatch.setattr(service.time, "sleep", lambda s: None)
     r = run("install", "--exe", EXE)
     assert r.exit_code == 1 and "fogar-gw logs -n 50" in r.output
@@ -427,6 +429,56 @@ def test_wait_healthy_retries_until_ok(svc, monkeypatch):
     monkeypatch.setattr(service, "_probe", lambda url: next(answers))
     monkeypatch.setattr(service.time, "sleep", lambda s: None)
     service.wait_healthy("http://127.0.0.1:8004")
+
+
+def _clock(monkeypatch, step: float) -> None:
+    now = iter(range(0, 10_000, int(step)))
+    monkeypatch.setattr(service.time, "monotonic", lambda: float(next(now)))
+    monkeypatch.setattr(service.time, "sleep", lambda s: None)
+
+
+def test_wait_healthy_says_still_starting_while_the_process_lives(svc, monkeypatch):
+    # green-house, 2026-12-21: 46 s hasta el primer log; un proceso vivo no «no arranca».
+    monkeypatch.setattr(service, "_probe", lambda url: False)
+    _clock(monkeypatch, 10)
+    with pytest.raises(service.ApiError) as e:
+        service.wait_healthy("http://127.0.0.1:8004")
+    assert e.value.exit_code == service.STILL_STARTING_EXIT
+    assert "sigue en marcha" in e.value.message and "no arranca" not in e.value.message
+
+
+@pytest.mark.parametrize("show", [
+    "ActiveState=failed\nSubState=failed\nNRestarts=0\n",
+    "ActiveState=activating\nSubState=auto-restart\nNRestarts=0\n",
+])
+def test_wait_healthy_fails_at_once_when_the_process_stops(svc, monkeypatch, show):
+    monkeypatch.setattr(service, "_probe", lambda url: False)
+    svc.show = show
+    monkeypatch.setattr(service.time, "sleep", lambda s: pytest.fail("no debería esperar"))
+    with pytest.raises(service.ApiError) as e:
+        service.wait_healthy("http://127.0.0.1:8004")
+    assert e.value.exit_code == 1 and "no arranca" in e.value.message
+
+
+def test_wait_healthy_notices_a_restart_between_probes(svc, monkeypatch):
+    # Con Restart=on-failure, entre dos sondeos puede haber caído y vuelto a `active`.
+    monkeypatch.setattr(service, "_probe", lambda url: False)
+    shows = iter(["NRestarts=0", "NRestarts=1"])
+    monkeypatch.setattr(service, "_unit_state",
+                        lambda: {"ActiveState": "active", **dict([next(shows).split("=")])})
+    monkeypatch.setattr(service.time, "sleep", lambda s: None)
+    with pytest.raises(service.ApiError) as e:
+        service.wait_healthy("http://127.0.0.1:8004")
+    assert e.value.exit_code == 1
+
+
+def test_restart_still_starting_exits_with_its_own_code(svc, monkeypatch):
+    svc.unit.parent.mkdir(parents=True)
+    svc.unit.write_text(_unit_text(svc))
+    monkeypatch.setattr(service, "_probe", lambda url: False)
+    _clock(monkeypatch, 10)
+    r = run("--yes", "restart")
+    assert r.exit_code == service.STILL_STARTING_EXIT, r.output
 
 
 def test_uninstall_keeps_home(svc):

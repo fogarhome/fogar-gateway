@@ -370,7 +370,8 @@ def systemd(monkeypatch, tmp_path, home):
     unit = service.unit_path()
     unit.parent.mkdir(parents=True)
     unit.write_text(service.render_unit(Path("/opt/fogar-gw"), paths.home()))
-    st = SimpleNamespace(calls=[], active=True, tty=False, healthy=True, fail=False)
+    st = SimpleNamespace(calls=[], active=True, tty=False, healthy=True, fail=False,
+                         show="ActiveState=active\nSubState=running\nNRestarts=0\n")
     monkeypatch.setattr(service, "require_systemd", lambda: None)
     monkeypatch.setattr(service, "_probe", lambda url: st.healthy)
     monkeypatch.setattr(service.time, "sleep", lambda s: None)
@@ -382,7 +383,7 @@ def systemd(monkeypatch, tmp_path, home):
         rc = 0 if st.active or args[0] != "is-active" else 3
         if st.fail and args[0] == "restart":
             raise subprocess.CalledProcessError(1, args, "", "boom")
-        return subprocess.CompletedProcess(args, rc, "", "")
+        return subprocess.CompletedProcess(args, rc, st.show if args[0] == "show" else "", "")
 
     monkeypatch.setattr(service, "systemctl", fake)
     return st
@@ -486,9 +487,19 @@ def test_set_restart_failure_exits_1_with_hint(home, systemd):
 
 def test_set_restart_not_healthy_exits_1(home, systemd):
     systemd.healthy = False
+    systemd.show = "ActiveState=failed\nSubState=failed\nNRestarts=0\n"
     r = run("--yes", "config", "set", "LOG_FORMAT", "text")
     assert r.exit_code == 1 and "fogar-gw logs -n 50" in r.output
     assert "guardado" in r.output
+
+
+def test_set_restart_still_starting_keeps_its_exit_code(home, systemd):
+    from fogar_gateway.cli import service
+
+    systemd.healthy = False  # vivo pero sin responder en el plazo
+    r = run("--yes", "config", "set", "LOG_FORMAT", "text")
+    assert r.exit_code == service.STILL_STARTING_EXIT, r.output
+    assert "guardado" in r.output and "no ha arrancado" not in r.output
 
 
 def test_set_restart_failure_json_keeps_stdout_clean(home, systemd):
