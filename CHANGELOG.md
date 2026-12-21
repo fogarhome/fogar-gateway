@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.17.4](https://github.com/fogarhome/fogar-gateway/compare/v5.17.3...v5.17.4) (2026-12-21)
+
+### Bug Fixes
+
+* pair clean final text for vocabulary learning; approvals follow-ups ([#573](https://github.com/fogarhome/fogar-gateway/issues/573)) ([#580](https://github.com/fogarhome/fogar-gateway/issues/580)) ([68bf58e](https://github.com/fogarhome/fogar-gateway/commit/68bf58ecebe43fc249a21292efb0d7e264cbb1c0))
+
 ## [5.17.3](https://github.com/fogarhome/fogar-gateway/compare/v5.17.2...v5.17.3) (2026-12-21)
 
 ### Bug Fixes
