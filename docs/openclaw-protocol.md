@@ -1960,7 +1960,7 @@ and lengths at DEBUG only).
 **Read** in the 2026.11.6 package source (`dist/sessions-groups-*.mjs`, `session-groups-*.mjs`,
 `sessions-*.mjs` schemas, `core-method-policy-*.mjs`) and `docs/gateway/protocol/rpc-session-control.md`.
 **Not checked live**; green-house (2026.12.14) was unreachable that day (Cloudflare Access), so
-everything about 2026.12.x below comes from the requesting session's reading of its docs.
+2026.12.14 was read later by another session (docs and dist); not checked live.
 
 - **Membership** is each session's `category` (`SessionLabelString`: 1–512, JS length). The
   stored entry omits it when ungrouped (`session-row-projection`: `category` only if not null);
@@ -1977,9 +1977,9 @@ everything about 2026.12.x below comes from the requesting session's reading of 
   clearing) the `category` of every member session server-side; unknown name → `INVALID_REQUEST`.
   `.put {names, sectionOrder?}` replaces the list (refuses to drop a non-empty group);
   `.defaults`/`.update` hold per-group working directories. All since ≤ 2026.7.
-- **`sessions.groups.create {name}`**: not in 2026.11.6; per the 2026.12.14 docs it appends
-  without overwriting. Params **GUESSED** as `{name}`, result shape **GUESSED** (the gateway ignores
-  it and re-reads `sessions.groups.list`).
+- **`sessions.groups.create {name}`** (2026.12.x; not in 2026.11.6): appends without overwriting;
+  closed params `{name}`, result `{ok: true, groups: [{name, position}], sectionOrder?}` (read in
+  the 2026.12.14 docs and dist, 2026-12-21). The gateway still re-reads `sessions.groups.list`.
 - Every change emits `sessions.changed` with `reason: "groups"` (rename/delete also per session).
 
 **How the gateway uses them (5.18):** `request()` allows `GROUP_METHODS` =
