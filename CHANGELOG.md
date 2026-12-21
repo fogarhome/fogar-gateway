@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.17.3](https://github.com/fogarhome/fogar-gateway/compare/v5.17.2...v5.17.3) (2026-12-21)
+
+### Bug Fixes
+
+* minor batch 3 (session_id collisions, surrogate scan, /ready cache) ([#579](https://github.com/fogarhome/fogar-gateway/issues/579)) ([1a67635](https://github.com/fogarhome/fogar-gateway/commit/1a676354d8c3b3145b685bda620748dbb2ae1b32)), closes [#336](https://github.com/fogarhome/fogar-gateway/issues/336) [#376](https://github.com/fogarhome/fogar-gateway/issues/376) [#338](https://github.com/fogarhome/fogar-gateway/issues/338) [#337](https://github.com/fogarhome/fogar-gateway/issues/337)
+
 ## [5.17.2](https://github.com/fogarhome/fogar-gateway/compare/v5.17.1...v5.17.2) (2026-12-18)
 
 ### Bug Fixes

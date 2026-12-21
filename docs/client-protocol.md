@@ -325,7 +325,7 @@ Si el handshake es válido y todos los servicios críticos responden, el gateway
 {
   "type": "ready",
   "protocol": 5,
-  "session_id": "hab_sito:1751289600000",
+  "session_id": "hab_sito:1751289600000-a1b2c3",
   "agent": "main",
   "conversation": {"id": "0b9d6c1e-5f3a-4c2e-9d8b-2a7c1e4f6a90", "agent": "main"},
   "input_mode": "audio",
@@ -344,7 +344,7 @@ Si el handshake es válido y todos los servicios críticos responden, el gateway
 | Campo | Descripción |
 |-------|-------------|
 | `protocol` | Versión del protocolo que habla el gateway (`5`) |
-| `session_id` | Identificador único de esta sesión (`client_id:timestamp_ms`) |
+| `session_id` | Identificador único de esta sesión (`client_id:timestamp_ms-hex6`). Es opaco: el cliente no debe interpretarlo |
 | `agent` | Agente OpenClaw activo (el solicitado o el por defecto; el de la conversación) |
 | `conversation` | La conversación de la sesión (§14): `id` (guárdalo para retomarla con `conversation` en el handshake) y `agent`. Nuevo en M19. En una sesión sin conversación elegida puede cambiar a mitad de sesión con el día: mira `turn_start.conversation` |
 | `input_mode` | Modo de entrada confirmado |
@@ -1861,7 +1861,7 @@ When OpenClaw needs permission to run a command (`exec`) or for a plugin action 
 
 - **Live:** `approval_requested` and `approval_resolved` (§12) reach every `/ws/stream` session and every `/events` stream that has that conversation open, in order with the rest of the messages. They belong to no turn: they carry no `turn_id`.
 - **On opening a conversation:** `GET /conversations/{id}/approvals` (`conversations:read`) returns the pending ones, shaped like `approval_requested`. `404` if the caller cannot see that conversation.
-- **All of them, across conversations:** `GET /approvals` (`conversations:read`) returns every pending one the caller can see, oldest first, at most 64 (the gateway's limit), shaped like `approval_requested`. It uses the same filter as `/events`: conversations the caller can see (never another member's private one) and, for a device with `allowed_agents`, only those of its agents; the machine (`ADMIN_TOKEN`) sees all. (`GET /conversations/{id}/approvals` does not apply `allowed_agents`: the inbox may leave out one that the conversation itself shows.) For an inbox: call it on start and after a `resync`, then follow `/events`. Seeing one does not mean the caller may answer it (`risk`, below). Example:
+- **All of them, across conversations:** `GET /approvals` (`conversations:read`) returns every pending one the caller can see, the one that expires first on top, at most 64 (the gateway's limit), shaped like `approval_requested`. It uses the same filter as `/events`: conversations the caller can see (never another member's private one) and, for a device with `allowed_agents`, only those of its agents; the machine (`ADMIN_TOKEN`) sees all. (`GET /conversations/{id}/approvals` does not apply `allowed_agents`: the inbox may leave out one that the conversation itself shows. Answering does apply it: `POST /approvals/{id}` is a `404` `approval_not_found` for an agent outside the device's `allowed_agents`.) For an inbox: call it on start and after a `resync`, then follow `/events`. Seeing one does not mean the caller may answer it (`risk`, below). Example:
 
   ```json
   [{"type":"approval_requested","id":"9f2c…","conversation":"c-1","kind":"exec","title":"Ejecutar un comando","summary":"ls -la /tmp","risk":"high","expires_at":"2026-12-15T18:02:00+00:00"},

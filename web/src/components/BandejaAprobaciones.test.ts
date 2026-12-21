@@ -18,14 +18,14 @@ const requested = (id: string, conversation: string, risk = 'normal') => ({
 async function mount() {
   const pinia = createPinia()
   setActivePinia(pinia)
-  vi.spyOn(useEventsStore(), 'ensure').mockImplementation(() => {})
+  const ensure = vi.spyOn(useEventsStore(), 'ensure').mockImplementation(() => {})
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:p(.*)*', component: { render: () => null } }] })
   await router.push('/conversaciones')
   const el = document.createElement('div')
   document.body.append(el)
   createApp({ render: () => h(BandejaAprobaciones, { donde: 'escritorio' }) }).use(pinia).use(router).mount(el)
   await nextTick()
-  return { el, store: useApprovalsStore() }
+  return { el, store: useApprovalsStore(), ensure }
 }
 
 describe('BandejaAprobaciones', () => {
@@ -56,6 +56,39 @@ describe('BandejaAprobaciones', () => {
     store.board.apply({ type: 'approval_resolved', id: 'b', conversation: 'c2', decision: 'expired', by: null })
     await nextTick()
     expect(el.querySelector('button')).toBeNull()
+  })
+
+  it('opening the panel reopens /events, which a 401/403 had stopped', async () => {
+    const { el, store, ensure } = await mount()
+    store.board.apply(requested('a', 'c1'))
+    await nextTick()
+    ensure.mockClear()
+    el.querySelector('button')!.click()
+    await nextTick()
+    expect(ensure).toHaveBeenCalledTimes(1)
+    el.remove() // its open panel's id would shadow the next test's (querySelector resolves #id document-wide)
+  })
+
+  it('announces a normal request politely and only a high-risk one assertively', async () => {
+    const { el, store } = await mount()
+    const regions = () => ({
+      assertive: el.querySelector('[aria-live="assertive"]')!.textContent,
+      polite: el.querySelector('[aria-live="polite"]')!.textContent,
+    })
+    store.board.apply(requested('a', 'c1'))
+    await nextTick()
+    expect(regions()).toEqual({ assertive: '', polite: 'Fogar pide permiso: Pide <b>a</b>.' })
+    store.board.apply(requested('b', 'c2', 'high'))
+    await nextTick()
+    expect(regions()).toEqual({ assertive: 'Fogar pide permiso: Pide <b>b</b>.', polite: '' })
+  })
+
+  it('a list with a high-risk request is assertive even when it is not the last one', async () => {
+    const { el, store } = await mount()
+    store.board.load([requested('h', 'c1', 'high'), requested('n', 'c2')])
+    await nextTick()
+    expect(el.querySelector('[aria-live="assertive"]')!.textContent).toBe('Fogar pide permiso para 2 cosas.')
+    expect(el.querySelector('[aria-live="polite"]')!.textContent).toBe('')
   })
 
   it('answering the last one keeps focus in the panel, which says nothing is left', async () => {

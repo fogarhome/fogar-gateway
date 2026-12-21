@@ -100,3 +100,23 @@ def test_session_registered_in_registry_after_connect(client):
 
     sessions = app.state.session_registry.get_all()
     assert len(sessions) == 1
+
+
+def test_two_handshakes_in_the_same_millisecond_get_distinct_session_ids(client, monkeypatch):
+    """#336: the same session_id would make the registry replace the live record and the old
+    tracker's close() mark the new session as completed."""
+    from types import SimpleNamespace
+
+    from fogar_gateway.api import routes
+    from fogar_gateway.main import app
+
+    # Only the module that builds the session_id sees the frozen clock.
+    monkeypatch.setattr(routes, "time", SimpleNamespace(time=lambda: 1_700_000_000.0))
+    with client.websocket_connect("/ws/stream") as ws1, client.websocket_connect("/ws/stream") as ws2:
+        for ws in (ws1, ws2):
+            ws.send_json(HANDSHAKE_WITH_STATUS)
+            ws.send_json({"type": "send", "text": "hola"})
+            _collect_until_token(ws)
+        ids = [s.session_id for s in app.state.session_registry.get_all()]
+
+    assert len(ids) == len(set(ids)) == 2
