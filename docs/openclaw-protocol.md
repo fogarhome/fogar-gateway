@@ -1959,24 +1959,27 @@ and lengths at DEBUG only).
 
 **Read** in the 2026.11.6 package source (`dist/sessions-groups-*.mjs`, `session-groups-*.mjs`,
 `sessions-*.mjs` schemas, `core-method-policy-*.mjs`) and `docs/gateway/protocol/rpc-session-control.md`.
-**Not checked live**; green-house (2026.12.14) was unreachable that day (Cloudflare Access), so
-2026.12.14 was read later by another session (docs and dist); not checked live.
+2026.12.14 was read later by another session (docs and dist). **Checked live** on green-house
+(2026.12.17, read-only `openclaw gateway call`, 2026-12-21): `sessions.list` rows and
+`sessions.groups.list`; the patch error and method scopes read in its dist.
 
 - **Membership** is each session's `category` (`SessionLabelString`: 1–512, JS length). The
   stored entry omits it when ungrouped (`session-row-projection`: `category` only if not null);
-  that `sessions.list` rows carry it as `category` is inferred from that projection and the
-  `category` list filter, **GUESSED** until seen live.
+  `sessions.list` rows carry it as `category` (a string) only when the session is grouped
+  (seen live, 2026.12.17).
 - **`sessions.patch`** `{key, category: string | null}` (`operator.write`: "session organization
   fields"); `null` clears it. `expectedSessionId` is required only for archive/restore/snooze/wake,
   **not** for `category`. A category not in the catalog is registered by the server
-  (`ensureSessionGroupRegistered`). Patching a key with no session yet: **GUESSED** (may be
-  rejected as `INVALID_REQUEST`; the gateway answers 502 `orchestrator_error`).
+  (`ensureSessionGroupRegistered`). Patching a key with no session yet is rejected
+  (`Session not found.`, `sessions-mutations-*.mjs`, 2026.12.17); the gateway answers 502
+  `orchestrator_error`, so a Fogar conversation can only be grouped after its first message.
 - **Catalog** (gateway-wide, not per user): `sessions.groups.list {}` (`operator.read`) →
   `{groups: [{name, position}], sectionOrder?}`; `.rename {name, to}` and `.delete {name}`
   (`operator.write`) → `{ok: true, groups, sectionOrder?, updatedSessions?}`, rewriting (or
   clearing) the `category` of every member session server-side; unknown name → `INVALID_REQUEST`.
   `.put {names, sectionOrder?}` replaces the list (refuses to drop a non-empty group);
-  `.defaults`/`.update` hold per-group working directories. All since ≤ 2026.7.
+  `.defaults`/`.update` hold per-group working directories. All since ≤ 2026.7 in the core method table
+  (`core-method-policy-*.mjs`, 2026.12.17), which also lists `.create` since 2026.10.
 - **`sessions.groups.create {name}`** (2026.12.x; not in 2026.11.6): appends without overwriting;
   closed params `{name}`, result `{ok: true, groups: [{name, position}], sectionOrder?}` (read in
   the 2026.12.14 docs and dist, 2026-12-21). The gateway still re-reads `sessions.groups.list`.

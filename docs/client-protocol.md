@@ -1203,7 +1203,7 @@ Los grupos son **los de OpenClaw**: el `category` de cada sesión y su catálogo
 |---|---|---|
 | `GET /conversations/groups` | `conversations:read` | `200 {"groups": ["Transcriptor", "Otro trabajo"]}`, en el orden de OpenClaw |
 | `POST /conversations/groups {"name"}` | `conversations:write` | `201 {"groups": [...]}`: añade un grupo vacío sin tocar los demás; si ya existe, no cambia nada |
-| `PUT /conversations/{id}/group {"group": "x" \| null}` | `conversations:write`, de una que puede ver | `200 {"group"}`. `group` es obligatorio; `null` la deja sin grupo. Un grupo que no estaba en el catálogo entra en él solo. La privada de otra persona, o una que no existe: `404 Conversation not found` (como en todas las rutas, nunca se dice que existe) |
+| `PUT /conversations/{id}/group {"group": "x" \| null}` | `conversations:write`, de una que puede ver | `200 {"group"}`. `group` es obligatorio; `null` la deja sin grupo. Un grupo que no estaba en el catálogo entra en él solo. La privada de otra persona, o una que no existe: `404 Conversation not found` (como en todas las rutas, nunca se dice que existe). Una conversación sin ningún mensaje aún no tiene sesión en OpenClaw: `502 orchestrator_error` |
 | `PATCH /conversations/groups/{name} {"name": "nuevo"}` | `manage`: owner/admin con `home:admin`, o la máquina | `200 {"groups": [...]}`. OpenClaw cambia también el grupo de **todas** sus sesiones, de cualquiera. `404 group_not_found`; `409 group_exists` si el nombre nuevo ya es otro grupo |
 | `DELETE /conversations/groups/{name}` | `manage` | `200 {"groups": [...]}`; sus sesiones quedan sin grupo. `404 group_not_found` |
 
