@@ -157,9 +157,16 @@ class ChatTextTracker:
         return hit[1]
 
     def _set(self, text: str, append: bool = False) -> None:
-        """Cambia `current` mirando solo el texto nuevo: sin surrogates no se re-codifica
-        `current` entero en cada delta (sería O(n²))."""
-        self._surrogates = (append and self._surrogates) or bool(_SURROGATE.search(text))
+        """Change `current`, scanning for surrogate halves only the part that is new: a delta, or
+        the end of a snapshot that starts with `current` (#376). Each frame is still O(n) (the
+        prefix comparison and the join), just much cheaper than a regex over the whole text."""
+        if append:
+            scan, extends = text, True
+        elif text.startswith(self.current):
+            scan, extends = text[len(self.current):], True
+        else:
+            scan, extends = text, False
+        self._surrogates = (extends and self._surrogates) or bool(_SURROGATE.search(scan))
         self.current = self.current + text if append else text
 
     def _emit_missing(self, final: bool = False) -> str:

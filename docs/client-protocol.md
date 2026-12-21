@@ -325,7 +325,7 @@ Si el handshake es válido y todos los servicios críticos responden, el gateway
 {
   "type": "ready",
   "protocol": 5,
-  "session_id": "hab_sito:1751289600000",
+  "session_id": "hab_sito:1751289600000-a1b2c3",
   "agent": "main",
   "conversation": {"id": "0b9d6c1e-5f3a-4c2e-9d8b-2a7c1e4f6a90", "agent": "main"},
   "input_mode": "audio",
@@ -344,7 +344,7 @@ Si el handshake es válido y todos los servicios críticos responden, el gateway
 | Campo | Descripción |
 |-------|-------------|
 | `protocol` | Versión del protocolo que habla el gateway (`5`) |
-| `session_id` | Identificador único de esta sesión (`client_id:timestamp_ms`) |
+| `session_id` | Identificador único de esta sesión (`client_id:timestamp_ms-hex6`). Es opaco: el cliente no debe interpretarlo |
 | `agent` | Agente OpenClaw activo (el solicitado o el por defecto; el de la conversación) |
 | `conversation` | La conversación de la sesión (§14): `id` (guárdalo para retomarla con `conversation` en el handshake) y `agent`. Nuevo en M19. En una sesión sin conversación elegida puede cambiar a mitad de sesión con el día: mira `turn_start.conversation` |
 | `input_mode` | Modo de entrada confirmado |
