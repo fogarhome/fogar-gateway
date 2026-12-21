@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.19.0](https://github.com/fogarhome/fogar-gateway/compare/v5.18.0...v5.19.0) (2026-12-21)
+
+### Features
+
+* **events:** conversation_groups en /events desde sessions.changed de OpenClaw ([#587](https://github.com/fogarhome/fogar-gateway/issues/587)) ([c6c3c36](https://github.com/fogarhome/fogar-gateway/commit/c6c3c3676302ba63a9ed10b14f58c9da8b63a446))
+
 ## [5.18.0](https://github.com/fogarhome/fogar-gateway/compare/v5.17.4...v5.18.0) (2026-12-21)
 
 ### Features
