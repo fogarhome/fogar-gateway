@@ -11,6 +11,7 @@ import pytest
 from fogar_gateway.models.schemas import Client, ClientConfig
 from fogar_gateway.services import events as ev
 from fogar_gateway.services.channel import ChannelHub
+from fogar_gateway.services.conversations import ConversationIndex
 from tests.unit import test_channel_notify as notify
 from tests.unit.test_channel_notify import HOME, OTHER, PRIVATE, assert_pairs, push, settle, texts
 
@@ -279,3 +280,52 @@ async def test_tell_person_reaches_only_that_persons_own_devices(hub, events):
     events.tell_person("home", "nobody", news)  # a person with no device open: nothing, no error
     events.close_all()
     events.tell_person("home", "ana", news)  # closed devices get nothing
+
+
+async def test_group_changes_reach_who_may_see_them_coalesced_and_drop_the_cache(
+    hub, events, monkeypatch
+):
+    """5.19: OpenClaw's `sessions.changed` → one `conversation_groups` per burst, no names or
+    ids. A catalog change (`groups`) goes to every device; a patch of a Fogar conversation only
+    to who sees it; any other patch or reason, nothing. The cached groups are dropped first."""
+    monkeypatch.setattr(ev, "GROUPS_COALESCE_S", 0)
+    index = ConversationIndex()
+    index.replace_all([HOME, PRIVATE])
+    forgotten = []
+    changes = ev.GroupChanges(events, index, lambda: forgotten.append(True))
+    ana = events.open(_client("ana-phone", user_id="ana"), ClientConfig())
+    luis = events.open(_client("luis-phone", user_id="luis"), ClientConfig())
+    tablet = events.open(_client("tablet"), ClientConfig())
+
+    async def burst(*payloads):
+        for payload in payloads:
+            changes.on_sessions_changed(payload)
+        await asyncio.sleep(0.01)
+        got = {name: [e for _, e in _events(d)] for name, d in
+               (("ana", ana), ("luis", luis), ("tablet", tablet))}
+        for device in (ana, luis, tablet):
+            device._buffer.clear()
+        return got
+
+    group = {"type": "conversation_groups"}
+    # A rename: the catalog event plus one per member session, coalesced into one.
+    assert await burst(
+        {"reason": "groups"}, {"reason": "groups", "sessionKey": PRIVATE.session_key}
+    ) == {"ana": [group], "luis": [group], "tablet": [group]}
+    assert forgotten == [True]
+    # Ana's private conversation moved: only Ana's device hears it.
+    assert await burst({"reason": "patch", "sessionKey": PRIVATE.session_key}) == {
+        "ana": [group], "luis": [], "tablet": []
+    }
+    # Not a Fogar conversation, no key, another reason: nothing, cache kept.
+    assert await burst(
+        {"reason": "patch", "sessionKey": "agent:main:main"},
+        {"reason": "patch"},
+        {"reason": "chat.title", "sessionKey": HOME.session_key},
+    ) == {"ana": [], "luis": [], "tablet": []}
+    assert forgotten == [True, True]
+    changes.on_sessions_changed({"reason": "groups"})
+    changes.close()  # shutdown: the pending event is dropped
+    await asyncio.sleep(0.01)
+    assert _events(tablet) == []
+    events.close_all()

@@ -1210,7 +1210,7 @@ Los grupos son **los de OpenClaw**: el `category` de cada sesión y su catálogo
 - **Nombre de un grupo:** se quitan los espacios de los extremos; luego de 1 a 512 caracteres contados en UTF-16 (como JavaScript, `String.length`), sin caracteres de control, de formato (bidi, anchura cero), separadores de línea, uso privado ni sin asignar. Si no cumple: `422`, sin repetir el nombre. En la ruta, `{name}` va codificado (`%2F` para `/`); solo identifica uno que ya existe.
 - **Tope:** como mucho 100 grupos en el catálogo. Crear uno más, o poner en una conversación un grupo que no existe con el catálogo lleno: `409 too_many_groups`.
 - **Errores de OpenClaw**, como en el historial: `503 orchestrator_unavailable` / `orchestrator_disconnected` (sin conexión) y `502 orchestrator_error` (OpenClaw lo rechazó). Renombrar o borrar sin fila de auditoría: `503 audit_unavailable` y no se hace.
-- **Sin evento todavía:** un cambio de grupos (de Fogar o de OpenClaw) no llega por `/events`; vuelve a pedir la lista al abrir la barra lateral o tras tu propio cambio.
+- **Evento `conversation_groups`** (5.19) por `/events`: los grupos cambiaron, desde Fogar o desde OpenClaw. Vuelve a pedir `GET /conversations/groups` y `GET /conversations`. No lleva nombres ni ids. Un cambio del catálogo (crear, renombrar, borrar) llega a todos los aparatos. Mover una conversación llega solo a quien la ve. Una ráfaga se junta en un solo evento (medio segundo). OpenClaw puede perder alguno si va lento: al reconectar, vuelve a pedir la lista igualmente.
 
 ---
 
@@ -1281,6 +1281,7 @@ data: {"type":"turn_start","turn_id":"9f3c…","conversation":"c1","origin":"use
 - **Cambios del aparato.** Si el administrador cambia la configuración del aparato (agentes permitidos, avisos…), el stream se corta al momento y, al reconectar, llega `resync` con la configuración nueva. Retirarlo, desactivarlo o rotar su clave lo corta igual, y al reconectar recibe `401`.
 - **Cortar la conexión no para ningún turno** (§14). Para parar, `POST /conversations/{id}/cancel`.
 - **`vocabulary_learned`**: lo que el gateway acaba de aprender del vocabulario de **tu persona**, solo a sus aparatos con `/events` (§16, «Learning»): `{"type":"vocabulary_learned","learned":[{"kind":"term","id":7,"term":"main"},{"kind":"rule","id":9,"from":"mina","to":"main"}],"retired":["r12"]}`. Con id y en el búfer, como los demás.
+- **`conversation_groups`**: `{"type":"conversation_groups"}`, los grupos de conversaciones cambiaron (§14, «Grupos de conversaciones»). Con id y en el búfer.
 - **Eventos de aparatos** (`device_added`, `device_updated`, `device_removed`, `device_connected`, `device_disconnected`): solo si el aparato tiene `home:read`; ver §18.
 - Los avisos siguen las reglas de §10 (`push_enabled`, agentes permitidos, privadas solo a su dueña). Un `/events` abierto recibe el texto del aviso, pero no cuenta como «alguien lo ve»: el dispositivo de avisos lo sigue recibiendo igual.
 

@@ -15,7 +15,7 @@ IGNORED_EVENTS = frozenset({
     "tick", "heartbeat", "health", "presence", "shutdown", "update.available",
     "node.presence", "node.hostStats", "node.runnerInventory.changed",
     "cron", "cron.inventory.changed", "plugins.changed", "skills.changed", "config.changed",
-    "voicewake.changed", "chat.metadata.changed", "sessions.changed",
+    "voicewake.changed", "chat.metadata.changed",
     "session.operation", "session.observer", "session.narration", "session.approval",
     "socket.drain",
 })
@@ -121,6 +121,8 @@ class FrameDispatcher:
         self._unknown_seen: set[str] = set()
         # Approvals (chat UI piece 2): synchronous, awaits nothing (like the rest).
         self.on_approval: Callable[[str, dict], None] | None = None
+        # `sessions.changed` (5.19): the conversation groups to /events (`services/events.py`).
+        self.on_sessions_changed: Callable[[dict], None] | None = None
 
     async def dispatch(self, frame: dict) -> None:
         ftype = frame.get("type")
@@ -183,6 +185,9 @@ class FrameDispatcher:
             self._handle_session_message(payload)
         elif event in APPROVAL_EVENTS and self.on_approval is not None:
             self.on_approval(event, payload)
+        elif event == "sessions.changed":
+            if self.on_sessions_changed is not None:
+                self.on_sessions_changed(payload)
         elif event in IGNORED_EVENTS:
             logger.debug("OpenClaw event %r ignored", event)
         else:

@@ -135,6 +135,17 @@ async def test_health_and_tick_ignored():
 
 
 @pytest.mark.asyncio
+async def test_sessions_changed_goes_to_its_callback():
+    """5.19: `sessions.changed` goes to `on_sessions_changed` (the groups for /events), whole."""
+    dispatcher, _, _ = make_dispatcher()
+    seen = []
+    dispatcher.on_sessions_changed = seen.append
+    payload = {"reason": "groups", "ts": 1}
+    await dispatcher.dispatch({"type": "event", "event": "sessions.changed", "payload": payload})
+    assert seen == [payload]
+
+
+@pytest.mark.asyncio
 async def test_session_tool_update_phase_is_dropped():
     dispatcher, _, client_reg = make_dispatcher()
     channel = MagicMock()

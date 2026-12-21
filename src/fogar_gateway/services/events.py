@@ -47,6 +47,7 @@ from fogar_gateway.services.channel import (
     ChannelTurn,
     ConversationChannel,
 )
+from fogar_gateway.services.conversations import Conversation, ConversationIndex
 from fogar_gateway.services.pacing import AudioPacer
 from fogar_gateway.services.pipeline_tracker import PipelineTracker
 from fogar_gateway.services.reconnection import describe_error
@@ -634,6 +635,19 @@ class EventHub:
             ):
                 device.publish(data)
 
+    @publishes(ACTIONS["conversations.groups.read"])
+    def publish_groups(self, everyone: bool, conversations: list[Conversation]) -> None:
+        """`conversation_groups` (5.19): the conversation groups changed; the client reads
+        `/conversations/groups` and `/conversations` again. No names or ids: a catalog change
+        (`everyone`) goes to every device with `/events` open (all hold `conversations:read`),
+        a conversation that moved only to the devices that can see one of `conversations`."""
+        for device in list(self._devices.values()):
+            client = device.client
+            if not device.closed and (
+                everyone or any(c.visible_to(client.home_id, client.user_id) for c in conversations)
+            ):
+                device.publish({"type": "conversation_groups"})
+
     def tell_person(self, home_id: str, user_id: str, data: dict) -> None:
         """An event for one person: each of their own devices **in that home** with `/events` open
         gets it (with an id and in its buffer, like the others). It carries the person's own data
@@ -653,6 +667,51 @@ class EventHub:
     def close_all(self) -> None:
         for client_id in list(self._devices):
             self.close_device(client_id)
+
+GROUPS_COALESCE_S = 0.5
+
+
+class GroupChanges:
+    """OpenClaw's `sessions.changed` → `conversation_groups` on `/events` (5.19).
+
+    `reason: "groups"` is the catalog (create, rename, delete: these also send one per member
+    session); `reason: "patch"` is a session's organization fields, `category` among them, with
+    no word on which field changed (2026.12.17), so only a Fogar conversation's patch counts. The
+    burst is coalesced over `GROUPS_COALESCE_S` into one event and drops the cached groups
+    (`forget`), so the client's reread sees the change. Synchronous, in the event loop."""
+
+    def __init__(self, hub: EventHub, index: ConversationIndex, forget: Callable[[], None]) -> None:
+        self._hub, self._index, self._forget = hub, index, forget
+        self._everyone = False
+        self._conversations: list[Conversation] = []
+        self._timer: asyncio.TimerHandle | None = None
+
+    def on_sessions_changed(self, payload: dict) -> None:
+        reason = payload.get("reason")
+        if reason == "groups":
+            self._everyone = True
+        elif reason == "patch":
+            key = payload.get("sessionKey")
+            conversation = self._index.get(key) if isinstance(key, str) else None
+            if conversation is None:
+                return
+            self._conversations.append(conversation)
+        else:
+            return
+        if self._timer is None:
+            self._timer = asyncio.get_running_loop().call_later(GROUPS_COALESCE_S, self._flush)
+
+    def _flush(self) -> None:
+        everyone, conversations = self._everyone, self._conversations
+        self._timer, self._everyone, self._conversations = None, False, []
+        self._forget()
+        self._hub.publish_groups(everyone, conversations)
+
+    def close(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+
 
 class TransientSender:
     """El emisor de un POST de un aparato sin `/events` vivo: suscrito solo hasta el ack de su
