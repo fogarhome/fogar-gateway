@@ -8,11 +8,19 @@ contratos internos con la interfaz HTTP de administración.
 """
 
 import json
+import unicodedata
 from datetime import date, datetime
 from typing import Annotated, Literal
 
 from fastapi import Path, Query
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
 from fogar_gateway.core.session_key import AGENT_ID_PATTERN
 from fogar_gateway.db.models import ClientRecord
@@ -334,6 +342,54 @@ ClientIdFilter = Annotated[str | None, Query(min_length=1, max_length=200)]
 HistoryLimit = Annotated[int, Query(ge=1, le=1000)]
 
 
+# Un grupo de conversaciones es una `category` de OpenClaw (`SessionLabelString`: 1-512, contados
+# como JavaScript, en UTF-16). Sin controles, formato (bidi, anchura cero), separadores de línea,
+# surrogates, uso privado ni sin asignar. Se rechaza, nunca se limpia; el error no trae el nombre.
+GROUP_NAME_MAX = 512
+_GROUP_FORBIDDEN = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs", "Co", "Cn"})
+
+
+def group_name(value: str) -> str:
+    name = value.strip()
+    if not 1 <= len(name.encode("utf-16-le")) // 2 <= GROUP_NAME_MAX or any(
+        unicodedata.category(c) in _GROUP_FORBIDDEN for c in name
+    ):
+        raise ValueError("invalid_group_name")
+    return name
+
+
+GroupName = Annotated[str, AfterValidator(group_name)]
+
+
+class GroupCreate(BaseModel):
+    """`POST /conversations/groups`: un grupo nuevo (vacío) en el catálogo de OpenClaw."""
+
+    model_config = ConfigDict(extra="forbid")
+    name: GroupName
+
+
+class GroupRename(BaseModel):
+    """`PATCH /conversations/groups/{name}`: su nombre nuevo."""
+
+    model_config = ConfigDict(extra="forbid")
+    name: GroupName
+
+
+class GroupSet(BaseModel):
+    """`PUT /conversations/{id}/group`: el grupo de la conversación; `null` la deja sin grupo.
+    Obligatorio: un cuerpo vacío no quita el grupo por descuido."""
+
+    model_config = ConfigDict(extra="forbid")
+    group: GroupName | None
+
+
+class ConversationGroups(BaseModel):
+    """El catálogo de grupos de OpenClaw, en su orden (de todo el gateway de OpenClaw, no de
+    cada persona)."""
+
+    groups: list[str]
+
+
 class ConversationCreate(BaseModel):
     """`POST /conversations`: una conversación nueva del usuario, de su dispositivo. Sin
     `agent`, el de la cascada (`default_agent` del dispositivo, `DEFAULT_AGENT`, el de OpenClaw)."""
@@ -382,6 +438,7 @@ class ConversationResponse(BaseModel):
     last_turn_at: datetime | None
     turn_count: int
     title: str | None = None
+    group: str | None = None  # su `category` en OpenClaw; null = sin grupo o si no se sabe
     owner_user_id: str | None = None  # M20: null = del hogar; con valor, privada de ese usuario
     message_id: str | None = None  # 5.0: solo al crearla con `message`
 

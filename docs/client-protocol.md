@@ -1193,6 +1193,24 @@ Las reglas son las mismas para todos los clientes; el gateway no mira el tipo de
 
 **Quién abre qué (4.0).** Una conversación es del hogar o de una persona, según el dispositivo que la crea: la de un dispositivo **personal** (con sesión) es privada de su usuario; la de uno **del hogar** (emparejado), del hogar. Desde un dispositivo del hogar se abren solo las del hogar; desde uno personal, las del hogar y las de su usuario, también las empezadas en otro de sus dispositivos. Pedir una que no se puede ver es 4100, igual que una que no existe. Un aviso (push) de una conversación privada nunca llega a un dispositivo del hogar ni a uno de otra persona: su dispositivo de avisos solo puede ser uno de los aparatos personales de su dueña. La web inicia sesión (`/auth/login`), entra con su token como `token`, crea sus conversaciones con `POST /conversations` (o `"conversation": "new"`) y las retoma por su id.
 
+### Grupos de conversaciones (5.18)
+
+Los grupos son **los de OpenClaw**: el `category` de cada sesión y su catálogo (nombres y orden). El gateway no guarda ninguno; lo que se crea o se mueve en Fogar aparece en la Control UI de OpenClaw y al revés. **El catálogo es de todo el OpenClaw, no de cada persona**: quien puede listarlo ve también los nombres que crearon otros (y los de sesiones que no son de Fogar).
+
+- **`group` en cada conversación** (`GET /conversations` y `GET /conversations/{id}`): el nombre de su grupo, o `null` (sin grupo, o OpenClaw no responde; como `title`, de la misma lectura de `sessions.list`, en caché 20 s salvo tras un cambio hecho por el gateway, que se ve en la lista siguiente).
+
+| Ruta | Permiso | Respuesta |
+|---|---|---|
+| `GET /conversations/groups` | `conversations:read` | `200 {"groups": ["Transcriptor", "Otro trabajo"]}`, en el orden de OpenClaw |
+| `POST /conversations/groups {"name"}` | `conversations:write` | `201 {"groups": [...]}`: añade un grupo vacío sin tocar los demás; si ya existe, no cambia nada |
+| `PUT /conversations/{id}/group {"group": "x" \| null}` | `conversations:write`, de una que puede ver | `200 {"group"}`. `group` es obligatorio; `null` la deja sin grupo. Un grupo que no estaba en el catálogo entra en él solo. La privada de otra persona, o una que no existe: `404 Conversation not found` (como en todas las rutas, nunca se dice que existe) |
+| `PATCH /conversations/groups/{name} {"name": "nuevo"}` | `manage`: owner/admin con `home:admin`, o la máquina | `200 {"groups": [...]}`. OpenClaw cambia también el grupo de **todas** sus sesiones, de cualquiera. `404 group_not_found`; `409 group_exists` si el nombre nuevo ya es otro grupo |
+| `DELETE /conversations/groups/{name}` | `manage` | `200 {"groups": [...]}`; sus sesiones quedan sin grupo. `404 group_not_found` |
+
+- **Nombre de un grupo:** se quitan los espacios de los extremos; luego de 1 a 512 caracteres contados en UTF-16 (como JavaScript, `String.length`), sin caracteres de control, de formato (bidi, anchura cero), separadores de línea, uso privado ni sin asignar. Si no cumple: `422`, sin repetir el nombre. En la ruta, `{name}` va codificado (`%2F` para `/`); solo identifica uno que ya existe.
+- **Errores de OpenClaw**, como en el historial: `503 orchestrator_unavailable` / `orchestrator_disconnected` (sin conexión) y `502 orchestrator_error` (OpenClaw lo rechazó). Renombrar o borrar sin fila de auditoría: `503 audit_unavailable` y no se hace.
+- **Sin evento todavía:** un cambio de grupos (de Fogar o de OpenClaw) no llega por `/events`; vuelve a pedir la lista al abrir la barra lateral o tras tu propio cambio.
+
 ---
 
 ## 15. Diagnóstico del pipeline (`pipeline_event`)

@@ -33,6 +33,7 @@ _ALL: Final = (
     Action("home.read", "read"),
     Action("home.devices.read", "read"),
     Action("conversations.read", "read"),
+    Action("conversations.groups.read", "read"),  # el catálogo de grupos de OpenClaw
     Action("events.read", "read"),
     Action("ha.home.read", "read"),
     Action("openai.models.read", "read"),
@@ -45,6 +46,9 @@ _ALL: Final = (
     Action("approvals.resolve.sensitive", "sensitive"),
     Action("conversations.write", "operate"),
     Action("conversations.stream", "operate"),
+    # Grupos (`category` de OpenClaw): crear un nombre y mover una conversación que se ve.
+    Action("conversations.groups.create", "operate"),
+    Action("conversations.group.set", "operate"),
     Action("speech.dictation", "operate"),
     Action("ha.bridge.connect", "operate"),
     Action("announce.say", "operate"),  # la ruta apunta su fila, con el resultado
@@ -78,6 +82,10 @@ _ALL: Final = (
     Action("system.orchestrator.plugin.read", "manage", read_only=True),
     Action("system.orchestrator.plugin.install", "manage"),
     Action("home.update", "manage"),
+    # Renombrar o borrar un grupo reescribe todas sus sesiones en OpenClaw, también las
+    # privadas de otros y las que no son de Fogar: solo admin/owner con `home:admin`.
+    Action("conversations.groups.rename", "manage"),
+    Action("conversations.groups.delete", "manage"),
     Action("home.users.create", "manage"),
     Action("home.users.update", "manage"),
     Action("home.users.password.set", "manage"),

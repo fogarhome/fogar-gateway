@@ -72,7 +72,15 @@ PLUGIN_METHODS = frozenset({"fogar.hello", "fogar.catalog", "fogar.nextCall", "f
 APPROVAL_METHODS = frozenset({
     "exec.approval.list", "plugin.approval.list", "exec.approval.resolve", "plugin.approval.resolve",
 })
-_REQUEST_METHODS = READ_METHODS | PLUGIN_METHODS | APPROVAL_METHODS
+# Conversation groups: OpenClaw's own catalog (`sessions.groups.*`) and a session's `category`.
+# `sessions.patch` also changes the model, archive and admin fields: `request()` refuses it with
+# any key but `key` and `category` (`PATCH_KEYS`), so only the group can ever be changed.
+GROUP_METHODS = frozenset({
+    "sessions.groups.list", "sessions.groups.create", "sessions.groups.rename",
+    "sessions.groups.delete", "sessions.patch",
+})
+PATCH_KEYS = frozenset({"key", "category"})
+_REQUEST_METHODS = READ_METHODS | PLUGIN_METHODS | APPROVAL_METHODS | GROUP_METHODS
 
 
 class OrchestratorRequestError(RuntimeError):
@@ -773,8 +781,8 @@ class OpenClawClient:
             self._health_futures.pop(req_id, None)  # también si cancelan el ping
 
     async def request(self, method: str, params: dict, timeout: float = 10.0) -> dict:
-        """A read request (READ_METHODS), Fogar plugin (PLUGIN_METHODS) or approvals
-        (APPROVAL_METHODS) request, and its `payload`. Su respuesta se recoge por id, como la de ping(), sin pasar por el dispatcher.
+        """A read request (READ_METHODS), Fogar plugin (PLUGIN_METHODS), approvals
+        (APPROVAL_METHODS) or groups (GROUP_METHODS) request, and its `payload`. Su respuesta se recoge por id, como la de ping(), sin pasar por el dispatcher.
 
         Raises:
             ValueError: `method` no está permitido (un error de programación).
@@ -782,6 +790,8 @@ class OpenClawClient:
         """
         if method not in _REQUEST_METHODS:
             raise ValueError(f"method not allowed: {method}")
+        if method == "sessions.patch" and set(params) != PATCH_KEYS:
+            raise ValueError("sessions.patch only takes key and category")
         if not self._ws:
             raise OrchestratorRequestError(ORCHESTRATOR_UNAVAILABLE_ERROR)
         req_id = str(uuid.uuid4())

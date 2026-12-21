@@ -4,6 +4,8 @@
 La lista sale del inventario de rutas: una ruta `manage` de escritura nueva sin su prueba en `PROBES`
 rompe `test_every_manage_write_route_has_a_probe` (hay que escribir su petición válida aquí)."""
 
+from unittest.mock import AsyncMock
+
 import httpx
 import pytest
 from sqlmodel import Session, select
@@ -68,6 +70,10 @@ PROBES = {
         "/home/tools/families/tv", json={"device_id": x["device"]}, headers=h),
     "PUT /home/ha/policies/{entity_id:path}": lambda c, h, x: c.put(
         "/home/ha/policies/light.salon", json={"mode": "blocked"}, headers=h),
+    "PATCH /conversations/groups/{name:path}": lambda c, h, x: c.patch(
+        "/conversations/groups/Trabajo", json={"name": "Otro"}, headers=h),
+    "DELETE /conversations/groups/{name:path}": lambda c, h, x: c.delete(
+        "/conversations/groups/Trabajo", headers=h),
     "PUT /home/users/{user_id}/password": lambda c, h, x: c.put(
         f"/home/users/{x['user']}/password", json={"password": "otra frase larga"}, headers=h),
 }
@@ -105,6 +111,9 @@ def context(client, owner, ready, db_engine, mock_registry, admin_headers, confi
         name="openclaw", state=ConnectionState.RECONNECTING, connected_at=None,
         reconnect_attempts=1, last_error=None,
     )
+    # El catálogo de grupos de OpenClaw (renombrar y borrar uno).
+    mock_registry.request = AsyncMock(
+        return_value={"ok": True, "groups": [{"name": "Trabajo", "position": 0}]})
     # Un GitHub y un OpenClaw falsos para instalar el plugin (nunca el `openclaw` de verdad).
     client.app.state.plugin_updates = PluginUpdates(
         lambda: "0.2.1", _hello, transport=httpx.MockTransport(FakeGitHub().handler),

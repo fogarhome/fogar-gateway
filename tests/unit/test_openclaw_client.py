@@ -7,6 +7,7 @@ import pytest
 
 from fogar_gateway.services.channel import ChannelHub
 from fogar_gateway.services.openclaw.client import (
+    GROUP_METHODS,
     PLUGIN_METHODS,
     READ_METHODS,
     OpenClawClient,
@@ -48,6 +49,18 @@ async def test_request_allows_plugin_methods_only():
         await client.request("fogar.nextCall", {"waitMs": 55000})
     assert str(exc.value) == "orchestrator_unavailable"
     assert exc.value.upstream_code is None
+
+
+async def test_sessions_patch_only_ever_carries_key_and_category():
+    """`sessions.patch` also changes the model, archive and admin fields: only the group goes."""
+    assert "sessions.groups.put" not in GROUP_METHODS  # replaces the whole catalog: never
+    client = _client()
+    for params in ({"key": "k", "category": "x", "model": "m"}, {"key": "k", "archived": True},
+                   {"key": "k"}, {"category": "x"}, {"key": "k", "category": None, "label": "y"}):
+        with pytest.raises(ValueError):
+            await client.request("sessions.patch", params)
+    with pytest.raises(OrchestratorRequestError):  # allowed: only the missing connection stops it
+        await client.request("sessions.patch", {"key": "k", "category": None})
 
 
 async def test_plugin_method_payload_round_trip():

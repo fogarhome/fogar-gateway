@@ -16,6 +16,15 @@ y las que crea son suyas (de su dispositivo).
   GET  /conversations/agents         — los agentes con los que quien llama puede empezar
                                              una y el que tocaría sin elegir (para su selector)
 
+Grupos: los de OpenClaw (`category` de cada sesión y su catálogo `sessions.groups.*`), la única
+fuente de verdad; el gateway no guarda ninguno. El catálogo es de todo OpenClaw, no de cada persona.
+
+  GET    /conversations/groups          — el catálogo, en su orden
+  POST   /conversations/groups          — crea uno vacío (`{name}`)
+  PATCH  /conversations/groups/{name}   — lo renombra (`{name}`) y con él sus sesiones (manage)
+  DELETE /conversations/groups/{name}   — lo borra; sus sesiones quedan sin grupo (manage)
+  PUT    /conversations/{id}/group      — `{group}` (null = sin grupo) de una que se ve
+
 Chat por HTTP (5.0, #412; lo que pasa después llega por `GET /events`):
 
   GET    /conversations/{id}                     — la conversación con su turno en curso, sus
@@ -55,17 +64,22 @@ from fogar_gateway.models.admin_schemas import (
     ClientIdFilter,
     ConversationAgents,
     ConversationCreate,
+    ConversationGroups,
     ConversationIdPath,
     ConversationLive,
     ConversationMessage,
     ConversationMessages,
     ConversationResponse,
+    GroupCreate,
+    GroupRename,
+    GroupSet,
     HistoryLimit,
     MessageCreate,
 )
 from fogar_gateway.models.schemas import ClientConfig
 from fogar_gateway.services import events as ev
-from fogar_gateway.services.authz import ACTIONS, Action, Actor
+from fogar_gateway.services.audit import audit_required
+from fogar_gateway.services.authz import ACTIONS, Action, Actor, Decision
 from fogar_gateway.services.channel import ChannelSubscriber, RunInfo
 from fogar_gateway.services.conversations import (
     Conversation,
@@ -91,7 +105,9 @@ def _utc(value: datetime) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
-def _response(row: ConversationRow, title: str | None = None) -> ConversationResponse:
+def _response(
+    row: ConversationRow, title: str | None = None, group: str | None = None
+) -> ConversationResponse:
     r = row.record
     return ConversationResponse(
         id=r.id,
@@ -104,6 +120,7 @@ def _response(row: ConversationRow, title: str | None = None) -> ConversationRes
         last_turn_at=_utc(r.last_turn_at) if r.last_turn_at is not None else None,
         turn_count=r.turn_count,
         title=title,
+        group=group,
         owner_user_id=r.owner_user_id,
     )
 
@@ -133,7 +150,128 @@ async def list_conversations(
     )
     cache = request.app.state.conversation_titles
     titles = await cache.get(request.app.state.openclaw) if rows else {}
-    return [_response(row, titles.get(row.record.session_key.lower())) for row in rows]
+    groups = cache.groups if rows else {}
+    return [
+        _response(row, titles.get(key := row.record.session_key.lower()), groups.get(key))
+        for row in rows
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Grupos (antes de `/{conversation_id}`: «groups» no es una conversación)
+# ---------------------------------------------------------------------------
+
+
+def _orchestrator_failure(e: OrchestratorRequestError) -> HTTPException:
+    code = str(e)  # estable: orchestrator_unavailable | _disconnected | _error
+    return HTTPException(status_code=502 if code == ORCHESTRATOR_ERROR else 503, detail=code)
+
+
+async def _openclaw(request: Request, method: str, params: dict) -> dict:
+    try:
+        result: dict = await request.app.state.openclaw.request(method, params)
+    except OrchestratorRequestError as e:
+        raise _orchestrator_failure(e) from None
+    return result
+
+
+def _group_names(payload: dict) -> list[str]:
+    """Los nombres de `groups: [{name, position}]`, en su orden."""
+    groups = payload.get("groups")
+    if not isinstance(groups, list):
+        return []
+    rows = [g for g in groups if isinstance(g, dict) and isinstance(g.get("name"), str)]
+    rows.sort(key=lambda g: g["position"] if isinstance(g.get("position"), int) else len(rows))
+    return [g["name"] for g in rows]
+
+
+async def _groups(request: Request) -> list[str]:
+    return _group_names(await _openclaw(request, "sessions.groups.list", {}))
+
+
+async def _existing_group(request: Request, name: str) -> list[str]:
+    names = await _groups(request)
+    if name not in names:
+        raise HTTPException(status_code=404, detail="group_not_found")
+    return names
+
+
+@router.get(
+    "/groups", response_model=ConversationGroups,
+    dependencies=[gate("conversations.groups.read"), Depends(require_scope(CONVERSATIONS_READ))],
+)
+async def list_groups(request: Request) -> ConversationGroups:
+    return ConversationGroups(groups=await _groups(request))
+
+
+@router.post(
+    "/groups", response_model=ConversationGroups, status_code=status.HTTP_201_CREATED,
+    dependencies=[gate("conversations.groups.create"), Depends(require_scope(CONVERSATIONS_WRITE))],
+)
+async def create_group(body: GroupCreate, request: Request) -> ConversationGroups:
+    """Añade el nombre sin tocar los demás (uno que ya existe se queda como está)."""
+    await _openclaw(request, "sessions.groups.create", {"name": body.name})
+    return ConversationGroups(groups=await _groups(request))  # su respuesta, sin comprobar
+
+
+@router.patch("/groups/{name:path}", response_model=ConversationGroups)
+async def rename_group(
+    name: str,
+    body: GroupRename,
+    request: Request,
+    principal: Principal = Depends(require_scope(CONVERSATIONS_WRITE)),
+    decision: Decision = gate("conversations.groups.rename"),
+    actor: Actor = Depends(current_actor),
+) -> ConversationGroups:
+    """OpenClaw cambia también la `category` de todas sus sesiones. 409 `group_exists` si el
+    nombre nuevo ya es otro grupo (juntarlos no se decide aquí)."""
+    names = await _existing_group(request, name)
+    if body.name != name and body.name in names:
+        raise HTTPException(status_code=409, detail="group_exists")
+    await audit_required(actor, decision, resource_type="conversation_group")  # sin el nombre
+    result = await _openclaw(request, "sessions.groups.rename", {"name": name, "to": body.name})
+    request.app.state.conversation_titles.forget()
+    return ConversationGroups(groups=_group_names(result))
+
+
+@router.delete("/groups/{name:path}", response_model=ConversationGroups)
+async def delete_group(
+    name: str,
+    request: Request,
+    principal: Principal = Depends(require_scope(CONVERSATIONS_WRITE)),
+    decision: Decision = gate("conversations.groups.delete"),
+    actor: Actor = Depends(current_actor),
+) -> ConversationGroups:
+    """Sus sesiones (de Fogar o no) quedan sin grupo."""
+    await _existing_group(request, name)
+    await audit_required(actor, decision, resource_type="conversation_group")
+    result = await _openclaw(request, "sessions.groups.delete", {"name": name})
+    request.app.state.conversation_titles.forget()
+    return ConversationGroups(groups=_group_names(result))
+
+
+@router.put(
+    "/{conversation_id}/group", response_model=GroupSet,
+    dependencies=[gate("conversations.group.set")],
+)
+async def set_conversation_group(
+    conversation_id: ConversationIdPath,
+    body: GroupSet,
+    request: Request,
+    principal: Principal = Depends(require_scope(CONVERSATIONS_WRITE)),
+    actor: Actor = Depends(current_actor),
+) -> GroupSet:
+    """Solo una conversación que quien llama ve (la privada de otro: el 404 de siempre). El
+    `sessions.patch` lo arma el gateway con solo `key` y `category`; un grupo nuevo entra solo
+    en el catálogo de OpenClaw."""
+    conversation = await _conversation(
+        request, actor, ACTIONS["conversations.group.set"], conversation_id
+    )
+    await _openclaw(
+        request, "sessions.patch", {"key": conversation.session_key, "category": body.group}
+    )
+    request.app.state.conversation_titles.forget()
+    return body
 
 
 @router.get("/agents", response_model=ConversationAgents, dependencies=[_READ])
@@ -319,7 +457,8 @@ async def get_conversation(
         raise HTTPException(status_code=404, detail="Conversation not found")
     cache = request.app.state.conversation_titles
     titles = await cache.get(request.app.state.openclaw)
-    base = _response(row, titles.get(row.record.session_key.lower()))
+    key = row.record.session_key.lower()
+    base = _response(row, titles.get(key), cache.groups.get(key))
     # Su configuración (avisos, agentes): la máquina lo ve todo.
     config = await _caller_config(principal) if isinstance(principal, Caller) else None
     # Sin await desde aquí: el estado y `as_of` son del mismo instante.
