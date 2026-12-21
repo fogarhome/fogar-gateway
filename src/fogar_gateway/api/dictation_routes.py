@@ -47,7 +47,8 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 IDLE_S = 10.0  # sin audio: la toma termina
-MAX_S = 120.0  # una toma, como mucho
+# Una toma, como mucho. Fogar Desktop corta antes, a los 5 minutos (Sito, 2026-12-22).
+MAX_S = 310.0
 FINAL_S = 10.0  # tras `end`, lo que se espera a la final de una frase a medias
 SETTLE_S = 1.5  # tras `end` sin frase a medias: por si el último audio aún da una final
 
