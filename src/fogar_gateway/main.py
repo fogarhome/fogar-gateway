@@ -65,7 +65,7 @@ from fogar_gateway.services.auth import LoginLimiter
 from fogar_gateway.services.channel import ChannelHub
 from fogar_gateway.services.conversations import ConversationService, TitleCache, note_turn_safely
 from fogar_gateway.services.db_client import db_client
-from fogar_gateway.services.events import EventHub
+from fogar_gateway.services.events import EventHub, GroupChanges
 from fogar_gateway.services.gateway_identity import load_gateway_id
 from fogar_gateway.services.ha import agent_tools as ha_agent_tools
 from fogar_gateway.services.ha.home import HomeAssistantHome
@@ -278,6 +278,9 @@ async def _lifespan_body(app: FastAPI):
     ]
     app.state.conversations = conversations
     app.state.conversation_titles = TitleCache()  # títulos de /conversations
+    # Los cambios de grupos de OpenClaw a /events (5.19), y la caché de grupos al día.
+    group_changes = GroupChanges(events, conversations.index, app.state.conversation_titles.forget)
+    dispatcher.on_sessions_changed = group_changes.on_sessions_changed
     app.state.session_registry = SessionRegistry()
     app.state.ha_link = HomeAssistantLink()  # el puente de Home Assistant, una conexión (#457)
     app.state.ha_home = HomeAssistantHome()  # la copia de la casa, por su túnel (#462)
@@ -353,6 +356,8 @@ async def _lifespan_body(app: FastAPI):
         tool_catalog.on_change = None
         app.state.ha_home.on_ready_change = None
         conversations.index.on_change = None
+        dispatcher.on_sessions_changed = None
+        group_changes.close()
         stt.on_state_change = None
         tts.on_state_change = None
         # The devices' /events let go of their channels before those close.

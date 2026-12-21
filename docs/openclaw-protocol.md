@@ -625,7 +625,8 @@ Full notes in the team's Obsidian vault (observations of 2026-10 on OpenClaw and
   not verified, no text recorded). Confirmed on 2026.11.7 (it is `steer`, the default queue
   mode): see "C3 queue behaviour and failure fields".
 - Events the gateway ignores today: `agent` streams `assistant`, `thinking`, `item`, `plan`,
-  `usage`; `sessions.changed`; a `session.message` of any role but `user`. Since 5.0 PR 2b.2 a
+  `usage`; `sessions.changed` (until 5.19, which reads its `groups`/`patch` reasons: «Session
+  groups»); a `session.message` of any role but `user`. Since 5.0 PR 2b.2 a
   `run_status` opens the turn or push of its run, and a `user` `session.message` goes to its
   conversation's channel (see "How the gateway reacts (5.0 PR 2b.2)").
 
@@ -1990,7 +1991,17 @@ and lengths at DEBUG only).
 `.update`, and refuses (`ValueError`) a `sessions.patch` whose params are not exactly
 `{key, category}`, so no client field (model, archive, admin overrides) can ride along. The
 conversation's `category` comes from the same `sessions.list` read as its title. `sessions.changed`
-stays in `IGNORED_EVENTS`: a group change does not reach `/events` yet.
+reaches `/events` since 5.19 (below).
+
+**`sessions.changed` and groups (2026.12.17, read in its dist and docs, 2026-12-21).** Sent only to
+connections that called `sessions.subscribe` (the gateway does), with `dropIfSlow`. Payload: `reason`,
+`sessionKey` and `agentId` when keyed, `ts`; nothing says which field changed. A catalog change
+(`.create`, `.put`) is `{reason: "groups"}` without a key; `.rename`/`.delete` send it once more in a
+`finally`, plus keyed ones for the member sessions. `sessions.patch` is `reason: "patch"` with the
+key, whatever field it touched (`category`, snooze, title…). Since 5.19 the gateway turns `groups`
+(any) and `patch` (only for an indexed Fogar conversation) into one `conversation_groups` per 0.5 s
+on `/events` (`services/events.py` `GroupChanges`), dropping the cached groups first; any other
+reason is ignored.
 
 ## Change log of this file
 
