@@ -243,11 +243,11 @@ fogar-gw users enable|disable|remove USUARIO
 fogar-gw users reset-password USUARIO   # la recuperación del dueño, en la máquina del gateway
 ```
 
-Opciones globales: van **antes** del subcomando (`fogar-gw --yes clients remove X`; después, click no las reconoce): `--home` (`FOGAR_GATEWAY_HOME`, por defecto `~/.fogar-gateway`), `--url` (`FOGAR_GW_URL`, por defecto `http://127.0.0.1:8004`, o el puerto 8004 de `GATEWAY_HOST` si es una IP literal de esta máquina; con un nombre, usa `--url`/`FOGAR_GW_URL`: la CLI manda el token por HTTP y no sigue a un nombre que podría resolver a otra máquina), `FOGAR_GW_TOKEN` (o `--token`, que avisa por stderr porque queda en el historial de la shell y en `ps`; si no, `ADMIN_TOKEN` o `config.env`), `--json` y `--yes`. `FOGAR_GATEWAY_HOME` la leen el gateway y la CLI; `FOGAR_GW_URL` y `FOGAR_GW_TOKEN`, solo la CLI. Códigos de salida: 0 bien, 1 error, 2 uso incorrecto, 3 gateway inalcanzable.
+Opciones globales: van **antes** del subcomando (`fogar-gw --yes clients remove X`; después, click no las reconoce): `--home` (`FOGAR_GATEWAY_HOME`, por defecto `~/.fogar-gateway`), `--url` (`FOGAR_GW_URL`, por defecto `http://127.0.0.1:8004`, o el puerto 8004 de `GATEWAY_HOST` si es una IP literal de esta máquina; con un nombre, usa `--url`/`FOGAR_GW_URL`: la CLI manda el token por HTTP y no sigue a un nombre que podría resolver a otra máquina), `FOGAR_GW_TOKEN` (o `--token`, que avisa por stderr porque queda en el historial de la shell y en `ps`; si no, `ADMIN_TOKEN` o `config.env`), `--json` y `--yes`. `FOGAR_GATEWAY_HOME` la leen el gateway y la CLI; `FOGAR_GW_URL` y `FOGAR_GW_TOKEN`, solo la CLI. Códigos de salida: 0 bien, 1 error, 2 uso incorrecto, 3 gateway inalcanzable, 4 el servicio sigue arrancando (`install`, `start`, `restart` y `config set`: vivo pero sin responder en 120 s).
 
 - **Configuración que leen la CLI y el gateway:** variables del proceso → `<base>/config.env` → valores por defecto, con `<base>` = `--home`, `FOGAR_GATEWAY_HOME` o `~/.fogar-gateway`. Nunca el `.env` del directorio actual. Una `DATABASE_URL` relativa se resuelve contra `<base>`. Los secretos (`*_TOKEN`, `*_KEY`) salen siempre enmascarados, también en `--json`.
 - **`--set`:** `campo=valor` manda texto (el servidor convierte números y booleanos); `campo:=json` manda JSON (listas, `null`). Un campo desconocido sale con 2 y lista los editables.
-- **`config set`:** valida el valor de ese ajuste antes de escribir y rechaza saltos de línea (también `\f`, `\v` y los separadores de línea Unicode) y caracteres nulos; si después la configuración tiene fallos (en ese u otro ajuste), los avisa sin deshacer el cambio, antes de ofrecer el reinicio (`problems` en `--json`, y el aviso en stderr). Los fallos se juzgan como los verá el servicio: solo `config.env`, sin las variables de tu shell (p. ej. una `ELEVENLABS_API_KEY` exportada no cuenta). Los secretos (`*_TOKEN`, `*_KEY`) nunca van como argumento, para que no queden en el historial: se piden por prompt oculto (`fogar-gw config set ADMIN_TOKEN`) o, en scripts, se leen de un fichero por stdin (`fogar-gw config set ADMIN_TOKEN - < fichero`); un `echo` dejaría el secreto en el historial. Si el servicio de esta base está activo, ofrece reiniciarlo (como `fogar-gw restart`: espera a `/healthz` y sale con 1 si no arranca, con el cambio ya guardado); si no, el cambio se aplica al reiniciar (`fogar-gw restart`). Con un fallo que impediría arrancar (un ajuste inválido, o la voz elegida sin su clave o su voz) no lo reinicia, ni con `--yes`: corrígelo y reinicia después. Un `ADMIN_TOKEN` corto o redes de confianza demasiado amplias se avisan pero no lo impiden. `config unset` también quita ajustes retirados que el log pide borrar (p. ej. `ORCHESTRATOR_RECONNECT_MAX_DURATION`). Avisa si la variable está también en el entorno, porque esa manda sobre `config.env`.
+- **`config set`:** valida el valor de ese ajuste antes de escribir y rechaza saltos de línea (también `\f`, `\v` y los separadores de línea Unicode) y caracteres nulos; si después la configuración tiene fallos (en ese u otro ajuste), los avisa sin deshacer el cambio, antes de ofrecer el reinicio (`problems` en `--json`, y el aviso en stderr). Los fallos se juzgan como los verá el servicio: solo `config.env`, sin las variables de tu shell (p. ej. una `ELEVENLABS_API_KEY` exportada no cuenta). Los secretos (`*_TOKEN`, `*_KEY`) nunca van como argumento, para que no queden en el historial: se piden por prompt oculto (`fogar-gw config set ADMIN_TOKEN`) o, en scripts, se leen de un fichero por stdin (`fogar-gw config set ADMIN_TOKEN - < fichero`); un `echo` dejaría el secreto en el historial. Si el servicio de esta base está activo, ofrece reiniciarlo (como `fogar-gw restart`: espera a `/healthz` y sale con 1 si no arranca o con 4 si sigue en marcha sin responder aún, con el cambio ya guardado); si no, el cambio se aplica al reiniciar (`fogar-gw restart`). Con un fallo que impediría arrancar (un ajuste inválido, o la voz elegida sin su clave o su voz) no lo reinicia, ni con `--yes`: corrígelo y reinicia después. Un `ADMIN_TOKEN` corto o redes de confianza demasiado amplias se avisan pero no lo impiden. `config unset` también quita ajustes retirados que el log pide borrar (p. ej. `ORCHESTRATOR_RECONNECT_MAX_DURATION`). Avisa si la variable está también en el entorno, porque esa manda sobre `config.env`.
 - **`--import-key`** lee la clave de stdin, nunca de un argumento.
 - **En Docker:** `docker exec fogar_gateway fogar-gw …`. La imagen fija `FOGAR_GATEWAY_HOME=/app`, así que `doctor` encuentra la BD del volumen. Sin `-t` no hay terminal: no se abre el menú y `rotate-key`/`remove` necesitan `--yes` (o usa `docker exec -it`).
 
@@ -428,7 +428,7 @@ Cada release publica el wheel `fogar_gateway-<versión>-py3-none-any.whl`, que y
 
 ```bash
 V=<versión>   # la última de las releases, sin la v
-uv tool install "fogar-gateway @ https://github.com/fogarhome/fogar-gateway/releases/download/v$V/fogar_gateway-$V-py3-none-any.whl" \
+uv tool install --compile-bytecode "fogar-gateway @ https://github.com/fogarhome/fogar-gateway/releases/download/v$V/fogar_gateway-$V-py3-none-any.whl" \
   -c https://github.com/fogarhome/fogar-gateway/releases/download/v$V/constraints.txt
 loginctl enable-linger $USER        # puede pedir sudo según la distro
 fogar-gw onboard
@@ -438,7 +438,7 @@ fogar-gw onboard
 
 ```bash
 V=<versión>   # la última de las releases, sin la v
-uv tool install "fogar-gateway @ https://github.com/fogarhome/fogar-gateway/releases/download/v$V/fogar_gateway-$V-py3-none-any.whl" \
+uv tool install --compile-bytecode "fogar-gateway @ https://github.com/fogarhome/fogar-gateway/releases/download/v$V/fogar_gateway-$V-py3-none-any.whl" \
   -c https://github.com/fogarhome/fogar-gateway/releases/download/v$V/constraints.txt
 fogar-gw init               # <base>, config.env con ADMIN_TOKEN aleatorio y la BD
 fogar-gw config set OPENCLAW_TOKEN   # prompt oculto; ver la nota de debajo
@@ -478,7 +478,7 @@ Solo en Linux con systemd. `fogar-gw install` crea `~/.config/systemd/user/fogar
 
 ### Actualizar
 
-Las migraciones de la BD se aplican solas al arrancar y no hay vuelta atrás automática de versión: copia `<base>/data/gateway.db` antes. Después, vuelve a ejecutar el instalador: instala la última release encima, reinicia el servicio y pasa `fogar-gw doctor`, sin preguntar (`FOGAR_VERSION=X.Y.Z` para otra versión).
+Las migraciones de la BD se aplican solas al arrancar y no hay vuelta atrás automática de versión: copia `<base>/data/gateway.db` antes, con el servicio parado (`fogar-gw stop`). La BD va en modo WAL: con el gateway en marcha, lo último escrito puede estar aún en `gateway.db-wal`, y una copia del fichero solo no lo lleva. Después, vuelve a ejecutar el instalador: instala la última release encima, reinicia el servicio y pasa `fogar-gw doctor`, sin preguntar (`FOGAR_VERSION=X.Y.Z` para otra versión).
 
 ```bash
 curl -fsSL https://github.com/fogarhome/fogar-gateway/releases/latest/download/install.sh | sh
@@ -504,7 +504,7 @@ A mano: instala la nueva versión sobre la anterior y reinicia (pregunta; en scr
 
 ```bash
 V=<versión>   # la nueva, sin la v
-uv tool install --reinstall "fogar-gateway @ https://github.com/fogarhome/fogar-gateway/releases/download/v$V/fogar_gateway-$V-py3-none-any.whl" \
+uv tool install --reinstall --compile-bytecode "fogar-gateway @ https://github.com/fogarhome/fogar-gateway/releases/download/v$V/fogar_gateway-$V-py3-none-any.whl" \
   -c https://github.com/fogarhome/fogar-gateway/releases/download/v$V/constraints.txt
 fogar-gw restart
 fogar-gw version           # versión de la CLI y del gateway en marcha

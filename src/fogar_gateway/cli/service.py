@@ -27,7 +27,12 @@ if TYPE_CHECKING:
 
 UNIT_NAME = "fogar-gateway.service"
 # Más que los 30 s de reintento ante startup-sidecars (+ el último intento): el lifespan los espera antes de abrir el 8004.
-HEALTH_TIMEOUT_S = 45.0
+# Y holgura para una máquina cargada: en green-house (2026-12-21) Python tardó 46 s en su primer
+# log tras actualizar. Si el proceso cae antes, se avisa sin esperar al plazo.
+HEALTH_TIMEOUT_S = 120.0
+# Salida de install/start/restart cuando el servicio sigue en marcha pero aún no responde: no es
+# un fallo de arranque (install.sh no lo da por roto).
+STILL_STARTING_EXIT = 4
 DOCKERENV = Path("/.dockerenv")
 NO_SERVICE_MSG = ("No hay servicio instalado. En Docker: `docker compose restart` / "
                   "`docker compose logs -f`. Para instalarlo: `fogar-gw install`.")
@@ -193,13 +198,33 @@ def _probe(url: str) -> bool:
     return True
 
 
+def _unit_state() -> dict[str, str]:
+    """ActiveState, SubState y NRestarts de la unidad (vacío si systemctl no contesta)."""
+    r = systemctl("show", "-p", "ActiveState,SubState,NRestarts", UNIT_NAME, check=False)
+    return {k: v for k, sep, v in (line.partition("=") for line in r.stdout.splitlines()) if sep}
+
+
 def wait_healthy(url: str) -> None:
-    """Espera hasta HEALTH_TIMEOUT_S a que `/healthz` responda; la usan install, start y restart."""
+    """Espera hasta HEALTH_TIMEOUT_S a que `/healthz` responda; la usan install, start y restart.
+
+    Si el proceso cae entre medias (parado, a la espera de que systemd lo relance o relanzado),
+    falla en seguida; si sigue vivo al acabar el plazo, sale con STILL_STARTING_EXIT."""
     deadline = time.monotonic() + HEALTH_TIMEOUT_S
+    restarts: str | None = None
     while not _probe(url):
-        if time.monotonic() >= deadline:
-            raise ApiError(f"El servicio no responde en {HEALTH_TIMEOUT_S:.0f} s. "
+        state = _unit_state()
+        if restarts is None:
+            restarts = state.get("NRestarts", "")
+        if (state.get("ActiveState") in ("failed", "inactive")
+                or state.get("SubState", "").startswith("auto-restart")
+                or state.get("NRestarts", "") != restarts):
+            raise ApiError("El servicio no arranca: el proceso se ha parado. "
                            "Mira los registros con `fogar-gw logs -n 50`.", 1)
+        if time.monotonic() >= deadline:
+            raise ApiError(f"El servicio sigue en marcha pero aún no responde tras "
+                           f"{HEALTH_TIMEOUT_S:.0f} s: puede estar arrancando todavía. Compruébalo "
+                           "en un momento con `fogar-gw status` o mira `fogar-gw logs -n 50`.",
+                           STILL_STARTING_EXIT)
         time.sleep(0.5)
 
 

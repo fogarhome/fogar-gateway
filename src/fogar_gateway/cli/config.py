@@ -593,6 +593,9 @@ def _restart(ctx: click.Context) -> None:
         # El cambio pudo ser GATEWAY_HOST: la URL calculada antes de escribirlo ya no vale.
         service.wait_healthy(app._local_url() if obj.get("url_default") else obj["url"])
     except api.ApiError as e:
+        if e.exit_code == service.STILL_STARTING_EXIT:
+            raise api.ApiError(f"El cambio está guardado en config.env. {e.message}",
+                               e.exit_code) from None
         hint = "" if "logs -n 50" in e.message else " Mira los registros con `fogar-gw logs -n 50`."
         raise api.ApiError("El cambio está guardado en config.env, pero el servicio no ha "
                            f"arrancado: {e.message}{hint}", 1) from None
