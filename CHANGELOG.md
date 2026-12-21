@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.18.0](https://github.com/fogarhome/fogar-gateway/compare/v5.17.4...v5.18.0) (2026-12-21)
+
+### Features
+
+* **conversations:** grupos de conversaciones desde OpenClaw (category + sessions.groups.*) ([#586](https://github.com/fogarhome/fogar-gateway/issues/586)) ([f03bba8](https://github.com/fogarhome/fogar-gateway/commit/f03bba8931e97b7718203b03e4ee81b778fddba0))
+
 ## [5.17.4](https://github.com/fogarhome/fogar-gateway/compare/v5.17.3...v5.17.4) (2026-12-21)
 
 ### Bug Fixes
