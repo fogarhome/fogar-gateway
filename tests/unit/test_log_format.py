@@ -109,6 +109,7 @@ def _access(path, status=200, method="POST"):
     ("/home/ha/policies/lock.entrada", "/home/ha/policies/-"),
     ("/home/ha/policies/lock.entrada?a=lock.entrada", "/home/ha/policies/-"),
     ("/home/ha/policies/a/b", "/home/ha/policies/-"),
+    ("/conversations/groups/M%C3%A9dico%2Fsalon", "/conversations/groups/-"),
 ])
 @pytest.mark.parametrize("status", [200, 403, 404, 405, 422, 500])
 @pytest.mark.parametrize("fmt", ["text", "json"])
@@ -119,13 +120,13 @@ def test_ha_entity_filter_masks_the_entity_id(path, masked, status, fmt):
     formatter = JsonFormatter() if fmt == "json" else logging.Formatter("%(name)s | %(message)s")
     line = formatter.format(record)
     assert masked in line and str(status) in line
-    for secret in ("salon", "entrada", "light.", "lock.", "%2F", "/../"):
+    for secret in ("salon", "entrada", "light.", "lock.", "%2F", "/../", "dico"):
         assert secret not in line
 
 
 @pytest.mark.parametrize("path", [
     "/home/ha", "/home/ha/home", "/home/ha/controls", "/home/ha/policies", "/home/ha/policies?x=1",
-    "/home/ha/actions?limit=2", "/home/devices/abc", "/ready",
+    "/home/ha/actions?limit=2", "/home/devices/abc", "/ready", "/conversations/groups",
 ])
 def test_ha_entity_filter_leaves_other_paths(path):
     record = _access(path, method="GET")

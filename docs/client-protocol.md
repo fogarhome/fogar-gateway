@@ -1208,6 +1208,7 @@ Los grupos son **los de OpenClaw**: el `category` de cada sesión y su catálogo
 | `DELETE /conversations/groups/{name}` | `manage` | `200 {"groups": [...]}`; sus sesiones quedan sin grupo. `404 group_not_found` |
 
 - **Nombre de un grupo:** se quitan los espacios de los extremos; luego de 1 a 512 caracteres contados en UTF-16 (como JavaScript, `String.length`), sin caracteres de control, de formato (bidi, anchura cero), separadores de línea, uso privado ni sin asignar. Si no cumple: `422`, sin repetir el nombre. En la ruta, `{name}` va codificado (`%2F` para `/`); solo identifica uno que ya existe.
+- **Tope:** como mucho 100 grupos en el catálogo. Crear uno más, o poner en una conversación un grupo que no existe con el catálogo lleno: `409 too_many_groups`.
 - **Errores de OpenClaw**, como en el historial: `503 orchestrator_unavailable` / `orchestrator_disconnected` (sin conexión) y `502 orchestrator_error` (OpenClaw lo rechazó). Renombrar o borrar sin fila de auditoría: `503 audit_unavailable` y no se hace.
 - **Sin evento todavía:** un cambio de grupos (de Fogar o de OpenClaw) no llega por `/events`; vuelve a pedir la lista al abrir la barra lateral o tras tu propio cambio.
 

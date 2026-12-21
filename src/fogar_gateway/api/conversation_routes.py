@@ -189,6 +189,17 @@ async def _groups(request: Request) -> list[str]:
     return _group_names(await _openclaw(request, "sessions.groups.list", {}))
 
 
+# Cualquier aparato con `conversations:write` crea grupos en el catálogo de todo OpenClaw: un tope
+# para que nadie lo llene (solo un admin puede limpiarlo).
+MAX_GROUPS = 100
+
+
+async def _room_for(request: Request, name: str) -> None:
+    names = await _groups(request)
+    if name not in names and len(names) >= MAX_GROUPS:
+        raise HTTPException(status_code=409, detail="too_many_groups")
+
+
 async def _existing_group(request: Request, name: str) -> list[str]:
     names = await _groups(request)
     if name not in names:
@@ -210,6 +221,7 @@ async def list_groups(request: Request) -> ConversationGroups:
 )
 async def create_group(body: GroupCreate, request: Request) -> ConversationGroups:
     """Añade el nombre sin tocar los demás (uno que ya existe se queda como está)."""
+    await _room_for(request, body.name)
     await _openclaw(request, "sessions.groups.create", {"name": body.name})
     return ConversationGroups(groups=await _groups(request))  # su respuesta, sin comprobar
 
@@ -267,6 +279,8 @@ async def set_conversation_group(
     conversation = await _conversation(
         request, actor, ACTIONS["conversations.group.set"], conversation_id
     )
+    if body.group is not None:
+        await _room_for(request, body.group)  # uno nuevo entraría en el catálogo
     await _openclaw(
         request, "sessions.patch", {"key": conversation.session_key, "category": body.group}
     )

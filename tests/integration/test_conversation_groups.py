@@ -167,3 +167,19 @@ def test_openclaw_down_is_a_stable_error(client, user, mock_orchestrator, db_eng
     # La lista sale igual, sin títulos ni grupos.
     [row] = client.get("/conversations", headers=user).json()
     assert (row["title"], row["group"]) == (None, None)
+
+
+def test_the_catalog_has_a_cap(client, user, openclaw, db_engine, monkeypatch):
+    from fogar_gateway.api import conversation_routes
+
+    monkeypatch.setattr(conversation_routes, "MAX_GROUPS", 2)
+    mine = _conversation(db_engine, "c-sito", "mac", "sito")
+    assert client.post("/conversations/groups", json={"name": "B"}, headers=user).status_code == 201
+    for r in (
+        client.post("/conversations/groups", json={"name": "C"}, headers=user),
+        client.put(f"/conversations/{mine}/group", json={"group": "C"}, headers=user),
+    ):
+        assert (r.status_code, r.json()["detail"]) == (409, "too_many_groups")
+    # Uno que ya existe sigue valiendo.
+    assert client.put(f"/conversations/{mine}/group", json={"group": "B"}, headers=user).status_code == 200
+    assert client.post("/conversations/groups", json={"name": "B"}, headers=user).status_code == 201
