@@ -4,15 +4,17 @@ approval_routes.py
 Approvals in the chat (chat UI piece 2, `services/approvals.py`).
 
 - `GET /approvals` (`conversations:read`): every pending one the caller can see, at most
-  `MAX_PENDING` (64), oldest first, shaped like `approval_requested`: the same filter as
+  `MAX_PENDING` (64), the one that expires first on top, shaped like `approval_requested`: the same filter as
   `/events` (`visible_to` and the device's `allowed_agents`). For an inbox across conversations,
   on start or after a `resync`.
 - `GET /conversations/{id}/approvals` (`conversations:read`): the pending ones of a conversation
   the caller can see (404 if not), shaped like `approval_requested`. To render them when opening
   the conversation; new ones arrive via `/ws/stream` and `/events`.
 - `POST /approvals/{id}` (`conversations:write`), body `{"decision": "approve" | "deny"}`. In
-  this order: 422 `invalid_params` (`field`, `error`), 404 `approval_not_found` (it does not
-  exist or belongs to a conversation the caller cannot see), 409 `already_resolved` (another
+  this order: 422 `invalid_params` (`field`, `error`), 401 `not_authenticated` (a device retired
+  meanwhile: its policy is read again for `allowed_agents`), 404 `approval_not_found` (it does not
+  exist or belongs to a conversation the caller cannot see or to an agent outside the device's
+  `allowed_agents`), 409 `already_resolved` (another
   answer, OpenClaw or the expiry won), 403 `missing_scope` (`authorize` with the answering
   `Actor`: `operate` for the person in the conversation; `sensitive`, admin or owner with
   `home:admin`, if high risk: every command and plugins that are `critical` or of unknown
@@ -41,6 +43,7 @@ from fogar_gateway.api.deps import (
     open_conversation,
     require_scope,
 )
+from fogar_gateway.models.schemas import ClientConfig
 from fogar_gateway.services.approvals import Answer, ApprovalError
 from fogar_gateway.services.audit import AuditUnavailable, audit, audit_required
 from fogar_gateway.services.authz import ACTIONS, Actor, Resource
@@ -77,10 +80,18 @@ def _answer(raw: bytes) -> Answer:
     return decision  # type: ignore[no-any-return]
 
 
-def _sees(principal: Principal, conversation: Conversation) -> bool:
+async def _config(principal: Principal) -> ClientConfig | None:
+    """The device's current policy (None for the machine: it has none)."""
+    return await _caller_config(principal) if isinstance(principal, Caller) else None
+
+
+def _sees(principal: Principal, conversation: Conversation, config: ClientConfig | None) -> bool:
+    """Like what reaches the device via `/events`: its conversation and an agent it may use."""
     if not isinstance(principal, Caller):
         return True  # the machine
-    return conversation.visible_to(principal.device.home_id, principal.device.user_id)
+    return conversation.visible_to(principal.device.home_id, principal.device.user_id) and (
+        config is None or agent_allowed(config, conversation.session_key)
+    )
 
 
 def _by(principal: Principal) -> str | None:
@@ -97,11 +108,10 @@ async def list_all_approvals(
     request: Request, principal: Principal = Depends(require_scope(CONVERSATIONS_READ)),
 ) -> list[dict[str, Any]]:
     # Like `DeviceEvents.attach`: what reaches this device live via `/events`, nothing more.
-    config = await _caller_config(principal) if isinstance(principal, Caller) else None
+    config = await _config(principal)
     return [
         a.requested() for a in request.app.state.approvals.pending()
-        if _sees(principal, a.conversation)
-        and (config is None or agent_allowed(config, a.conversation.session_key))
+        if _sees(principal, a.conversation, config)
     ]
 
 
@@ -130,10 +140,11 @@ async def resolve_approval(
     answer = _answer(await request.body())
     approvals = request.app.state.approvals
     approval = approvals.get(approval_id) if len(approval_id) <= _ID_MAX else None
-    if approval is None or not _sees(principal, approval.conversation):
+    config = await _config(principal)
+    if approval is None or not _sees(principal, approval.conversation, config):
         # One already closed from a conversation the caller cannot see is also a 404.
         recent = approvals.recently_resolved(approval_id) if approval is None else None
-        if recent is not None and _sees(principal, recent):
+        if recent is not None and _sees(principal, recent, config):
             raise _error(409, "already_resolved")
         raise _error(404, "approval_not_found")
     conversation = approval.conversation

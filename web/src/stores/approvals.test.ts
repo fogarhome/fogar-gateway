@@ -57,6 +57,39 @@ describe('la bandeja de aprobaciones', () => {
     expect(list).toHaveBeenCalledTimes(2) // a plain reconnect resumes: no new read
   })
 
+  it('reads the list again when /events comes back after being stopped (a new stream has no replay)', async () => {
+    list.mockResolvedValue([requested('a')])
+    const store = useApprovalsStore()
+    const events = useEventsStore()
+    store.start()
+    events.connection = 'ready'
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1))
+    events.connection = 'stopped' // a 401/403
+    await nextTick()
+    list.mockResolvedValue([requested('a'), requested('b')])
+    events.connection = 'ready' // the panel was opened: `ensure()` made a new stream
+    await vi.waitFor(() => expect(store.board.items.map((a) => a.id)).toEqual(['a', 'b']))
+    expect(list).toHaveBeenCalledTimes(2)
+  })
+
+  it('a read that was on its way when /events stopped does not count for the stream that follows', async () => {
+    let finish: (v: unknown[]) => void = () => {}
+    list.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+    list.mockResolvedValue([requested('a'), requested('b')])
+    const store = useApprovalsStore()
+    const events = useEventsStore()
+    store.start()
+    events.connection = 'ready'
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1)) // in flight
+    events.connection = 'stopped'
+    await nextTick()
+    events.connection = 'ready' // reopened while the first read is still pending
+    await nextTick()
+    finish([requested('a')])
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2)) // read again, not taken as done
+    await vi.waitFor(() => expect(store.board.items.map((a) => a.id)).toEqual(['a', 'b']))
+  })
+
   it('answers with the chat rules and stops on sign-out', async () => {
     list.mockResolvedValue([requested('a')])
     post.mockRejectedValue(new ApiError('forbidden', 403, 'missing_scope'))

@@ -275,6 +275,8 @@ class TranscriberClient:
                         await on_transcription_callback(text, False)
 
                 elif t_msg.type == "final":
+                    # `text` (cleaned by the transcriber rules), never `raw_text`: it is what the person
+                    # sees and what the vocabulary learning pairs with the message they send.
                     text = (t_msg.text or "").strip()
                     self._confirmed, self._last_partial = "", None
                     # shortcut: a server-ended utterance that also lost audio carries the loss

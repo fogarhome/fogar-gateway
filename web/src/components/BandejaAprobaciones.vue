@@ -7,10 +7,12 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { isOpen } from '@/lib/approvals'
 import { useApprovalsStore } from '@/stores/approvals'
+import { useEventsStore } from '@/stores/events'
 import ApprovalCard from './ApprovalCard.vue'
 
 const props = defineProps<{ donde: string }>()
 const store = useApprovalsStore()
+const events = useEventsStore()
 const route = useRoute()
 
 const segundo = ref(Date.now())
@@ -49,11 +51,13 @@ watch(() => route.fullPath, () => (abierto.value = false))
 // A new request is announced here unless its conversation is open: there the chat already says it.
 // Decided when it arrives, so changing page does not read an old one again.
 const aviso = ref('')
+const announceHigh = ref(false)
 watch(
   () => store.board.announced,
   () => {
     const ultima = store.board.items.at(-1)
     aviso.value = ultima && ultima.conversation !== route.params.id ? store.board.announcement : ''
+    announceHigh.value = store.board.announcedHigh // not the last item: a load can add several
   },
 )
 
@@ -64,6 +68,7 @@ function cerrar(devolverFoco = true): void {
 async function alternar(): Promise<void> {
   abierto.value = !abierto.value
   if (abierto.value) {
+    events.ensure() // a 401/403 stopped the stream for good: opening the panel is the retry
     await nextTick()
     panel.value?.focus()
   }
@@ -81,7 +86,9 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="bandeja" :class="{ vacia: !n && !abierto }">
-    <span class="fg-solo-lector" aria-live="assertive"><span :key="store.board.announced">{{ aviso }}</span></span>
+    <!-- Only a high-risk request interrupts the screen reader; a normal one waits its turn. -->
+    <span class="fg-solo-lector" aria-live="assertive"><span :key="store.board.announced">{{ announceHigh ? aviso : '' }}</span></span>
+    <span class="fg-solo-lector" aria-live="polite"><span :key="store.board.announced">{{ announceHigh ? '' : aviso }}</span></span>
     <button
       v-if="n || abierto"
       ref="boton"

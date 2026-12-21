@@ -81,10 +81,13 @@ export class ApprovalBoard {
   announcement = ''
   /** Bumped on every announcement, so the same sentence twice is still read (the view keys on it). */
   announced = 0
+  /** Whether the last announcement includes a high-risk request (the view reads it, not the last item). */
+  announcedHigh = false
   private closed = new Set<string>()
 
-  private announce(text: string): void {
+  private announce(text: string, high: boolean): void {
     this.announcement = text
+    this.announcedHigh = high
     this.announced += 1
   }
 
@@ -108,7 +111,7 @@ export class ApprovalBoard {
       error: null,
       anchor,
     })
-    if (announce) this.announce(`Fogar pide permiso: ${r.title}.`)
+    if (announce) this.announce(`Fogar pide permiso: ${r.title}.`, r.risk === 'high')
     return true
   }
 
@@ -137,10 +140,14 @@ export class ApprovalBoard {
     const stale = new Set(knownBefore)
     const pending = new Set<string>()
     const added: string[] = []
+    let high = false
     for (const item of list) {
       if (isRequested(item)) {
         pending.add(item.id)
-        if (this.add(item, false)) added.push(item.title)
+        if (this.add(item, false)) {
+          added.push(item.title)
+          high ||= item.risk === 'high'
+        }
       }
     }
     for (const item of this.items) {
@@ -150,8 +157,8 @@ export class ApprovalBoard {
         this.closed.add(item.id)
       }
     }
-    if (added.length === 1) this.announce(`Fogar pide permiso: ${added[0]}.`)
-    else if (added.length > 1) this.announce(`Fogar pide permiso para ${added.length} cosas.`)
+    if (added.length === 1) this.announce(`Fogar pide permiso: ${added[0]}.`, high)
+    else if (added.length > 1) this.announce(`Fogar pide permiso para ${added.length} cosas.`, high)
   }
 
   get pending(): Approval[] {
