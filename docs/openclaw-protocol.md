@@ -736,7 +736,8 @@ and the computed wait are logged (the first retry of a `connect()` at INFO, the 
 never `message` or `details`. Side effect: the lifespan's first `connect()` can hold the
 gateway's startup (port 8004 still closed) for up to those 30 s while OpenClaw boots; that is why
 `fogar-gw install|start|restart`, and `fogar-gw config set` when it restarts the service, wait up
-to 45 s for `/healthz` (`HEALTH_TIMEOUT_S`).
+to 120 s for `/healthz` (`HEALTH_TIMEOUT_S`; 45 s until 2026-12-21, when a slow first boot
+after an update outlasted it).
 
 The `connect` frame also carries `client.displayName: "fogar-gateway"` since this date. The
 `client` object is closed (`additionalProperties: false`), but `displayName` is an optional

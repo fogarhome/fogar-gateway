@@ -79,7 +79,7 @@ def _check_db(path: Path | None, url: str) -> Check:
             "si ya tenías una, copia aquí su gateway.db.",
         )
     try:
-        con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+        con = sqlite3.connect(paths.sqlite_ro_uri(path), uri=True)
         try:
             row = con.execute("SELECT version_num FROM alembic_version").fetchone()
         finally:
@@ -254,7 +254,7 @@ def _check_owner(path: Path | None) -> Check | None:
     if path is None or not path.is_file():
         return None
     try:
-        con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+        con = sqlite3.connect(paths.sqlite_ro_uri(path), uri=True)
         try:
             owners = con.execute(
                 "SELECT count(*) FROM memberships m JOIN users u ON u.id = m.user_id "

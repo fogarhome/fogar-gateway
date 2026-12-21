@@ -174,3 +174,30 @@ def test_doctor_runs_even_if_the_restart_fails(shell, tmp_path):
     assert r.stdout.startswith("--yes|restart|")
     assert "no arranca" in r.stdout
     assert r.stdout.endswith("doctor|<1>")
+
+
+@pytest.mark.parametrize("shell", sorted({s for s in (shutil.which("dash"), shutil.which("sh")) if s}))
+def test_restart_still_starting_is_not_a_failure(shell, tmp_path):
+    """green-house, 2026-12-21: `restart` sale con 4 si el servicio sigue vivo sin responder aún;
+    el instalador no dice que no arranca ni sale con error."""
+    unit = tmp_path / "fogar-gateway.service"
+    unit.write_text("[Service]\nExecStart=/opt/fogar-gw serve\n", encoding="utf-8")
+    stub = tmp_path / "bin" / "fogar-gw"
+    stub.parent.mkdir()
+    stub.write_text('#!/bin/sh\nprintf "%s|" "$@"\n[ "$2" != restart ] || exit 4\n', encoding="utf-8")
+    stub.chmod(0o755)
+    env = {"PATH": f"{stub.parent}:/usr/bin:/bin", "FOGAR_INSTALL_LIB": "1", "UNIT": str(unit),
+           "LANG": "C"}
+    r = subprocess.run(
+        [shell, "-c", f'. "{INSTALL_SH}"\nset -eu\nlang=es\nrestart_and_doctor "$UNIT"\n'
+         'printf "<%s>" "$not_started"'],
+        env=env, capture_output=True, text=True, encoding="utf-8", timeout=20, check=False,
+    )
+    assert r.returncode == 0, r.stderr
+    assert "sigue arrancando" in r.stdout and "no arranca" not in r.stdout
+    assert r.stdout.endswith("doctor|<>")
+
+
+def test_install_precompiles_bytecode():
+    """Sin .pyc, el primer arranque tras actualizar compila con el servicio parado (46 s)."""
+    assert 'uv tool install --reinstall --compile-bytecode "$spec"' in INSTALL_SH.read_text()

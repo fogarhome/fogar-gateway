@@ -61,9 +61,14 @@ unit_doctor() {
 
 # Tras actualizar: reinicia y pasa doctor también si no arranca (p. ej. un ajuste que la versión
 # nueva ya no acepta), para que diga qué corregir (F-r7-2). Deja not_started=1 si no arrancó.
+# Salida 4 de restart: sigue en marcha pero aún no responde; no es un fallo.
 restart_and_doctor() {
   not_started=
-  if ! fogar-gw --yes restart; then
+  restart_status=0
+  fogar-gw --yes restart || restart_status=$?
+  if [ "$restart_status" -eq 4 ]; then
+    say "$(t "El servicio sigue arrancando; compruébalo en un momento con \`fogar-gw status\`." "The service is still starting; check it in a moment with \`fogar-gw status\`.")"
+  elif [ "$restart_status" -ne 0 ]; then
     not_started=1
     say "$(t "El servicio no arranca con la versión nueva: corrige lo que marca el diagnóstico (abajo) con \`fogar-gw config set\` o \`config unset\` y luego \`fogar-gw restart\`." "The service does not start with the new version: fix what the diagnosis reports (below) with \`fogar-gw config set\` or \`config unset\`, then \`fogar-gw restart\`.")"
   fi
@@ -163,7 +168,9 @@ main() {
     constraints=$REPO/releases/download/v$version/constraints.txt
     say "$(t "Instalando fogar-gateway v$version…" "Installing fogar-gateway v$version…")"
   fi
-  uv tool install --reinstall "$spec" -c "$constraints"
+  # --compile-bytecode: sin él, el primer arranque compila cientos de .pyc con el servicio
+  # parado (46 s en green-house, 2026-12-21) y `restart` lo daba por caído.
+  uv tool install --reinstall --compile-bytecode "$spec" -c "$constraints"
   # Con el PATH del usuario: si ya lleva el directorio, update-shell no cambia nada. Si no
   # reconoce la shell, falla con su motivo; no impide seguir (aquí el PATH se fija abajo).
   uv_bin=$(command -v uv)

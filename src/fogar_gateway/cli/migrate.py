@@ -34,7 +34,7 @@ _ADD_RE = re.compile(rf"\s*(?:export\s+)?{ADD[0]}\s*=", re.IGNORECASE)
 def _ro(path: Path) -> Any:
     import sqlite3
 
-    return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    return sqlite3.connect(paths.sqlite_ro_uri(path), uri=True)
 
 
 def _source_revision(db: Path) -> str | None:
