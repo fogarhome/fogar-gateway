@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.20.0](https://github.com/fogarhome/fogar-gateway/compare/v5.19.1...v5.20.0) (2026-12-21)
+
+### Features
+
+* **dictado:** una toma dura hasta 5 minutos ([#589](https://github.com/fogarhome/fogar-gateway/issues/589)) ([2463368](https://github.com/fogarhome/fogar-gateway/commit/24633681cdb941953b65b9532e7e33e473f63d15)), references [fogarhome/fogar-agent#101](https://github.com/fogarhome/fogar-agent/issues/101)
+
 ## [5.19.1](https://github.com/fogarhome/fogar-gateway/compare/v5.19.0...v5.19.1) (2026-12-21)
 
 ### Bug Fixes
