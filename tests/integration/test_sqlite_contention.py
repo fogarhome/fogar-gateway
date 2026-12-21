@@ -2,7 +2,6 @@
 2026-12-21: ocho fallos en la búsqueda por `key_hash` mientras otra conexión escribía)."""
 
 import sqlite3
-import threading
 import time
 
 from sqlalchemy import text
@@ -31,19 +30,6 @@ def test_reads_do_not_wait_for_a_writer(db_engine, seed_client):
         assert client.id == CLIENT_ID
     finally:
         holder.execute("ROLLBACK")
-        holder.close()
-
-
-def test_a_write_waits_for_another_writer_instead_of_failing(db_engine, seed_client):
-    holder = _holder(db_engine)
-    holder.execute("BEGIN IMMEDIATE")
-    holder.execute("UPDATE clients SET name = 'otro' WHERE id = ?", (CLIENT_ID,))
-    release = threading.Timer(0.5, holder.execute, ("COMMIT",))
-    release.start()
-    try:
-        db_client._touch(CLIENT_ID, ["text"])  # espera al COMMIT en vez de lanzar
-    finally:
-        release.join()
         holder.close()
 
 

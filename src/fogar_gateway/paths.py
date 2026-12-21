@@ -51,3 +51,12 @@ def sqlite_file(url: str) -> Path | None:
     if not m or not m.group(2) or m.group(2) == ":memory:":
         return None
     return Path(unquote(m.group(2)))
+
+
+def sqlite_ro_uri(path: Path) -> str:
+    """URI para leer `gateway.db` sin escribir nada al lado. La BD va en WAL: una conexión `ro`
+    normal crearía `-wal` y `-shm` (y falla si no puede). Sin `-wal`, el gateway está parado y lo
+    cerró limpio, así que `immutable=1` lee todo; con `-wal` (en marcha o tras una caída) se lee
+    como siempre, para no perder lo que haya en él."""
+    uri = path.resolve().as_uri() + "?mode=ro"
+    return uri if path.with_name(path.name + "-wal").exists() else uri + "&immutable=1"

@@ -716,7 +716,7 @@ def _run(ctx: click.Context, out: Out, answers: Any, no_service: bool = False) -
                     "reinicias para aplicar lo nuevo de config.env.", MUTED)
     elif not service.unit_path().exists():
         with _busy(out, "Instalando y arrancando el servicio…"), _hidden(out):
-            ctx.invoke(service.install)
+            _still_starting_waits(ctx, out, lambda: ctx.invoke(service.install))
         if styled:
             out.ok("Servicio instalado y en marcha (se arranca solo con el equipo).")
     else:
@@ -746,6 +746,27 @@ def _voice(out: Out, answers: Any) -> None:
     _fallback_step(out, answers, verified)
 
 
+def _still_starting_waits(ctx: click.Context, out: Out, start: Callable[[], None]) -> None:
+    """Lo que sigue habla con el gateway: si aún arranca (salida 4), espera otro plazo; si
+    tampoco basta, se para diciendo cómo seguir (lo hecho queda en config.env)."""
+    from fogar_gateway.cli import service
+
+    try:
+        start()
+    except api.ApiError as e:
+        if e.exit_code != service.STILL_STARTING_EXIT:
+            raise
+        out.note("El servicio sigue arrancando; espero un poco más…")
+        try:
+            service.wait_healthy(ctx.find_root().obj["url"])
+        except api.ApiError as again:
+            if again.exit_code != service.STILL_STARTING_EXIT:
+                raise
+            raise api.ApiError(f"{again.message} Cuando responda, vuelve a lanzar "
+                               "`fogar-gw onboard`: lo ya configurado queda guardado.",
+                               again.exit_code) from None
+
+
 def _restart_if_changed(ctx: click.Context, out: Out, answers: Any, before: bytes) -> None:
     """The service is installed: restart it only if config.env changed (and, with a terminal,
     after asking), so a rerun without changes never cuts open sessions."""
@@ -756,7 +777,7 @@ def _restart_if_changed(ctx: click.Context, out: Out, answers: Any, before: byte
     # Nunca el confirm() de `fogar-gw restart`: sin terminal saldría con 2 y config.env escrito.
     elif answers or _ask("confirm", "Reinicio el servicio para aplicarlo; se cortarán las "
                          "sesiones abiertas. ¿Sigo?", default=True):
-        service._verb(ctx, "restart", "restarted", wait=True)
+        _still_starting_waits(ctx, out, lambda: service._verb(ctx, "restart", "restarted", wait=True))
     else:
         out.message("Sin reiniciar: lo nuevo se aplica con `fogar-gw restart`.", MUTED)
 

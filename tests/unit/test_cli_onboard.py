@@ -1629,3 +1629,29 @@ def test_failed_check_on_a_new_base_still_offers_off(gw, tty):
     (menu_kw,) = asked(tty, "select", "¿Qué hago?")
     assert titles(menu_kw)[-1] == "ahora no" and menu_kw.get("default") is None
     assert dotenv_values(gw.env)["STT_PROVIDER"] == "off"
+
+
+def test_still_starting_waits_another_round_before_going_on(monkeypatch):
+    """Salida 4 al instalar o reiniciar: el asistente espera otro plazo antes de crear la cuenta."""
+    from types import SimpleNamespace
+
+    from fogar_gateway.cli import onboard, service
+    from fogar_gateway.cli.api import ApiError
+
+    waits: list[str] = []
+    monkeypatch.setattr(service, "wait_healthy", waits.append)
+    ctx = SimpleNamespace(find_root=lambda: SimpleNamespace(obj={"url": "http://127.0.0.1:8004"}))
+    out = SimpleNamespace(note=lambda text: None)
+
+    def still_starting() -> None:
+        raise ApiError("sigue en marcha", service.STILL_STARTING_EXIT)
+
+    onboard._still_starting_waits(ctx, out, still_starting)
+    assert waits == ["http://127.0.0.1:8004"]
+
+    def broken() -> None:
+        raise ApiError("no arranca", 1)
+
+    with pytest.raises(ApiError) as e:
+        onboard._still_starting_waits(ctx, out, broken)
+    assert e.value.exit_code == 1 and waits == ["http://127.0.0.1:8004"]

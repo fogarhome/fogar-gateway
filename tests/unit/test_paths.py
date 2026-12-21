@@ -58,3 +58,25 @@ def test_uri_characters_in_home_reach_sqlalchemy_intact(monkeypatch, tmp_path):
     url = paths.absolute_database_url("sqlite:///data/gateway.db")
     assert make_url(url).database == str(home / "data" / "gateway.db")
     assert paths.sqlite_file(url) == home / "data" / "gateway.db"
+
+
+def test_sqlite_ro_uri_reads_without_leaving_files_and_sees_the_wal(tmp_path):
+    """La BD va en WAL: leerla en solo lectura no deja `-wal`/`-shm` al lado si está cerrada, y
+    con el gateway en marcha (hay `-wal`) ve también lo que aún no pasó al fichero."""
+    import sqlite3
+
+    db = tmp_path / "gateway.db"
+    writer = sqlite3.connect(db)
+    writer.execute("PRAGMA journal_mode=WAL")
+    writer.execute("CREATE TABLE t (x)")
+    writer.execute("INSERT INTO t VALUES (1)")
+    writer.commit()
+    con = sqlite3.connect(paths.sqlite_ro_uri(db), uri=True)  # con el escritor abierto
+    assert con.execute("SELECT count(*) FROM t").fetchone() == (1,)
+    con.close()
+    writer.close()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["gateway.db"]
+    con = sqlite3.connect(paths.sqlite_ro_uri(db), uri=True)  # cerrada: immutable
+    assert con.execute("SELECT count(*) FROM t").fetchone() == (1,)
+    con.close()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["gateway.db"]

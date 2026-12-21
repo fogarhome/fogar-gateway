@@ -30,8 +30,8 @@ def _sqlite_pragmas(dbapi_connection, _record) -> None:
 
     - `busy_timeout` primero, para que el cambio a WAL también espere.
     - WAL (se guarda en el fichero): una lectura nunca espera a una escritura ni la bloquea; solo
-      dos escrituras se turnan. `synchronous=NORMAL` es lo seguro con WAL y ahorra un fsync por
-      commit (un apagón puede perder el último commit, nunca corromper la BD).
+      dos escrituras se turnan. `synchronous` se queda en FULL (el de SQLite): con NORMAL, un
+      apagón podría perder claves recién entregadas por `/pair` o `rotate-key`.
     - Claves foráneas (M19): SQLite no las aplica por defecto, y `conversations.client_id` borra
       en cascada con su cliente y rechaza un cliente que no existe. Las migraciones las
       desactivan en su conexión (migrations/env.py).
@@ -40,7 +40,6 @@ def _sqlite_pragmas(dbapi_connection, _record) -> None:
         cursor = dbapi_connection.cursor()
         cursor.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_S * 1000}")
         cursor.execute("PRAGMA journal_mode=WAL")
-        cursor.execute("PRAGMA synchronous=NORMAL")
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()
 

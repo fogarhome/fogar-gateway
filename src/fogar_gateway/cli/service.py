@@ -216,7 +216,7 @@ def wait_healthy(url: str) -> None:
         if restarts is None:
             restarts = state.get("NRestarts", "")
         if (state.get("ActiveState") in ("failed", "inactive")
-                or state.get("SubState") == "auto-restart"
+                or state.get("SubState", "").startswith("auto-restart")
                 or state.get("NRestarts", "") != restarts):
             raise ApiError("El servicio no arranca: el proceso se ha parado. "
                            "Mira los registros con `fogar-gw logs -n 50`.", 1)
