@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.19.1](https://github.com/fogarhome/fogar-gateway/compare/v5.19.0...v5.19.1) (2026-12-21)
+
+### Bug Fixes
+
+* arranque tras actualizar sin falso fallo ni database is locked ([#588](https://github.com/fogarhome/fogar-gateway/issues/588)) ([6ecea13](https://github.com/fogarhome/fogar-gateway/commit/6ecea1381953b9226107c881ed416f6efd85bab0))
+
 ## [5.19.0](https://github.com/fogarhome/fogar-gateway/compare/v5.18.0...v5.19.0) (2026-12-21)
 
 ### Features
