@@ -415,6 +415,7 @@ class TitleCache:
 
     def __init__(self) -> None:
         self._titles: dict[str, str] = {}
+        self._groups: dict[str, str] = {}  # sessionKey → `category` (su grupo en OpenClaw)
         self._at: float | None = None
         self._failed_at: float | None = None
         self._fetch: asyncio.Task | None = None
@@ -437,8 +438,20 @@ class TitleCache:
             self._failed_at = time.monotonic()
             return {}
         self._titles = {r["key"]: t for r in rows if (t := session_title(r)) is not None}
+        self._groups = {r["key"]: g for r in rows if (g := session_group(r)) is not None}
         self._at, self._failed_at = time.monotonic(), None
         return self._titles
+
+    @property
+    def groups(self) -> dict[str, str]:
+        """El grupo de cada sesión, de la misma lectura que `get` (vacío si la última falló)."""
+        return {} if self._failed_at is not None else self._groups
+
+    def forget(self) -> None:
+        """Tras cambiar un grupo: la próxima lista vuelve a leer `sessions.list`.
+        shortcut: una lectura ya en vuelo puede traer el estado anterior; si molesta, una
+        generación que descarte las lecturas empezadas antes del cambio."""
+        self._at = None
 
     async def aclose(self) -> None:
         async with Teardown("títulos de conversaciones") as td:
@@ -453,6 +466,12 @@ def session_title(row: dict) -> str | None:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return None
+
+
+def session_group(row: dict) -> str | None:
+    """El grupo de una fila de `sessions.list` (`category`; OpenClaw la omite sin grupo), o None."""
+    value = row.get("category")
+    return value if isinstance(value, str) and value else None
 
 
 # OpenClaw 2026.12.5 (paquete, sin comprobar en vivo) acepta estas grafías antiguas.

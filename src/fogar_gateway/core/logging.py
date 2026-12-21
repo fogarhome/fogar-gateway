@@ -69,13 +69,16 @@ class WebSocketFrameFilter(logging.Filter):
 
 class HaEntityAccessFilter(logging.Filter):
     """Quita el `entity_id` del log de acceso de uvicorn (#464): es contenido de Home Assistant
-    y va en la URL de `/home/ha/entities/…/actions` y `/home/ha/policies/…`. Todo lo que sigue
+    y va en la URL de `/home/ha/entities/…/actions` y `/home/ha/policies/…`; y el nombre de un grupo
+    de conversaciones (`/conversations/groups/…`). Todo lo que sigue
     al prefijo se enmascara (el id puede traer barras) y la query se quita, sea cual sea el
     estado de la respuesta. Nunca descarta el registro."""
 
     _MASKS = (
         ("/home/ha/entities/", "/home/ha/entities/-/actions"),
         ("/home/ha/policies/", "/home/ha/policies/-"),
+        # The name of a conversation group (user text) in `PATCH`/`DELETE /conversations/groups/…`.
+        ("/conversations/groups/", "/conversations/groups/-"),
     )
 
     def filter(self, record: logging.LogRecord) -> bool:

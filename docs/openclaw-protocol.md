@@ -948,7 +948,8 @@ sessions with `chat.send` (no model credentials, so each run failed with `chat` 
 and **read** in the package source (`SessionsListParamsSchema`, `ChatHistoryParamsSchema`,
 `deriveSessionTitle`, `docs/gateway/protocol/rpc-session-control.md`). Both are `operator.read`.
 The gateway uses them only through `OpenClawClient.request`, which refuses any method outside
-`READ_METHODS` (`sessions.list`, `chat.history`): no admin method is called in M19. Since #480 it
+`READ_METHODS` (`sessions.list`, `chat.history`): no admin method is called in M19 (5.18 adds the
+group methods, see "Session groups"). Since #480 it
 also allows the four `PLUGIN_METHODS` (`fogar.*`, `operator.write`; see "The Fogar plugin").
 
 **`sessions.list`** — params (closed schema): `limit` (≥1; default bounded, 100 observed as
@@ -1954,8 +1955,46 @@ with the connection alive):
 Never in a log: call arguments, results, profile labels or descriptions (types, codes, tool names
 and lengths at DEBUG only).
 
+## Session groups: `category` and `sessions.groups.*` (2026-12-21, read in package 2026.11.6)
+
+**Read** in the 2026.11.6 package source (`dist/sessions-groups-*.mjs`, `session-groups-*.mjs`,
+`sessions-*.mjs` schemas, `core-method-policy-*.mjs`) and `docs/gateway/protocol/rpc-session-control.md`.
+2026.12.14 was read later by another session (docs and dist). **Checked live** on green-house
+(2026.12.17, read-only `openclaw gateway call`, 2026-12-21): `sessions.list` rows and
+`sessions.groups.list`; the patch error and method scopes read in its dist.
+
+- **Membership** is each session's `category` (`SessionLabelString`: 1–512, JS length). The
+  stored entry omits it when ungrouped (`session-row-projection`: `category` only if not null);
+  `sessions.list` rows carry it as `category` (a string) only when the session is grouped
+  (seen live, 2026.12.17).
+- **`sessions.patch`** `{key, category: string | null}` (`operator.write`: "session organization
+  fields"); `null` clears it. `expectedSessionId` is required only for archive/restore/snooze/wake,
+  **not** for `category`. A category not in the catalog is registered by the server
+  (`ensureSessionGroupRegistered`). Patching a key with no session yet is rejected
+  (`Session not found.`, `sessions-mutations-*.mjs`, 2026.12.17); the gateway answers 502
+  `orchestrator_error`, so a Fogar conversation can only be grouped after its first message.
+- **Catalog** (gateway-wide, not per user): `sessions.groups.list {}` (`operator.read`) →
+  `{groups: [{name, position}], sectionOrder?}`; `.rename {name, to}` and `.delete {name}`
+  (`operator.write`) → `{ok: true, groups, sectionOrder?, updatedSessions?}`, rewriting (or
+  clearing) the `category` of every member session server-side; unknown name → `INVALID_REQUEST`.
+  `.put {names, sectionOrder?}` replaces the list (refuses to drop a non-empty group);
+  `.defaults`/`.update` hold per-group working directories. All since ≤ 2026.7 in the core method table
+  (`core-method-policy-*.mjs`, 2026.12.17), which also lists `.create` since 2026.10.
+- **`sessions.groups.create {name}`** (2026.12.x; not in 2026.11.6): appends without overwriting;
+  closed params `{name}`, result `{ok: true, groups: [{name, position}], sectionOrder?}` (read in
+  the 2026.12.14 docs and dist, 2026-12-21). The gateway still re-reads `sessions.groups.list`.
+- Every change emits `sessions.changed` with `reason: "groups"` (rename/delete also per session).
+
+**How the gateway uses them (5.18):** `request()` allows `GROUP_METHODS` =
+`sessions.groups.list|create|rename|delete` and `sessions.patch`, never `.put`, `.defaults` or
+`.update`, and refuses (`ValueError`) a `sessions.patch` whose params are not exactly
+`{key, category}`, so no client field (model, archive, admin overrides) can ride along. The
+conversation's `category` comes from the same `sessions.list` read as its title. `sessions.changed`
+stays in `IGNORED_EVENTS`: a group change does not reach `/events` yet.
+
 ## Change log of this file
 
+- **2026-12-21**: "Session groups": `category`, `sessions.groups.*` and how the gateway uses them.
 - **2026-12-08**: the `ha` family (`ha_overview`, `ha_search`, `ha_act`), the first gateway-served
   tools.
 
