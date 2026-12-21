@@ -53,6 +53,52 @@ def test_ready_transcriber_down_returns_200_degraded(client, mock_services):
     assert body["services"]["transcriber"] == "unavailable"
 
 
+def test_ready_is_cached_for_a_few_seconds(client, mock_services, mock_orchestrator, monkeypatch):
+    """#338: a public GET must not probe the services every time; it does again after the TTL."""
+    from fogar_gateway.api import health_routes
+
+    mock_orchestrator.ping = AsyncMock(return_value=True)
+    probe = mock_services.get("http://localhost:8005/ready")
+    first = client.get("/ready")
+    second = client.get("/ready")
+    assert second.json() == first.json()
+    assert mock_orchestrator.ping.await_count == 1
+    assert probe.call_count == 1
+
+    monkeypatch.setattr(health_routes, "READY_TTL_S", 0.0)
+    client.get("/ready")
+    assert mock_orchestrator.ping.await_count == 2
+    assert probe.call_count == 2
+
+
+def test_ready_cache_keeps_the_503(client, mock_orchestrator):
+    mock_orchestrator.ping = AsyncMock(return_value=False)
+    assert client.get("/ready").status_code == 503
+    assert client.get("/ready").status_code == 503
+    assert mock_orchestrator.ping.await_count == 1
+
+
+def test_concurrent_ready_requests_share_one_probe(client, mock_orchestrator):
+    """#338: with a slow outage every GET that arrives while the probe runs must wait for it,
+    not start its own."""
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    calls = 0
+
+    async def slow_ping():
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.5)
+        return False
+
+    mock_orchestrator.ping = slow_ping
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        responses = list(pool.map(lambda _: client.get("/ready"), range(3)))
+    assert [r.status_code for r in responses] == [503, 503, 503]
+    assert calls == 1
+
+
 def test_lifespan_runs_migrations(client, _skip_lifespan_migrations):
     # The fixture stubs run_migrations out; this pins that startup still calls it.
     assert _skip_lifespan_migrations == [None]

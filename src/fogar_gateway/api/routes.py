@@ -1,5 +1,6 @@
 import json
 import logging
+import secrets
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket
@@ -183,7 +184,8 @@ async def gateway_websocket(websocket: WebSocket):
         return
     resolved_agent = conversation.current.agent
 
-    session_id = f"{client.id}:{int(time.time() * 1000)}"
+    # Random suffix: two handshakes of one client in the same millisecond must not share an id (#336).
+    session_id = f"{client.id}:{int(time.time() * 1000)}-{secrets.token_hex(3)}"
     session_registry = app_state.session_registry
     # One outbound path per session: sender -> tracker -> bridge (issue #130 S1); a client
     # that stops reading is dropped (issue #130 S2).
