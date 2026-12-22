@@ -308,8 +308,8 @@ def test_burned_codes_leave_one_row_each_without_the_code(client, world, db_engi
         assert client.post("/pair", json={"code": wrong}).status_code == 400
     rows = _rows(db_engine, "pairing.burn")
     assert sorted(r.resource_id for r in rows) == sorted([a["id"], b["id"]])
-    assert {(r.effect, r.resource_type, r.actor_kind, r.device_id) for r in rows} == {
-        ("allow", "pairing", "unknown", None)}
+    assert {(r.effect, r.reason, r.resource_type, r.actor_kind, r.device_id) for r in rows} == {
+        ("deny", "burned_by_failures", "pairing", "unknown", None)}
     assert {json.loads(r.detail)["origin"] for r in rows} <= {"loopback", "lan", "other", "unattributed"}
     text = _text(_rows(db_engine))
     assert a["code"] not in text and b["code"] not in text and wrong not in text

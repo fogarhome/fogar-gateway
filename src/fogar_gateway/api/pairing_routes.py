@@ -194,7 +194,7 @@ def pair(
         )
         for burned_id in e.burned_ids:  # one row per code, so the admin can see which ones died
             rows.add_task(
-                audit_sync, who, Decision("allow", None, _BURN.level, _BURN.id),
+                audit_sync, who, Decision("deny", "burned_by_failures", _BURN.level, _BURN.id),
                 resource_type="pairing", resource_id=burned_id, detail=origin,
             )
         logger.warning(
