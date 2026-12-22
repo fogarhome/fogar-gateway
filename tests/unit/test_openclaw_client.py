@@ -51,16 +51,30 @@ async def test_request_allows_plugin_methods_only():
     assert exc.value.upstream_code is None
 
 
-async def test_sessions_patch_only_ever_carries_key_and_category():
-    """`sessions.patch` also changes the model, archive and admin fields: only the group goes."""
+async def test_sessions_patch_only_ever_carries_the_group_or_the_auto_title():
+    """`sessions.patch` also changes the model, archive and admin fields: only the group
+    (`category`) and the automatic title (`autoLabel`) go, and never both at once (#451, C4)."""
     assert "sessions.groups.put" not in GROUP_METHODS  # replaces the whole catalog: never
     client = _client()
     for params in ({"key": "k", "category": "x", "model": "m"}, {"key": "k", "archived": True},
-                   {"key": "k"}, {"category": "x"}, {"key": "k", "category": None, "label": "y"}):
+                   {"key": "k"}, {"category": "x"}, {"key": "k", "category": None, "label": "y"},
+                   {"key": "k", "autoLabel": "t", "model": "m"}, {"key": "k", "label": "t"},
+                   {"key": "k", "displayName": "t"}, {"key": "k", "autoLabel": "t", "category": "x"},
+                   {"autoLabel": "t"}):
         with pytest.raises(ValueError):
             await client.request("sessions.patch", params)
+    for params in ({"key": "k", "category": None}, {"key": "k", "autoLabel": "Title"}):
+        with pytest.raises(OrchestratorRequestError):  # allowed: only the missing connection stops it
+            await client.request("sessions.patch", params)
+
+
+async def test_title_prepare_is_allowed_and_nothing_else_of_its_family():
+    client = _client()
     with pytest.raises(OrchestratorRequestError):  # allowed: only the missing connection stops it
-        await client.request("sessions.patch", {"key": "k", "category": None})
+        await client.request("sessions.title.prepare", {"agentId": "main", "message": "hi"})
+    for method in ("sessions.title.set", "sessions.create", "sessions.title"):
+        with pytest.raises(ValueError):
+            await client.request(method, {})
 
 
 async def test_plugin_method_payload_round_trip():
