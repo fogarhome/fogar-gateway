@@ -462,7 +462,9 @@ class TitleCache:
 
     def forget(self) -> None:
         """After a group or a title changed: the next list reads `sessions.list` again. A read
-        already in flight may carry the old state: it is neither kept nor joined."""
+        already in flight may carry the old state: it is neither kept nor joined.
+        shortcut: that read keeps running orphaned (`aclose` only cancels the latest one) until
+        its own request timeout; if shutdown ever waits on it, keep every read and cancel them all."""
         self._at = None
         self._generation += 1
         self._fetch = None
@@ -488,6 +490,8 @@ TITLE_MAX_CHARS = 60
 TITLE_SOURCE_MAX_CHARS = 1000
 # The utility model answers in a few seconds; a stuck one must not hold the task for long.
 TITLE_PREPARE_TIMEOUT_S = 20.0
+# shortcut: an abbreviation such as «e.g.» or «p. ej.» ends the sentence early; add a list of
+# them if titles come out cut in the middle.
 _SENTENCE_END = re.compile(r"[.!?…]+(?:\s|$)")
 
 
