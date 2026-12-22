@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.20.1](https://github.com/fogarhome/fogar-gateway/compare/v5.20.0...v5.20.1) (2026-12-22)
+
+### Bug Fixes
+
+* **pairing:** flag and audit pairing codes burned by failed attempts ([#340](https://github.com/fogarhome/fogar-gateway/issues/340)) ([#591](https://github.com/fogarhome/fogar-gateway/issues/591)) ([147e211](https://github.com/fogarhome/fogar-gateway/commit/147e2117982367e0a3a80c8d5d113bf06e204664))
+
 ## [5.20.0](https://github.com/fogarhome/fogar-gateway/compare/v5.19.1...v5.20.0) (2026-12-21)
 
 ### Features
