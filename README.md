@@ -166,7 +166,7 @@ A household device or the machine has no person: every `/me/vocabulary` route an
 | `/home/tools/calls` | GET | Con `home:admin`: el registro de llamadas a herramientas (herramienta, aparato, persona, resultado y `ms`; sin argumentos ni resultados), lo más reciente primero, `?limit=` (1–200, 50 por defecto) y `?before=<id>`. Se guarda 90 días o 10 000 filas |
 | `/home/pairing` | POST | Abrir un código de emparejamiento con la plantilla del cliente (los campos de `POST /home/devices`, nombre opcional y sin clave). La respuesta trae el código, la única vez que se ve. Como mucho 5 abiertos (409) |
 | `/home/pairing` | GET | Códigos abiertos (sin el código) |
-| `/home/pairing/{id}` | GET | Estado de un código: `open`, `used` (con `client_id` y `client_name`), `expired` o `cancelled` |
+| `/home/pairing/{id}` | GET | State of a code: `open`, `used` (with `client_id` and `client_name`), `expired` or `cancelled`; `burned` is `true` when failed attempts at `/pair` cancelled it, not an admin (#340) |
 | `/home/pairing/{id}` | DELETE | Anular un código abierto |
 | `/system/state` | GET | Instantánea viva: versión, uptime, flujos `/system/state/stream` abiertos (`gateway.dashboards`), estado de servicios (el de OpenClaw, con su acceso: `scopes`, `admin`, `auth_method`, `pairing`, `pairing_request_id`, `identity_error`, `device_id` y, para el panel, `approve_command` con el emparejamiento pendiente e `identity_error_text` con `identity_required`; nunca secretos), contadores, una fila por sesión y el anuncio mDNS (`mdns`: `state`, `name`, `addresses`, `port`, `https`, `error`; #472) |
 | `/system/state/stream` | GET | La misma instantánea por SSE cada segundo; cada stream termina solo a los 25 s, el cliente debe reconectar (`EventSource` lo hace solo) |

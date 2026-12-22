@@ -169,7 +169,7 @@ Regla: **el cliente dice qué es** (tipo y formatos) **y el administrador decide
 
 Después abre la sesión normal (§1) con ese `token`.
 
-**Intentos fallidos:** mientras haya códigos abiertos, cada `400` cuenta (un código caducado o ya usado también), sea de quien sea, y al quinto seguido se anulan todos los abiertos (un canje correcto pone la cuenta a 0); el administrador tiene que abrir otro. Es la defensa contra quien intente adivinar, porque `/pair` puede estar expuesto a internet a través de un proxy. El cliente no puede saber cuántos intentos quedan: si tras un `400` el usuario está seguro del código, dile que pida uno nuevo.
+**Intentos fallidos:** mientras haya códigos abiertos, cada `400` cuenta (un código caducado o ya usado también), sea de quien sea, y al quinto seguido se anulan todos los abiertos (un canje correcto pone la cuenta a 0); el administrador tiene que abrir otro. Es la defensa contra quien intente adivinar, porque `/pair` puede estar expuesto a internet a través de un proxy. El cliente no puede saber cuántos intentos quedan: si tras un `400` el usuario está seguro del código, dile que pida uno nuevo. The admin is told (#340): `GET /home/pairing/{id}` shows `burned: true` on each burned code (still `state: cancelled`), `fogar-gw pair` and the panel say so, and the audit gets one `pairing.burn` row per code (origin only, never a code).
 
 ### Iniciar sesión (cliente personal, 4.0)
 
