@@ -31,7 +31,9 @@ from typing import Any
 
 from anyio import from_thread
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
 from sqlmodel import Session, select
+from starlette.background import BackgroundTasks
 
 from fogar_gateway._version import __version__
 from fogar_gateway.api.deps import PUBLIC, current_actor, gate, request_trace_id
@@ -50,7 +52,12 @@ from fogar_gateway.core.network import client_ip_for_log, origin_class
 from fogar_gateway.db.database import get_db_session
 from fogar_gateway.db.models import ClientRecord
 from fogar_gateway.models.admin_schemas import ClientCreate, PairingCreate, PairRequest
-from fogar_gateway.services.audit import AuditUnavailable, add_audit, audit, audit_required_sync
+from fogar_gateway.services.audit import (
+    AuditUnavailable,
+    add_audit,
+    audit_required_sync,
+    audit_sync,
+)
 from fogar_gateway.services.auth import new_key
 from fogar_gateway.services.authz import ACTIONS, Actor, Decision
 from fogar_gateway.services.pairing import InvalidCode, Pairing, PairingFull, PairingStore
@@ -123,12 +130,12 @@ def well_known(request: Request) -> dict[str, Any]:
     }
 
 
-@public_router.post("/pair", status_code=status.HTTP_201_CREATED)
+@public_router.post("/pair", status_code=status.HTTP_201_CREATED, response_model=None)
 def pair(
     body: PairRequest,
     request: Request,
     session: Session = Depends(get_db_session),
-) -> dict[str, Any]:
+) -> dict[str, Any] | JSONResponse:
     offered = body.model_dump(include={"name", "client_type", "output_mode"}, exclude_none=True)
     granted: frozenset[str] = frozenset()
     replaced: list[str] = []
@@ -174,27 +181,29 @@ def pair(
     try:
         record = _store(request).redeem(body.code, create)
     except InvalidCode as e:
-        # Sin lo que se teclee: de un código que no vale solo queda el origen.
-        from_thread.run(partial(
-            audit,
-            Actor("unknown", MEMBER, None, None, None, frozenset(), "http", request_trace_id(request)),
-            Decision("deny", "invalid_credential", _REDEEM.level, _REDEEM.id),
-            detail={"origin": origin_class(request)},
-        ))
-        for burned_id in e.burned_ids:  # one row per code, so the admin can see which ones died (#340)
-            from_thread.run(partial(
-                audit,
-                Actor("unknown", MEMBER, None, None, None, frozenset(), "http", request_trace_id(request)),
-                Decision("allow", None, _BURN.level, _BURN.id),
-                resource_type="pairing", resource_id=burned_id,
-                detail={"origin": origin_class(request)},
-            ))
+        # Never what was typed: for a code that is not valid only the origin is kept.
+        who = Actor("unknown", MEMBER, None, None, None, frozenset(), "http", request_trace_id(request))
+        origin = {"origin": origin_class(request)}
+        # The audit rows are written after the response goes out (#340): a failure that burns the
+        # open codes writes more rows than one that only counts, and doing it before answering
+        # would make the burning attempt measurably slower (a timing oracle on the counter).
+        rows = BackgroundTasks()
+        rows.add_task(
+            audit_sync, who, Decision("deny", "invalid_credential", _REDEEM.level, _REDEEM.id),
+            detail=origin,
+        )
+        for burned_id in e.burned_ids:  # one row per code, so the admin can see which ones died
+            rows.add_task(
+                audit_sync, who, Decision("allow", None, _BURN.level, _BURN.id),
+                resource_type="pairing", resource_id=burned_id, detail=origin,
+            )
         logger.warning(
             "Emparejamiento: código no válido desde %s%s",
             client_ip_for_log(request),
             "; anulados los códigos abiertos tras varios fallos" if e.burned else "",
         )
-        raise HTTPException(status_code=400, detail="invalid or expired code") from None
+        # Same body as the HTTPException it replaces (that path would drop the background rows).
+        return JSONResponse({"detail": "invalid or expired code"}, status_code=400, background=rows)
     logger.info(
         "Emparejamiento: cliente %s creado (fp=%s)", record.id, fingerprint_key(key)
     )

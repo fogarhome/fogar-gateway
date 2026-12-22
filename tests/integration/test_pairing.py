@@ -262,6 +262,34 @@ def test_burned_code_is_visible_to_the_admin_and_told_apart_from_a_cancel(http):
     assert http.get(f"/home/pairing/{_open(http)['id']}", headers=ADMIN).json()["burned"] is False
 
 
+def test_failure_audit_rows_are_written_after_the_response(make_client, monkeypatch):
+    """#340: the burning attempt must not answer slower than a plain wrong code (timing oracle on
+    the failure counter): every audit row of a failed redeem is written once the response is out."""
+    events: list[str] = []
+    monkeypatch.setattr(
+        "fogar_gateway.api.pairing_routes.audit_sync", lambda *a, **k: events.append("audit")
+    )
+
+    async def spy(scope, receive, send):
+        async def mark(message):
+            if message["type"] == "http.response.body" and not message.get("more_body"):
+                events.append("response")
+            await send(message)
+
+        await app(scope, receive, mark)
+
+    make_client()  # wires the app mocks; the spy wraps the same app
+    with TestClient(spy, client=LAN_PEER) as http:
+        a, _b = _open(http), _open(http)
+        events.clear()
+        for _ in range(pairing.MAX_FAILED):
+            assert http.post("/pair", json={"code": _wrong(a["code"])}).status_code == 400
+    # Each failure: its response first, then its rows (the last one also has the burn rows).
+    per_failure = [events[i:i + 2] for i in range(0, 8, 2)]
+    assert all(e == ["response", "audit"] for e in per_failure), events
+    assert events[8:] == ["response", "audit", "audit", "audit"], events
+
+
 def test_create_failure_keeps_code_open(http, monkeypatch, db_engine):
     from fastapi import HTTPException
 
