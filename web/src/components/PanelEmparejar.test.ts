@@ -135,7 +135,7 @@ describe('PanelEmparejar: ningún código queda abierto sin verse', () => {
     expect(el.textContent).not.toContain('caducado')
   })
 
-  it('un código quemado por intentos fallidos lo dice y no lo da por anulado a mano (#340)', async () => {
+  it('a code burned by failed attempts says so and is not shown as cancelled by hand (#340)', async () => {
     openPairing.mockResolvedValue(codigo('c1'))
     getPairing.mockResolvedValue({ ...codigo('c1'), state: 'cancelled', burned: true })
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
@@ -143,7 +143,9 @@ describe('PanelEmparejar: ningún código queda abierto sin verse', () => {
     await flush()
     vi.advanceTimersByTime(2000)
     await flush()
-    expect(el.querySelector('[data-test="quemado"]')?.textContent).toContain('falló el código')
+    const aviso = el.querySelector('[data-test="burned"]')?.textContent
+    expect(aviso).toContain('falló el código')
+    expect(aviso).toContain('/home/audit')
     expect(el.textContent).not.toContain('El código está anulado')
   })
 
