@@ -1269,7 +1269,7 @@ class ConversationChannel:
             return
         try:
             hook(self.conversation, text)
-        except Exception as e:  # noqa: BLE001 — frontera: un título nunca rompe el turno
+        except Exception as e:  # noqa: BLE001 — boundary: a title never breaks the turn
             logger.warning(f"[{self._tag}] title hook failed ({type(e).__name__})")
 
     async def _interrupt(self) -> None:

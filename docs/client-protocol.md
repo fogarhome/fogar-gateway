@@ -1175,7 +1175,7 @@ No requiere ningún cambio de cliente si ya reconectas tras un cierre inesperado
 
 ## 14. Conversaciones
 
-**Nuevo en M19.** Cada sesión habla en una **conversación**: una sesión de OpenClaw con su historial, que se puede retomar otro día. El gateway solo guarda su índice (de qué cliente es, con qué agente, cuándo se habló); lo dicho y el título viven en OpenClaw (el título lo pone el gateway tras el primer mensaje, ver «Conversation titles»). El administrador las ve todas en `/conversations` (ver el [README](../README.md#admin-requiere-x-admin-token)).
+**New in M19.** Every session talks in a **conversation**: an OpenClaw session with its history, which can be resumed another day. The gateway only keeps its index (which client it belongs to, with which agent, when it was last spoken in); what was said and the title live in OpenClaw (the gateway sets the title after the first message, see «Conversation titles»). The administrator sees them all in `/conversations` (see the [README](../README.md#admin-requiere-x-admin-token)).
 
 Las reglas son las mismas para todos los clientes; el gateway no mira el tipo de cliente. Que tu cliente use una conversación del día o elija las suyas es una decisión de diseño de tu cliente:
 

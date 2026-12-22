@@ -438,7 +438,7 @@ class TitleCache:
         try:
             rows = await list_openclaw_sessions(orchestrator)
         except Exception as e:  # noqa: BLE001 — frontera: sin OpenClaw la lista sale sin títulos
-            logger.info(f"Conversaciones sin títulos: OpenClaw no responde ({describe_error(e)})")
+            logger.info(f"Conversations without titles: OpenClaw did not answer ({describe_error(e)})")
             self._failed_at = time.monotonic()
             return {}
         titles = {r["key"]: t for r in rows if (t := session_title(r)) is not None}
@@ -461,8 +461,8 @@ class TitleCache:
         return {} if self._failed_at is not None else self._groups
 
     def forget(self) -> None:
-        """Tras cambiar un grupo o un título: la próxima lista vuelve a leer `sessions.list`.
-        Una lectura ya en vuelo puede traer el estado anterior: no se guarda ni se reutiliza."""
+        """After a group or a title changed: the next list reads `sessions.list` again. A read
+        already in flight may carry the old state: it is neither kept nor joined."""
         self._at = None
         self._generation += 1
         self._fetch = None
@@ -473,9 +473,9 @@ class TitleCache:
 
 
 def session_title(row: dict) -> str | None:
-    """El título de una fila de `sessions.list`: el que muestra OpenClaw (`derivedTitle`,
-    `displayName`, `label` o `autoLabel`, en ese orden), o None. `autoLabel` es el que
-    guarda `ConversationTitler` (#451)."""
+    """The title of a `sessions.list` row: what OpenClaw shows (`derivedTitle`, `displayName`,
+    `label` or `autoLabel`, in that order), or None. `autoLabel` is the one `ConversationTitler`
+    stores (#451)."""
     for field in ("derivedTitle", "displayName", "label", "autoLabel"):
         value = row.get(field)
         if isinstance(value, str) and value.strip():
@@ -556,8 +556,8 @@ class ConversationTitler:
         self._tried.add(key)
         try:
             self._spawn(self._title(session_key, agent, text), "conversation_title")
-        except Exception as e:  # noqa: BLE001 — frontera: un título nunca rompe el turno
-            logger.warning(f"No se pudo titular una conversación ({describe_error(e)})")
+        except Exception as e:  # noqa: BLE001 — boundary: a title never breaks the turn
+            logger.warning(f"Could not start titling a conversation ({describe_error(e)})")
 
     async def _title(self, session_key: str, agent: str, text: str) -> None:
         try:
@@ -574,8 +574,8 @@ class ConversationTitler:
                 return
             await self._orchestrator.request("sessions.patch", {"key": session_key, "autoLabel": title})
             self._titles.forget()
-        except Exception as e:  # noqa: BLE001 — frontera: sin título la conversación sigue igual
-            logger.warning(f"No se pudo guardar el título de una conversación ({describe_error(e)})")
+        except Exception as e:  # noqa: BLE001 — boundary: without a title the conversation stays as it was
+            logger.warning(f"Could not store a conversation title ({describe_error(e)})")
 
     async def _prepared(self, agent: str, text: str) -> str | None:
         """The utility model's title, or None (no model, a failure, an empty or odd answer)."""
@@ -584,8 +584,8 @@ class ConversationTitler:
             payload = await self._orchestrator.request(
                 "sessions.title.prepare", params, TITLE_PREPARE_TIMEOUT_S
             )
-        except Exception as e:  # noqa: BLE001 — frontera: the fallback takes over
-            logger.info(f"Título por modelo no disponible ({describe_error(e)})")
+        except Exception as e:  # noqa: BLE001 — boundary: the fallback takes over
+            logger.info(f"Model title not available ({describe_error(e)})")
             return None
         title = payload.get("title") if isinstance(payload, dict) else None
         return _clip_title(title) if isinstance(title, str) else None

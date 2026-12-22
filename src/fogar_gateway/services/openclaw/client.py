@@ -791,11 +791,13 @@ class OpenClawClient:
 
     async def request(self, method: str, params: dict, timeout: float = 10.0) -> dict:
         """A read request (READ_METHODS), Fogar plugin (PLUGIN_METHODS), approvals
-        (APPROVAL_METHODS), groups (GROUP_METHODS) or titles (TITLE_METHODS) request, and its `payload`. Su respuesta se recoge por id, como la de ping(), sin pasar por el dispatcher.
+        (APPROVAL_METHODS), groups (GROUP_METHODS) or titles (TITLE_METHODS) request, and its
+        `payload`. Its answer is collected by id, like ping()'s, without going through the
+        dispatcher.
 
         Raises:
-            ValueError: `method` no está permitido (un error de programación).
-            OrchestratorRequestError: con un código estable; nunca el texto de OpenClaw.
+            ValueError: `method` is not allowed (a programming error).
+            OrchestratorRequestError: with a stable code; never OpenClaw's text.
         """
         if method not in _REQUEST_METHODS:
             raise ValueError(f"method not allowed: {method}")
