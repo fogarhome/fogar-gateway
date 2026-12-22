@@ -474,9 +474,36 @@ def session_group(row: dict) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-# OpenClaw 2026.12.5 (paquete, sin comprobar en vivo) acepta estas grafías antiguas.
-_TOOL_CALL_TYPES = frozenset({"toolCall", "tool_call", "toolUse", "tool_use"})
+# How OpenClaw 2026.12.17 spells tool rows (`dist/tool-content-*.mjs`: types compared lower-cased,
+# ids from any of these fields, `isError ?? is_error`) and what green-house returned live: the
+# `claude-cli` runtime sends `toolcall` and `tool_result` parts in one assistant row; the embedded
+# one sends `toolCall` parts and separate `toolResult` rows.
+_TOOL_CALL_TYPES = frozenset({"toolcall", "tool_call", "tooluse", "tool_use"})
+_TOOL_RESULT_TYPES = frozenset({"toolresult", "tool_result"})
 _TOOL_RESULT_ROLES = frozenset({"toolResult", "tool_result", "tool", "function"})
+_TOOL_ID_FIELDS = ("id", "tool_call_id", "toolCallId", "tool_use_id", "toolUseId")
+
+
+def _part_type(part: dict) -> str:
+    """The type of a content part, lower-cased (OpenClaw compares tool types that way)."""
+    kind = part.get("type")
+    return kind.lower() if isinstance(kind, str) else ""
+
+
+def _tool_id(block: dict) -> str | None:
+    """The id of a tool call or result (a part or a row), whichever way it is spelled."""
+    return next((v for f in _TOOL_ID_FIELDS if isinstance(v := block.get(f), str) and v), None)
+
+
+def _apply_result(by_call: dict[str, dict], block: dict) -> None:
+    """Close the step a tool result (a `toolResult` row or a `tool_result` part) belongs to."""
+    call_id = _tool_id(block)
+    step = by_call.get(call_id) if call_id is not None else None
+    if step is None:
+        return
+    if block.get("isError") is True or block.get("is_error") is True:
+        step["state"] = "failed"
+    step["output"] = step_output(_result_text(block.get("content")))
 
 
 def _u16(text: str) -> int:
@@ -507,16 +534,17 @@ def _result_text(content: object) -> str | None:
 
 
 def history_messages(raw: object) -> list[dict]:
-    """Los mensajes de `chat.history` normalizados a `{id, role, text, timestamp}`: solo `user` y
-    `assistant` con texto (sin avisos ni filas vacías), del más antiguo al último.
-    `id` es el de OpenClaw (`__openclaw.id`, el mismo que su `session.message`; 5.0).
+    """The messages of `chat.history` normalised to `{id, role, text, timestamp}`: only `user` and
+    `assistant` with text (no notices or empty rows), oldest first.
+    `id` is OpenClaw's (`__openclaw.id`, the same as its `session.message`; 5.0).
 
-    Cada respuesta del asistente lleva además `steps`: las herramientas usadas desde el mensaje
-    anterior (`toolCall` del asistente; un `toolResult` con `isError` la marca `failed`), con
-    `{name, state, detail, input, output, at}`: nombre seguro, lo que se ve de la llamada recortado
-    como en vivo (`turn_progress.step_*`, 5.10) y `at`, dónde va en el texto de su respuesta (en
-    unidades UTF-16: 0 = antes del texto; las de filas sin texto anteriores van en 0). Sin
-    duraciones: OpenClaw no guarda cuándo empezó cada una (5.9)."""
+    Each assistant reply also carries `steps`: the tools used since the previous message (assistant
+    `toolCall` parts, spelled `toolcall` by the `claude-cli` runtime; the result is a `toolResult`
+    row or a `tool_result` part in the same row, and `isError` or `is_error` marks the step
+    `failed`), each `{name, state, detail, input, output, at}`: a safe name, what shows of the call,
+    clipped as live (`turn_progress.step_*`, 5.10), and `at`, where it falls in the reply text (in
+    UTF-16 units: 0 = before the text; steps of earlier rows with no text go at 0). No durations:
+    OpenClaw does not store when each one started (5.9)."""
     out: list[dict] = []
     steps: list[dict] = []  # los de filas sin texto, que esperan a su respuesta con texto
     by_call: dict[str, dict] = {}
@@ -529,12 +557,7 @@ def history_messages(raw: object) -> list[dict]:
             # enseñarlos, que el turno fallido tenga su propia fila.
             steps, by_call = [], {}
         elif role in _TOOL_RESULT_ROLES:
-            call_id = message.get("toolCallId")
-            step = by_call.get(call_id) if isinstance(call_id, str) else None
-            if step is not None:
-                if message.get("isError") is True:
-                    step["state"] = "failed"
-                step["output"] = step_output(_result_text(message.get("content")))
+            _apply_result(by_call, message)
             continue
         if role not in ("user", "assistant"):
             continue
@@ -548,9 +571,12 @@ def history_messages(raw: object) -> list[dict]:
             for part in content if isinstance(content, list) else []:
                 if not isinstance(part, dict):
                     continue
-                if part.get("type") == "text" and isinstance(part.get("text"), str):
+                kind = _part_type(part)
+                if kind == "text" and isinstance(part.get("text"), str):
                     before += part["text"]
-                elif part.get("type") in _TOOL_CALL_TYPES and len(steps) + len(row) < MAX_STEPS:
+                elif kind in _TOOL_RESULT_TYPES:
+                    _apply_result(by_call, part)
+                elif kind in _TOOL_CALL_TYPES and len(steps) + len(row) < MAX_STEPS:
                     args = _call_args(part)
                     step = {
                         "name": safe_tool_name(part.get("name")), "state": "done",
@@ -558,8 +584,8 @@ def history_messages(raw: object) -> list[dict]:
                         "at": _u16(text[: max(0, len(before) - lead)]),
                     }
                     row.append(step)
-                    if isinstance(part.get("id"), str):
-                        by_call[part["id"]] = step
+                    if (call_id := _tool_id(part)) is not None:
+                        by_call[call_id] = step
         if not text:
             for step in row:
                 step["at"] = 0
