@@ -4,6 +4,7 @@ accepted message the gateway does it: `sessions.title.prepare`, else the message
 sentence, stored with `sessions.patch {key, autoLabel}`."""
 
 import asyncio
+import logging
 import time
 
 import pytest
@@ -87,6 +88,7 @@ async def test_later_turns_do_not_ask_again(harness):  # C3
 
 
 async def test_a_titling_failure_does_not_touch_the_turn_or_the_log(harness, caplog):  # C5
+    caplog.set_level(logging.DEBUG)  # INFO (the prepare failure) and DEBUG included
     secret = "my-secret-diary-entry"
     harness.openclaw.fail_titles = True
     harness.openclaw.fail_patches = True
@@ -96,7 +98,8 @@ async def test_a_titling_failure_does_not_touch_the_turn_or_the_log(harness, cap
     assert harness.openclaw.patches  # it tried, and OpenClaw refused
     assert_turns_paired(me.messages)
     assert any(m.get("type") == "token" and "reply-" in m.get("text", "") for m in msgs if isinstance(m, dict))
-    assert secret not in caplog.text
+    assert any("title" in r.getMessage().lower() for r in caplog.records)  # the failure was logged
+    assert secret not in caplog.text and "diary" not in caplog.text
     # The turn after a failed titling works as usual.
     await run_turn(me, "next one")
     assert_turns_paired(me.messages)
