@@ -21,6 +21,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from dataclasses import dataclass
@@ -460,12 +461,111 @@ class TitleCache:
 
 def session_title(row: dict) -> str | None:
     """El título de una fila de `sessions.list`: el que muestra OpenClaw (`derivedTitle`,
-    `displayName` o `label`, en ese orden), o None."""
-    for field in ("derivedTitle", "displayName", "label"):
+    `displayName`, `label` o `autoLabel`, en ese orden), o None. `autoLabel` es el que
+    guarda `ConversationTitler` (#451)."""
+    for field in ("derivedTitle", "displayName", "label", "autoLabel"):
         value = row.get(field)
         if isinstance(value, str) and value.strip():
             return value.strip()
     return None
+
+
+TITLE_MAX_CHARS = 60
+# `sessions.title.prepare` takes at most this many characters of the message (its schema).
+TITLE_SOURCE_MAX_CHARS = 1000
+# The utility model answers in a few seconds; a stuck one must not hold the task for long.
+TITLE_PREPARE_TIMEOUT_S = 20.0
+_SENTENCE_END = re.compile(r"[.!?…]+(?:\s|$)")
+
+
+def _clip_title(text: str) -> str | None:
+    """`text` as a one-line title: whitespace collapsed, first letter capitalised, at most
+    TITLE_MAX_CHARS characters (cut with «…»); None if nothing is left."""
+    line = " ".join(text.split())
+    if not line:
+        return None
+    line = line[0].upper() + line[1:]
+    return line if len(line) <= TITLE_MAX_CHARS else line[: TITLE_MAX_CHARS - 1].rstrip() + "…"
+
+
+def is_slash_command(text: str) -> bool:
+    return text.lstrip().startswith("/")
+
+
+def fallback_title(text: str) -> str | None:
+    """A title from the message alone, with no model (#451): its first sentence, capitalised
+    and cut to TITLE_MAX_CHARS. None for a slash command (`/new`, `/model …`: not a topic) or a
+    message with no words."""
+    if is_slash_command(text):
+        return None
+    stripped = text.strip()
+    if not stripped:
+        return None
+    first_line = stripped.splitlines()[0]
+    end = _SENTENCE_END.search(first_line)
+    sentence = first_line[: end.end()] if end else first_line
+    return _clip_title(sentence.rstrip(" .…"))
+
+
+class ConversationTitler:
+    """Gives a conversation its title after its first accepted message (#451).
+
+    OpenClaw auto-titles only some session keys (`dashboard:*`, `ios-*`, `node-*`), never the
+    gateway's `fogar-*`, so the gateway asks for it: `sessions.title.prepare` (the utility
+    model), else the message's first sentence (`fallback_title`); it stores it with
+    `sessions.patch {key, autoLabel}` (not `label`: that one must be unique and is the user's).
+    A conversation that already has a title is left alone. Everything runs in the background
+    and a failure only logs its type: the message's text never goes to a log."""
+
+    def __init__(
+        self,
+        orchestrator: _Requester,
+        titles: TitleCache,
+        spawn: Callable[[Coroutine[Any, Any, None], str], object],
+    ) -> None:
+        self._orchestrator = orchestrator
+        self._titles = titles
+        self._spawn = spawn
+        # shortcut: one key per conversation that had a turn since the process started, never
+        # pruned (a few bytes each); a titling that failed is not retried until the restart.
+        self._tried: set[str] = set()
+
+    def note_message(self, session_key: str, agent: str, text: str) -> None:
+        """An accepted user message of `session_key`: titles the conversation the first time
+        (a slash command is skipped: the next normal message is the one). Never raises."""
+        key = session_key.lower()
+        if key in self._tried or is_slash_command(text) or not text.strip():
+            return
+        self._tried.add(key)
+        try:
+            self._spawn(self._title(session_key, agent, text), "conversation_title")
+        except Exception as e:  # noqa: BLE001 — frontera: un título nunca rompe el turno
+            logger.warning(f"No se pudo titular una conversación ({describe_error(e)})")
+
+    async def _title(self, session_key: str, agent: str, text: str) -> None:
+        try:
+            if session_key.lower() in await self._titles.get(self._orchestrator):
+                return  # it has one (`label`, `displayName` or `autoLabel`): not ours to change
+            title = await self._prepared(agent, text) or fallback_title(text)
+            if title is None:
+                return
+            await self._orchestrator.request("sessions.patch", {"key": session_key, "autoLabel": title})
+            self._titles.forget()
+        except Exception as e:  # noqa: BLE001 — frontera: sin título la conversación sigue igual
+            logger.warning(f"No se pudo guardar el título de una conversación ({describe_error(e)})")
+
+    async def _prepared(self, agent: str, text: str) -> str | None:
+        """The utility model's title, or None (no model, a failure, an empty or odd answer)."""
+        params = {"agentId": agent, "message": text[:TITLE_SOURCE_MAX_CHARS]}
+        try:
+            payload = await self._orchestrator.request(
+                "sessions.title.prepare", params, TITLE_PREPARE_TIMEOUT_S
+            )
+        except Exception as e:  # noqa: BLE001 — frontera: the fallback takes over
+            logger.info(f"Título por modelo no disponible ({describe_error(e)})")
+            return None
+        title = payload.get("title") if isinstance(payload, dict) else None
+        return _clip_title(title) if isinstance(title, str) else None
 
 
 def session_group(row: dict) -> str | None:
