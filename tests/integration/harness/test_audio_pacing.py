@@ -11,7 +11,6 @@ import time
 import pytest
 
 from fogar_gateway.core.config import settings
-from fogar_gateway.main import app
 from tests.integration.harness.conftest import (
     assert_turns_paired,
     audio,
@@ -141,10 +140,13 @@ async def test_speaking_cuts_a_push_being_spoken(paced):
     assert_turns_paired(msgs)
 
 
-async def _wait_for_turns(counted, n):
-    """Wait until the gateway has opened `n` channel turns (user turns and pushes alike)."""
+async def _wait_for_push_closed(paced, counted):
+    """Wait until the gateway has opened the push turn (`counted`: the conversation ids of
+    `ConversationService.note_turn`, called once when a channel turn opens with someone to see
+    it: the user turn, then the push) and the channel has closed it (no open channel turn)."""
+    channel = paced.app.state.channel_hub.channel_for(paced.session_key())
     async with asyncio.timeout(5):
-        while len(counted) < n:
+        while len(counted) < 2 or channel.current_turn is not None:
             await asyncio.sleep(0.01)
 
 
@@ -163,13 +165,14 @@ async def test_a_queued_push_survives_a_new_send(paced, monkeypatch):
     entero y detrás de su respuesta cortada, antes de la siguiente. Cortar deja atrás el audio
     de todo turno anterior: el push llega con su texto, sin voz."""
     counted: list[str] = []
-    real_note_turn = app.state.conversations.note_turn
+    conversations = paced.app.state.conversations
+    real_note_turn = conversations.note_turn
 
     async def note_turn(conversation_id):
         counted.append(conversation_id)
         await real_note_turn(conversation_id)
 
-    monkeypatch.setattr(app.state.conversations, "note_turn", note_turn)
+    monkeypatch.setattr(conversations, "note_turn", note_turn)
     # The first reply must still be playing when the `send` arrives, however slow the runner:
     # 30 s of audio cannot run out in the window (a 1.2 s reply did, on CI).
     paced.tts.chunks_per_reply = 300
@@ -178,7 +181,7 @@ async def test_a_queued_push_survives_a_new_send(paced, monkeypatch):
     await client.collect(lambda m: len(audio(m)) >= 1)
     paced.tts.chunks_per_reply = CHUNKS  # the reply to `otra` is short: the test waits for it
     await paced.push("aviso")
-    await _wait_for_turns(counted, 2)  # the gateway took the push: it waits behind the reply
+    await _wait_for_push_closed(paced, counted)  # the push is in, closed, behind the reply
     await client.send({"type": "send", "text": "otra", "interrupt": True})
     msgs = await client.collect(lambda m: len(of_type(m, "turn_end")) >= 3)
     await client.collect(timeout=0.3)
