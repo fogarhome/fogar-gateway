@@ -914,6 +914,7 @@ remote connection.
 | `chat.history`, `sessions.list`, `sessions.subscribe`, `sessions.preview`, `sessions.describe`, `agents.list`, `config.get`, `config.schema` | `operator.read` |
 | `sessions.reset`, `sessions.compact`, `config.set`, `config.apply`, `config.patch`, `agents.create`, `agents.update`, `agents.delete` | `operator.admin` |
 | `sessions.patch`, `sessions.delete` | dynamic (depends on the change) |
+| `sessions.title.prepare` | `operator.write` |
 | `fogar.hello`, `fogar.catalog`, `fogar.nextCall`, `fogar.result` | `operator.write` (registered by the Fogar plugin, not by OpenClaw; see "The Fogar plugin") |
 
 `operator.write` and `operator.admin` also satisfy `operator.read`.
@@ -951,7 +952,7 @@ and **read** in the package source (`SessionsListParamsSchema`, `ChatHistoryPara
 `deriveSessionTitle`, `docs/gateway/protocol/rpc-session-control.md`). Both are `operator.read`.
 The gateway uses them only through `OpenClawClient.request`, which refuses any method outside
 `READ_METHODS` (`sessions.list`, `chat.history`): no admin method is called in M19 (5.18 adds the
-group methods, see "Session groups"). Since #480 it
+group methods, see "Session groups"; #451 adds the title ones, see "Conversation titles"). Since #480 it
 also allows the four `PLUGIN_METHODS` (`fogar.*`, `operator.write`; see "The Fogar plugin").
 
 **`sessions.list`** — params (closed schema): `limit` (≥1; default bounded, 100 observed as
@@ -972,7 +973,7 @@ also allows the four `PLUGIN_METHODS` (`fogar.*`, `operator.write`; see "The Fog
 - Timestamps are epoch **ms**. Rows carry no title by default; with `includeDerivedTitles: true`
   a row gets `derivedTitle` = `label` ?? external `displayName` ?? `displayName` ?? `subject` ??
   a title derived from the first user message (empty for a short greeting: our probe sessions had
-  none). The gateway shows `derivedTitle` ?? `displayName` ?? `label` (the order OpenClaw's own UI
+  none). The gateway shows `derivedTitle` ?? `displayName` ?? `label` ?? `autoLabel` (the order OpenClaw's own UI
   uses) and `null` when none; the title is user-derived text: it goes to `/admin` only, never to a
   log. `includeLastMessage` adds `lastMessagePreview` (user text too; the gateway does not ask).
 - Archived sessions (OpenClaw archives old ones) are **not** listed unless `archived` is `true` or
@@ -2004,8 +2005,40 @@ key, whatever field it touched (`category`, snooze, title…). Since 5.19 the ga
 on `/events` (`services/events.py` `GroupChanges`), dropping the cached groups first; any other
 reason is ignored.
 
+## Conversation titles: `sessions.title.prepare` and `autoLabel` (2026-12-22, read in package 2026.12.17)
+
+**Read** in `dist/sessions-title-*.mjs`, `dashboard-session-title-*.mjs`,
+`session-row-projection-record-*.mjs` and `SessionsTitlePrepareParamsSchema`. Nothing was called
+against a real OpenClaw (it writes to real sessions); the fake in `tests/fakes/openclaw.py` follows
+what was read.
+
+- **Why the gateway titles:** OpenClaw auto-titles only the session keys `dashboard:*`, `ios-*` and
+  `node-*` (`autoTitleSessionKind`). The gateway's are `fogar-*`, so `derivedTitle` stays empty.
+- **`sessions.title.prepare`** `{agentId, message}` (closed params; `message` ≤ 1000 characters;
+  `model`, `catalogId` and `incognito` exist and are not used) → `{title: string | null}`.
+  `operator.write`, **writes nothing**: it asks the agent's utility model (only the utility model,
+  never the primary) for a title. `title` is `null` without a utility model, for an empty message
+  or a slash command, or when the model fails. It is rate limited.
+- **`sessions.patch` `{key, autoLabel: string}`**: the automatic title. Row projection resolves
+  the displayed name as `displayName ?? … ?? autoLabel`, and the row also carries `autoLabel`
+  itself. Unlike `label` it need not be unique and never overwrites a name someone set by hand.
+  The gateway never writes `label`.
+
+**How the gateway uses them (#451):** `request()` allows `TITLE_METHODS` =
+`sessions.title.prepare` and, for `sessions.patch`, exactly one of two key sets (`PATCH_SHAPES`):
+`{key, category}` (groups) or `{key, autoLabel}` (titles); anything else, or both mixed, is a
+`ValueError`. `ConversationTitler` (`services/conversations.py`) runs after the first accepted
+user message of a conversation: it skips one that already has a title in `sessions.list`
+(`session_title` reads `derivedTitle` → `displayName` → `label` → `autoLabel`), asks
+`sessions.title.prepare`, falls back to the message's first sentence (60 characters at most), stores
+it with `sessions.patch {key, autoLabel}` and drops the title cache. Failures are logged by type
+only: the message text never reaches a log. **Not checked live:** that the gateway's token may call
+both methods and that `autoLabel` reaches `displayName` in `sessions.list` of a `fogar-*` row.
+
 ## Change log of this file
 
+- **2026-12-22**: "Conversation titles": `sessions.title.prepare`, `sessions.patch` `autoLabel` and how
+  the gateway uses them.
 - **2026-12-21**: "Session groups": `category`, `sessions.groups.*` and how the gateway uses them.
 - **2026-12-08**: the `ha` family (`ha_overview`, `ha_search`, `ha_act`), the first gateway-served
   tools.
