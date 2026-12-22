@@ -81,6 +81,9 @@ GROUP_METHODS = frozenset({
     "sessions.groups.delete", "sessions.patch",
 })
 PATCH_SHAPES = frozenset({frozenset({"key", "category"}), frozenset({"key", "autoLabel"})})
+# The only params of `sessions.title.prepare` the gateway sends: never `model` (it would pick
+# the model that runs), `catalogId` or `incognito`.
+TITLE_PREPARE_KEYS = frozenset({"agentId", "message"})
 # Conversation titles (#451): `sessions.title.prepare` (`operator.write`) asks the utility model
 # for a title and writes nothing; the title is stored with `sessions.patch {key, autoLabel}`.
 TITLE_METHODS = frozenset({"sessions.title.prepare"})
@@ -798,6 +801,8 @@ class OpenClawClient:
             raise ValueError(f"method not allowed: {method}")
         if method == "sessions.patch" and frozenset(params) not in PATCH_SHAPES:
             raise ValueError("sessions.patch only takes key and category, or key and autoLabel")
+        if method == "sessions.title.prepare" and frozenset(params) != TITLE_PREPARE_KEYS:
+            raise ValueError("sessions.title.prepare only takes agentId and message")
         if not self._ws:
             raise OrchestratorRequestError(ORCHESTRATOR_UNAVAILABLE_ERROR)
         req_id = str(uuid.uuid4())

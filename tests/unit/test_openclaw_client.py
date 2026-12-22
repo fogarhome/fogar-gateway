@@ -72,6 +72,12 @@ async def test_title_prepare_is_allowed_and_nothing_else_of_its_family():
     client = _client()
     with pytest.raises(OrchestratorRequestError):  # allowed: only the missing connection stops it
         await client.request("sessions.title.prepare", {"agentId": "main", "message": "hi"})
+    for params in ({"agentId": "main", "message": "hi", "model": "other/model"},
+                   {"agentId": "main", "message": "hi", "catalogId": "c"},
+                   {"agentId": "main", "message": "hi", "incognito": True},
+                   {"agentId": "main"}, {"message": "hi"}, {}):
+        with pytest.raises(ValueError):  # no caller picks the model that runs
+            await client.request("sessions.title.prepare", params)
     for method in ("sessions.title.set", "sessions.create", "sessions.title"):
         with pytest.raises(ValueError):
             await client.request(method, {})
