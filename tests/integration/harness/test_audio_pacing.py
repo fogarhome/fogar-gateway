@@ -140,6 +140,16 @@ async def test_speaking_cuts_a_push_being_spoken(paced):
     assert_turns_paired(msgs)
 
 
+async def _wait_for_push_closed(paced, counted):
+    """Wait until the gateway has opened the push turn (`counted`: the conversation ids of
+    `ConversationService.note_turn`, called once when a channel turn opens with someone to see
+    it: the user turn, then the push) and the channel has closed it (no open channel turn)."""
+    channel = paced.app.state.channel_hub.channel_for(paced.session_key())
+    async with asyncio.timeout(5):
+        while len(counted) < 2 or channel.current_turn is not None:
+            await asyncio.sleep(0.01)
+
+
 def _tokens(msgs, turn_id):
     return "".join(t["text"] for t in of_type(msgs, "token") if t["turn_id"] == turn_id)
 
@@ -148,17 +158,30 @@ def _seq_audio(msgs, seq):
     return [m for m in msgs if isinstance(m, bytes) and int.from_bytes(m[1:3], "big") == seq]
 
 
-async def test_a_queued_push_survives_a_new_send(paced):
+async def test_a_queued_push_survives_a_new_send(paced, monkeypatch):
     """I-1: un push en cola tras la respuesta que suena sobrevive a un `send` nuevo que
     interrumpe (5.0 PR 2b: sin `interrupt` el `send` no corta nada). 5.0 (decisión 1): el canal
     ya cerró el push cuando llega el `send`, así que la sesión lo pinta en el orden del canal,
     entero y detrás de su respuesta cortada, antes de la siguiente. Cortar deja atrás el audio
     de todo turno anterior: el push llega con su texto, sin voz."""
+    counted: list[str] = []
+    conversations = paced.app.state.conversations
+    real_note_turn = conversations.note_turn
+
+    async def note_turn(conversation_id):
+        counted.append(conversation_id)
+        await real_note_turn(conversation_id)
+
+    monkeypatch.setattr(conversations, "note_turn", note_turn)
+    # The first reply must still be playing when the `send` arrives, however slow the runner:
+    # 30 s of audio cannot run out in the window (a 1.2 s reply did, on CI).
+    paced.tts.chunks_per_reply = 300
     client = await paced.connect(output_mode=("text", "audio"))
     await client.send({"type": "send", "text": "hola"})
     await client.collect(lambda m: len(audio(m)) >= 1)
+    paced.tts.chunks_per_reply = CHUNKS  # the reply to `otra` is short: the test waits for it
     await paced.push("aviso")
-    await asyncio.sleep(0.2)  # el push espera detrás de la respuesta que suena
+    await _wait_for_push_closed(paced, counted)  # the push is in, closed, behind the reply
     await client.send({"type": "send", "text": "otra", "interrupt": True})
     msgs = await client.collect(lambda m: len(of_type(m, "turn_end")) >= 3)
     await client.collect(timeout=0.3)
