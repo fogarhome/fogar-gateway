@@ -451,9 +451,10 @@ def test_history_reads_claude_cli_steps_in_one_row():
 @pytest.mark.parametrize("id_field", ["tool_call_id", "toolCallId", "tool_use_id", "toolUseId", "id"])
 @pytest.mark.parametrize("error_field", ["isError", "is_error"])
 def test_history_pairs_results_whatever_the_spelling(call_type, id_field, error_field):
-    """OpenClaw compares tool types lower-cased and reads the id and the error flag from several
-    fields; a `toolResult` row and an inline `tool_result` part both close their step."""
-    call = {"type": call_type, "id": "c1", "name": "exec"}
+    """OpenClaw compares tool types lower-cased and reads the id (of the call and of its result) and
+    the error flag from several fields; a `toolResult` row and an inline `tool_result` part both
+    close their step."""
+    call = {"type": call_type, id_field: "c1", "name": "exec"}
     row_result = {"role": "toolResult", id_field: "c1", error_field: True,
                   "content": [{"type": "text", "text": "row"}]}
     part_result = {"type": "tool_result", id_field: "c1", error_field: True,
