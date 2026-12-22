@@ -214,3 +214,29 @@ def test_a_spawn_that_fails_never_raises_either(caplog):
     titler.note_message(KEY, "main", "hello")  # no exception
     assert "secret text" not in caplog.text
 
+
+
+async def test_a_read_in_flight_when_the_title_is_stored_is_not_kept():
+    """Without it a list that began just before the `sessions.patch` would hide the new title
+    for the whole cache life (20 s)."""
+    started, release = asyncio.Event(), asyncio.Event()
+
+    class OpenClaw:
+        reads = 0
+
+        async def request(self, method, params, timeout=10.0):
+            OpenClaw.reads += 1
+            if OpenClaw.reads == 1:
+                started.set()
+                await release.wait()
+                return {"sessions": [{"key": "k"}], "hasMore": False}  # read before the patch
+            return {"sessions": [{"key": "k", "autoLabel": "New"}], "hasMore": False}
+
+    cache = TitleCache()
+    old = asyncio.create_task(cache.get(OpenClaw()))
+    await started.wait()
+    cache.forget()  # the patch landed
+    release.set()
+    assert await old == {}
+    assert await cache.get(OpenClaw()) == {"k": "New"}
+

@@ -420,6 +420,7 @@ class TitleCache:
         self._at: float | None = None
         self._failed_at: float | None = None
         self._fetch: asyncio.Task | None = None
+        self._generation = 0  # bumped by `forget`: a read that began before it is not kept
 
     async def get(self, orchestrator: _Requester) -> dict[str, str]:
         now = time.monotonic()
@@ -432,13 +433,17 @@ class TitleCache:
         return await asyncio.shield(self._fetch)
 
     async def _read(self, orchestrator: _Requester) -> dict[str, str]:
+        generation = self._generation
         try:
             rows = await list_openclaw_sessions(orchestrator)
         except Exception as e:  # noqa: BLE001 — frontera: sin OpenClaw la lista sale sin títulos
             logger.info(f"Conversaciones sin títulos: OpenClaw no responde ({describe_error(e)})")
             self._failed_at = time.monotonic()
             return {}
-        self._titles = {r["key"]: t for r in rows if (t := session_title(r)) is not None}
+        titles = {r["key"]: t for r in rows if (t := session_title(r)) is not None}
+        if generation != self._generation:
+            return titles  # a change landed while reading: answer with it, keep nothing stale
+        self._titles = titles
         self._groups = {r["key"]: g for r in rows if (g := session_group(r)) is not None}
         self._at, self._failed_at = time.monotonic(), None
         return self._titles
@@ -449,10 +454,11 @@ class TitleCache:
         return {} if self._failed_at is not None else self._groups
 
     def forget(self) -> None:
-        """Tras cambiar un grupo: la próxima lista vuelve a leer `sessions.list`.
-        shortcut: una lectura ya en vuelo puede traer el estado anterior; si molesta, una
-        generación que descarte las lecturas empezadas antes del cambio."""
+        """Tras cambiar un grupo o un título: la próxima lista vuelve a leer `sessions.list`.
+        Una lectura ya en vuelo puede traer el estado anterior: no se guarda ni se reutiliza."""
         self._at = None
+        self._generation += 1
+        self._fetch = None
 
     async def aclose(self) -> None:
         async with Teardown("títulos de conversaciones") as td:
