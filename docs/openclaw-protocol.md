@@ -1030,7 +1030,10 @@ also allows the four `PLUGIN_METHODS` (`fogar.*`, `operator.write`; see "The Fog
   much of the row's text came before the call (UTF-16 units), and the steps of a row with no text
   move to the next row that has some, at 0. They go to the client only, never to a log. Still to
   check live: that the 2026.6.11 minimum has the same rows, and that the text parts and call parts
-  of one row come in the order they were produced (a `claude-cli` row only has one call).
+  of one row come in the order they were produced (a `claude-cli` row only has one call). Also not
+  seen live and not read: a `tool_result` part inside a `user` row (the Anthropic API shape); the
+  gateway skips it, and the `role == "user"` row also clears the steps still waiting for a reply
+  with text.
 - **A key with no session is not an error:** `ok:true` with `messages: []`, `totalMessages: 0` and
   a `sessionInfo` for that key (`updatedAt: null`). An unknown conversation is the gateway's 404,
   never OpenClaw's.
