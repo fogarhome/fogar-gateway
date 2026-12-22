@@ -38,6 +38,7 @@ const codigo = (id: string, expira = new Date(Date.now() + 600_000)): PairingOpe
   id,
   code: '123456',
   state: 'open',
+  burned: false,
   expires_at: expira.toISOString(),
   client_id: null,
   client_name: null,
@@ -132,6 +133,20 @@ describe('PanelEmparejar: ningún código queda abierto sin verse', () => {
     await flush()
     expect(el.textContent).toContain('anulado')
     expect(el.textContent).not.toContain('caducado')
+  })
+
+  it('a code burned by failed attempts says so and is not shown as cancelled by hand (#340)', async () => {
+    openPairing.mockResolvedValue(codigo('c1'))
+    getPairing.mockResolvedValue({ ...codigo('c1'), state: 'cancelled', burned: true })
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const { el } = mount()
+    await flush()
+    vi.advanceTimersByTime(2000)
+    await flush()
+    const aviso = el.querySelector('[data-test="burned"]')?.textContent
+    expect(aviso).toContain('falló el código')
+    expect(aviso).toContain('/home/audit')
+    expect(el.textContent).not.toContain('El código está anulado')
   })
 
   it('cambiar el permiso abre otro código y lo avisa', async () => {

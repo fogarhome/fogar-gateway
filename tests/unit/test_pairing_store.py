@@ -125,6 +125,27 @@ def test_failed_attempts_burn_all_codes(store):
     assert store.list_open() == []
 
 
+def test_burned_codes_are_flagged_and_listed_in_the_error(store, clock):
+    """#340: a burn is told apart from an admin cancel, and the error names the codes it burned."""
+    a, b, cancelled, used = (store.open({}) for _ in range(4))
+    assert store.cancel(cancelled.id)
+    store.redeem(used.code, _create())
+    for _ in range(pairing.MAX_FAILED - 1):
+        with pytest.raises(InvalidCode):
+            store.redeem("abc", _create())
+    with pytest.raises(InvalidCode) as exc:
+        store.redeem("abc", _create())
+    assert sorted(exc.value.burned_ids) == sorted([a.id, b.id])
+    assert store.get(a.id).burned and store.get(b.id).burned
+    assert not store.get(cancelled.id).burned  # an admin cancel is not a burn
+    assert not store.get(used.id).burned
+    # Failures that only count do not carry ids.
+    store.open({})
+    with pytest.raises(InvalidCode) as exc:
+        store.redeem("abc", _create())
+    assert exc.value.burned_ids == ()
+
+
 def test_failures_do_not_count_without_open_codes(store):
     for _ in range(pairing.MAX_FAILED + 1):
         with pytest.raises(InvalidCode) as exc:

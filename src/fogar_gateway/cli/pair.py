@@ -161,6 +161,13 @@ def pair(
             if state["state"] == "used":
                 out.message(f"Cliente «{state['client_name']}» emparejado (id {state['client_id'][:8]}).")
                 return
+            if state.get("burned"):  # failed attempts at /pair, not an admin (#340)
+                raise api.ApiError(
+                    "El código se ha quemado: alguien falló el canje varias veces en /pair y se "
+                    "anularon todos los códigos abiertos. Si no has sido tú, mira `fogar-gw logs` "
+                    "(origen del intento) y la auditoría (`GET /home/audit`, acción `pairing.burn`). "
+                    "Abre otro con `fogar-gw pair`."
+                )
             if state["state"] != "open":
                 verb = "caducado" if state["state"] == "expired" else "sido anulado"
                 raise api.ApiError(f"El código ha {verb}. Abre otro con `fogar-gw pair`.")

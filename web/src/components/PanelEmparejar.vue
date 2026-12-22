@@ -20,6 +20,7 @@ const emit = defineEmits<{ cerrar: []; emparejado: [clientId: string, nombre: st
 
 const abierto = shallowRef<PairingOpened | null>(null)
 const estado = ref<PairingState | 'abriendo' | 'error'>('abriendo')
+const burned = ref(false) // #340: anulado por intentos fallidos en /pair, no por un admin
 const error = ref('')
 const lleno = ref(false) // 409: ya hay 5 códigos abiertos
 // 5.0: lo que concede el código. Siempre conversar; ver el hogar y su estado, si se marca (una tablet
@@ -138,6 +139,7 @@ async function abrir(): Promise<void> {
     recibido = performance.now()
     ahora.value = recibido
     estado.value = 'open'
+    burned.value = false
     if (puenteHa.value) void cargarDireccionHa(mio)
   } catch (e) {
     if (fuera || mio !== intento) return
@@ -162,6 +164,7 @@ async function comprobar(): Promise<void> {
     const r = await getPairing(p.id)
     if (abierto.value !== p) return // respuesta de un código anterior
     estado.value = r.state
+    burned.value = r.burned
     if (r.state === 'used' && r.client_id) emit('emparejado', r.client_id, r.client_name)
   } catch {
     // se reintenta en el siguiente sondeo
@@ -255,7 +258,10 @@ onBeforeUnmount(() => {
       <p class="fg-meta nota">El aparato pondrá su nombre y su tipo; después puedes cambiarlos. Un código vale una sola vez.</p>
     </template>
     <template v-else-if="estado === 'expired' || estado === 'cancelled'">
-      <p class="fg-suave">{{ estado === 'cancelled' ? 'El código está anulado: ya no vale.' : 'El código ha caducado sin que ningún aparato lo usara.' }}</p>
+      <p v-if="burned" class="fg-suave" data-test="burned">
+        Alguien falló el código varias veces en /pair y se anularon todos los abiertos. Si no has sido tú, mira <code>fogar-gw logs</code> en el servidor para ver de dónde vino, y la auditoría (<code>/home/audit</code>, acción <code>pairing.burn</code>).
+      </p>
+      <p v-else class="fg-suave">{{ estado === 'cancelled' ? 'El código está anulado: ya no vale.' : 'El código ha caducado sin que ningún aparato lo usara.' }}</p>
       <FgBoton variante="principal" @click="abrir">Otro código</FgBoton>
     </template>
     <template v-else-if="estado === 'error'">
