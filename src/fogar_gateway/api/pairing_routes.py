@@ -11,7 +11,8 @@ Público, sin autenticación:
 Administración (`home:admin`):
   POST   /home/pairing             — abre un código con la plantilla del cliente
   GET    /home/pairing             — códigos abiertos (sin el código)
-  GET    /home/pairing/{id}        — estado de uno (open, used, expired, cancelled)
+  GET    /home/pairing/{id}        — state of one (open, used, expired, cancelled); `burned` is true
+                                       when failed attempts at /pair cancelled it, not an admin
   DELETE /home/pairing/{id}        — lo anula
 
 /pair va fuera de /v1 a propósito: /v1 es la API compatible con OpenAI y tiene su propia
@@ -72,6 +73,7 @@ INSTANCE_ID: str = secrets.token_hex(8)
 public_router = APIRouter(dependencies=[PUBLIC])
 admin_router = APIRouter(prefix="/home/pairing")
 _REDEEM = ACTIONS["pairing.redeem"]
+_BURN = ACTIONS["pairing.burn"]
 
 
 def gateway_name() -> str:
@@ -179,6 +181,14 @@ def pair(
             Decision("deny", "invalid_credential", _REDEEM.level, _REDEEM.id),
             detail={"origin": origin_class(request)},
         ))
+        for burned_id in e.burned_ids:  # one row per code, so the admin can see which ones died (#340)
+            from_thread.run(partial(
+                audit,
+                Actor("unknown", MEMBER, None, None, None, frozenset(), "http", request_trace_id(request)),
+                Decision("allow", None, _BURN.level, _BURN.id),
+                resource_type="pairing", resource_id=burned_id,
+                detail={"origin": origin_class(request)},
+            ))
         logger.warning(
             "Emparejamiento: código no válido desde %s%s",
             client_ip_for_log(request),
@@ -210,6 +220,7 @@ def _summary(item: Pairing) -> dict[str, Any]:
     return {
         "id": item.id,
         "state": item.state,
+        "burned": item.burned,
         "expires_at": item.expires_at.isoformat(),
         "client_id": item.client_id,
         "client_name": item.client_name,

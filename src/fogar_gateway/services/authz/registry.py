@@ -58,6 +58,8 @@ _ALL: Final = (
     # Emitir una credencial: `/pair` y el inicio de sesión son públicos (sin `require`), pero cada
     # uno apunta su fila con esta acción (el fallo, sin lo que se teclee).
     Action("pairing.redeem", "manage"),
+    # One row per open code that failed attempts at `/pair` burned (#340): the admin did not cancel it.
+    Action("pairing.burn", "manage"),
     Action("auth.login", "manage"),
     # Acciones propias (`/auth`, ADR §2.8): las que cambian algo apuntan su fila al ejecutarse.
     # Una lectura (`read`) no deja fila.

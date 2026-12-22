@@ -249,6 +249,19 @@ def test_failed_attempts_burn_all_codes(http):
     assert http.post("/pair", json={"code": b["code"]}).status_code == 400
 
 
+def test_burned_code_is_visible_to_the_admin_and_told_apart_from_a_cancel(http):
+    """#340: the admin polling a code sees it was burned by failed attempts, not cancelled."""
+    burned, cancelled = _open(http), _open(http)
+    assert http.delete(f"/home/pairing/{cancelled['id']}", headers=ADMIN).status_code == 204
+    for _ in range(pairing.MAX_FAILED):
+        assert http.post("/pair", json={"code": _wrong(burned["code"])}).status_code == 400
+    state = http.get(f"/home/pairing/{burned['id']}", headers=ADMIN).json()
+    assert (state["state"], state["burned"]) == ("cancelled", True)
+    state = http.get(f"/home/pairing/{cancelled['id']}", headers=ADMIN).json()
+    assert (state["state"], state["burned"]) == ("cancelled", False)
+    assert http.get(f"/home/pairing/{_open(http)['id']}", headers=ADMIN).json()["burned"] is False
+
+
 def test_create_failure_keeps_code_open(http, monkeypatch, db_engine):
     from fastapi import HTTPException
 

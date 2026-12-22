@@ -295,6 +295,26 @@ def test_a_wrong_code_leaves_a_deny_without_the_code(client, world, db_engine):
     assert "123456" not in _text(_rows(db_engine))
 
 
+def test_burned_codes_leave_one_row_each_without_the_code(client, world, db_engine):
+    """#340: failed attempts burning the open codes are visible in the audit, one row per code."""
+    a = client.post("/home/pairing", json={}, headers=world["owner"]).json()
+    b = client.post("/home/pairing", json={}, headers=world["owner"]).json()
+    cancelled = client.post("/home/pairing", json={}, headers=world["owner"]).json()
+    assert client.delete(f"/home/pairing/{cancelled['id']}", headers=world["owner"]).status_code == 204
+    wrong = f"{(int(a['code']) + 1) % 10**6:06d}"
+    if wrong == b["code"]:
+        wrong = f"{(int(a['code']) + 2) % 10**6:06d}"
+    for _ in range(5):
+        assert client.post("/pair", json={"code": wrong}).status_code == 400
+    rows = _rows(db_engine, "pairing.burn")
+    assert sorted(r.resource_id for r in rows) == sorted([a["id"], b["id"]])
+    assert {(r.effect, r.resource_type, r.actor_kind, r.device_id) for r in rows} == {
+        ("allow", "pairing", "unknown", None)}
+    assert {json.loads(r.detail)["origin"] for r in rows} <= {"loopback", "lan", "other", "unattributed"}
+    text = _text(_rows(db_engine))
+    assert a["code"] not in text and b["code"] not in text and wrong not in text
+
+
 # --- el 404 de una conversación que no se ve, y su coherencia con `visible_to` ---
 
 
