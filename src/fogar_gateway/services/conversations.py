@@ -449,6 +449,12 @@ class TitleCache:
         return self._titles
 
     @property
+    def failed(self) -> bool:
+        """The last read failed (OpenClaw down or hung): an empty `get` then means «unknown»,
+        not «no titles»."""
+        return self._failed_at is not None
+
+    @property
     def groups(self) -> dict[str, str]:
         """El grupo de cada sesión, de la misma lectura que `get` (vacío si la última falló)."""
         return {} if self._failed_at is not None else self._groups
@@ -550,7 +556,13 @@ class ConversationTitler:
 
     async def _title(self, session_key: str, agent: str, text: str) -> None:
         try:
-            if session_key.lower() in await self._titles.get(self._orchestrator):
+            known = await self._titles.get(self._orchestrator)
+            if self._titles.failed:
+                # Unknown whether it has a title: writing could overwrite one (C3). Try again
+                # with the next message.
+                self._tried.discard(session_key.lower())
+                return
+            if session_key.lower() in known:
                 return  # it has one (`label`, `displayName` or `autoLabel`): not ours to change
             title = await self._prepared(agent, text) or fallback_title(text)
             if title is None:

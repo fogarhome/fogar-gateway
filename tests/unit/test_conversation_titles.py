@@ -3,6 +3,7 @@ of services/conversations.py. The wire side is in tests/unit/test_openclaw_clien
 
 import asyncio
 import logging
+import time
 
 import pytest
 
@@ -239,4 +240,47 @@ async def test_a_read_in_flight_when_the_title_is_stored_is_not_kept():
     release.set()
     assert await old == {}
     assert await cache.get(OpenClaw()) == {"k": "New"}
+
+
+
+@pytest.mark.parametrize("failure", [
+    OrchestratorRequestError("orchestrator_unavailable", timed_out=True),
+    OrchestratorRequestError("orchestrator_disconnected"),
+    RuntimeError("down"),
+], ids=["timeout", "disconnected", "other"])
+async def test_an_unreadable_title_list_means_unknown_not_untitled(failure):
+    """If `sessions.list` fails the conversation may well have a title: writing one would
+    overwrite it (C3). Nothing is asked or written, and the next message tries again."""
+    oc = _Orchestrator(rows=[{"key": KEY, "label": "Mine"}])
+    real_request = oc.request
+    down = {"on": True}
+
+    async def request(method, params, timeout=10.0):
+        if method == "sessions.list" and down["on"]:
+            oc.calls.append((method, params))
+            raise failure
+        return await real_request(method, params, timeout)
+
+    oc.request = request  # type: ignore[method-assign]
+    titler, tasks, cache = _titler(oc)
+    titler.note_message(KEY, "main", "first message")
+    await tasks.drain()
+    assert oc.methods() == ["sessions.list"]  # no prepare, no patch
+
+    down["on"] = False
+    cache._failed_at -= 60  # past TITLES_FAILURE_TTL_S
+    titler.note_message(KEY, "main", "second message")
+    await tasks.drain()
+    assert "sessions.patch" not in oc.methods()  # it has a label: left alone once readable
+
+    bare = _Orchestrator(rows=[], prepared=None)
+    titler, tasks, cache = _titler(bare)
+    cache._failed_at = time.monotonic()  # OpenClaw was unreadable a moment ago
+    titler.note_message(KEY, "main", "first message")
+    await tasks.drain()
+    assert bare.calls == []  # still inside the failure window: unknown, so no title
+    cache._failed_at -= 60
+    titler.note_message(KEY, "main", "second message")
+    await tasks.drain()
+    assert bare.calls[-1] == ("sessions.patch", {"key": KEY, "autoLabel": "Second message"})
 
