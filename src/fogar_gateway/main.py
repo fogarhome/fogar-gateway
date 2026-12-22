@@ -63,7 +63,12 @@ from fogar_gateway.services.approvals import Approvals
 from fogar_gateway.services.audit import AuditUnavailable, prune_audit_loop
 from fogar_gateway.services.auth import LoginLimiter
 from fogar_gateway.services.channel import ChannelHub
-from fogar_gateway.services.conversations import ConversationService, TitleCache, note_turn_safely
+from fogar_gateway.services.conversations import (
+    ConversationService,
+    ConversationTitler,
+    TitleCache,
+    note_turn_safely,
+)
 from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.events import EventHub, GroupChanges
 from fogar_gateway.services.gateway_identity import load_gateway_id
@@ -278,6 +283,11 @@ async def _lifespan_body(app: FastAPI):
     ]
     app.state.conversations = conversations
     app.state.conversation_titles = TitleCache()  # títulos de /conversations
+    # #451: a conversation with no title gets one after its first accepted message.
+    titler = ConversationTitler(openclaw, app.state.conversation_titles, channel_hub.spawn)
+    channel_hub.on_user_message = lambda conv, text: titler.note_message(
+        conv.session_key, conv.agent, text
+    )
     # Los cambios de grupos de OpenClaw a /events (5.19), y la caché de grupos al día.
     group_changes = GroupChanges(events, conversations.index, app.state.conversation_titles.forget)
     dispatcher.on_sessions_changed = group_changes.on_sessions_changed
