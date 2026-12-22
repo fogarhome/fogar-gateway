@@ -482,6 +482,8 @@ _TOOL_CALL_TYPES = frozenset({"toolcall", "tool_call", "tooluse", "tool_use"})
 _TOOL_RESULT_TYPES = frozenset({"toolresult", "tool_result"})
 _TOOL_RESULT_ROLES = frozenset({"toolResult", "tool_result", "tool", "function"})
 _TOOL_ID_FIELDS = ("id", "tool_call_id", "toolCallId", "tool_use_id", "toolUseId")
+# A result may carry an `id` of its own (not its call's): the call-id fields win, `id` is the last resort.
+_RESULT_ID_FIELDS = ("tool_call_id", "toolCallId", "tool_use_id", "toolUseId", "id")
 
 
 def _part_type(part: dict) -> str:
@@ -490,14 +492,14 @@ def _part_type(part: dict) -> str:
     return kind.lower() if isinstance(kind, str) else ""
 
 
-def _tool_id(block: dict) -> str | None:
-    """The id of a tool call or result (a part or a row), whichever way it is spelled."""
-    return next((v for f in _TOOL_ID_FIELDS if isinstance(v := block.get(f), str) and v), None)
+def _tool_id(block: dict, fields: tuple[str, ...] = _TOOL_ID_FIELDS) -> str | None:
+    """The id of a tool call (or, with `_RESULT_ID_FIELDS`, of a result), whichever way it is spelled."""
+    return next((v for f in fields if isinstance(v := block.get(f), str) and v), None)
 
 
 def _apply_result(by_call: dict[str, dict], block: dict) -> None:
     """Close the step a tool result (a `toolResult` row or a `tool_result` part) belongs to."""
-    call_id = _tool_id(block)
+    call_id = _tool_id(block, _RESULT_ID_FIELDS)
     step = by_call.get(call_id) if call_id is not None else None
     if step is None:
         return

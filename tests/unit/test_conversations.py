@@ -466,6 +466,19 @@ def test_history_pairs_results_whatever_the_spelling(call_type, id_field, error_
     assert [(s["state"], s["output"]) for s in by_part[0]["steps"]] == [("failed", "part")]
 
 
+def test_history_result_with_its_own_id_pairs_by_its_call_id():
+    """A result part can carry an `id` of its own next to the id of its call: the call id wins."""
+    raw = [
+        {"role": "assistant", "content": [
+            {"type": "toolcall", "id": "call-1", "name": "exec"},
+            {"type": "tool_result", "id": "result-1", "tool_use_id": "call-1", "is_error": True,
+             "content": [{"type": "text", "text": "boom"}]}]},
+        {"role": "assistant", "content": [{"type": "text", "text": "ok"}]},
+    ]
+    [reply] = history_messages(raw)
+    assert [(s["state"], s["output"]) for s in reply["steps"]] == [("failed", "boom")]
+
+
 def test_title_prefers_the_derived_one():
     assert session_title({"derivedTitle": " Luces ", "displayName": "x"}) == "Luces"
     assert session_title({"displayName": "Cena", "label": "y"}) == "Cena"
