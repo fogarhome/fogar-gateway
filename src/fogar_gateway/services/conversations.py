@@ -38,6 +38,7 @@ from fogar_gateway.db.models import DEFAULT_HOME_ID, ClientRecord, ConversationR
 from fogar_gateway.services.openclaw.chat_text import extract_message_text
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.teardown import Teardown
+from fogar_gateway.services.text import clean_display
 from fogar_gateway.services.turn_progress import (
     MAX_STEPS,
     safe_tool_name,
@@ -491,17 +492,21 @@ _SENTENCE_END = re.compile(r"[.!?…]+(?:\s|$)")
 
 
 def _clip_title(text: str) -> str | None:
-    """`text` as a one-line title: whitespace collapsed, first letter capitalised, at most
-    TITLE_MAX_CHARS characters (cut with «…»); None if nothing is left."""
-    line = " ".join(text.split())
+    """`text` as a one-line title: no control, bidi or invisible characters (`clean_display`),
+    whitespace collapsed, first letter capitalised (after a leading «¿» or «¡»), at most
+    TITLE_MAX_CHARS characters (cut with «…»); None if nothing is left. The input is cut first:
+    it may be a whole message."""
+    line = " ".join(clean_display(text[:1000], 1000).split())
     if not line:
         return None
-    line = line[0].upper() + line[1:]
+    i = 1 if line[0] in "¿¡" and len(line) > 1 else 0
+    line = line[:i] + line[i].upper() + line[i + 1 :]
     return line if len(line) <= TITLE_MAX_CHARS else line[: TITLE_MAX_CHARS - 1].rstrip() + "…"
 
 
 def is_slash_command(text: str) -> bool:
-    return text.lstrip().startswith("/")
+    """A slash command (`/new`, `/model …`), also behind invisible characters."""
+    return clean_display(text[:50], 50, one_line=False).lstrip().startswith("/")
 
 
 def fallback_title(text: str) -> str | None:

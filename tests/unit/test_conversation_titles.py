@@ -25,7 +25,11 @@ KEY = "agent:main:fogar-abc"
     ("  hello there  ", "Hello there"),
     ("first line\nsecond line", "First line"),
     ("\n\n  after blank lines. More", "After blank lines"),
-    ("¿qué hora es? y la fecha", "¿qué hora es?"),
+    ("¿qué hora es? y la fecha", "¿Qué hora es?"),
+    ("¡hola! qué tal", "¡Hola!"),
+    ("¿", "¿"),
+    ("\u202egnirts\u200b desrever\x00", "Gnirts desrever"),  # bidi, zero width and control
+    ("tab\tand\u00a0nbsp   spaces", "Tab and nbsp spaces"),
     ("3.5 liters is too much", "3.5 liters is too much"),  # a dot inside a number is no end
     ("x" * 60, "X" * 1 + "x" * 59),
 ])
@@ -41,7 +45,10 @@ def test_fallback_title_is_cut_to_60_characters_with_an_ellipsis():
     assert len(fallback_title("x" * 61) or "") == TITLE_MAX_CHARS
 
 
-@pytest.mark.parametrize("text", ["/new", "  /model gpt", "/status please", "", "   \n ", "..."])
+@pytest.mark.parametrize("text", [
+    "/new", "  /model gpt", "/status please", "", "   \n ", "...", "\u200b/new", "\u202e /new",
+    "\u2060\n/status",
+])
 def test_fallback_title_skips_slash_commands_and_empty_messages(text):
     assert fallback_title(text) is None
 
@@ -284,3 +291,11 @@ async def test_an_unreadable_title_list_means_unknown_not_untitled(failure):
     await tasks.drain()
     assert bare.calls[-1] == ("sessions.patch", {"key": KEY, "autoLabel": "Second message"})
 
+
+
+async def test_a_prepared_title_is_cleaned_too():
+    oc = _Orchestrator(prepared="\u202eEvil\u200b title\n\x07with controls")
+    titler, tasks, _ = _titler(oc)
+    titler.note_message(KEY, "main", "hello")
+    await tasks.drain()
+    assert oc.calls[-1] == ("sessions.patch", {"key": KEY, "autoLabel": "Evil title with controls"})
