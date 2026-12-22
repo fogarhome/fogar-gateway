@@ -81,6 +81,7 @@ def test_pair_burned_code_says_so_instead_of_a_plain_cancel(use_api):
     r = run("pair")
     assert r.exit_code == 1
     assert "quemado" in r.output and "fogar-gw logs" in r.output
+    assert "/home/audit" in r.output and "pairing.burn" in r.output
     assert "sido anulado" not in r.output
 
 

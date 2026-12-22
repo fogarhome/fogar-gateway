@@ -165,7 +165,8 @@ def pair(
                 raise api.ApiError(
                     "El código se ha quemado: alguien falló el canje varias veces en /pair y se "
                     "anularon todos los códigos abiertos. Si no has sido tú, mira `fogar-gw logs` "
-                    "(origen del intento). Abre otro con `fogar-gw pair`."
+                    "(origen del intento) y la auditoría (`GET /home/audit`, acción `pairing.burn`). "
+                    "Abre otro con `fogar-gw pair`."
                 )
             if state["state"] != "open":
                 verb = "caducado" if state["state"] == "expired" else "sido anulado"
