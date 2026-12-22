@@ -82,6 +82,12 @@ class Harness:
         self.server: uvicorn.Server | None = None
         self.thread: threading.Thread | None = None
 
+    @property
+    def app(self):
+        """The FastAPI app the running gateway serves (to read its state from a test)."""
+        assert self.server is not None
+        return self.server.config.app
+
     async def open(
         self,
         input_mode: str = "text",
