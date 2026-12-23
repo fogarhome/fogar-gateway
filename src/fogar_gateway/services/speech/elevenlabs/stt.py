@@ -147,6 +147,7 @@ class ElevenLabsSttSession:
         self._send_lock = asyncio.Lock()
         self._closed = False
         self._closed_evt = asyncio.Event()
+        self._loss_told = False  # on_incomplete already called since the last final or connect
         self._close_lock = asyncio.Lock()
         self._uncommitted = False
         self._audio_since_commit = False
@@ -258,12 +259,16 @@ class ElevenLabsSttSession:
         if self._conn is not None or self._closed or self._p._terminal:
             return  # una conexión viva o aún drenando: el audio espera en el búfer
         if time.monotonic() < self._cooldown_until:
+            if self._phrase_open(None):
+                await self._report_lost()  # speech dropped during the cooldown
             self._buf.clear()
             return
         if self._p._sem.locked():
             if not self._busy:  # una vez por episodio de rechazo, no por frame
                 self._p._counters["capacity_refusals"] += 1
             await self._set_busy("sem")
+            if self._phrase_open(None):
+                await self._report_lost()  # speech dropped: no upstream slot free
             self._buf.clear()
             self._uncommitted = False
             return
@@ -319,6 +324,7 @@ class ElevenLabsSttSession:
                 raise _Terminal
             raise ConnectionError("session_started")
         self._p._counters["upstream_opens"] += 1
+        self._loss_told = False
         self._p._record_success()
         if not self._p._terminal:
             self._health.mark_connected()  # tras agotar el backoff, la reapertura restaura la sesión
@@ -398,7 +404,10 @@ class ElevenLabsSttSession:
     async def _report_lost(self) -> None:
         """The upstream ended unexpectedly with a phrase open: that text is gone, so tell the
         session like fogar does (#597)."""
-        logger.warning("ElevenLabs STT: upstream ended with a phrase open")
+        if self._loss_told:  # one report per episode, not one per dropped frame
+            return
+        self._loss_told = True
+        logger.warning("ElevenLabs STT: speech lost (upstream ended or refused with a phrase open)")
         try:
             await self._cb.on_incomplete(PHRASE_INTERRUPTED)
         except Exception as e:  # noqa: BLE001 — boundary: session callback
@@ -444,6 +453,7 @@ class ElevenLabsSttSession:
         elif mt == "committed_transcript":
             # Cubre el audio anterior; el que llegó después (o hace menos de 0,3 s, si la
             # confirmación fue del VAD del servidor) sigue pendiente de confirmar.
+            self._loss_told = False  # a final came: the next loss is a new one
             if up.commit_sent:
                 up.commit_sent = False
                 if not self._audio_since_commit:

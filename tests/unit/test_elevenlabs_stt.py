@@ -354,6 +354,26 @@ async def test_drop_after_the_commit_before_its_final_reports_phrase_interrupted
     assert rec.incomplete == ["phrase_interrupted"]
 
 
+async def test_speech_dropped_with_the_semaphore_full_reports_phrase_interrupted(env):
+    """#597: no upstream slot is free, so the audio is thrown away: that speech is lost."""
+    _fake, _p, s, rec = await env(MAX_SESSIONS=0)
+    for _ in range(3):
+        await s.send_audio(frame())  # many frames, one report
+    await asyncio.sleep(0.2)
+    assert rec.statuses == [("busy", "provider_capacity")]
+    assert rec.incomplete == ["phrase_interrupted"]
+
+
+async def test_speech_dropped_during_the_cooldown_reports_phrase_interrupted(env):
+    """#597: after a 429 the audio is thrown away until the cooldown ends."""
+    _fake, _p, s, rec = await env()
+    s._cooldown_until = time.monotonic() + 30
+    for _ in range(3):
+        await s.send_audio(frame())
+    await asyncio.sleep(0.2)
+    assert rec.incomplete == ["phrase_interrupted"]
+
+
 async def test_clean_take_reports_nothing_incomplete(env):
     """#597: a final that arrived, then a close we asked for, is not a loss."""
     fake, _p, s, rec = await env({"on_end": [("x", True)]})
