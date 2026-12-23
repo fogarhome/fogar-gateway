@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.21.2](https://github.com/fogarhome/fogar-gateway/compare/v5.21.1...v5.21.2) (2026-12-23)
+
+### Bug Fixes
+
+* **dictation:** never close a lossy take 1000, and explain every 4901/1011 ([#542](https://github.com/fogarhome/fogar-gateway/issues/542)) ([#598](https://github.com/fogarhome/fogar-gateway/issues/598)) ([6026074](https://github.com/fogarhome/fogar-gateway/commit/6026074cec5b311f722bf01c65d8d753a924155d)), references [fogarhome/fogar-agent#127](https://github.com/fogarhome/fogar-agent/issues/127) [#597](https://github.com/fogarhome/fogar-gateway/issues/597)
+
 ## [5.21.1](https://github.com/fogarhome/fogar-gateway/compare/v5.21.0...v5.21.1) (2026-12-23)
 
 ### Bug Fixes
