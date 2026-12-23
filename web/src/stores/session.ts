@@ -51,10 +51,12 @@ function write(value: Stored, remember: boolean): void {
   }
 }
 
-function forget(): void {
+// Solo la sesión de esta pestaña: entrar en otra deja esta sin valer (es el mismo dispositivo), y al
+// salir no puede borrar la que la otra acaba de guardar.
+function forget(token: string | null): void {
   try {
-    localStorage.removeItem(KEY)
-    sessionStorage.removeItem(KEY)
+    for (const s of [localStorage, sessionStorage])
+      if ((JSON.parse(s.getItem(KEY) ?? 'null') as Partial<Stored> | null)?.token === token) s.removeItem(KEY)
   } catch {
     // nada que borrar
   }
@@ -124,12 +126,12 @@ export const useSessionStore = defineStore('session', () => {
   }
 
   function signOut(): void {
+    forget(token.value)
     token.value = null
     deviceId.value = null
     user.value = null
     scopes.value = []
     levels.value = []
-    forget()
   }
 
   return { token, deviceId, user, scopes, levels, isAdmin, canSeeCasa, signIn, setUser, setScopes, setLevels, signOut }

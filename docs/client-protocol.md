@@ -179,8 +179,17 @@ Para un aparato de una persona: la persona escribe **su usuario y su contraseña
 POST https://<host>/auth/login
 Content-Type: application/json
 
-{"username": "ana", "password": "…", "device_name": "iPhone de Ana", "client_type": "app", "capabilities": ["screen", "mic", "speaker"], "scopes": ["conversations:write"]}
+{"username": "ana", "password": "…", "device_name": "iPhone de Ana", "client_type": "app", "capabilities": ["screen", "mic", "speaker"], "scopes": ["conversations:write"], "installation_id": "9f2c…"}
 ```
+
+**`installation_id` (opcional): volver a entrar es el mismo aparato.** Sin él, cada inicio de sesión crea un aparato nuevo. Con él, si esa persona ya entró desde esa instalación, el gateway reutiliza su aparato.
+
+- **Formato:** de 32 a 128 caracteres `A-Z a-z 0-9 - _` (otro valor es `422`; `null` es como no mandarlo). Créalo una vez con el generador criptográfico del sistema (por ejemplo, 32 bytes aleatorios en hexadecimal) y guárdalo con la instalación. No lo derives del hardware, del nombre ni de la persona.
+- **Consérvalo al cerrar sesión** y mándalo en cada login, entre quien entre: cada persona tiene su propio aparato en esa instalación. Dos instalaciones nunca comparten uno: se echarían la una a la otra. Si no puedes guardarlo, no lo mandes.
+- **No es una credencial:** no da acceso a nada y la contraseña se exige igual. El gateway no lo devuelve ni lo escribe en logs, auditoría ni eventos; no lo escribas tú tampoco.
+- **Al reutilizar**, el `client_id` es el mismo y el `token` es nuevo: el anterior deja de valer y lo que siguiera abierto con él se cierra (4200). Los `scopes` se calculan otra vez y `capabilities` se actualiza si la mandas. Se conservan el nombre (`device_name` y `client_type` solo cuentan al crear el aparato), lo que ajustó un administrador (agentes, voz, avisos, herramientas desactivadas) y sus conversaciones.
+- **Empieza un aparato nuevo**, también con `installation_id`, si el anterior se retiró desde una lista de dispositivos (`DELETE /auth/devices/{id}`, el panel o la CLI) o si un administrador lo desactivó (ese sigue desactivado).
+- Un gateway anterior a este campo lo ignora: puedes mandarlo siempre.
 
 | Respuesta | Qué significa |
 |-----------|---------------|
@@ -194,10 +203,10 @@ Content-Type: application/json
 | Ruta | Qué hace |
 |---|---|
 | `GET /auth/me` | quién eres, tu rol, tu hogar, este aparato, sus `scopes` efectivos y **`levels`**: los niveles de acceso que puedes usar con este aparato, de menor a mayor (`["read", "operate"]`, o `["read", "operate", "sensitive", "manage"]` si eres owner/admin **y** el aparato tiene `home:admin`). Un cliente (el panel web) decide qué enseñar con `levels`, no calculando «admin» por el rol: `manage` = lo del hogar entero. Es lo mismo que contestará el gateway, pero **el gateway decide siempre** |
-| `PATCH /auth/me` | `{"notify_client_id"}` elige tu dispositivo de avisos, uno de tus aparatos personales activos (`422 invalid_notify_device` si no) |
+| `PATCH /auth/me` | `{"notify_client_id"}` elige tu dispositivo de avisos, uno de tus aparatos personales activos (`422 invalid_notify_device` si no). Si ese aparato entró con `installation_id` y cierra sesión, la elección espera: `notify_client_id` es `null` mientras tanto y vuelve cuando inicia sesión otra vez, salvo que hayas elegido otro |
 | `GET /auth/devices` | tus aparatos con sesión |
 | `DELETE /auth/devices/{id}` | retira uno de los tuyos. Si **no es el de esta petición**, exige `{"current_password"}` en el cuerpo (quitarle el acceso a otro aparato con solo un token robado no se puede). Retirar el de esta petición no pide nada. `404` si no es tuyo |
-| `POST /auth/logout` | retira este aparato (al cerrar sesión, **borra también lo que tengas en caché de esa persona**: un iPad puede ser compartido) |
+| `POST /auth/logout` | retira este aparato. Si entró con `installation_id`, su sitio se guarda para el siguiente login de esa instalación, también como dispositivo de avisos (al cerrar sesión, **borra también lo que tengas en caché de esa persona**: un iPad puede ser compartido) |
 
 **La contraseña actual** (`DELETE /auth/devices/{id}` de otro aparato) solo viaja por un transporte que no la lleve en claro, como el login (`403 {"detail": "insecure_transport"}`), y usa el mismo limitador que el login (mismas llaves por IP y por cuenta: los fallos de uno cuentan para el otro; el intento cuenta antes de verificarla): `422 {"detail": "current_password_required"}` si falta, `403 {"detail": "invalid_current_password"}` si no es la actual (queda un deny `invalid_credential` en la auditoría, sin lo que se tecleó) y `429 {"detail": "too_many_attempts"}` + `Retry-After` tras demasiados fallos. **Cambio de contrato (5.4):** antes, `DELETE /auth/devices/{id}` de otro aparato propio devolvía 204 sin cuerpo; ahora, sin `current_password`, `422`. Una contraseña nunca va en el handshake ni se guarda en el cliente.
 
@@ -941,7 +950,7 @@ OpenClaw puede iniciar turnos proactivamente sin que el usuario haya enviado nad
 
 `origin: "push"` lo distingue de un turno tuyo, y `conversation` dice de qué conversación es (puede no ser la tuya, abajo).
 
-**A quién llega (5.0).** Cada conversación tiene un **dispositivo de avisos**: el de su dueña si es privada (`PATCH /auth/me`), el del hogar si es común (`PATCH /home`; ver el [README](../README.md)). Solo cuenta mientras está activo, no retirado, en el mismo hogar y, si es personal, con su persona activa; si no, la conversación no tiene dispositivo de avisos.
+**A quién llega (5.0).** Cada conversación tiene un **dispositivo de avisos**: el de su dueña si es privada (`PATCH /auth/me`), el del hogar si es común (`PATCH /home`; ver el [README](../README.md)). Solo cuenta mientras está activo, no retirado, en el mismo hogar y, si es personal, con su persona activa; si no, la conversación no tiene dispositivo de avisos. Cerrar sesión en un aparato con `installation_id` no pierde la elección, la tuya ni la del hogar: vuelve a valer cuando inicia sesión otra vez.
 
 - **El texto** llega a todas las sesiones que tienen abierta su conversación y pueden verla, cada una con su par (§14). Si no hay ninguna, llega a la sesión del dispositivo de avisos, si está conectado; si el push suena en ella (abajo), también le llega aunque haya otras.
 - **El audio** suena solo en la sesión del dispositivo de avisos, si está conectado y su `output_mode` lleva `audio`, tenga o no abierta esa conversación. Ninguna otra sesión recibe el audio de un push. Sin dispositivo de avisos, un push no suena en ningún sitio.
@@ -1605,8 +1614,8 @@ Por el `/events` de cada aparato (§16) llegan, **solo si ese aparato tiene `hom
 
 | Evento | Cuándo | Campos |
 |---|---|---|
-| `device_added` | Se da de alta un aparato: desde el panel o la CLI, al emparejarse con un código o al iniciar sesión una persona | `device_id`, `device` |
-| `device_updated` | Un administrador lo cambia (`PATCH /home/devices/{id}`: nombre, tipo, activo, permisos…) | `device_id`, `device` |
+| `device_added` | Se da de alta un aparato: desde el panel o la CLI, al emparejarse con un código o al iniciar sesión una persona (también el que vuelve tras cerrar sesión, con su mismo `device_id`) | `device_id`, `device` |
+| `device_updated` | Un administrador lo cambia (`PATCH /home/devices/{id}`: nombre, tipo, activo, permisos…), o su persona vuelve a iniciar sesión en él sin haberla cerrado (`installation_id`) | `device_id`, `device` |
 | `device_removed` | Se retira (panel o CLI, la persona lo retira o cierra sesión) o se borra con su persona | `device_id` |
 | `device_connected` | Pasa a tener alguna conexión viva | `device_id`, `connected_since` |
 | `device_disconnected` | Ya no le queda ninguna (con el margen de 10 s de `/events`) | `device_id` |
@@ -1618,7 +1627,7 @@ Por el `/events` de cada aparato (§16) llegan, **solo si ese aparato tiene `hom
 ```
 
 - `device` es el aparato tal cual lo da `GET /home/devices/{id}` (nunca su clave: la huella `key_fp`).
-- Un `device_updated` no llega por un cambio de clave (`rotate-key`) ni por cambios de su persona.
+- Un `device_updated` no llega por un cambio de clave de un administrador (`rotate-key`) ni por cambios de su persona.
 - El propio `/events` del aparato cuenta como conexión: al abrirlo puede llegarle su propio `device_connected`.
 - Los permisos que se miran son los del aparato al abrir su stream (cada ~25 s); un cambio del aparato en `/home/devices` le corta el stream al momento.
 - Como el resto de `/events`, un cliente ignora los tipos de evento que no conoce.

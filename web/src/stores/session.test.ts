@@ -72,6 +72,15 @@ describe('sesión (4.0)', () => {
     expect(otra.scopes).toEqual([])
   })
 
+  it('salir en una pestaña no borra la sesión que guardó otra al volver a entrar', () => {
+    const vieja = useSessionStore()
+    vieja.signIn('fgr_viejo', 'dev-1', SITO, false)
+    localStorage.setItem('fogar.session', JSON.stringify({ token: 'fgr_nuevo', deviceId: 'dev-1', user: SITO }))
+    vieja.signOut() // su token ya no vale: 401
+    expect(sessionStorage.length).toBe(0)
+    expect(localStorage.getItem('fogar.session')).toContain('fgr_nuevo')
+  })
+
   it('una sesión guardada sin scopes (de antes) sigue valiendo', () => {
     localStorage.setItem('fogar.session', JSON.stringify({ token: 't', deviceId: 'd', user: { ...SITO, role: 'member' } }))
     const s = useSessionStore()

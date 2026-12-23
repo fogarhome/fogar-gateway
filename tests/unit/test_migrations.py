@@ -639,7 +639,7 @@ def test_migration_vocabulary(tmp_path, monkeypatch):
 
     _point_at(monkeypatch, tmp_path / "vocabulary.db")
     cfg = database._alembic_config()
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f0000c"]
+    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f0000d"]
     command.upgrade(cfg, "50a0e1f0000a")
     engine = database.get_engine()
     new = {"vocabulary_terms", "vocabulary_replacements"}
@@ -671,3 +671,56 @@ def test_migration_vocabulary(tmp_path, monkeypatch):
     database.run_migrations()
     with engine.connect() as c:
         assert new <= set(inspect(c).get_table_names())
+
+
+def test_migration_adds_installation_id(tmp_path, monkeypatch):
+    """Una base con datos gana `clients.installation_id` a NULL, única por persona y sin perder nada;
+    al bajar se va, y un aparato de avisos que cerró sesión deja de estar elegido."""
+    from alembic import command
+    from sqlalchemy import text
+    from sqlalchemy.exc import IntegrityError
+
+    _point_at(monkeypatch, tmp_path / "installation.db")
+    cfg = database._alembic_config()
+    command.upgrade(cfg, "50a0e1f0000c")
+    engine = database.get_engine()
+    clients = "SELECT * FROM clients ORDER BY id"
+    try:
+        with engine.begin() as c:
+            for uid in ("ana", "bea"):
+                c.execute(text(
+                    "INSERT INTO users (id, username, display_name, password_hash, is_active, "
+                    f"created_at) VALUES ('{uid}', '{uid}', '{uid}', 'h', 1, '2026-12-23')"
+                ))
+                c.execute(text(
+                    f"INSERT INTO memberships (user_id, home_id, role) VALUES ('{uid}', 'home', 'member')"
+                ))
+            _insert_client(c, "tv")
+            for cid, uid in (("mac", "ana"), ("mac2", "ana"), ("bea-mac", "bea")):
+                _insert_client(c, cid, user=uid)
+            _insert_conversation(c, "c-mac", "mac", owner="ana")
+            before = [dict(r) for r in c.execute(text(clients)).mappings()]
+        database.run_migrations()
+        with engine.connect() as c:
+            after = [dict(r) for r in c.execute(text(clients)).mappings()]
+            assert after == [{**r, "installation_id": None} for r in before]  # varios NULL de Ana conviven
+        with engine.begin() as c:  # el mismo id en dos personas sí
+            c.execute(text("UPDATE clients SET installation_id = 'x' WHERE id IN ('mac', 'bea-mac')"))
+            c.execute(text("UPDATE clients SET retired_at = '2026-12-23' WHERE id = 'mac'"))
+            c.execute(text("UPDATE memberships SET notify_client_id = 'mac' WHERE user_id = 'ana'"))
+            c.execute(text("UPDATE memberships SET notify_client_id = 'bea-mac' WHERE user_id = 'bea'"))
+        with pytest.raises(IntegrityError), engine.begin() as c:  # dos de la misma persona no
+            c.execute(text("UPDATE clients SET installation_id = 'x' WHERE id = 'mac2'"))
+        engine.dispose()
+        command.downgrade(cfg, "50a0e1f0000c")
+        with engine.connect() as c:
+            assert "installation_id" not in {col["name"] for col in inspect(c).get_columns("clients")}
+            assert c.execute(text("SELECT COUNT(*) FROM clients")).scalar() == 4
+            assert c.execute(text("SELECT id FROM conversations")).scalars().all() == ["c-mac"]
+            assert c.execute(text(
+                "SELECT user_id, notify_client_id FROM memberships ORDER BY user_id"
+            )).all() == [("ana", None), ("bea", "bea-mac")]
+            assert c.execute(text("PRAGMA foreign_key_check")).all() == []
+        database.run_migrations()  # y vuelve a subir
+    finally:
+        database.dispose_engine()

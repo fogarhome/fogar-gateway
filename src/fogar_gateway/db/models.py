@@ -32,7 +32,8 @@ DEFAULT_HOME_NAME = "Mi hogar"
 class HomeRecord(SQLModel, table=True):
     """El hogar (M20). `agent`: el que atiende lo común; NULL = la cascada de siempre.
     `notify_client_id` (5.0, #407): el dispositivo de avisos de lo común, cualquier aparato activo
-    del hogar; NULL = ninguno. Retirar el aparato lo pone a NULL (`retire_client`)."""
+    del hogar; NULL = ninguno. Retirar el aparato lo pone a NULL, salvo si es él quien cierra
+    sesión y puede volver (`retire_client`)."""
 
     __tablename__ = "homes"
 
@@ -89,11 +90,18 @@ class MembershipRecord(SQLModel, table=True):
 class ClientRecord(SQLModel, table=True):
     """Un dispositivo. `user_id` NULL = del hogar (emparejado); con valor = personal (un inicio
     de sesión de ese usuario). Retirar no borra (`retired_at`): sus conversaciones conservan
-    siempre hogar y dispositivo (M20)."""
+    siempre hogar y dispositivo (M20).
+
+    `installation_id`: el identificador opaco de la instalación de un aparato personal (lo manda en
+    el login, no es una credencial); con él, volver a entrar reutiliza su fila. Un retirado solo lo
+    conserva si cerró sesión él mismo: retirarlo desde una lista lo borra (`retire_client`)."""
 
     __tablename__ = "clients"
-    # Destino de la clave foránea compuesta de `conversations`.
-    __table_args__ = (UniqueConstraint("id", "home_id", name="uq_clients_id_home"),)
+    __table_args__ = (
+        # Destino de la clave foránea compuesta de `conversations`.
+        UniqueConstraint("id", "home_id", name="uq_clients_id_home"),
+        Index("uq_clients_user_installation", "user_id", "installation_id", unique=True),
+    )
 
     id: str = Field(default_factory=_gen_uuid, primary_key=True)
     home_id: str = Field(default=DEFAULT_HOME_ID, foreign_key="homes.id", index=True)
@@ -113,6 +121,7 @@ class ClientRecord(SQLModel, table=True):
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     last_seen_at: datetime | None = Field(default=None)
     retired_at: datetime | None = Field(default=None)
+    installation_id: str | None = Field(default=None)
 
     # Pipeline config
     stt_language: str = Field(default="es")
