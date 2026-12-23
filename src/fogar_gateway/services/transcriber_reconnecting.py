@@ -11,14 +11,12 @@ from fogar_gateway.services.reconnection import (
     reconnect_with_backoff,
     traceback_no_message,
 )
-from fogar_gateway.services.speech.ports import SttCallbacks, SttParams
+from fogar_gateway.services.speech.ports import PHRASE_INTERRUPTED, SttCallbacks, SttParams
 from fogar_gateway.services.teardown import Teardown
 from fogar_gateway.services.transcriber_client import TranscriberClient
 
 logger = logging.getLogger(__name__)
 
-# Warning code sent to the client when a reconnect cut the utterance in flight (E-r3-1).
-PHRASE_INTERRUPTED = "phrase_interrupted"
 # fogar-transcriber closes a connection that sent no frame for 30 s (SESSION_TIMEOUT_SEC; WebSocket
 # pings do not count). A drop after this long without sending anything is that timeout. Tied to
 # the server's setting: below 25 s there, idle closes take the RECONNECTING path (no loss).

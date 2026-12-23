@@ -44,9 +44,13 @@ from fogar_gateway.services.speech.elevenlabs.common import (
     json_messages,
     ws_url,
 )
-from fogar_gateway.services.speech.ports import SttCallbacks, SttCapabilities, SttParams
+from fogar_gateway.services.speech.ports import (
+    PHRASE_INTERRUPTED,
+    SttCallbacks,
+    SttCapabilities,
+    SttParams,
+)
 from fogar_gateway.services.teardown import Teardown
-from fogar_gateway.services.transcriber_reconnecting import PHRASE_INTERRUPTED
 
 logger = logging.getLogger(__name__)
 _warning_logged = [False]  # un único INFO por proceso para los avisos del proveedor

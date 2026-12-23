@@ -13,6 +13,10 @@ from typing import Protocol
 from fogar_gateway.models.schemas import Client
 from fogar_gateway.services.reconnection import ConnectionState, ServiceStatus
 
+# `on_incomplete` reason (and client warning code): the utterance in flight was cut and no final
+# will come for it. Any other reason is a truncated final, reported just before that final.
+PHRASE_INTERRUPTED = "phrase_interrupted"
+
 
 @dataclass(frozen=True)
 class SttCapabilities:
