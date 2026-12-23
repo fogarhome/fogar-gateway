@@ -418,6 +418,32 @@ def test_dictation_whose_committed_phrase_never_gets_its_final_is_4901_no_final(
         portal.call(fake.__aexit__, None, None, None)
 
 
+def test_dictation_with_a_server_ended_final_before_end_closes_1000_promptly(voice):
+    """#599: the server ended the phrase (`endpointing`) BEFORE `end`. Our commit then gets an
+    empty final with no reason: it settles the take at once, with no `no_final` wait."""
+    portal = voice.client.portal
+    fake = _fogar_dictation(voice, portal)
+    try:
+        with voice.client.websocket_connect("/speech/dictation") as ws:
+            ws.send_json(HELLO)
+            ws.send_bytes(FRAME)
+            conn = portal.call(fake.next_conn)
+            portal.call(conn.wait_for, lambda c: c.frames == 1)
+            portal.call(conn.send, {
+                "type": "final", "utterance": 1, "text": "hola", "complete": True, "reason": "endpointing"
+            })
+            assert ws.receive_json() == {"type": "transcription", "text": "hola"}
+            started = time.monotonic()
+            ws.send_json({"type": "end"})
+            portal.call(conn.wait_for, lambda c: c.commits == 1)
+            portal.call(conn.final, 2, "")
+            got, code = _closes(ws)
+        assert (got, code) == ([], 1000)
+        assert time.monotonic() - started < dictation_routes.SETTLE_S
+    finally:
+        portal.call(fake.__aexit__, None, None, None)
+
+
 @pytest.mark.parametrize("when", ["mid_take", "after_commit"])
 def test_dictation_with_a_transcriber_drop_closes_4901_never_1000(voice, when):
     """#542: the transcriber drops (1011) while a phrase is open or after its commit. The
