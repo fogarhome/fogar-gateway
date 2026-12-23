@@ -340,6 +340,7 @@ async def test_drop_with_a_phrase_open_reports_phrase_interrupted(env):
     for _ in range(3):
         await s.send_audio(frame())
     await wait_until(lambda: rec.incomplete)
+    await asyncio.sleep(0.2)  # a late duplicate report would show up here
     assert rec.incomplete == ["phrase_interrupted"]
 
 
@@ -349,6 +350,7 @@ async def test_drop_after_the_commit_before_its_final_reports_phrase_interrupted
     await s.send_audio(frame())
     await s.send_end()  # message 2 is the commit: the fake drops on it, with no final
     await wait_until(lambda: rec.incomplete)
+    await asyncio.sleep(0.2)  # a late duplicate report would show up here
     assert rec.incomplete == ["phrase_interrupted"]
 
 
