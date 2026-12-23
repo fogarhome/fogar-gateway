@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from fogar_gateway.api.deps import (
@@ -23,6 +23,7 @@ from fogar_gateway.core.agent_policy import (
     resolve_agent,
 )
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
+from fogar_gateway.core.streaming import ClosingStreamingResponse
 from fogar_gateway.models.schemas import Client, ClientConfig
 from fogar_gateway.services.authz import (
     ACTIONS,
@@ -361,7 +362,7 @@ async def chat_completions(
             yield f"data: {json.dumps(final)}\n\n"
             yield "data: [DONE]\n\n"
 
-        return StreamingResponse(
+        return ClosingStreamingResponse(
             generate(),
             media_type="text/event-stream",
             # D-r6-5: que un proxy (nginx) no retenga los fragmentos.

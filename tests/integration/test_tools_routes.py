@@ -1,5 +1,6 @@
 """Rutas de las herramientas de los aparatos (#480): catálogo, resultados, registro y perfiles."""
 
+import gc
 import json
 import threading
 import time
@@ -413,10 +414,8 @@ def test_other_patch_only_starts_grace(client, profiled, admin_headers):
 def test_events_close_marks_offline(client, tv, monkeypatch):
     """Closing the last `/events` puts the tools in the reconnect grace (#480).
 
-    #565: the server's SSE generator only runs its `finally` when it wakes up (it may be asleep
-    in a 15 s keepalive wait), so *when* `disconnected` happens depends on the runner. The test
-    waits for the call itself (no short deadline) and judges the grace at the instant it was
-    recorded, never with a later wall clock that could already be past `GRACE_S`."""
+    #565: the grace is judged at the instant `disconnected` recorded, never with a later wall clock
+    that could already be past `GRACE_S`."""
     reg = client.app.state.tool_catalog
     gone = threading.Event()
     real = reg.disconnected
@@ -427,12 +426,28 @@ def test_events_close_marks_offline(client, tv, monkeypatch):
 
     monkeypatch.setattr(reg, "disconnected", disconnected)
     _with_events(client, lambda: _put(client))  # on exit the stream closes
-    assert gone.wait(timeout=60), "/events never reported the device as gone"
+    assert gone.wait(timeout=30), "/events never reported the device as gone"
     gone_at = reg._entries[CLIENT_ID].gone_at
     assert gone_at is not None
     found = reg.provider_of("tv_open", gone_at)  # the instant it went away: in the grace
     assert found is not None and found[2] is False
     assert reg.provider_of("tv_open", gone_at + tools_catalog.GRACE_S + 1) is None  # then gone
+
+
+def test_events_closed_while_a_ping_is_being_sent_marks_offline(client, tv):
+    """The client goes away while the stream is suspended in a `yield` (a ping nobody reads): the
+    device goes offline right then, not whenever the garbage collector finds the generator."""
+    def put_and_let_a_ping_block():
+        assert _put(client).status_code == 200
+        time.sleep(ev.KEEPALIVE_S * 2)
+
+    gc.disable()
+    try:
+        _with_events(client, put_and_let_a_ping_block)
+        assert not client.app.state.events.device(CLIENT_ID).connected
+        assert client.app.state.tool_catalog._entries[CLIENT_ID].gone_at is not None
+    finally:
+        gc.enable()
 
 
 # ---------------------------------------------------------------- revisión
