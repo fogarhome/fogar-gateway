@@ -1258,7 +1258,19 @@ class ConversationChannel:
         if overflowed:
             self._overflow_run(run_id)
         self._wake()
+        self._title_message(text)
         return info
+
+    def _title_message(self, text: str) -> None:
+        """Tells the hub's title hook (#451) of an accepted message. Never raises and never logs
+        the text: titling must not touch the turn."""
+        hook = self._hub.on_user_message
+        if hook is None:
+            return
+        try:
+            hook(self.conversation, text)
+        except Exception as e:  # noqa: BLE001 — boundary: a title never breaks the turn
+            logger.warning(f"[{self._tag}] title hook failed ({type(e).__name__})")
 
     async def _interrupt(self) -> None:
         """«Enviar ahora»: aborta el run activo (solo ese, por su runId) y su turno termina
@@ -2697,6 +2709,9 @@ class ChannelHub:
         # Chat UI piece 2: whether that conversation has a pending approval (`Approvals.waiting`);
         # its turn does not expire meanwhile.
         self.approval_waiting: Callable[[str], bool] = lambda _session_key: False
+        # #451: told of every user message OpenClaw accepted (`ConversationTitler.note_message`),
+        # which titles an untitled conversation in the background.
+        self.on_user_message: Callable[[Conversation, str], None] | None = None
         self._tasks: set[asyncio.Task] = set()
 
     def __len__(self) -> int:

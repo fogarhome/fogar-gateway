@@ -233,6 +233,13 @@ class FakeOpenClawServer:
         self.sessions: dict[str, dict] = {}  # sessionKey -> fila de sessions.list + "messages"
         self.reads: list[tuple[str, dict]] = []  # (método, params) de cada lectura
         self.fail_reads = False
+        # #451: `sessions.title.prepare` answers `prepared_title` (None = no utility model) or
+        # fails with `fail_titles`; each call and each `sessions.patch`'s params are kept.
+        self.prepared_title: str | None = None
+        self.fail_titles = False
+        self.fail_patches = False  # `sessions.patch` is refused too
+        self.title_prepares: list[dict] = []
+        self.patches: list[dict] = []
         self.calls: list[tuple[str, str]] = []  # (chat.send | chat.abort, sessionKey), en orden
         self.burst_tools = 20
         self.burst_pause_s = 0.6
@@ -370,6 +377,29 @@ class FakeOpenClawServer:
                 if sk in self.running:
                     payload["inFlightRun"] = {"runId": self.running[sk]}
         await ws.send(self._res(rid, payload))
+
+    async def _title_prepare(self, ws, rid, params):
+        """`sessions.title.prepare` (#451): `prepared_title` (None: no utility model), or the
+        rejection of `fail_titles`. Never writes anything."""
+        self.title_prepares.append(params)
+        if self.fail_titles:
+            error = {"code": "UNAVAILABLE", "message": "no utility model"}
+            await ws.send(json.dumps({"type": "res", "id": rid, "ok": False, "error": error}))
+        else:
+            await ws.send(self._res(rid, {"title": self.prepared_title}))
+
+    async def _patch(self, ws, rid, params):
+        """`sessions.patch`: only `autoLabel` and `category` are modelled, as the gateway sends
+        them; any other field is a test failure (the gateway must never send it)."""
+        self.patches.append(params)
+        assert set(params) in ({"key", "autoLabel"}, {"key", "category"}), params
+        if self.fail_patches:
+            error = {"code": "UNAVAILABLE", "message": "store busy"}
+            await ws.send(json.dumps({"type": "res", "id": rid, "ok": False, "error": error}))
+            return
+        row = self.add_session(params["key"].lower())
+        row.update({k: v for k, v in params.items() if k != "key"})
+        await ws.send(self._res(rid, {"ok": True, "key": params["key"]}))
 
     async def push(self, sk, text, end=True, progress=False):
         """Turno push: lo inicia OpenClaw, sin `chat.send`. Emite en las conexiones abiertas."""
@@ -537,6 +567,10 @@ class FakeOpenClawServer:
                     await ws.send(self._res(rid, {"ok": True}))
                 elif method in ("sessions.list", "chat.history"):
                     await self._read(ws, rid, method, params)
+                elif method == "sessions.title.prepare":
+                    await self._title_prepare(ws, rid, params)
+                elif method == "sessions.patch":
+                    await self._patch(ws, rid, params)
                 elif method == "chat.abort":
                     self.calls.append((method, params["sessionKey"]))
                     self.aborts.append(params)

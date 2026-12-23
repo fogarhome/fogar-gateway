@@ -1175,7 +1175,7 @@ No requiere ningún cambio de cliente si ya reconectas tras un cierre inesperado
 
 ## 14. Conversaciones
 
-**Nuevo en M19.** Cada sesión habla en una **conversación**: una sesión de OpenClaw con su historial, que se puede retomar otro día. El gateway solo guarda su índice (de qué cliente es, con qué agente, cuándo se habló); lo dicho y el título viven en OpenClaw. El administrador las ve todas en `/conversations` (ver el [README](../README.md#admin-requiere-x-admin-token)).
+**New in M19.** Every session talks in a **conversation**: an OpenClaw session with its history, which can be resumed another day. The gateway only keeps its index (which client it belongs to, with which agent, when it was last spoken in); what was said and the title live in OpenClaw (the gateway sets the title after the first message, see «Conversation titles»). The administrator sees them all in `/conversations` (see the [README](../README.md#admin-requiere-x-admin-token)).
 
 Las reglas son las mismas para todos los clientes; el gateway no mira el tipo de cliente. Que tu cliente use una conversación del día o elija las suyas es una decisión de diseño de tu cliente:
 
@@ -1192,6 +1192,15 @@ Las reglas son las mismas para todos los clientes; el gateway no mira el tipo de
 > Una conversación ya no está abierta en una sola sesión: varias sesiones (del mismo cliente o de otros dispositivos que pueden verla) comparten la conversación y cada una recibe su par de cada turno. El 4102 se retiró y no se reutiliza. Un cliente que abre la conversación del día en dos sitios ya no se echa a sí mismo.
 
 **Quién abre qué (4.0).** Una conversación es del hogar o de una persona, según el dispositivo que la crea: la de un dispositivo **personal** (con sesión) es privada de su usuario; la de uno **del hogar** (emparejado), del hogar. Desde un dispositivo del hogar se abren solo las del hogar; desde uno personal, las del hogar y las de su usuario, también las empezadas en otro de sus dispositivos. Pedir una que no se puede ver es 4100, igual que una que no existe. Un aviso (push) de una conversación privada nunca llega a un dispositivo del hogar ni a uno de otra persona: su dispositivo de avisos solo puede ser uno de los aparatos personales de su dueña. La web inicia sesión (`/auth/login`), entra con su token como `token`, crea sus conversaciones con `POST /conversations` (o `"conversation": "new"`) y las retoma por su id.
+
+### Conversation titles (#451)
+
+Every conversation gets a short title on its own, whatever the client: after the first user message OpenClaw accepts (from a WebSocket session or from /v1) in a conversation with no title, the gateway sets one **in the background**, so the turn and its answer are never delayed or affected.
+
+- **Where it shows up:** `title` of `GET /conversations` and `GET /conversations/{id}` (the same `sessions.list` read as `group`, cached 20 s; the gateway drops the cache after storing a title, so the next list shows it). It also appears in OpenClaw's Control UI. A client never sends or edits it (renaming from Fogar is not part of this).
+- **Which title:** the agent's utility model summarises the first message (at most 1000 characters of it go to the model); without a utility model, or if that fails, the message's first sentence, capitalised and cut to 60 characters with «…».
+- **When:** once per conversation. A conversation that already has a title (`label`, `displayName` or `autoLabel`) is never retitled or asked again, a first message that is a slash command (`/…`) is skipped (the next normal message is used), and a failed attempt is not retried until the gateway restarts, so a conversation can stay untitled (`title: null`).
+- **Privacy:** the message text only goes to OpenClaw (the model); it is never logged.
 
 ### Grupos de conversaciones (5.18)
 
