@@ -181,3 +181,37 @@ async def test_cache_is_bounded(monkeypatch):
     for n in (1, 2, 3, 1):
         await p.preview(f"https://github.com/a/b/issues/{n}")
     assert len(gh.urls) == 4  # el 1 salió al entrar el 3
+
+
+@pytest.mark.parametrize(
+    ("location", "followed"),
+    [
+        ("https://api.github.com/repositories/1097365711/issues/90", True),
+        ("https://api.github.com/repositories/1097365711/issues/91", False),
+        ("https://api.github.com/repositories/1097365711/issues/90?x=1", False),
+        ("https://api.github.com.evil.test/repositories/1/issues/90", False),
+        ("http://169.254.169.254/repositories/1/issues/90", False),
+        ("", False),
+    ],
+)
+async def test_renamed_repo_is_followed_once_and_nothing_else(location, followed):
+    urls: list[str] = []
+
+    async def github(request: httpx.Request) -> httpx.Response:
+        urls.append(str(request.url))
+        if "/repos/" in request.url.path:
+            return httpx.Response(301, headers={"location": location})
+        body = {"title": "t", "state": "closed", "pull_request": {"merged_at": "2026-12-09T09:43:36Z"}}
+        return httpx.Response(200, json=body)
+
+    got = await LinkPreviews(transport=httpx.MockTransport(github)).preview(
+        "https://github.com/fogarhome/jota-transcriber/pull/90"
+    )
+    assert (got is not None and got["state"] == "merged") is followed
+    assert len(urls) == (2 if followed else 1)
+
+
+async def test_a_second_redirect_is_not_followed():
+    gh = FakeGitHub(301, headers={"location": "https://api.github.com/repositories/1/issues/90"})
+    assert await previews(gh).preview("https://github.com/a/b/pull/90") is None
+    assert len(gh.urls) == 2

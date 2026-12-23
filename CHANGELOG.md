@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.21.1](https://github.com/fogarhome/fogar-gateway/compare/v5.21.0...v5.21.1) (2026-12-23)
+
+### Bug Fixes
+
+* **links:** las PR de un repo renombrado vuelven a tener estado ([#596](https://github.com/fogarhome/fogar-gateway/issues/596)) ([2e65676](https://github.com/fogarhome/fogar-gateway/commit/2e65676621aaa0cb783b8fc75f2c59e6a0cad59e))
+
 ## [5.21.0](https://github.com/fogarhome/fogar-gateway/compare/v5.20.2...v5.21.0) (2026-12-23)
 
 ### Features
