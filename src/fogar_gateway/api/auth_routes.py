@@ -37,7 +37,6 @@ from typing import Any, cast
 
 from anyio import from_thread
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import text
 from sqlmodel import Session, select
 
 from fogar_gateway.api.deps import (
@@ -58,7 +57,7 @@ from fogar_gateway.api.home_routes import (
 )
 from fogar_gateway.core.logging import fingerprint_key
 from fogar_gateway.core.network import origin_class
-from fogar_gateway.db.database import get_engine
+from fogar_gateway.db.database import get_engine, write_lock
 from fogar_gateway.db.models import ClientRecord, HomeRecord, MembershipRecord, UserRecord
 from fogar_gateway.models.admin_schemas import ClientCreate, CurrentPassword, LoginRequest, MeUpdate
 from fogar_gateway.services.audit import add_audit, audit, audit_sync
@@ -119,18 +118,13 @@ def _limiter(request: Request) -> LoginLimiter:
     return limiter
 
 
-def _write_lock(session: Session) -> None:
-    """Toma ya la escritura de SQLite: lo que se lea después no cambia hasta el `commit`."""
-    session.execute(text("BEGIN IMMEDIATE"))
-
-
 def _returning_device(
     session: Session, user_id: str, installation_id: str
 ) -> ClientRecord | None:
     """El aparato de esta persona en esa instalación, si puede volver: sigue activo o cerró él mismo
     la sesión. El que un admin desactivó se queda como está, sin el id: quien entra recibe un aparato
     nuevo, como sin `installation_id`. Deja tomada la escritura (dos logins a la vez van en serie)."""
-    _write_lock(session)
+    write_lock(session)
     rec = session.exec(
         select(ClientRecord).where(
             ClientRecord.user_id == user_id, ClientRecord.installation_id == installation_id
@@ -367,7 +361,7 @@ def my_devices(
 def _retire_own(caller: PersonalCaller, device_id: str, *, logout: bool = False) -> bool | None:
     """Retira uno de los suyos: None si no lo hizo; si no, si la instalación puede volver (`keep`)."""
     with Session(get_engine()) as session:
-        _write_lock(session)
+        write_lock(session)
         rec = session.get(ClientRecord, device_id)
         if rec is None or rec.user_id != caller.user.id or rec.retired_at is not None:
             return None

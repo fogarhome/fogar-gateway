@@ -71,7 +71,7 @@ async function retirar(d: MyDevice): Promise<void> {
   retirando.value = d.id
   try {
     await retireMyDevice(d.id)
-    session.signOut()
+    session.signOutAll()
     await router.replace('/conectar')
   } catch {
     toast('bad', 'No he podido retirarlo', 'Sigue con acceso. Prueba otra vez.')

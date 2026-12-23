@@ -81,6 +81,18 @@ describe('sesión (4.0)', () => {
     expect(localStorage.getItem('fogar.session')).toContain('fgr_nuevo')
   })
 
+  it('«Salir» no deja ninguna sesión guardada, tampoco la de otra pestaña, y conserva el id del navegador', () => {
+    const s = useSessionStore()
+    s.signIn('fgr_mio', 'dev-1', SITO, false)
+    localStorage.setItem('fogar.session', JSON.stringify({ token: 'fgr_otra', deviceId: 'dev-2', user: SITO }))
+    localStorage.setItem('fogar.installation', 'x'.repeat(32))
+    s.signOutAll()
+    expect(s.token).toBeNull()
+    expect(sessionStorage.length).toBe(0)
+    expect(localStorage.getItem('fogar.session')).toBeNull()
+    expect(localStorage.getItem('fogar.installation')).not.toBeNull()
+  })
+
   it('una sesión guardada sin scopes (de antes) sigue valiendo', () => {
     localStorage.setItem('fogar.session', JSON.stringify({ token: 't', deviceId: 'd', user: { ...SITO, role: 'member' } }))
     const s = useSessionStore()

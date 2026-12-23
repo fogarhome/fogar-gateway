@@ -17,6 +17,7 @@ from fogar_gateway.db.models import (
 from fogar_gateway.main import app
 from fogar_gateway.services import device_feed
 from tests.integration.test_auth import (  # noqa: F401 — `http` y `users` son fixtures
+    _add_user,
     _bearer,
     _login,
     http,
@@ -255,6 +256,42 @@ def test_simultaneous_logins_share_one_device(http, db_engine, admin_headers, be
     assert len([r for r in _rows(db_engine) if r.installation_id == INST]) == 1
     assert len(_rows(db_engine)) == (2 if before == "disabled" else 1)
     assert sum(_alive(http, r.json()) for r in got) == 1  # solo la última clave
+
+
+def test_disabling_a_device_that_is_logging_out_is_never_lost(http, db_engine, admin_headers, monkeypatch):  # noqa: F811
+    """El admin desactiva mientras el aparato cierra sesión: o queda desactivado, o se le dice 404."""
+    from fogar_gateway.api import home_routes
+
+    first = _enter(http)
+    path = f"/home/devices/{first['client_id']}"
+    real = home_routes.write_lock
+
+    def after_logout(session):
+        _logout(http, first)  # entre la lectura del admin y su escritura
+        real(session)
+
+    with monkeypatch.context() as m:
+        m.setattr(home_routes, "write_lock", after_logout)
+        assert http.patch(path, json={"is_active": False}, headers=admin_headers).status_code == 404
+    assert http.patch(path, json={"is_active": False}, headers=admin_headers).status_code == 404
+    # Al revés: desactivado antes de que el logout llegue a la BD, no guarda sitio.
+    back = _enter(http)
+    assert back["client_id"] == first["client_id"]
+    assert http.patch(path, json={"is_active": False}, headers=admin_headers).status_code == 200
+    assert http.post("/auth/logout", headers=_bearer(back["token"])).status_code == 401
+    assert _enter(http)["client_id"] != first["client_id"]
+    with Session(db_engine) as s:
+        assert s.get(ClientRecord, first["client_id"]).is_active is False
+
+
+def test_a_denied_change_does_not_wait_for_its_own_lock(http, db_engine):  # noqa: F811
+    _add_user(db_engine, "admi", "admin")
+    owner, admin = _enter(http), _enter(http, "admi")
+    r = http.patch(f"/home/devices/{owner['client_id']}", json={"is_active": False}, headers=_bearer(admin["token"]))
+    assert r.status_code == 403
+    with Session(db_engine) as s:
+        rows = s.exec(select(AuditEventRecord).where(AuditEventRecord.action == "home.devices.update")).all()
+    assert [r.effect for r in rows] == ["deny"]
 
 
 def test_a_late_logout_does_not_kill_the_session_that_came_back(http, monkeypatch):  # noqa: F811

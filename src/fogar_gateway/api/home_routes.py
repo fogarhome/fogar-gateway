@@ -61,7 +61,7 @@ from fogar_gateway.api.deps import (
     sees,
 )
 from fogar_gateway.core.config import settings
-from fogar_gateway.db.database import get_db_session, get_engine
+from fogar_gateway.db.database import get_db_session, get_engine, write_lock
 from fogar_gateway.db.models import (
     DEFAULT_HOME_ID,
     ClientRecord,
@@ -801,6 +801,11 @@ def update_client(
     actor: Actor = Depends(current_actor),
 ) -> ClientResponse:
     rec, decision = _get_device_for(session, client_id, actor, "home.devices.update")
+    # Releída con la escritura tomada (después de decidir: un deny se apunta por otra conexión). Si
+    # acaba de cerrar sesión, 404: desactivar una fila que va a volver a entrar se perdería.
+    write_lock(session)
+    session.expire(rec)
+    rec = _get_or_404(session, client_id)
     patch = body.model_dump(exclude_unset=True)
     # Solo si el PATCH toca alguno de los dos campos: una fila antigua inconsistente
     # que se edita por otros campos no debe fallar (solo se valida la entrada, #122).
