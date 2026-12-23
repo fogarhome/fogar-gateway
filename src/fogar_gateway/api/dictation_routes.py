@@ -155,12 +155,14 @@ async def dictation(websocket: WebSocket) -> None:
     final = asyncio.Event()
     tasks: set[asyncio.Task] = set()
 
-    async def send(payload: dict) -> None:
+    async def send(payload: dict) -> bool:
         async with lock:
             try:
                 await websocket.send_json(payload)
             except Exception as e:  # noqa: BLE001 — frontera: el cliente puede haberse ido
                 logger.debug(f"[{client.id}] dictado: envío fallido ({describe_error(e)})")
+                return False
+            return True
 
     async def close_now(frame: CloseFrame, reason: str | None) -> None:
         async with lock:
@@ -208,9 +210,8 @@ async def dictation(websocket: WebSocket) -> None:
                 message["applied_replacements"] = list(applied)  # additive and optional
             applied = ()
         if text:  # empty final (fogar v2): it only closes the utterance, nothing to show
-            if is_final:
-                sent = True
-            await send(message)
+            if await send(message) and is_final:
+                sent = True  # only once it went out: a cancelled or failed send shows nothing
         if is_final and ended:
             final.set()
 
@@ -220,8 +221,11 @@ async def dictation(websocket: WebSocket) -> None:
         heard = False
         if lost != "phrase_lost":
             lost = "phrase_lost" if reason == "phrase_interrupted" else "phrase_truncated"
-        if ended:
-            final.set()  # la final truncada también cierra la toma
+        # A cut phrase has no final coming. A truncated one is followed by its own final, which
+        # settles the take (`on_transcription`) once its text is sent: settling here would let the
+        # main path cancel the STT task while that send is suspended.
+        if ended and reason == "phrase_interrupted":
+            final.set()
 
     async def ignore(*_args) -> None:
         return None

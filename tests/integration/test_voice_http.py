@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import SecretStr
 from sqlmodel import Session
-from starlette.websockets import WebSocketDisconnect
+from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from fogar_gateway.api import dictation_routes
 from fogar_gateway.core.config import settings
@@ -33,14 +33,19 @@ HELLO = {"protocol": 5, "token": VALID_KEY}
 
 class FakeSttSession:
     def __init__(self, callbacks, answer=True, final_text="hola", partials=True, stream=None,
-                 final_delay=0.0, incomplete=None):
+                 final_delay=0.0, incomplete=None, in_run=False):
         self.callbacks = callbacks
         self.answer = answer
         self.final_text = final_text
         self.partials = partials  # the SttSession flag: False = this session streams none
         self.stream = partials if stream is None else stream  # does it send one for this audio?
         self.final_delay = final_delay
-        self.incomplete = incomplete  # an `on_incomplete` reason reported just before the final
+        # An `on_incomplete` reason. `phrase_interrupted` is a phrase cut mid-take (no final comes
+        # for it); any other is a truncated final, reported just before that final.
+        self.incomplete = incomplete
+        self.in_run = in_run  # the final is delivered from `run()`, as the real STT task does
+        self._end = asyncio.Event()
+        self._cut = False
         self.audio = 0
         self.closed = False
         self.later = None
@@ -52,21 +57,30 @@ class FakeSttSession:
 
     async def send_audio(self, frame):
         self.audio += len(frame)
+        if self.incomplete == "phrase_interrupted" and not self._cut:
+            self._cut = True
+            await self.callbacks.on_incomplete(self.incomplete)
         if self.stream:
             await self.callbacks.on_transcription("ho", False)
 
     async def _final(self):
         await asyncio.sleep(self.final_delay)
-        if self.incomplete:
+        if self.incomplete and self.incomplete != "phrase_interrupted":
             await self.callbacks.on_incomplete(self.incomplete)
         await self.callbacks.on_transcription(self.final_text, True)
 
     async def send_end(self):
-        if self.answer:
+        if not self.answer:
+            return
+        if self.in_run:
+            self._end.set()
+        else:
             self.later = asyncio.create_task(self._final())  # a slow final, like a long chunk
 
     async def run(self):
-        pass
+        if self.in_run:
+            await self._end.wait()
+            await self._final()
 
     async def close(self):
         self.closed = True
@@ -235,6 +249,32 @@ def test_dictation_with_lost_text_delivers_it_explains_and_closes_4901(
         got, code = _closes(ws)
     assert code == 4901
     assert got == [{"type": "transcription", "text": "hola"}, _explained(reason, True)]
+
+
+def test_dictation_truncated_final_is_sent_before_the_take_settles(voice, monkeypatch):
+    """#542, review: `complete:false` reports `on_incomplete` and then the final, both from the
+    STT task. `on_incomplete` must not settle the take: the main path would cancel that task
+    while the final's send is suspended, and the client would get `text_sent: true` with no
+    text. Here the send is slow; the final must still arrive before the explanation."""
+    send_json = WebSocket.send_json
+
+    async def slow(self, data, mode="text"):
+        if data.get("type") == "transcription":
+            await asyncio.sleep(0.3)
+        await send_json(self, data, mode)
+
+    monkeypatch.setattr(WebSocket, "send_json", slow)
+    voice.client.app.state.speech = SimpleNamespace(
+        stt=FakeStt(incomplete="buffer_full", in_run=True), tts=voice.tts
+    )
+    with voice.client.websocket_connect("/speech/dictation") as ws:
+        ws.send_json(HELLO)
+        ws.send_bytes(b"\x00" * 8)
+        assert ws.receive_json()["type"] == "transcription_partial"
+        ws.send_json({"type": "end"})
+        got, code = _closes(ws)
+    assert code == 4901
+    assert got == [{"type": "transcription", "text": "hola"}, _explained("phrase_truncated", True)]
 
 
 def test_dictation_without_speech_ends_1000(voice, monkeypatch):
