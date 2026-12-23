@@ -20,9 +20,11 @@ from fogar_gateway.core.config import settings
 from fogar_gateway.db.models import ClientRecord
 from fogar_gateway.services import events as ev
 from fogar_gateway.services.speech.elevenlabs.stt import ElevenLabsSttProvider
+from fogar_gateway.services.speech.fogar import FogarSttProvider
 from tests.fakes.elevenlabs_stt import FakeElevenLabsStt
 from tests.fakes.orchestrator import OrchestratorEvent
 from tests.fakes.speech import FakeTts, FakeTtsStream
+from tests.fakes.transcriber_v2 import FakeTranscriberV2
 from tests.integration.conftest import CLIENT_ID, VALID_KEY
 
 BEARER = {"authorization": f"Bearer {VALID_KEY}"}
@@ -31,13 +33,14 @@ HELLO = {"protocol": 5, "token": VALID_KEY}
 
 class FakeSttSession:
     def __init__(self, callbacks, answer=True, final_text="hola", partials=True, stream=None,
-                 final_delay=0.0):
+                 final_delay=0.0, incomplete=None):
         self.callbacks = callbacks
         self.answer = answer
         self.final_text = final_text
         self.partials = partials  # the SttSession flag: False = this session streams none
         self.stream = partials if stream is None else stream  # does it send one for this audio?
         self.final_delay = final_delay
+        self.incomplete = incomplete  # an `on_incomplete` reason reported just before the final
         self.audio = 0
         self.closed = False
         self.later = None
@@ -54,6 +57,8 @@ class FakeSttSession:
 
     async def _final(self):
         await asyncio.sleep(self.final_delay)
+        if self.incomplete:
+            await self.callbacks.on_incomplete(self.incomplete)
         await self.callbacks.on_transcription(self.final_text, True)
 
     async def send_end(self):
@@ -196,6 +201,23 @@ def test_dictation_with_a_phrase_left_without_its_final_is_4901(voice, monkeypat
     assert exc.value.code == 4901
 
 
+def test_dictation_with_a_truncated_final_delivers_it_and_closes_4901(voice, monkeypatch):
+    """#542: the STT says the final lost audio (`complete:false`). The text still goes out, but
+    the take closes 4901, not 1000: the client must review it before sending."""
+    voice.client.app.state.speech = SimpleNamespace(
+        stt=FakeStt(incomplete="buffer_full"), tts=voice.tts
+    )
+    with voice.client.websocket_connect("/speech/dictation") as ws:
+        ws.send_json(HELLO)
+        ws.send_bytes(b"\x00" * 8)
+        assert ws.receive_json()["type"] == "transcription_partial"
+        ws.send_json({"type": "end"})
+        assert ws.receive_json() == {"type": "transcription", "text": "hola"}
+        with pytest.raises(WebSocketDisconnect) as exc:
+            ws.receive_text()
+    assert exc.value.code == 4901
+
+
 def test_dictation_without_speech_ends_1000(voice, monkeypatch):
     """Una toma sin habla no es «voz no disponible»: 1000 sin `transcription`."""
     monkeypatch.setattr(dictation_routes, "SETTLE_S", 0.05)
@@ -251,6 +273,75 @@ def test_dictation_with_elevenlabs_closing_the_phrase_before_end_is_1000(voice, 
         assert fake.commits == 1
     finally:
         portal.call(fake.stop)
+
+
+FRAME = b"\0" * 640  # 20 ms of float32 silence, as the transcriber fake takes it
+
+
+def _fogar_dictation(voice, portal):
+    """A real fogar STT provider behind `/speech/dictation`, against the scriptable transcriber."""
+    fake = FakeTranscriberV2()
+    portal.call(fake.__aenter__)
+    provider = FogarSttProvider(settings.model_copy(update={
+        "TRANSCRIBER_WS_URL": fake.url, "TRANSCRIBER_RECONNECT_INITIAL_BACKOFF": 0.05,
+    }))
+    voice.client.app.state.speech = SimpleNamespace(stt=provider, tts=voice.tts)
+    return fake
+
+
+def test_dictation_of_a_clean_fogar_take_closes_1000(voice):
+    portal = voice.client.portal
+    fake = _fogar_dictation(voice, portal)
+    try:
+        with voice.client.websocket_connect("/speech/dictation") as ws:
+            ws.send_json(HELLO)
+            ws.send_bytes(FRAME)
+            conn = portal.call(fake.next_conn)
+            portal.call(conn.wait_for, lambda c: c.frames == 1)
+            portal.call(conn.send, {"type": "partial", "utterance": 1, "text": "ho"})
+            assert ws.receive_json() == {"type": "transcription_partial", "text": "ho"}
+            ws.send_json({"type": "end"})
+            portal.call(conn.wait_for, lambda c: c.commits == 1)
+            portal.call(conn.final, 1, "hola")
+            assert ws.receive_json() == {"type": "transcription", "text": "hola"}
+            with pytest.raises(WebSocketDisconnect) as exc:
+                ws.receive_text()
+        assert exc.value.code == 1000
+    finally:
+        portal.call(fake.__aexit__, None, None, None)
+
+
+@pytest.mark.parametrize("when", ["mid_take", "after_commit"])
+def test_dictation_with_a_transcriber_drop_closes_4901_never_1000(voice, when):
+    """#542: the transcriber drops (1011) while a phrase is open or after its commit. The
+    phrase is gone, so the take closes 4901 (review the text) and not 1000 (send it)."""
+    portal = voice.client.portal
+    fake = _fogar_dictation(voice, portal)
+    try:
+        with voice.client.websocket_connect("/speech/dictation") as ws:
+            ws.send_json(HELLO)
+            ws.send_bytes(FRAME)
+            conn = portal.call(fake.next_conn)
+            portal.call(conn.wait_for, lambda c: c.frames == 1)
+            portal.call(conn.send, {"type": "partial", "utterance": 1, "text": "ho"})
+            assert ws.receive_json()["type"] == "transcription_partial"
+            if when == "after_commit":
+                ws.send_json({"type": "end"})
+                portal.call(conn.wait_for, lambda c: c.commits == 1)
+            portal.call(conn.close, 1011)  # after a commit the take ends at once, before any reopen
+            if when == "mid_take":
+                conn2 = portal.call(fake.next_conn)
+                time.sleep(0.3)  # let the new connection become ready
+                ws.send_bytes(FRAME)  # the tail of the cut phrase
+                ws.send_json({"type": "end"})
+                portal.call(conn2.wait_for, lambda c: c.commits == 1)
+                portal.call(conn2.final, 1, "luz")  # without its head: withheld
+            with pytest.raises(WebSocketDisconnect) as exc:
+                while True:
+                    assert ws.receive_json()["type"] != "transcription"  # nothing truncated is shown
+        assert exc.value.code == 4901
+    finally:
+        portal.call(fake.__aexit__, None, None, None)
 
 
 def test_a_second_dictation_of_the_device_closes_the_first(voice):

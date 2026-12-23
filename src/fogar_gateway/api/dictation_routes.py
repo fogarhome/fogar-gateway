@@ -10,11 +10,13 @@ quiere, lo envía con `POST /conversations/{id}/messages`.
    la configuración del aparato es ilegible.
 2. Audio en frames binarios (PCM float32 LE mono a 16 kHz, como `/ws/stream`) y
    `{"type": "end"}` al terminar la toma. Llegan `transcription_partial` y `transcription`.
-3. Tras `end`, cierre 1000 en cuanto no queda frase a medias: una final ya llegada antes de `end`
-   no se repite, y una toma sin habla cierra 1000 sin `transcription`. Sin audio `IDLE_S`, o
-   pasados `MAX_S`, la toma se termina como con `end`. STT `off`, o una frase a medias (con
-   parcial, o con audio sin final si la sesión no manda parciales) sin su final en `FINAL_S`:
-   4901. Un fallo del STT: 1011.
+3. After `end`, close 1000 as soon as no phrase is left half-said: a final that arrived before
+   `end` is not repeated, and a take without speech closes 1000 with no `transcription`. No audio
+   for `IDLE_S`, or past `MAX_S`, ends the take as `end` does. STT `off`, or a half-said phrase
+   (with a partial, or with audio and no final if the session sends no partials) without its final
+   in `FINAL_S`: 4901. An STT failure: 1011. If the STT reported lost or truncated text during
+   the take (`on_incomplete`: a reconnect cut a phrase, or a final came with `complete:false`),
+   the take runs to its end but closes 4901 instead of 1000: the text may be incomplete (#542).
 4. Un dictado por aparato: uno nuevo cierra el anterior (4901). Retirar, desactivar o rotar la
    clave del aparato lo cierra ya con 4200 (`revoke`, desde `close_client_sessions`).
 
@@ -128,6 +130,7 @@ async def dictation(websocket: WebSocket) -> None:
     stopped: CloseFrame | None = None  # otro lo cerró (revocado o un dictado nuevo)
     pending = False  # una frase a medias: llegó una parcial y aún no su final
     heard = False  # audio sent since the last final: an open phrase for a session without partials
+    lost = False  # the STT reported lost or truncated text during the take: never close it 1000
     applied: tuple[str, ...] = ()  # rules that changed the final about to arrive (`on_applied`)
     final = asyncio.Event()
     tasks: set[asyncio.Task] = set()
@@ -188,9 +191,10 @@ async def dictation(websocket: WebSocket) -> None:
             final.set()
 
     async def on_incomplete(reason: str | None) -> None:
-        nonlocal pending, heard
+        nonlocal pending, heard, lost
         pending = False
         heard = False
+        lost = True
         if ended:
             final.set()  # la final truncada también cierra la toma
 
@@ -263,4 +267,6 @@ async def dictation(websocket: WebSocket) -> None:
         await session.close()
         if tasks:
             await asyncio.wait(tasks)  # el cierre de `stop`, entero
+    if lost and close is Close.NORMAL:
+        close = Close.SPEECH_UNAVAILABLE  # the text may be incomplete: the client reviews it first
     await send_close(websocket, close)
