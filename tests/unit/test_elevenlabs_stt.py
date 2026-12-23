@@ -53,8 +53,12 @@ class Rec:
         self.statuses: list = []
         self.warnings: list = []
         self.states: list = []
+        self.incomplete: list = []
 
     def callbacks(self) -> SttCallbacks:
+        async def on_incomplete(reason):
+            self.incomplete.append(reason)
+
         async def on_tr(text, final):
             self.events.append((text, final))
 
@@ -67,7 +71,7 @@ class Rec:
         async def noop(*_a):
             return None
 
-        return SttCallbacks(on_tr, on_warn, on_status, noop)
+        return SttCallbacks(on_tr, on_warn, on_status, on_incomplete)
 
 
 async def start_fake(**kw) -> FakeElevenLabsStt:
@@ -330,6 +334,67 @@ async def test_unexpected_close_with_audio_reconnects(env):
     await wait_until(lambda: len(fake.connections) == 2 and fake.connections[1]["audio_bytes"] > 0)
 
 
+async def test_drop_with_a_phrase_open_reports_phrase_interrupted(env):
+    """#597: the upstream drops while audio is uncommitted: that text is gone."""
+    _fake, _p, s, rec = await env({"drop_after_n_messages": 1})
+    for _ in range(3):
+        await s.send_audio(frame())
+    await wait_until(lambda: rec.incomplete)
+    await asyncio.sleep(0.2)  # a late duplicate report would show up here
+    assert rec.incomplete == ["phrase_interrupted"]
+
+
+async def test_drop_after_the_commit_before_its_final_reports_phrase_interrupted(env):
+    """#597: the commit went out but the upstream drops before the final comes back."""
+    _fake, _p, s, rec = await env({"drop_after_n_messages": 2})
+    await s.send_audio(frame())
+    await s.send_end()  # message 2 is the commit: the fake drops on it, with no final
+    await wait_until(lambda: rec.incomplete)
+    await asyncio.sleep(0.2)  # a late duplicate report would show up here
+    assert rec.incomplete == ["phrase_interrupted"]
+
+
+async def test_speech_dropped_with_the_semaphore_full_reports_phrase_interrupted(env):
+    """#597: no upstream slot is free, so the audio is thrown away: that speech is lost."""
+    _fake, _p, s, rec = await env(MAX_SESSIONS=0)
+    for _ in range(3):
+        await s.send_audio(frame())  # many frames, one report
+    await asyncio.sleep(0.2)
+    assert rec.statuses == [("busy", "provider_capacity")]
+    assert rec.incomplete == ["phrase_interrupted"]
+
+
+async def test_speech_dropped_during_the_cooldown_reports_phrase_interrupted(env):
+    """#597: after a 429 the audio is thrown away until the cooldown ends."""
+    _fake, _p, s, rec = await env()
+    s._cooldown_until = time.monotonic() + 30
+    for _ in range(3):
+        await s.send_audio(frame())
+    await asyncio.sleep(0.2)
+    assert rec.incomplete == ["phrase_interrupted"]
+
+
+async def test_idle_close_whose_commit_never_gets_its_final_reports_phrase_interrupted(env):
+    """#597: our own idle close does not hide a commit that was never answered."""
+    fake, _p, s, rec = await env()  # the fake answers no commit
+    await s.send_audio(frame())
+    await s.send_end()
+    await wait_until(lambda: fake.commits == 1)
+    await wait_until(lambda: rec.incomplete, 3)  # IDLE_CLOSE_S is 0.3 s here
+    await asyncio.sleep(0.2)
+    assert rec.incomplete == ["phrase_interrupted"]
+
+
+async def test_clean_take_reports_nothing_incomplete(env):
+    """#597: a final that arrived, then a close we asked for, is not a loss."""
+    fake, _p, s, rec = await env({"on_end": [("x", True)]})
+    await s.send_audio(frame())
+    await s.send_end()
+    await wait_until(lambda: ("x", True) in rec.events)
+    await s.close()
+    assert rec.incomplete == []
+
+
 async def test_upstream_idle_close_is_silent(env):
     fake, _p, s, rec = await env(
         {"on_end": [("x", True)], "idle_close_s": 0.2}, IDLE_CLOSE_S=30.0
@@ -339,7 +404,7 @@ async def test_upstream_idle_close_is_silent(env):
     await wait_until(lambda: ("x", True) in rec.events)
     await wait_until(lambda: fake.sockets_open == 0, 3)
     await asyncio.sleep(0.3)
-    assert rec.states == [] and len(fake.connections) == 1
+    assert rec.states == [] and rec.incomplete == [] and len(fake.connections) == 1
     await s.send_audio(frame())  # el siguiente audio reabre
     await wait_until(lambda: len(fake.connections) == 2)
 

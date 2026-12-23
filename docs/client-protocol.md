@@ -1206,7 +1206,7 @@ Las reglas son las mismas para todos los clientes; el gateway no mira el tipo de
 
 Every conversation gets a short title on its own, whatever the client: after the first user message OpenClaw accepts (from a WebSocket session or from /v1) in a conversation with no title, the gateway sets one **in the background**, so the turn and its answer are never delayed or affected.
 
-- **Where it shows up:** `title` of `GET /conversations` and `GET /conversations/{id}` (the same `sessions.list` read as `group`, cached 20 s; the gateway drops the cache after storing a title, so the next list shows it). It also appears in OpenClaw's Control UI. A client never sends or edits it (renaming from Fogar is not part of this).
+- **Where it shows up:** `title` of `GET /conversations` and `GET /conversations/{id}` (the same `sessions.list` read as `group`, cached 20 s; the gateway drops the cache after storing a title, so the next list shows it; `GET /conversations/{id}` never waits for that read, §16). It also appears in OpenClaw's Control UI. A client never sends or edits it (renaming from Fogar is not part of this).
 - **Which title:** the agent's utility model summarises the first message (at most 1000 characters of it go to the model); without a utility model, or if that fails, the message's first sentence, capitalised and cut to 60 characters with «…».
 - **When:** once per conversation. A conversation that already has a title (`label`, `displayName` or `autoLabel`) is never retitled or asked again, a first message that is a slash command (`/…`) is skipped (the next normal message is used), and a failed attempt is not retried until the gateway restarts, so a conversation can stay untitled (`title: null`).
 - **Privacy:** the message text only goes to OpenClaw (the model); it is never logged.
@@ -1215,7 +1215,7 @@ Every conversation gets a short title on its own, whatever the client: after the
 
 Los grupos son **los de OpenClaw**: el `category` de cada sesión y su catálogo (nombres y orden). El gateway no guarda ninguno; lo que se crea o se mueve en Fogar aparece en la Control UI de OpenClaw y al revés. **El catálogo es de todo el OpenClaw, no de cada persona**: quien puede listarlo ve también los nombres que crearon otros (y los de sesiones que no son de Fogar).
 
-- **`group` en cada conversación** (`GET /conversations` y `GET /conversations/{id}`): el nombre de su grupo, o `null` (sin grupo, o OpenClaw no responde; como `title`, de la misma lectura de `sessions.list`, en caché 20 s salvo tras un cambio hecho por el gateway, que se ve en la lista siguiente).
+- **`group` en cada conversación** (`GET /conversations` y `GET /conversations/{id}`): el nombre de su grupo, o `null` (sin grupo, o OpenClaw no responde; como `title`, de la misma lectura de `sessions.list`, en caché 20 s salvo tras un cambio hecho por el gateway, que se ve en la lista siguiente; `GET /conversations/{id}` da el último conocido sin esperar esa lectura, §16).
 
 | Ruta | Permiso | Respuesta |
 |---|---|---|
@@ -1313,6 +1313,18 @@ data: {"type":"turn_start","turn_id":"9f3c…","conversation":"c1","origin":"use
 
 `turn` es el turno en curso con el texto que lleva y, en `steps`, los `turn_step` que lleva, tal cual (5.9; o `null`); `pending`, sus mensajes pendientes; `as_of`, el id del último evento que incluye. **Descarta los eventos de esa conversación con `id` ≤ `as_of`**: ni duplicados ni huecos. El historial terminado: `GET /conversations/{id}/messages` (cada mensaje con su `id` estable; `?before=<id>&limit=N` pagina hacia atrás dentro de los últimos 1000).
 
+**Abrir en una sola petición: `GET /conversations/{id}?messages=N`** (1 a 1000; fuera de rango, `422`). La misma respuesta con dos campos más, con la forma exacta de `GET /conversations/{id}/messages?limit=N`:
+
+```json
+{"id": "c1", "...": "...", "turn": null, "pending": [], "as_of": 1795689600000003, "messages": [{"id": "a1", "role": "assistant", "text": "Hecho.", "timestamp": "2026-12-23T10:00:00Z", "steps": null}], "has_more": true}
+```
+
+- **El gateway lee primero el estado (`turn`, `pending`, `as_of`) y después el historial.** Un turno que acaba entre las dos lecturas sale en `turn` y su respuesta también en `messages`; su `turn_end` llega por `/events` con `id` > `as_of`. No se pierde nada, pero no lo pintes dos veces: si trae `message_id` (§5), es el `id` de esa respuesta en `messages`.
+- **Errores:** si OpenClaw no da el historial, falla la petición entera como `/messages`: `503 orchestrator_unavailable` / `orchestrator_disconnected` o `502 orchestrator_error`. Sin `messages` el estado se sigue pudiendo leer.
+- Sin el parámetro, la respuesta no cambia. Un gateway anterior lo ignora: si la respuesta no trae `messages`, pide `/messages`, después del estado.
+
+`title` y `group` salen aquí sin esperar a OpenClaw: los últimos que conoce el gateway, que se refrescan detrás. Pueden ir por detrás de un cambio hecho fuera del gateway, o ser `null` si aún no los ha leído (recién arrancado); la lista (`GET /conversations`) es la que manda.
+
 ### Escribir, quitar y parar
 
 | Petición | Respuesta |
@@ -1334,7 +1346,7 @@ Un cliente que chatea por HTTP puede dictar y oír la respuesta sin abrir `/ws/s
 2. Envía el audio en frames binarios (PCM float32 LE mono a 16 kHz, el formato de §3) y `{"type": "end"}` al terminar la toma.
 3. Recibes `transcription_partial` y `transcription` (`{"type", "text"}`, como en §12, incluido el campo opcional `applied_replacements` de la `transcription`). Una toma larga puede traer varias `transcription` (una por frase): el texto dictado es su concatenación (todas llevan el mismo `dictation_id`, si lo hay). Tras `end`, el gateway cierra con **1000** en cuanto no queda una frase a medias: si el STT ya había cerrado la última frase antes de `end`, cierra enseguida **sin repetir** esa `transcription`; una toma sin habla cierra 1000 sin ninguna.
 
-With no audio for 10 s, or past 310 s (120 s until 5.19), the take ends as with `end`. With the STT `off`, or if a half-said phrase (one that already got a `transcription_partial`) gets no final within 10 s after `end`: close **4901 `speech unavailable`** (retry with backoff). **The same 4901 closes a take whose text may be incomplete** (#542): the STT reported lost or truncated text during it (the transcriber connection dropped and a phrase was cut, or a final came with `complete:false`). The take is not cut: the rest of the dictation is transcribed and every `transcription` is sent as usual, and only the close is 4901 instead of 1000. An STT failure in the middle of a take: **1011 `internal error`**, explained like a 4901 (`stt_failed`, below). Each connection is one take, and there is **one dictation per device**: opening another closes the previous one with 4901. Removing, disabling or rotating the device's key closes its dictation at once with **4200**.
+With no audio for 10 s, or past 310 s (120 s until 5.19), the take ends as with `end`. With the STT `off`, or if a half-said phrase (one that already got a `transcription_partial`) gets no final within 10 s after `end`: close **4901 `speech unavailable`** (retry with backoff). **The same 4901 closes a take whose text may be incomplete** (#542): the STT reported lost or truncated text during it (the STT connection dropped and a phrase was cut, with the fogar transcriber or with ElevenLabs, or a final came with `complete:false`). After `end` only the final that answers it settles the take: a phrase the transcriber closed by itself (endpointing, silence timeout) is sent as a `transcription` but does not close the take, so the last phrase is not lost (#599); if the final of the phrase left open never comes, the take is 4901 `no_final` as above. The take is not cut: the rest of the dictation is transcribed and every `transcription` is sent as usual, and only the close is 4901 instead of 1000. An STT failure in the middle of a take: **1011 `internal error`**, explained like a 4901 (`stt_failed`, below). Each connection is one take, and there is **one dictation per device**: opening another closes the previous one with 4901. Removing, disabling or rotating the device's key closes its dictation at once with **4200**.
 
 **Every 4901 and every 1011 of a take is explained** (additive; a client that does not know the type ignores it). Right before the close the gateway sends exactly one message, and none on a clean take (1000):
 
