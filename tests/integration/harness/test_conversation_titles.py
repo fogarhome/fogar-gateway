@@ -22,9 +22,11 @@ async def _title(harness, conversation_id: str, timeout: float = 5.0) -> str | N
     """The title `GET /conversations` shows for the conversation, once it has one (or None)."""
     deadline = time.monotonic() + timeout
     while True:
-        (row,) = [r for r in await _rows(harness) if r["id"] == conversation_id]
-        if row["title"] or time.monotonic() > deadline:
-            return row["title"]
+        # The day's default conversation is listed once its first turn is counted, which happens in the
+        # background: right after the turn it may not be there yet.
+        title = next((r["title"] for r in await _rows(harness) if r["id"] == conversation_id), None)
+        if title or time.monotonic() > deadline:
+            return title
         await asyncio.sleep(0.05)
 
 
