@@ -422,6 +422,63 @@ def test_history_steps_keep_their_place_in_the_text():
     assert (second["input"], second["output"]) == ("no es json", None)
 
 
+def test_history_reads_claude_cli_steps_in_one_row():
+    """#538: the `claude-cli` runtime (green-house, OpenClaw 2026.12.17) sends `toolcall` (lower
+    case) and the `tool_result` of the same call as parts of ONE assistant row, with `tool_use_id`
+    and `is_error`; the result content has no text blocks. Anonymised shape of a real reply."""
+    raw = [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "stopReason": "toolUse",
+         "content": [{"type": "thinking", "thinking": "", "signature": "s"}]},
+        {"role": "assistant", "stopReason": "toolUse", "content": [
+            {"type": "toolcall", "id": "toolu_a", "name": "ToolSearch",
+             "arguments": {"query": "select:x"}, "caller": {"type": "direct"}},
+            {"type": "tool_result", "tool_use_id": "toolu_a", "name": "ToolSearch",
+             "is_error": False, "content": [{"type": "tool_reference", "tool_name": "x"}]}]},
+        {"role": "assistant", "stopReason": "toolUse", "content": [
+            {"type": "toolcall", "id": "toolu_b", "name": "exec", "arguments": {"command": "ls"}},
+            {"type": "tool_result", "tool_use_id": "toolu_b", "name": "exec", "is_error": True,
+             "content": [{"type": "text", "text": "boom"}]}]},
+        {"role": "assistant", "stopReason": "stop", "content": [{"type": "text", "text": "done"}]},
+    ]
+    [_, reply] = history_messages(raw)
+    first, second = reply["steps"]
+    assert (first["name"], first["state"], first["output"], first["at"]) == ("ToolSearch", "done", None, 0)
+    assert (second["name"], second["state"], second["detail"], second["output"]) == ("exec", "failed", "ls", "boom")
+
+
+@pytest.mark.parametrize("call_type", ["toolcall", "toolCall", "TOOL_CALL", "tool_use", "toolUse"])
+@pytest.mark.parametrize("id_field", ["tool_call_id", "toolCallId", "tool_use_id", "toolUseId", "id"])
+@pytest.mark.parametrize("error_field", ["isError", "is_error"])
+def test_history_pairs_results_whatever_the_spelling(call_type, id_field, error_field):
+    """OpenClaw compares tool types lower-cased and reads the id (of the call and of its result) and
+    the error flag from several fields; a `toolResult` row and an inline `tool_result` part both
+    close their step."""
+    call = {"type": call_type, id_field: "c1", "name": "exec"}
+    row_result = {"role": "toolResult", id_field: "c1", error_field: True,
+                  "content": [{"type": "text", "text": "row"}]}
+    part_result = {"type": "tool_result", id_field: "c1", error_field: True,
+                   "content": [{"type": "text", "text": "part"}]}
+    done = {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}
+    by_row = history_messages([{"role": "assistant", "content": [call]}, row_result, done])
+    by_part = history_messages([{"role": "assistant", "content": [call, part_result]}, done])
+    assert [(s["state"], s["output"]) for s in by_row[0]["steps"]] == [("failed", "row")]
+    assert [(s["state"], s["output"]) for s in by_part[0]["steps"]] == [("failed", "part")]
+
+
+def test_history_result_with_its_own_id_pairs_by_its_call_id():
+    """A result part can carry an `id` of its own next to the id of its call: the call id wins."""
+    raw = [
+        {"role": "assistant", "content": [
+            {"type": "toolcall", "id": "call-1", "name": "exec"},
+            {"type": "tool_result", "id": "result-1", "tool_use_id": "call-1", "is_error": True,
+             "content": [{"type": "text", "text": "boom"}]}]},
+        {"role": "assistant", "content": [{"type": "text", "text": "ok"}]},
+    ]
+    [reply] = history_messages(raw)
+    assert [(s["state"], s["output"]) for s in reply["steps"]] == [("failed", "boom")]
+
+
 def test_title_prefers_the_derived_one():
     assert session_title({"derivedTitle": " Luces ", "displayName": "x"}) == "Luces"
     assert session_title({"displayName": "Cena", "label": "y"}) == "Cena"
