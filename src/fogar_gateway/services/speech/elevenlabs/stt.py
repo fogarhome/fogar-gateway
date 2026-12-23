@@ -46,6 +46,7 @@ from fogar_gateway.services.speech.elevenlabs.common import (
 )
 from fogar_gateway.services.speech.ports import SttCallbacks, SttCapabilities, SttParams
 from fogar_gateway.services.teardown import Teardown
+from fogar_gateway.services.transcriber_reconnecting import PHRASE_INTERRUPTED
 
 logger = logging.getLogger(__name__)
 _warning_logged = [False]  # un único INFO por proceso para los avisos del proveedor
@@ -333,6 +334,8 @@ class ElevenLabsSttSession:
                 logger.warning("ElevenLabs STT: conexión upstream falló (%s)", describe_error(e))
                 # Sin reintento en bucle: el audio en espera se descarta y el próximo, pasado
                 # el enfriamiento, vuelve a intentarlo.
+                if self._phrase_open(None):
+                    await self._report_lost()  # the audio waiting for this connection is dropped
                 self._buf.clear()
                 self._uncommitted = False
                 self._cooldown_until = (
@@ -347,6 +350,8 @@ class ElevenLabsSttSession:
                 await close_ws(up.ws)
                 if self._closed or self._p._terminal:
                     return
+                if self._phrase_open(up) and not (up.closing and up.outcome == "other"):
+                    await self._report_lost()  # not an idle/drain close of ours
                 if up.closing:
                     respawn = up.outcome == "other"  # cierre nuestro (reposo/drenado)
                     return
@@ -377,6 +382,19 @@ class ElevenLabsSttSession:
             if respawn and self._buf and not self._closed and not self._p._terminal:
                 # Audio llegado mientras la conexión anterior drenaba: abrir la siguiente.
                 self._spawn(self._ensure_upstream())
+
+    def _phrase_open(self, up: _Upstream | None) -> bool:
+        """Audio not yet committed, or a commit without its final."""
+        return bool(self._uncommitted or self._buf or (up is not None and up.commit_sent))
+
+    async def _report_lost(self) -> None:
+        """The upstream ended unexpectedly with a phrase open: that text is gone, so tell the
+        session like fogar does (#597)."""
+        logger.warning("ElevenLabs STT: upstream ended with a phrase open")
+        try:
+            await self._cb.on_incomplete(PHRASE_INTERRUPTED)
+        except Exception as e:  # noqa: BLE001 — frontera: callback de la sesión
+            logger.warning("ElevenLabs STT: on_incomplete falló (%s)", describe_error(e))
 
     async def _read(self, up: _Upstream) -> None:
         ws = up.ws
@@ -598,6 +616,8 @@ class ElevenLabsSttSession:
             self._spawn(self._drain_and_close(up))
 
     def _on_provider_degraded(self) -> None:
+        if self._phrase_open(self._conn):  # decided now: the state is cleared just below
+            self._spawn(self._report_lost())
         self._buf.clear()
         self._uncommitted = False
         self._want_commit = False

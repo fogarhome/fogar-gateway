@@ -334,6 +334,36 @@ def test_dictation_with_elevenlabs_closing_the_phrase_before_end_is_1000(voice, 
         portal.call(fake.stop)
 
 
+def test_dictation_with_an_elevenlabs_drop_mid_take_closes_4901_phrase_lost(voice, monkeypatch):
+    """#597: ElevenLabs drops while a phrase is open and no partial is pending. The take must
+    not close 1000 (the client would auto-send incomplete text): 4901 with `phrase_lost`."""
+    from fogar_gateway.services.speech.elevenlabs import stt as stt_mod
+
+    monkeypatch.setattr(stt_mod, "DRAIN_S", 0.3)
+    monkeypatch.setattr(dictation_routes, "SETTLE_S", 0.2)
+    fake = FakeElevenLabsStt(api_key="fake-el-key", drop_after_n_messages=1)
+    portal = voice.client.portal
+    portal.call(fake.start)
+    try:
+        provider = ElevenLabsSttProvider(settings.model_copy(update={
+            "ELEVENLABS_API_KEY": SecretStr("fake-el-key"),
+            "ELEVENLABS_BASE_URL": fake.url,
+            "STT_AUDIO_GATE": "off",
+            "TRANSCRIBER_RECONNECT_INITIAL_BACKOFF": 0.05,
+        }))
+        voice.client.app.state.speech = SimpleNamespace(stt=provider, tts=voice.tts)
+        with voice.client.websocket_connect("/speech/dictation") as ws:
+            ws.send_json(HELLO)
+            ws.send_bytes(_speech())
+            time.sleep(0.5)  # the fake drops on that first chunk
+            ws.send_json({"type": "end"})
+            got, code = _closes(ws)
+        assert code == 4901
+        assert got == [_explained("phrase_lost", False)]
+    finally:
+        portal.call(fake.stop)
+
+
 FRAME = b"\0" * 640  # 20 ms of float32 silence, as the transcriber fake takes it
 
 

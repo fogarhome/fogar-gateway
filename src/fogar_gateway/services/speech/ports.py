@@ -43,7 +43,7 @@ class SttCallbacks:
     on_transcription: Callable[[str, bool], Awaitable[None]]  # (text, is_final)
     on_warning: Callable[[str, str | None], Awaitable[None]]  # (code, message)
     on_status: Callable[[str, str | None], Awaitable[None]]  # ("busy"|"ok", reason)
-    on_incomplete: Callable[[str | None], Awaitable[None]]  # final truncado (solo fogar)
+    on_incomplete: Callable[[str | None], Awaitable[None]]  # lost/truncated text: fogar, ElevenLabs
     # Ids of the rules that changed a final's text, called just before that final's
     # `on_transcription` and only when there are some (only fogar reports them).
     on_applied: Callable[[tuple[str, ...]], Awaitable[None]] | None = None
