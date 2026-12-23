@@ -210,7 +210,13 @@ async def dictation(websocket: WebSocket) -> None:
         nonlocal pending, heard, applied, sent, server_ended
         if not (text or is_final):
             return  # an empty partial says nothing
-        answers_end = is_final and not server_ended  # #599: a server-ended final is another phrase's
+        # #599: a server-ended final is another phrase's, so it does not settle the take.
+        # shortcut: a server-ended final that lost audio (`complete:false`) has its end reason
+        # replaced by the loss reason, so it still looks like the answer to `end` and another
+        # phrase's lossy final can settle the take early. The close is then 4901 phrase_truncated
+        # (never a silent 1000), but the committed phrase's own final is dropped. The real fix
+        # needs the transcriber to report who ended the utterance (fogar-transcriber issue: TODO link).
+        answers_end = is_final and not server_ended
         if is_final:
             server_ended = False
         pending = not is_final
