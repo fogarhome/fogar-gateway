@@ -334,6 +334,35 @@ def test_dictation_with_elevenlabs_closing_the_phrase_before_end_is_1000(voice, 
         portal.call(fake.stop)
 
 
+def test_dictation_with_an_elevenlabs_drop_mid_take_closes_4901_phrase_lost(voice, monkeypatch):
+    """#597: ElevenLabs drops on the commit, before its final, with no partial pending. The take must
+    not close 1000 (the client would auto-send incomplete text): 4901 with `phrase_lost`."""
+    from fogar_gateway.services.speech.elevenlabs import stt as stt_mod
+
+    monkeypatch.setattr(stt_mod, "DRAIN_S", 0.3)
+    # The drop arrives with the commit that `end` triggers (message 2), so it is deterministic.
+    fake = FakeElevenLabsStt(api_key="fake-el-key", drop_after_n_messages=2)
+    portal = voice.client.portal
+    portal.call(fake.start)
+    try:
+        provider = ElevenLabsSttProvider(settings.model_copy(update={
+            "ELEVENLABS_API_KEY": SecretStr("fake-el-key"),
+            "ELEVENLABS_BASE_URL": fake.url,
+            "STT_AUDIO_GATE": "off",
+            "TRANSCRIBER_RECONNECT_INITIAL_BACKOFF": 0.05,
+        }))
+        voice.client.app.state.speech = SimpleNamespace(stt=provider, tts=voice.tts)
+        with voice.client.websocket_connect("/speech/dictation") as ws:
+            ws.send_json(HELLO)
+            ws.send_bytes(_speech())
+            ws.send_json({"type": "end"})
+            got, code = _closes(ws)
+        assert code == 4901
+        assert got == [_explained("phrase_lost", False)]
+    finally:
+        portal.call(fake.stop)
+
+
 FRAME = b"\0" * 640  # 20 ms of float32 silence, as the transcriber fake takes it
 
 
@@ -365,6 +394,81 @@ def test_dictation_of_a_clean_fogar_take_closes_1000(voice):
             got, code = _closes(ws)
         assert code == 1000
         assert got == [{"type": "transcription", "text": "hola"}]  # no explanation
+    finally:
+        portal.call(fake.__aexit__, None, None, None)
+
+
+def _another_phrase_ends_after_end(voice, portal, fake, committed_final):
+    """#599: a phrase is open; `end` goes out; then the transcriber delivers the final of ANOTHER
+    phrase (it ended server-side, `reason: endpointing`), and only later (or never) the one that
+    answers our `end`. Returns what the client got and the close code."""
+    with voice.client.websocket_connect("/speech/dictation") as ws:
+        ws.send_json(HELLO)
+        ws.send_bytes(FRAME)
+        conn = portal.call(fake.next_conn)
+        portal.call(conn.wait_for, lambda c: c.frames == 1)
+        portal.call(conn.send, {"type": "partial", "utterance": 2, "text": "ad"})
+        assert ws.receive_json()["type"] == "transcription_partial"
+        ws.send_json({"type": "end"})
+        portal.call(conn.wait_for, lambda c: c.commits == 1)
+        portal.call(conn.send, {  # a server-ended final carries `reason`; ours (a `commit`) does not
+            "type": "final", "utterance": 1, "text": "hola", "complete": True, "reason": "endpointing"
+        })
+        assert ws.receive_json() == {"type": "transcription", "text": "hola"}
+        time.sleep(0.3)  # the take must still be open: the phrase we committed has no final yet
+        if committed_final:
+            portal.call(conn.final, 2, "adiós")
+        return _closes(ws)
+
+
+def test_dictation_waits_for_the_committed_phrase_after_another_phrases_final(voice):
+    portal = voice.client.portal
+    fake = _fogar_dictation(voice, portal)
+    try:
+        got, code = _another_phrase_ends_after_end(voice, portal, fake, committed_final=True)
+        assert code == 1000
+        assert got == [{"type": "transcription", "text": "adiós"}]
+    finally:
+        portal.call(fake.__aexit__, None, None, None)
+
+
+def test_dictation_whose_committed_phrase_never_gets_its_final_is_4901_no_final(
+    voice, monkeypatch
+):
+    """Another phrase's final must not stand in for ours: without ours, the take is not 1000."""
+    monkeypatch.setattr(dictation_routes, "FINAL_S", 0.6)
+    portal = voice.client.portal
+    fake = _fogar_dictation(voice, portal)
+    try:
+        got, code = _another_phrase_ends_after_end(voice, portal, fake, committed_final=False)
+        assert code == 4901
+        assert got == [_explained("no_final", True)]
+    finally:
+        portal.call(fake.__aexit__, None, None, None)
+
+
+def test_dictation_with_a_server_ended_final_before_end_closes_1000_promptly(voice):
+    """#599: the server ended the phrase (`endpointing`) BEFORE `end`. Our commit then gets an
+    empty final with no reason: it settles the take at once, with no `no_final` wait."""
+    portal = voice.client.portal
+    fake = _fogar_dictation(voice, portal)
+    try:
+        with voice.client.websocket_connect("/speech/dictation") as ws:
+            ws.send_json(HELLO)
+            ws.send_bytes(FRAME)
+            conn = portal.call(fake.next_conn)
+            portal.call(conn.wait_for, lambda c: c.frames == 1)
+            portal.call(conn.send, {
+                "type": "final", "utterance": 1, "text": "hola", "complete": True, "reason": "endpointing"
+            })
+            assert ws.receive_json() == {"type": "transcription", "text": "hola"}
+            started = time.monotonic()
+            ws.send_json({"type": "end"})
+            portal.call(conn.wait_for, lambda c: c.commits == 1)
+            portal.call(conn.final, 2, "")
+            got, code = _closes(ws)
+        assert (got, code) == ([], 1000)
+        assert time.monotonic() - started < dictation_routes.SETTLE_S
     finally:
         portal.call(fake.__aexit__, None, None, None)
 
