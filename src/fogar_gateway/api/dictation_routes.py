@@ -17,6 +17,9 @@ quiere, lo envía con `POST /conversations/{id}/messages`.
    in `FINAL_S`: 4901. An STT failure: 1011. If the STT reported lost or truncated text during
    the take (`on_incomplete`: a reconnect cut a phrase, or a final came with `complete:false`),
    the take runs to its end but closes 4901 instead of 1000: the text may be incomplete (#542).
+   Every 4901 is explained: just before it the gateway sends one
+   `{"type": "dictation_incomplete", "reason", "text_sent"}` (see `_explain`), so a client never
+   shows an empty or cut box without saying why.
 4. Un dictado por aparato: uno nuevo cierra el anterior (4901). Retirar, desactivar o rotar la
    clave del aparato lo cierra ya con 4200 (`revoke`, desde `close_client_sessions`).
 
@@ -55,14 +58,27 @@ FINAL_S = 10.0  # tras `end`, lo que se espera a la final de una frase a medias
 SETTLE_S = 1.5  # tras `end` sin frase a medias: por si el último audio aún da una final
 
 # Los dictados abiertos, uno por aparato: client_id → cierre con un código (`revoke`).
-_live: dict[str, Callable[[CloseFrame], None]] = {}
+_live: dict[str, Callable[[CloseFrame, str | None], None]] = {}
 
 
 def revoke(client_id: str) -> None:
     """Cierra ya (4200) el dictado abierto de un aparato retirado, desactivado o con clave nueva."""
     stop = _live.get(client_id)
     if stop is not None:
-        stop(Close.REVOKED)
+        stop(Close.REVOKED, None)
+
+
+async def _explain(websocket: WebSocket, reason: str, text_sent: bool) -> None:
+    """The one message that goes right before every 4901 close, so the client can say why.
+    `reason`: `phrase_lost` (a reconnect cut a phrase), `phrase_truncated` (a final lost audio),
+    `no_final` (a half-said phrase got no final), `speech_off` (no STT), `replaced` (another
+    dictation of the device took over). `text_sent`: some `transcription` went out in this take."""
+    try:
+        await websocket.send_json(
+            {"type": "dictation_incomplete", "reason": reason, "text_sent": text_sent}
+        )
+    except Exception as e:  # noqa: BLE001 — frontera: el cliente puede haberse ido
+        logger.debug(f"dictado: aviso no enviado ({describe_error(e)})")
 
 
 async def _handshake(websocket: WebSocket) -> str | CloseFrame:
@@ -122,6 +138,7 @@ async def dictation(websocket: WebSocket) -> None:
     stt = websocket.scope["app"].state.speech.stt
     pairing = getattr(websocket.scope["app"].state, "vocabulary_pairing", None)
     if stt.name == "off":
+        await _explain(websocket, "speech_off", False)
         await send_close(websocket, Close.SPEECH_UNAVAILABLE)
         return
 
@@ -130,7 +147,10 @@ async def dictation(websocket: WebSocket) -> None:
     stopped: CloseFrame | None = None  # otro lo cerró (revocado o un dictado nuevo)
     pending = False  # una frase a medias: llegó una parcial y aún no su final
     heard = False  # audio sent since the last final: an open phrase for a session without partials
-    lost = False  # the STT reported lost or truncated text during the take: never close it 1000
+    # The STT reported lost or truncated text during the take (the reason to tell the client):
+    # never close it 1000. A phrase a reconnect cut wins over a truncated final.
+    lost: str | None = None
+    sent = False  # a `transcription` went out in this take
     applied: tuple[str, ...] = ()  # rules that changed the final about to arrive (`on_applied`)
     final = asyncio.Event()
     tasks: set[asyncio.Task] = set()
@@ -142,19 +162,21 @@ async def dictation(websocket: WebSocket) -> None:
             except Exception as e:  # noqa: BLE001 — frontera: el cliente puede haberse ido
                 logger.debug(f"[{client.id}] dictado: envío fallido ({describe_error(e)})")
 
-    async def close_now(frame: CloseFrame) -> None:
+    async def close_now(frame: CloseFrame, reason: str | None) -> None:
         async with lock:
+            if reason is not None:
+                await _explain(websocket, reason, sent)
             try:
                 await send_close(websocket, frame)
             except Exception as e:  # noqa: BLE001 — frontera: el cliente puede haberse ido
                 logger.debug(f"[{client.id}] dictado: cierre fallido ({describe_error(e)})")
 
-    def stop(frame: CloseFrame) -> None:
+    def stop(frame: CloseFrame, reason: str | None) -> None:
         nonlocal stopped
         if stopped is None:
             stopped = frame
             final.set()  # si ya esperaba la final, no espera más
-            task = asyncio.create_task(close_now(frame), name="dictation_stop")
+            task = asyncio.create_task(close_now(frame, reason), name="dictation_stop")
             tasks.add(task)
             task.add_done_callback(tasks.discard)
 
@@ -166,7 +188,7 @@ async def dictation(websocket: WebSocket) -> None:
         task.add_done_callback(tasks.discard)
 
     async def on_transcription(text: str, is_final: bool) -> None:
-        nonlocal pending, heard, applied
+        nonlocal pending, heard, applied, sent
         if not (text or is_final):
             return  # an empty partial says nothing
         pending = not is_final
@@ -186,6 +208,8 @@ async def dictation(websocket: WebSocket) -> None:
                 message["applied_replacements"] = list(applied)  # additive and optional
             applied = ()
         if text:  # empty final (fogar v2): it only closes the utterance, nothing to show
+            if is_final:
+                sent = True
             await send(message)
         if is_final and ended:
             final.set()
@@ -194,7 +218,8 @@ async def dictation(websocket: WebSocket) -> None:
         nonlocal pending, heard, lost
         pending = False
         heard = False
-        lost = True
+        if lost != "phrase_lost":
+            lost = "phrase_lost" if reason == "phrase_interrupted" else "phrase_truncated"
         if ended:
             final.set()  # la final truncada también cierra la toma
 
@@ -204,7 +229,7 @@ async def dictation(websocket: WebSocket) -> None:
     lists = await stt_lists(stt.name, client)  # before taking the device's slot
     previous = _live.get(client.id)
     if previous is not None:
-        previous(Close.SPEECH_UNAVAILABLE)  # un dictado por aparato: gana el nuevo
+        previous(Close.SPEECH_UNAVAILABLE, "replaced")  # un dictado por aparato: gana el nuevo
     _live[client.id] = stop
     session = stt.open_session(
         client=client,
@@ -219,6 +244,7 @@ async def dictation(websocket: WebSocket) -> None:
     )
     run: asyncio.Task | None = None
     close: CloseFrame = Close.NORMAL
+    why: str | None = None  # why a 4901 close: told to the client just before it
     try:
         await session.start()
         run = asyncio.create_task(session.run(), name="dictation_stt")
@@ -252,7 +278,7 @@ async def dictation(websocket: WebSocket) -> None:
             await asyncio.wait_for(final.wait(), timeout=FINAL_S if expect else SETTLE_S)
         except TimeoutError:
             if expect:
-                close = Close.SPEECH_UNAVAILABLE  # el STT no cerró la frase
+                close, why = Close.SPEECH_UNAVAILABLE, "no_final"  # el STT no cerró la frase
     except WebSocketDisconnect:
         return
     except Exception as e:  # noqa: BLE001 — frontera: un fallo del STT cierra la toma con 1011
@@ -267,6 +293,12 @@ async def dictation(websocket: WebSocket) -> None:
         await session.close()
         if tasks:
             await asyncio.wait(tasks)  # el cierre de `stop`, entero
-    if lost and close is Close.NORMAL:
-        close = Close.SPEECH_UNAVAILABLE  # the text may be incomplete: the client reviews it first
+    if lost:
+        if close is Close.NORMAL:
+            close = Close.SPEECH_UNAVAILABLE  # the text may be incomplete: the client reviews it
+        if close is Close.SPEECH_UNAVAILABLE:
+            why = lost  # the more specific cause
+    if why is not None:
+        async with lock:
+            await _explain(websocket, why, sent)
     await send_close(websocket, close)

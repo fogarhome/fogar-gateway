@@ -101,6 +101,20 @@ def voice(client, monkeypatch):
 # --- Dictado -------------------------------------------------------------------------
 
 
+def _explained(reason, text_sent):
+    """The message that goes right before every 4901 close (#542)."""
+    return {"type": "dictation_incomplete", "reason": reason, "text_sent": text_sent}
+
+
+def _closes(ws):
+    """Everything the gateway sends until it closes, and the close code."""
+    got = []
+    with pytest.raises(WebSocketDisconnect) as exc:
+        while True:
+            got.append(ws.receive_json())
+    return got, exc.value.code
+
+
 def test_dictation_partials_final_and_close_1000(voice):
     with voice.client.websocket_connect("/speech/dictation") as ws:
         ws.send_json(HELLO)
@@ -157,9 +171,9 @@ def test_dictation_without_partials_and_without_a_final_is_4901(voice, monkeypat
         ws.send_json(HELLO)
         ws.send_bytes(b"\x00" * 8)
         ws.send_json({"type": "end"})
-        with pytest.raises(WebSocketDisconnect) as exc:
-            ws.receive_text()
-    assert exc.value.code == 4901
+        got, code = _closes(ws)
+    assert code == 4901
+    assert got == [_explained("no_final", False)]
 
 
 def test_dictation_of_a_streaming_session_that_never_answers_end_is_1000(voice, monkeypatch):
@@ -183,6 +197,7 @@ def test_dictation_with_stt_off_is_4901(voice):
     voice.client.app.state.speech = SimpleNamespace(stt=FakeStt(name="off"), tts=voice.tts)
     with voice.client.websocket_connect("/speech/dictation") as ws:
         ws.send_json(HELLO)
+        assert ws.receive_json() == _explained("speech_off", False)
         with pytest.raises(WebSocketDisconnect) as exc:
             ws.receive_text()
     assert (exc.value.code, exc.value.reason) == (4901, "speech unavailable")
@@ -196,26 +211,30 @@ def test_dictation_with_a_phrase_left_without_its_final_is_4901(voice, monkeypat
         ws.send_bytes(b"\x00" * 8)
         assert ws.receive_json()["type"] == "transcription_partial"  # una frase a medias
         ws.send_json({"type": "end"})
-        with pytest.raises(WebSocketDisconnect) as exc:
-            ws.receive_text()
-    assert exc.value.code == 4901
+        got, code = _closes(ws)
+    assert code == 4901
+    assert got == [_explained("no_final", False)]
 
 
-def test_dictation_with_a_truncated_final_delivers_it_and_closes_4901(voice, monkeypatch):
-    """#542: the STT says the final lost audio (`complete:false`). The text still goes out, but
-    the take closes 4901, not 1000: the client must review it before sending."""
+@pytest.mark.parametrize(("incomplete", "reason"), [
+    ("buffer_full", "phrase_truncated"), ("phrase_interrupted", "phrase_lost"),
+])
+def test_dictation_with_lost_text_delivers_it_explains_and_closes_4901(
+    voice, incomplete, reason
+):
+    """#542: the STT says the take lost text. What came still goes out, then the explanation
+    (with `text_sent`), then 4901 instead of 1000: the client reviews the text first."""
     voice.client.app.state.speech = SimpleNamespace(
-        stt=FakeStt(incomplete="buffer_full"), tts=voice.tts
+        stt=FakeStt(incomplete=incomplete), tts=voice.tts
     )
     with voice.client.websocket_connect("/speech/dictation") as ws:
         ws.send_json(HELLO)
         ws.send_bytes(b"\x00" * 8)
         assert ws.receive_json()["type"] == "transcription_partial"
         ws.send_json({"type": "end"})
-        assert ws.receive_json() == {"type": "transcription", "text": "hola"}
-        with pytest.raises(WebSocketDisconnect) as exc:
-            ws.receive_text()
-    assert exc.value.code == 4901
+        got, code = _closes(ws)
+    assert code == 4901
+    assert got == [{"type": "transcription", "text": "hola"}, _explained(reason, True)]
 
 
 def test_dictation_without_speech_ends_1000(voice, monkeypatch):
@@ -303,10 +322,9 @@ def test_dictation_of_a_clean_fogar_take_closes_1000(voice):
             ws.send_json({"type": "end"})
             portal.call(conn.wait_for, lambda c: c.commits == 1)
             portal.call(conn.final, 1, "hola")
-            assert ws.receive_json() == {"type": "transcription", "text": "hola"}
-            with pytest.raises(WebSocketDisconnect) as exc:
-                ws.receive_text()
-        assert exc.value.code == 1000
+            got, code = _closes(ws)
+        assert code == 1000
+        assert got == [{"type": "transcription", "text": "hola"}]  # no explanation
     finally:
         portal.call(fake.__aexit__, None, None, None)
 
@@ -336,10 +354,11 @@ def test_dictation_with_a_transcriber_drop_closes_4901_never_1000(voice, when):
                 ws.send_json({"type": "end"})
                 portal.call(conn2.wait_for, lambda c: c.commits == 1)
                 portal.call(conn2.final, 1, "luz")  # without its head: withheld
-            with pytest.raises(WebSocketDisconnect) as exc:
-                while True:
-                    assert ws.receive_json()["type"] != "transcription"  # nothing truncated is shown
-        assert exc.value.code == 4901
+            got, code = _closes(ws)
+        assert code == 4901
+        # Nothing truncated is shown, and the empty box is explained: the phrase was lost.
+        assert [m for m in got if m["type"] == "transcription"] == []
+        assert got[-1] == _explained("phrase_lost", False)
     finally:
         portal.call(fake.__aexit__, None, None, None)
 
@@ -351,6 +370,7 @@ def test_a_second_dictation_of_the_device_closes_the_first(voice):
         first.receive_json()  # ya está registrado
         with voice.client.websocket_connect("/speech/dictation") as second:
             second.send_json(HELLO)
+            assert first.receive_json() == _explained("replaced", False)
             with pytest.raises(WebSocketDisconnect) as exc:
                 first.receive_text()
             assert exc.value.code == 4901
