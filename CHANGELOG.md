@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.21.0](https://github.com/fogarhome/fogar-gateway/compare/v5.20.2...v5.21.0) (2026-12-23)
+
+### Features
+
+* **conversations:** give new conversations a title ([#451](https://github.com/fogarhome/fogar-gateway/issues/451)) ([#595](https://github.com/fogarhome/fogar-gateway/issues/595)) ([ac9df6e](https://github.com/fogarhome/fogar-gateway/commit/ac9df6e718355858a6b64d3cf94f4f6988b2cff0)), references [#586](https://github.com/fogarhome/fogar-gateway/issues/586)
+
 ## [5.20.2](https://github.com/fogarhome/fogar-gateway/compare/v5.20.1...v5.20.2) (2026-12-23)
 
 ### Bug Fixes
