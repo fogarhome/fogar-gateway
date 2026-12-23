@@ -73,7 +73,14 @@ async def _explain(websocket: WebSocket, reason: str, text_sent: bool) -> None:
     so the client can say why.
     `reason`: `phrase_lost` (a reconnect cut a phrase), `phrase_truncated` (a final lost audio),
     `no_final` (a half-said phrase got no final), `speech_off` (no STT), `replaced` (another
-    dictation of the device took over), `stt_failed` (the STT failed mid-take, 1011). `text_sent`: some `transcription` went out in this take."""
+    dictation of the device took over), `stt_failed` (the STT failed mid-take, 1011).
+    `text_sent`: some `transcription` went out in this take.
+
+    A take can have several causes; only one reason is sent. Precedence: `stt_failed` (the close
+    is 1011) first; else what the STT reported (`lost`) over `no_final`, and `phrase_lost` over
+    `phrase_truncated`. Acceptable because the client treats every reason the same way (explain,
+    offer to repeat, never send by itself) and `text_sent` says what is on screen; the reason only
+    picks the wording, and the more specific cause (an STT report) is the more useful one."""
     try:
         await websocket.send_json(
             {"type": "dictation_incomplete", "reason": reason, "text_sent": text_sent}
@@ -306,6 +313,7 @@ async def dictation(websocket: WebSocket) -> None:
         if close is Close.SPEECH_UNAVAILABLE:
             why = lost  # the more specific cause
     if why is not None:
-        async with lock:
-            await _explain(websocket, why, sent)
+        # No lock: the finally above ran the STT task, the session and every background task to
+        # their end, and `stop` left `_live` first, so nothing else writes to the socket now.
+        await _explain(websocket, why, sent)
     await send_close(websocket, close)
