@@ -75,6 +75,16 @@ def test_pair_closed_without_use_exits_1(use_api, state, word):
     assert word in r.output
 
 
+def test_pair_burned_code_says_so_instead_of_a_plain_cancel(use_api):
+    """#340: a burn by failed attempts is not worded like the admin's own cancel."""
+    use_api(PollingApi([{}, {"state": "cancelled", "burned": True}]))
+    r = run("pair")
+    assert r.exit_code == 1
+    assert "quemado" in r.output and "fogar-gw logs" in r.output
+    assert "/home/audit" in r.output and "pairing.burn" in r.output
+    assert "sido anulado" not in r.output
+
+
 def test_pair_ctrl_c_cancels_code(use_api):
     fake = use_api(PollingApi([{}, KeyboardInterrupt()]))
     r = run("pair")

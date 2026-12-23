@@ -1000,26 +1000,41 @@ also allows the four `PLUGIN_METHODS` (`fogar.*`, `operator.write`; see "The Fog
   display-normalised by OpenClaw (directive tags, tool-call XML and silent `NO_REPLY` rows
   stripped). Other roles appear (`custom` notices like the failed run above, tool rows): the
   gateway keeps only `user`/`assistant` with text, as `{role, text, timestamp}`.
-- **Tool rows (read in the openclaw 2026.12.5 package, 2026-12-09; not yet checked live).** They are
-  kept, not stripped: an assistant row carries `{"type":"toolCall","id","name","arguments"}` parts
-  (the type also spelled `tool_call`/`toolUse`/`tool_use`) and a separate row
-  `{"role":"toolResult","toolCallId","toolName","isError","content","details","timestamp"}` follows
-  (role also `tool_result`/`tool`/`function`); `timestamp` is when the result was emitted, and there
-  is no reliable start time, so the history has no step durations. Rows with `display: false` are
-  hidden. Newer servers also send a top-level `activity: [{messageId, items: [{toolCallId, name,
-  status, title, meta, …}]}]`, already paired; `title`/`meta` may carry argument-derived text. There
-  is no param to include or exclude tools (`toolResultMaxChars` only truncates). Since 5.9 the gateway
-  reads the `messages` path only (`history_messages`): each assistant reply gets
-  `steps: [{name, state}]`, with `name` through `safe_tool_name` and `failed` when its result has
-  `isError: true`. **Since 5.10 (2026-12-10) it also reads what each call did**: `arguments` (or
-  `input` in the old spelling; a JSON string is parsed, any other string kept as text) give `detail`
-  and `input`, and the text blocks of the `toolResult` `content` give `output`, clipped by the gateway
-  (200/4000/8000 characters; `toolResultMaxChars` is not sent, the minimum server may not know it);
-  `at` is how much of the row's text came before the `toolCall` part (UTF-16 units), and the steps of
-  a row with no text move to the next row that has some, at 0. They go to the client only, never to a
-  log. Still to check live: that the 2026.6.11 minimum has the same rows, that an assistant row with
-  only `toolCall` parts is not dropped, and that the text parts and `toolCall` parts of a row come in
-  the order they were produced.
+- **Tool rows (read in the openclaw 2026.12.5 and 2026.12.17 packages; checked live on green-house,
+  2026.12.17, 2026-12-22, #538).** They are kept, not stripped, and come in **two shapes**,
+  depending on the runtime that wrote the session:
+  - **Embedded runtime** (`clawd/*` models): an assistant row with
+    `{"type":"toolCall","id","name","arguments"}` parts and, separately, a row
+    `{"role":"toolResult","toolCallId","toolName","isError","content","details","timestamp"}`.
+  - **`claude-cli` runtime** (`provider: "claude-cli"`, `anthropic/*` models): **one** assistant row
+    per call with `{"type":"toolcall","id","name","arguments","caller"}` (lower case) followed by a
+    **part** `{"type":"tool_result","tool_use_id","name","is_error","content"}` in the same row; the
+    row has no text and `stopReason: "toolUse"`. The `content` can be non-text blocks
+    (`{"type":"tool_reference","tool_name"}`), so a step may have no output.
+
+  OpenClaw reads both case-insensitively (`dist/tool-content-*.mjs`): call types `toolcall`,
+  `tool_call`, `tooluse`, `tool_use`; result types `toolresult`, `tool_result`; ids from `id`,
+  `tool_call_id`, `toolCallId`, `tool_use_id`, `toolUseId`; error flag `isError ?? is_error`. The
+  gateway does the same. Before #538 it matched `toolCall` exactly and read results only from
+  `toolResult` rows, so replies of `claude-cli` sessions came back with no `steps` (#538). A row
+  with `role: "custom"` that carries `toolCall`/`toolResult` parts also exists (`display: true`); the
+  gateway ignores it. `timestamp` is when the result was emitted, and there is no reliable start
+  time, so the history has no step durations. Rows with `display: false` are hidden. Newer servers
+  also send a top-level `activity: [{messageId, items: [{toolCallId, name, status, title, meta, …}]}]`,
+  already paired; `title`/`meta` may carry argument-derived text. There is no param to include or
+  exclude tools (`toolResultMaxChars` only truncates). The gateway reads the `messages` path only
+  (`history_messages`): each assistant reply gets `steps: [{name, state, detail, input, output, at}]`,
+  with `name` through `safe_tool_name`, `failed` when the result is an error, `arguments` (or `input`;
+  a JSON string is parsed, any other string kept as text) giving `detail` and `input`, and the text
+  blocks of the result `content` giving `output`, clipped by the gateway (200/4000/8000
+  characters; `toolResultMaxChars` is not sent, the minimum server may not know it). `at` is how
+  much of the row's text came before the call (UTF-16 units), and the steps of a row with no text
+  move to the next row that has some, at 0. They go to the client only, never to a log. Still to
+  check live: that the 2026.6.11 minimum has the same rows, and that the text parts and call parts
+  of one row come in the order they were produced (a `claude-cli` row only has one call). Also not
+  seen live and not read: a `tool_result` part inside a `user` row (the Anthropic API shape); the
+  gateway skips it, and the `role == "user"` row also clears the steps still waiting for a reply
+  with text.
 - **A key with no session is not an error:** `ok:true` with `messages: []`, `totalMessages: 0` and
   a `sessionInfo` for that key (`updatedAt: null`). An unknown conversation is the gateway's 404,
   never OpenClaw's.

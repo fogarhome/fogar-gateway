@@ -32,9 +32,14 @@ class PairingFull(Exception):
 class InvalidCode(Exception):
     """Código desconocido, caducado, usado o mal escrito (el cliente no sabe cuál)."""
 
-    def __init__(self, burned: bool = False) -> None:
+    def __init__(self, burned_ids: tuple[str, ...] = ()) -> None:
         super().__init__("invalid or expired code")
-        self.burned = burned  # este fallo anuló todos los códigos abiertos
+        # Ids of the open codes this failure burned (none: it only counted).
+        self.burned_ids = burned_ids
+
+    @property
+    def burned(self) -> bool:
+        return bool(self.burned_ids)
 
 
 @dataclass
@@ -47,6 +52,7 @@ class Pairing:
     state: State = "open"
     client_id: str | None = None
     client_name: str | None = None
+    burned: bool = False  # cancelled by failed attempts at /pair, not by an admin (#340)
     closed_at: float | None = field(default=None, repr=False)
 
 
@@ -118,11 +124,12 @@ class PairingStore:
                 self._failed += 1
                 if self._failed < MAX_FAILED:
                     raise InvalidCode
-                for item in self._items.values():
-                    if item.state == "open":
-                        self._close(item, "cancelled")
+                burned = [p for p in self._items.values() if p.state == "open"]
+                for item in burned:
+                    item.burned = True
+                    self._close(item, "cancelled")
                 self._failed = 0
-                raise InvalidCode(burned=True)
+                raise InvalidCode(burned_ids=tuple(p.id for p in burned))
             record = create(match.template, match.id)
             match.client_id, match.client_name = record.id, record.name
             self._close(match, "used")

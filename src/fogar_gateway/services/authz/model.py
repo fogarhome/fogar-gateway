@@ -25,6 +25,7 @@ DenyReason = Literal[
     "policy_error",
     "invalid_credential",  # solo la auditoría: una `X-Admin-Token` que no vale
     "rate_limited",  # solo la auditoría: la fila resumen de los deny descartados
+    "burned_by_failures",  # audit only: an open pairing code burned by failed attempts at /pair (#340)
 ]
 Override = Literal["all_delicate", "blocked"]  # el ajuste de una entidad de HA
 # `person`/`device`: tocar a un dueño o su aparato; `conversation`: quién la ve (`visible_to`).

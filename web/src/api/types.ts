@@ -244,6 +244,8 @@ export type PairingTemplate = Partial<Omit<ClientResponse, 'id' | 'key_fp' | 'is
 export interface PairingSummary {
   id: string
   state: PairingState
+  /** `cancelled` by failed attempts at `/pair` (#340), not by an admin. */
+  burned: boolean
   expires_at: string
   client_id: string | null
   client_name: string | null
