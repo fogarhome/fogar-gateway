@@ -580,7 +580,8 @@ def test_speech_on_demand_gives_up_on_a_stalled_tts(voice, mock_orchestrator, mo
     assert stalled.closed
 
 
-def test_dictation_stt_failure_closes_1011(voice):
+def test_dictation_stt_failure_is_explained_and_closes_1011(voice):
+    """The 1011 of an STT failure mid-take is explained too: no empty box without a reason."""
     class Broken(FakeSttSession):
         async def send_audio(self, frame):
             raise RuntimeError("upstream")
@@ -593,6 +594,7 @@ def test_dictation_stt_failure_closes_1011(voice):
     with voice.client.websocket_connect("/speech/dictation") as ws:
         ws.send_json(HELLO)
         ws.send_bytes(b"\x00" * 8)
+        assert ws.receive_json() == _explained("stt_failed", False)
         with pytest.raises(WebSocketDisconnect) as exc:
             ws.receive_text()
     assert (exc.value.code, exc.value.reason) == (1011, "internal error")

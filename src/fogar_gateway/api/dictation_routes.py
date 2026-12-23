@@ -17,7 +17,7 @@ quiere, lo envía con `POST /conversations/{id}/messages`.
    in `FINAL_S`: 4901. An STT failure: 1011. If the STT reported lost or truncated text during
    the take (`on_incomplete`: a reconnect cut a phrase, or a final came with `complete:false`),
    the take runs to its end but closes 4901 instead of 1000: the text may be incomplete (#542).
-   Every 4901 is explained: just before it the gateway sends one
+   Every 4901, and the 1011 of an STT failure, is explained: just before it the gateway sends one
    `{"type": "dictation_incomplete", "reason", "text_sent"}` (see `_explain`), so a client never
    shows an empty or cut box without saying why.
 4. Un dictado por aparato: uno nuevo cierra el anterior (4901). Retirar, desactivar o rotar la
@@ -69,10 +69,11 @@ def revoke(client_id: str) -> None:
 
 
 async def _explain(websocket: WebSocket, reason: str, text_sent: bool) -> None:
-    """The one message that goes right before every 4901 close, so the client can say why.
+    """The one message that goes right before every 4901 close (and the 1011 of an STT failure),
+    so the client can say why.
     `reason`: `phrase_lost` (a reconnect cut a phrase), `phrase_truncated` (a final lost audio),
     `no_final` (a half-said phrase got no final), `speech_off` (no STT), `replaced` (another
-    dictation of the device took over). `text_sent`: some `transcription` went out in this take."""
+    dictation of the device took over), `stt_failed` (the STT failed mid-take, 1011). `text_sent`: some `transcription` went out in this take."""
     try:
         await websocket.send_json(
             {"type": "dictation_incomplete", "reason": reason, "text_sent": text_sent}
@@ -287,7 +288,7 @@ async def dictation(websocket: WebSocket) -> None:
         return
     except Exception as e:  # noqa: BLE001 — frontera: un fallo del STT cierra la toma con 1011
         logger.error(f"[{client.id}] Dictado: fallo del STT ({describe_error(e)})")
-        close = Close.INTERNAL_ERROR
+        close, why = Close.INTERNAL_ERROR, "stt_failed"
     finally:
         if _live.get(client.id) is stop:
             del _live[client.id]

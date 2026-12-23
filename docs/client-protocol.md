@@ -1118,7 +1118,7 @@ Los códigos estándar se quedan donde el significado es de transporte y el est�
 | 1000 | `session ended` | Fin normal: inactividad (`IDLE_TIMEOUT_S`) | Al usarlo |
 | 1011 | `session setup failed` | Handshake: falló un servicio interno al montar la sesión (o al abrir la conversación). También con la sesión abierta si la configuración del cliente en la BD es ilegible (`allowed_agents` corrupto, solo editándola a mano) | Con espera |
 | 1011 | `orchestrator unavailable` | Handshake: OpenClaw no responde al health check (antes llega `status` `orchestrator` `unavailable`) | Con espera |
-| 1011 | `internal error` | La sesión termina por un fallo interno del gateway (antes o después del `ready`) | Con espera |
+| 1011 | `internal error` | La sesión termina por un fallo interno del gateway (antes o después del `ready`). In `/speech/dictation` (§16) an STT failure mid-take also closes 1011, preceded by a `dictation_incomplete` `stt_failed` message: a client MUST explain it like a 4901 | Con espera |
 | 1013 | `client too slow` | No lees al ritmo al que el gateway escribe (`CLIENT_SEND_TIMEOUT_S`); si no reanudas la lectura en 2 s, verás 1006 | Con espera |
 | 4000 | `invalid handshake` | JSON inválido, campos incorrectos o sin `token` | No, hay que arreglar algo (bug del cliente) |
 | 4001 | `handshake must be a text frame` | El primer mensaje es binario | No, hay que arreglar algo (bug del cliente) |
@@ -1325,9 +1325,9 @@ Un cliente que chatea por HTTP puede dictar y oír la respuesta sin abrir `/ws/s
 2. Envía el audio en frames binarios (PCM float32 LE mono a 16 kHz, el formato de §3) y `{"type": "end"}` al terminar la toma.
 3. Recibes `transcription_partial` y `transcription` (`{"type", "text"}`, como en §12, incluido el campo opcional `applied_replacements` de la `transcription`). Una toma larga puede traer varias `transcription` (una por frase): el texto dictado es su concatenación (todas llevan el mismo `dictation_id`, si lo hay). Tras `end`, el gateway cierra con **1000** en cuanto no queda una frase a medias: si el STT ya había cerrado la última frase antes de `end`, cierra enseguida **sin repetir** esa `transcription`; una toma sin habla cierra 1000 sin ninguna.
 
-With no audio for 10 s, or past 310 s (120 s until 5.19), the take ends as with `end`. With the STT `off`, or if a half-said phrase (one that already got a `transcription_partial`) gets no final within 10 s after `end`: close **4901 `speech unavailable`** (retry with backoff). **The same 4901 closes a take whose text may be incomplete** (#542): the STT reported lost or truncated text during it (the transcriber connection dropped and a phrase was cut, or a final came with `complete:false`). The take is not cut: the rest of the dictation is transcribed and every `transcription` is sent as usual, and only the close is 4901 instead of 1000. An STT failure in the middle of a take: **1011 `internal error`**. Each connection is one take, and there is **one dictation per device**: opening another closes the previous one with 4901. Removing, disabling or rotating the device's key closes its dictation at once with **4200**.
+With no audio for 10 s, or past 310 s (120 s until 5.19), the take ends as with `end`. With the STT `off`, or if a half-said phrase (one that already got a `transcription_partial`) gets no final within 10 s after `end`: close **4901 `speech unavailable`** (retry with backoff). **The same 4901 closes a take whose text may be incomplete** (#542): the STT reported lost or truncated text during it (the transcriber connection dropped and a phrase was cut, or a final came with `complete:false`). The take is not cut: the rest of the dictation is transcribed and every `transcription` is sent as usual, and only the close is 4901 instead of 1000. An STT failure in the middle of a take: **1011 `internal error`**, explained like a 4901 (`stt_failed`, below). Each connection is one take, and there is **one dictation per device**: opening another closes the previous one with 4901. Removing, disabling or rotating the device's key closes its dictation at once with **4200**.
 
-**Every 4901 is explained** (additive; a client that does not know the type ignores it). Right before the close the gateway sends exactly one message, and none on a clean take (1000):
+**Every 4901 and every 1011 of a take is explained** (additive; a client that does not know the type ignores it). Right before the close the gateway sends exactly one message, and none on a clean take (1000):
 
 ```json
 {"type": "dictation_incomplete", "reason": "phrase_lost", "text_sent": true}
@@ -1340,10 +1340,11 @@ With no audio for 10 s, or past 310 s (120 s until 5.19), the take ends as with 
 | `no_final` | A half-said phrase got no final within 10 s after `end` |
 | `speech_off` | The STT is `off` (the message comes before anything else; nothing was heard) |
 | `replaced` | Another dictation of the same device took over this one |
+| `stt_failed` | The STT failed in the middle of the take (the close is 1011, not 4901) |
 
 `text_sent` is `true` if at least one `transcription` was sent in this take, `false` if none was (so the review box is empty). Ignore reasons you do not know and treat them as «the text may be incomplete».
 
-**A client MUST, on this message or on any 4901 after it sent `end` (an older gateway sends no message), tell the person in plain words what happened and offer to repeat the dictation.** Never show an empty or a cut review box without saying why, and never send such a take by itself. Suggested text (`es`): with `text_sent: true`, «Se perdió parte de lo que dijiste. Revisa el texto y complétalo, o repite el dictado»; with `text_sent: false`, «No se pudo transcribir lo que dijiste. Repite el dictado»; with `speech_off`, «La voz no está disponible ahora».
+**A client MUST, on this message, or on any 4901 or 1011 after it sent `end` (an older gateway sends no message), tell the person in plain words what happened and offer to repeat the dictation.** Never show an empty or a cut review box without saying why, and never send such a take by itself. Suggested text (`es`): with `text_sent: true`, «Se perdió parte de lo que dijiste. Revisa el texto y complétalo, o repite el dictado»; with `text_sent: false`, «No se pudo transcribir lo que dijiste. Repite el dictado»; with `speech_off`, «La voz no está disponible ahora».
 
 **Oír la respuesta: `speak: true`** en `POST /conversations/{id}/messages {"text", "speak": true}`. La voz del turno que responde a ese mensaje va **solo a tu aparato, por tu `/events`**, como eventos `audio` mezclados con sus `token`:
 
