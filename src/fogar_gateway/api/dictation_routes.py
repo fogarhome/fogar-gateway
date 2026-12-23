@@ -298,6 +298,8 @@ async def dictation(websocket: WebSocket) -> None:
         await session.close()
         if tasks:
             await asyncio.wait(tasks)  # el cierre de `stop`, entero
+    if stopped is not None:
+        return  # revoked or replaced: `close_now` already closed it (and explained a 4901)
     if lost:
         if close is Close.NORMAL:
             close = Close.SPEECH_UNAVAILABLE  # the text may be incomplete: the client reviews it
