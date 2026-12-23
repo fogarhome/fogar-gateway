@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.21.4](https://github.com/fogarhome/fogar-gateway/compare/v5.21.3...v5.21.4) (2026-12-23)
+
+### Bug Fixes
+
+* **elevenlabs:** report lost dictation text, like the fogar transcriber ([#597](https://github.com/fogarhome/fogar-gateway/issues/597)) ([#601](https://github.com/fogarhome/fogar-gateway/issues/601)) ([09492b9](https://github.com/fogarhome/fogar-gateway/commit/09492b90b2b3f485c446a4aa933256859823840a)), closes [#542](https://github.com/fogarhome/fogar-gateway/issues/542)
+
 ## [5.21.3](https://github.com/fogarhome/fogar-gateway/compare/v5.21.2...v5.21.3) (2026-12-23)
 
 ### Bug Fixes
