@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.20.2](https://github.com/fogarhome/fogar-gateway/compare/v5.20.1...v5.20.2) (2026-12-23)
+
+### Bug Fixes
+
+* **history:** read claude-cli reply steps so they survive a refresh ([#538](https://github.com/fogarhome/fogar-gateway/issues/538)) ([#594](https://github.com/fogarhome/fogar-gateway/issues/594)) ([e5d7a1b](https://github.com/fogarhome/fogar-gateway/commit/e5d7a1b201e53d5a6c31784587dc33e94737b9c0)), references [#593](https://github.com/fogarhome/fogar-gateway/issues/593)
+
 ## [5.20.1](https://github.com/fogarhome/fogar-gateway/compare/v5.20.0...v5.20.1) (2026-12-22)
 
 ### Bug Fixes
