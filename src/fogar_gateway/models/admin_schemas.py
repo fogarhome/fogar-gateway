@@ -329,6 +329,11 @@ class LoginRequest(BaseModel):
     # Los que pide este aparato (#410); se concede lo pedido ∩ el tope del rol de la persona.
     # Sin la lista, `conversations:write`.
     scopes: Scopes | None = None
+    # Aleatorio y opaco, creado y guardado por la instalación: con él, volver a entrar reutiliza su
+    # aparato. No es una credencial, pero tampoco se enseña ni se apunta en ningún sitio.
+    installation_id: Annotated[
+        str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{32,128}$")
+    ] | None = None
 
 
 # ---------------------------------------------------------------------------

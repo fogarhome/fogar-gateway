@@ -7,7 +7,8 @@ como `Authorization: Bearer` aquí y como `token` en `/ws/stream`. Sin refresco 
 cada petición busca el token en la BD, así que retirar el dispositivo lo corta al momento.
 
   POST   /auth/login               — usuario + contraseña (+ los scopes que pide) → dispositivo
-                                     personal, su token (una vez) y los scopes concedidos
+                                     personal, su token (una vez) y los scopes concedidos. Con
+                                     `installation_id`, el mismo aparato que la última vez
   POST   /auth/logout              — retira el dispositivo de esta petición
   GET    /auth/me                  — quién soy: usuario, rol, hogar, este dispositivo (con sus
                                      scopes efectivos), los `levels` que puedo usar y mi
@@ -34,6 +35,7 @@ import math
 from datetime import UTC, datetime
 from typing import Any, cast
 
+from anyio import from_thread
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlmodel import Session, select
 
@@ -55,19 +57,24 @@ from fogar_gateway.api.home_routes import (
 )
 from fogar_gateway.core.logging import fingerprint_key
 from fogar_gateway.core.network import origin_class
-from fogar_gateway.db.database import get_engine
+from fogar_gateway.db.database import get_engine, write_lock
 from fogar_gateway.db.models import ClientRecord, HomeRecord, MembershipRecord, UserRecord
 from fogar_gateway.models.admin_schemas import ClientCreate, CurrentPassword, LoginRequest, MeUpdate
 from fogar_gateway.services.audit import add_audit, audit, audit_sync
 from fogar_gateway.services.auth import (
     DUMMY_PASSWORD_HASH,
     LoginLimiter,
+    hash_key,
     login_transport_ok,
     new_key,
     verify_password,
 )
 from fogar_gateway.services.authz import ACTIONS, Actor, Decision, usable_levels
-from fogar_gateway.services.notify_device import INVALID_NOTIFY_DEVICE, personal_device_ok
+from fogar_gateway.services.notify_device import (
+    INVALID_NOTIFY_DEVICE,
+    personal_device_ok,
+    shown_choice,
+)
 from fogar_gateway.services.scopes import (
     DEFAULT_SCOPES,
     MEMBER,
@@ -109,6 +116,26 @@ def _device_view(rec: ClientRecord, current_id: str | None = None) -> dict[str, 
 def _limiter(request: Request) -> LoginLimiter:
     limiter: LoginLimiter = request.app.state.login_limiter
     return limiter
+
+
+def _returning_device(
+    session: Session, user_id: str, installation_id: str
+) -> ClientRecord | None:
+    """El aparato de esta persona en esa instalación, si puede volver: sigue activo o cerró él mismo
+    la sesión. El que un admin desactivó se queda como está, sin el id: quien entra recibe un aparato
+    nuevo, como sin `installation_id`. Deja tomada la escritura (dos logins a la vez van en serie)."""
+    write_lock(session)
+    rec = session.exec(
+        select(ClientRecord).where(
+            ClientRecord.user_id == user_id, ClientRecord.installation_id == installation_id
+        )
+    ).first()
+    if rec is not None and rec.retired_at is None and not rec.is_active:
+        rec.installation_id = None
+        session.add(rec)
+        session.flush()  # antes del alta: el índice es único
+        return None
+    return rec
 
 
 @router.post("/login", status_code=status.HTTP_201_CREATED, dependencies=[PUBLIC])
@@ -161,33 +188,58 @@ def login(body: LoginRequest, request: Request) -> dict[str, Any]:
                 request_trace_id(request),
             )
 
-        device = create_client_record(
-            session,
-            ClientCreate(
-                name=body.device_name,
-                client_type=body.client_type,
-                client_key=key,
-                scopes=cast(list[Scope], to_list(granted)),
-            ),
-            user_id=user.id,
-            capabilities=body.capabilities,
-            # La fila del inicio de sesión va con el aparato que crea (la credencial que se emite).
-            on_add=lambda s, rec: add_audit(
+        def record(s: Session, rec: ClientRecord) -> None:
+            # La fila del inicio de sesión va con el aparato (la credencial que se emite).
+            add_audit(
                 s, person(rec), Decision("allow", None, _LOGIN.level, _LOGIN.id),
                 resource_type="device", resource_id=rec.id,
                 detail={"origin": origin_class(request), "scopes_added": ",".join(sorted(granted))},
-            ),
+            )
+
+        known = (
+            _returning_device(session, user.id, body.installation_id)
+            if body.installation_id is not None else None
         )
+        added = known is None or known.retired_at is not None
+        if known is None:
+            device = create_client_record(
+                session,
+                ClientCreate(
+                    name=body.device_name,
+                    client_type=body.client_type,
+                    client_key=key,
+                    scopes=cast(list[Scope], to_list(granted)),
+                ),
+                user_id=user.id,
+                capabilities=body.capabilities,
+                installation_id=body.installation_id,
+                on_add=record,
+            )
+        else:
+            # Solo la credencial y lo que dice el login. El nombre no: no se sabe si lo puso un admin,
+            # y lo que un admin ajustó (agentes, voz, avisos, herramientas) sigue igual.
+            device = known
+            device.key_hash = hash_key(key)
+            device.scopes = json.dumps(to_list(granted))
+            device.is_active = True
+            device.retired_at = None
+            if body.capabilities is not None:
+                device.capabilities = json.dumps(body.capabilities)
+            record(session, device)
         device.last_seen_at = datetime.now(UTC)  # acaba de entrar
         session.add(device)
         session.commit()
         session.refresh(device)
+        if known is not None:  # la clave de antes ya no vale: fuera lo que siga abierto con ella
+            from_thread.run_sync(close_client_sessions, request.app, device.id)
         home = session.get(HomeRecord, device.home_id)
         logger.info(
             "Inicio de sesión: usuario %s, dispositivo %s (fp=%s)",
             user.id, device.id, fingerprint_key(key),
         )
-        publish_device(request.app, "device_added", device_view(request.app, device))  # #473
+        publish_device(  # #473
+            request.app, "device_added" if added else "device_updated", device_view(request.app, device)
+        )
         return {
             "client_id": device.id,
             "token": key,
@@ -204,6 +256,7 @@ def _me(caller: PersonalCaller, levels: list[str]) -> dict[str, Any]:
         device = session.get(ClientRecord, caller.device.id)
         # Leída aquí, no de `caller.membership`: un PATCH acaba de cambiarla.
         membership = session.get(MembershipRecord, (caller.user.id, caller.device.home_id))
+        notify = shown_choice(session, membership.notify_client_id if membership else None)
     return {
         "user": _user_view(caller.user, caller.membership),
         "home": {"id": home.id, "name": home.name} if home else None,
@@ -212,7 +265,7 @@ def _me(caller: PersonalCaller, levels: list[str]) -> dict[str, Any]:
         # Los niveles de acceso que puede usar (`read` < `operate` < `sensitive` < `manage`): el
         # panel obedece esto en vez de calcular «admin» por el rol.
         "levels": levels,
-        "notify_client_id": membership.notify_client_id if membership else None,
+        "notify_client_id": notify,
     }
 
 
@@ -305,13 +358,19 @@ def my_devices(
     return [_device_view(r, caller.device.id) for r in rows]
 
 
-def _retire_own(user_id: str, device_id: str) -> bool:
+def _retire_own(caller: PersonalCaller, device_id: str, *, logout: bool = False) -> bool | None:
+    """Retira uno de los suyos: None si no lo hizo; si no, si la instalación puede volver (`keep`)."""
     with Session(get_engine()) as session:
+        write_lock(session)
         rec = session.get(ClientRecord, device_id)
-        if rec is None or rec.user_id != user_id or rec.retired_at is not None:
-            return False
-        retire_client(session, rec)
-        return True
+        if rec is None or rec.user_id != caller.user.id or rec.retired_at is not None:
+            return None
+        if device_id == caller.device.id and rec.key_hash != caller.device.key_hash:
+            return None  # la misma instalación volvió a entrar entre medias: no se corta la sesión nueva
+        # Desactivado por un admin mientras salía: no se guarda sitio, o volver a entrar lo activaría.
+        keep = logout and rec.installation_id is not None and rec.is_active
+        retire_client(session, rec, keep=keep)
+        return keep
 
 
 @router.delete("/devices/{device_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -329,7 +388,7 @@ async def retire_my_device(
         await _check_current_password(
             request, caller, actor, "self.devices.retire", body.current_password if body else None
         )
-    if not await asyncio.to_thread(_retire_own, caller.user.id, device_id):
+    if await asyncio.to_thread(_retire_own, caller, device_id) is None:
         raise HTTPException(status_code=404, detail="Device not found")  # ajeno o inexistente
     await audit(actor, decision, resource_type="device", resource_id=device_id, outcome="ok")
     device_retired(request.app, device_id, personal=True)
@@ -342,8 +401,8 @@ async def logout(
     caller: PersonalCaller = Depends(current_caller),
     decision: Decision = gate("self.logout"),
 ) -> None:
-    if await asyncio.to_thread(_retire_own, caller.user.id, caller.device.id):
-        device_retired(request.app, caller.device.id, personal=True)
-    else:
-        close_client_sessions(request.app, caller.device.id)
+    # None: ya lo retiró otro, o volvió a entrar con otra clave; quien lo hizo cerró sus sesiones.
+    keep = await asyncio.to_thread(_retire_own, caller, caller.device.id, logout=True)
+    if keep is not None:
+        device_retired(request.app, caller.device.id, personal=True, keep=keep)
     await audit(actor, decision, resource_type="device", resource_id=caller.device.id, outcome="ok")

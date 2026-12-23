@@ -93,7 +93,7 @@ async function salir(): Promise<void> {
   } catch {
     // sin red o ya retirado: se olvida igual
   }
-  session.signOut()
+  session.signOutAll()
   void router.replace('/conectar')
 }
 </script>

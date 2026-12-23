@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { deviceName } from './device'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { deviceName, installationId } from './device'
 
 describe('deviceName', () => {
   it('navegador y sistema', () => {
@@ -8,5 +8,30 @@ describe('deviceName', () => {
     expect(deviceName('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36 Edg/131.0')).toBe('Edge en Windows')
     expect(deviceName('Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36')).toBe('Chrome en Android')
     expect(deviceName('curl/8')).toBe('Navegador')
+  })
+})
+
+describe('installationId', () => {
+  beforeEach(() => localStorage.clear())
+  afterEach(() => vi.restoreAllMocks())
+
+  it('se crea una vez, con la forma que pide el gateway, y no cambia', () => {
+    const id = installationId()
+    expect(id).toMatch(/^[0-9a-f]{64}$/)
+    expect(installationId()).toBe(id)
+    localStorage.clear()
+    expect(installationId()).not.toBe(id)
+  })
+
+  it('uno guardado que el gateway rechazaría se cambia por otro', () => {
+    localStorage.setItem('fogar.installation', 'corto')
+    expect(installationId()).toMatch(/^[0-9a-f]{64}$/)
+  })
+
+  it('sin poder guardarlo, no hay', () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('bloqueado')
+    })
+    expect(installationId()).toBeUndefined()
   })
 })

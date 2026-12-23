@@ -61,7 +61,7 @@ from fogar_gateway.api.deps import (
     sees,
 )
 from fogar_gateway.core.config import settings
-from fogar_gateway.db.database import get_db_session, get_engine
+from fogar_gateway.db.database import get_db_session, get_engine, write_lock
 from fogar_gateway.db.models import (
     DEFAULT_HOME_ID,
     ClientRecord,
@@ -95,6 +95,7 @@ from fogar_gateway.services.notify_device import (
     INVALID_NOTIFY_DEVICE,
     clear_notify_device,
     home_device_ok,
+    shown_choice,
 )
 from fogar_gateway.services.scopes import (
     DEFAULT_SCOPES,
@@ -369,9 +370,10 @@ class HomeResponse(BaseModel):
     notify_client_id: str | None = None  # el dispositivo de avisos; null = ninguno (#407)
 
 
-def _home_view(home: HomeRecord) -> HomeResponse:
+def _home_view(session: Session, home: HomeRecord) -> HomeResponse:
     return HomeResponse(
-        id=home.id, name=home.name, agent=home.agent, notify_client_id=home.notify_client_id
+        id=home.id, name=home.name, agent=home.agent,
+        notify_client_id=shown_choice(session, home.notify_client_id),
     )
 
 
@@ -381,9 +383,9 @@ def _home_view(home: HomeRecord) -> HomeResponse:
 def get_home() -> HomeResponse:
     with Session(get_engine()) as session:
         home = session.get(HomeRecord, DEFAULT_HOME_ID)
-    if home is None:
-        raise HTTPException(status_code=404, detail="Home not found")
-    return _home_view(home)
+        if home is None:
+            raise HTTPException(status_code=404, detail="Home not found")
+        return _home_view(session, home)
 
 
 @router.patch("", response_model=HomeResponse)
@@ -408,7 +410,7 @@ def update_home(
         add_audit(session, actor, decision, resource_type="home", resource_id=home.id)
         session.commit()
         session.refresh(home)
-        return _home_view(home)
+        return _home_view(session, home)
 
 
 @router.get("/audit", dependencies=[gate("audit.read")])
@@ -518,12 +520,13 @@ def publish_device(app: FastAPI, kind: Literal["device_added", "device_updated"]
     )
 
 
-def device_retired(app: FastAPI, client_id: str, *, personal: bool) -> None:
+def device_retired(app: FastAPI, client_id: str, *, personal: bool, keep: bool = False) -> None:
     """Un aparato retirado (o borrado con su persona): fuera sus sesiones vivas (4200) y
     `device_removed` por `/events` (#473; `personal`: el de una persona, que solo ven quienes
-    pueden leer los personales). En el event loop."""
+    pueden leer los personales). `keep`, como en `retire_client`. En el event loop."""
     close_client_sessions(app, client_id)
-    tools_routes.release_device(app, client_id)  # sus familias del hogar quedan vacantes
+    if not keep:
+        tools_routes.release_device(app, client_id)  # sus familias del hogar quedan vacantes
     device_feed.publish(app, device_feed.removed_event(client_id), personal)
 
 
@@ -534,6 +537,7 @@ def create_client_record(
     client_id: str | None = None,
     user_id: str | None = None,
     capabilities: list[str] | None = None,
+    installation_id: str | None = None,
     on_add: Callable[[Session, ClientRecord], None] | None = None,
 ) -> ClientRecord:
     """Crea el cliente: la única vía, la usan `POST /home/devices`, el emparejamiento (#317) y
@@ -553,6 +557,7 @@ def create_client_record(
     data["key_hash"] = hash_key(data.pop("client_key") or new_key())
     data["user_id"] = user_id  # M20: con usuario, un dispositivo personal (un inicio de sesión)
     data["capabilities"] = json.dumps(capabilities) if capabilities is not None else None
+    data["installation_id"] = installation_id
     if client_id is not None:
         data["id"] = client_id
     record = ClientRecord(**data)
@@ -560,7 +565,8 @@ def create_client_record(
     try:
         session.flush()  # aquí salta la `client_key` repetida, antes de la auditoría
     except IntegrityError:
-        # client_key duplicada (única restricción alcanzable tras validar la entrada).
+        # client_key duplicada (única restricción alcanzable tras validar la entrada; la de
+        # `installation_id` no: el login la busca y la crea con la escritura ya tomada).
         # `from None` y sin loguear la excepción: su mensaje/parámetros contienen la
         # client_key completa (credencial bearer, G-27a).
         session.rollback()
@@ -795,6 +801,11 @@ def update_client(
     actor: Actor = Depends(current_actor),
 ) -> ClientResponse:
     rec, decision = _get_device_for(session, client_id, actor, "home.devices.update")
+    # Releída con la escritura tomada (después de decidir: un deny se apunta por otra conexión). Si
+    # acaba de cerrar sesión, 404: desactivar una fila que va a volver a entrar se perdería.
+    write_lock(session)
+    session.expire(rec)
+    rec = _get_or_404(session, client_id)
     patch = body.model_dump(exclude_unset=True)
     # Solo si el PATCH toca alguno de los dos campos: una fila antigua inconsistente
     # que se edita por otros campos no debe fallar (solo se valida la entrada, #122).
@@ -846,18 +857,28 @@ def update_client(
 
 
 def retire_client(
-    session: Session, rec: ClientRecord, on_retire: Callable[[Session], None] | None = None
+    session: Session,
+    rec: ClientRecord,
+    on_retire: Callable[[Session], None] | None = None,
+    *,
+    keep: bool = False,
 ) -> None:
     """Retirar, no borrar (M20): sus conversaciones conservan hogar y dispositivo. La clave pasa
     a un valor que nadie conoce y deja de ser dispositivo de avisos donde estuviera elegido
     (#407). Sus sesiones vivas las corta `close_client_sessions`. `on_retire(session)` escribe la
-    fila de auditoría en la misma transacción."""
-    clear_notify_device(session, rec.id)
+    fila de auditoría en la misma transacción.
+
+    `keep`: el aparato cierra su propia sesión y su instalación puede volver a entrar. Conserva su
+    `installation_id`, dónde estaba elegido para los avisos y las herramientas que un admin le
+    desactivó; en cualquier otro retiro se borran, y el siguiente login es un aparato nuevo."""
+    if not keep:
+        clear_notify_device(session, rec.id)
+        tools_store.forget_device(session, rec.id)  # sus familias del hogar quedan vacantes
+        rec.installation_id = None
     # Sus perfiles personales (#480) no sirven a un aparato retirado: fuera, no solo sin enlazar.
     session.execute(delete(DeviceProfileRecord).where(
         col(DeviceProfileRecord.client_id) == rec.id
     ))
-    tools_store.forget_device(session, rec.id)  # sus familias del hogar quedan vacantes
     rec.retired_at = datetime.now(UTC)
     rec.is_active = False
     rec.key_hash = hash_key(new_key())  # nadie conoce la clave: ya no vale
