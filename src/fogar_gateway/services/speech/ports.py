@@ -47,6 +47,10 @@ class SttCallbacks:
     # Ids of the rules that changed a final's text, called just before that final's
     # `on_transcription` and only when there are some (only fogar reports them).
     on_applied: Callable[[tuple[str, ...]], Awaitable[None]] | None = None
+    # Called just before a final that the server ended by itself (endpointing, silence timeout)
+    # and that therefore does not answer the client's `send_end` (#599). Only fogar reports it;
+    # a provider that never calls it answers `send_end` with whatever final comes first.
+    on_server_ended: Callable[[], Awaitable[None]] | None = None
 
 
 class SttSession(Protocol):
