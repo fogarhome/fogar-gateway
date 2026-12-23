@@ -406,7 +406,7 @@ class ElevenLabsSttSession:
         return bool(self._uncommitted or self._buf or (up is not None and up.commit_sent))
 
     async def _report_lost(self) -> None:
-        """The upstream ended unexpectedly with a phrase open: that text is gone, so tell the
+        """Speech was lost (the upstream ended or refused it) with a phrase open: tell the
         session like fogar does (#597)."""
         if self._loss_told:  # one report per episode, not one per dropped frame
             return
