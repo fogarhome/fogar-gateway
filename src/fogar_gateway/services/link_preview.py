@@ -7,7 +7,9 @@ demás no sale a la red (`None`), así que la ruta no sirve para pedir URLs arbi
   `GET https://api.github.com/repos/<owner>/<repo>/issues/<n>`, que para una PR ya trae `draft` y
   `pull_request.merged_at` (una sola llamada para los dos tipos).
 - Sin token y con `trust_env=False` (ni proxies ni `.netrc` del entorno: un `.netrc` con token
-  enseñaría repos privados), sin redirecciones, `TIMEOUT_S` y como mucho `MAX_BYTES`.
+  enseñaría repos privados), `TIMEOUT_S` y como mucho `MAX_BYTES`. Las redirecciones no se siguen,
+  salvo una: la de un repo renombrado, a `api.github.com/repositories/<id>/issues/<n>` con el mismo
+  `n`. También se reconstruye con las piezas validadas.
 - Caché en memoria por `owner/repo#n` (minúsculas) de `TTL_S`, también para los fallos: sin token
   GitHub da 60 peticiones/hora. Dos peticiones iguales a la vez comparten la consulta. Como mucho
   `MAX_ENTRIES`; sale la más antigua.
@@ -55,6 +57,8 @@ _GITHUB = re.compile(
     r"/(pull|issues)/([1-9][0-9]{0,8})(?:/(?:files|commits|checks))?/?(?:[?#][^\s]*)?",
     re.ASCII,
 )
+# A dónde manda GitHub cuando el repo cambió de nombre: su id, que no cambia.
+_MOVED = re.compile(r"https://api\.github\.com/repositories/([1-9][0-9]{0,18})/issues/([1-9][0-9]{0,8})", re.ASCII)
 State = Literal["open", "draft", "merged", "closed"]
 Outcome = Literal["ok", "unsupported", "not_found", "limited", "error"]
 
@@ -78,6 +82,14 @@ def parse_github(url: str) -> GithubRef | None:
     if m is None or m.group(2) in {".", ".."}:
         return None
     return GithubRef(m.group(1), m.group(2), int(m.group(4)))
+
+
+def moved_url(ref: GithubRef, location: str) -> str | None:
+    """La URL de la misma PR o issue en su repo renombrado, o None si la redirección es otra cosa."""
+    m = _MOVED.fullmatch(location)
+    if m is None or int(m.group(2)) != ref.number:
+        return None
+    return f"https://api.github.com/repositories/{m.group(1)}/issues/{ref.number}"
 
 
 def clean_title(value: str) -> str:
@@ -156,12 +168,15 @@ class LinkPreviews:
                     status, headers, body = await self._get(
                         f"https://api.github.com/repos/{ref.owner}/{ref.repo}/issues/{ref.number}"
                     )
+                    moved = moved_url(ref, headers.get("location", "")) if status == 301 else None
+                    if moved is not None:
+                        status, headers, body = await self._get(moved)
             self._watch_quota(status, headers)
             if status == 200:
                 result = summary(ref, json.loads(body))
                 outcome = "ok" if result is not None else "error"
             elif status in (404, 410, 301, 302, 307, 308):
-                outcome = "not_found"  # privado, borrado o movido: nunca se sigue
+                outcome = "not_found"  # privado, borrado u otra redirección
             elif status in (403, 429):
                 outcome = "limited"
         except (TimeoutError, httpx.HTTPError, ValueError, RecursionError, _TooLarge) as e:
