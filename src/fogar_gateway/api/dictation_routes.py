@@ -17,6 +17,9 @@ quiere, lo envía con `POST /conversations/{id}/messages`.
    in `FINAL_S`: 4901. An STT failure: 1011. If the STT reported lost or truncated text during
    the take (`on_incomplete`: a reconnect cut a phrase, or a final came with `complete:false`),
    the take runs to its end but closes 4901 instead of 1000: the text may be incomplete (#542).
+   After `end`, a final the STT ended by itself (endpointing, silence timeout) is sent but does
+   not settle the take: only the final that answers `end` does, else it would close 1000 before
+   the last phrase (#599). If that one never comes: 4901 `no_final` as before.
    Every 4901, and the 1011 of an STT failure, is explained: just before it the gateway sends one
    `{"type": "dictation_incomplete", "reason", "text_sent"}` (see `_explain`), so a client never
    shows an empty or cut box without saying why.
@@ -160,6 +163,8 @@ async def dictation(websocket: WebSocket) -> None:
     lost: str | None = None
     sent = False  # a `transcription` went out in this take
     applied: tuple[str, ...] = ()  # rules that changed the final about to arrive (`on_applied`)
+    # The final about to arrive was ended by the server, not by our `end` (`on_server_ended`).
+    server_ended = False
     final = asyncio.Event()
     tasks: set[asyncio.Task] = set()
 
@@ -197,10 +202,23 @@ async def dictation(websocket: WebSocket) -> None:
         tasks.add(task)
         task.add_done_callback(tasks.discard)
 
+    async def on_server_ended() -> None:
+        nonlocal server_ended
+        server_ended = True  # it goes with the final that follows, like `on_applied`
+
     async def on_transcription(text: str, is_final: bool) -> None:
-        nonlocal pending, heard, applied, sent
+        nonlocal pending, heard, applied, sent, server_ended
         if not (text or is_final):
             return  # an empty partial says nothing
+        # #599: a server-ended final is another phrase's, so it does not settle the take.
+        # shortcut: a server-ended final that lost audio (`complete:false`) has its end reason
+        # replaced by the loss reason, so it still looks like the answer to `end` and another
+        # phrase's lossy final can settle the take early. The close is then 4901 phrase_truncated
+        # (never a silent 1000), but the committed phrase's own final is dropped. The real fix
+        # needs the transcriber to report who ended the utterance (fogarhome/fogar-transcriber#147).
+        answers_end = is_final and not server_ended
+        if is_final:
+            server_ended = False
         pending = not is_final
         message: dict = {"type": "transcription" if is_final else "transcription_partial", "text": text}
         if is_final:
@@ -220,7 +238,7 @@ async def dictation(websocket: WebSocket) -> None:
         if text:  # empty final (fogar v2): it only closes the utterance, nothing to show
             if await send(message) and is_final:
                 sent = True  # only once it went out: a cancelled or failed send shows nothing
-        if is_final and ended:
+        if answers_end and ended:
             final.set()
 
     async def on_incomplete(reason: str | None) -> None:
@@ -251,7 +269,7 @@ async def dictation(websocket: WebSocket) -> None:
         ),
         callbacks=SttCallbacks(
             on_transcription=on_transcription, on_warning=ignore, on_status=ignore,
-            on_incomplete=on_incomplete, on_applied=on_applied,
+            on_incomplete=on_incomplete, on_applied=on_applied, on_server_ended=on_server_ended,
         ),
     )
     run: asyncio.Task | None = None

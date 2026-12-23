@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.21.3](https://github.com/fogarhome/fogar-gateway/compare/v5.21.2...v5.21.3) (2026-12-23)
+
+### Bug Fixes
+
+* **dictation:** only the final that answers end settles the take ([#599](https://github.com/fogarhome/fogar-gateway/issues/599)) ([#600](https://github.com/fogarhome/fogar-gateway/issues/600)) ([1c1822b](https://github.com/fogarhome/fogar-gateway/commit/1c1822b2b8da82bfc95a296dc69a40e3ac497ad8)), references [fogarhome/fogar-transcriber#147](https://github.com/fogarhome/fogar-transcriber/issues/147)
+
 ## [5.21.2](https://github.com/fogarhome/fogar-gateway/compare/v5.21.1...v5.21.2) (2026-12-23)
 
 ### Bug Fixes

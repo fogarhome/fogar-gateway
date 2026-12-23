@@ -154,6 +154,8 @@ class ReconnectingTranscriberClient:
             if is_final:
                 await self._phrase_lost()
             return  # partials of a cut utterance are dropped with it
+        if is_final and self._client.last_final_server_ended and self._callbacks.on_server_ended:
+            await self._callbacks.on_server_ended()
         applied = self._client.last_final_applied if is_final else ()
         if applied and self._callbacks.on_applied is not None:
             await self._callbacks.on_applied(applied)
