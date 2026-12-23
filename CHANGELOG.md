@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.22.0](https://github.com/fogarhome/fogar-gateway/compare/v5.21.5...v5.22.0) (2026-12-23)
+
+### Features
+
+* **auth:** volver a entrar desde la misma instalación es el mismo dispositivo ([#604](https://github.com/fogarhome/fogar-gateway/issues/604)) ([4e6a3e7](https://github.com/fogarhome/fogar-gateway/commit/4e6a3e777d44d088f6e281bf46fd3a4d5a3a66f9))
+
 ## [5.21.5](https://github.com/fogarhome/fogar-gateway/compare/v5.21.4...v5.21.5) (2026-12-23)
 
 ### Performance Improvements
