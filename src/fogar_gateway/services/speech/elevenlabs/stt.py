@@ -360,8 +360,12 @@ class ElevenLabsSttSession:
                 await close_ws(up.ws)
                 if self._closed or self._p._terminal:
                     return
-                if self._phrase_open(up) and not (up.closing and up.outcome == "other"):
-                    await self._report_lost()  # not an idle/drain close of ours
+                if up.closing and up.outcome == "other":  # an idle/drain close of ours...
+                    lost = up.commit_sent and not up.final.is_set()  # ...whose final never came
+                else:
+                    lost = self._phrase_open(up)
+                if lost:
+                    await self._report_lost()
                 if up.closing:
                     respawn = up.outcome == "other"  # cierre nuestro (reposo/drenado)
                     return

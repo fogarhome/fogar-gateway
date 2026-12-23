@@ -374,6 +374,17 @@ async def test_speech_dropped_during_the_cooldown_reports_phrase_interrupted(env
     assert rec.incomplete == ["phrase_interrupted"]
 
 
+async def test_idle_close_whose_commit_never_gets_its_final_reports_phrase_interrupted(env):
+    """#597: our own idle close does not hide a commit that was never answered."""
+    fake, _p, s, rec = await env()  # the fake answers no commit
+    await s.send_audio(frame())
+    await s.send_end()
+    await wait_until(lambda: fake.commits == 1)
+    await wait_until(lambda: rec.incomplete, 3)  # IDLE_CLOSE_S is 0.3 s here
+    await asyncio.sleep(0.2)
+    assert rec.incomplete == ["phrase_interrupted"]
+
+
 async def test_clean_take_reports_nothing_incomplete(env):
     """#597: a final that arrived, then a close we asked for, is not a loss."""
     fake, _p, s, rec = await env({"on_end": [("x", True)]})
