@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.21.5](https://github.com/fogarhome/fogar-gateway/compare/v5.21.4...v5.21.5) (2026-12-23)
+
+### Performance Improvements
+
+* **conversations:** abrir un chat en una petición y sin esperar a sessions.list ([#603](https://github.com/fogarhome/fogar-gateway/issues/603)) ([2515826](https://github.com/fogarhome/fogar-gateway/commit/2515826f21dfe1a485625f1801b8c8fd31c77281))
+
 ## [5.21.4](https://github.com/fogarhome/fogar-gateway/compare/v5.21.3...v5.21.4) (2026-12-23)
 
 ### Bug Fixes
