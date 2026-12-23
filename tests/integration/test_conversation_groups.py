@@ -124,6 +124,7 @@ def test_rename_and_delete_are_for_admins(client, user, admin_headers, openclaw,
     r = client.patch("/conversations/groups/Nada", json={"name": "X"}, headers=admin_headers)
     assert r.status_code == 404 and r.json()["detail"] == "group_not_found"
 
+    client.get("/conversations", headers=user)  # la lectura de la que salen los grupos
     r = client.patch("/conversations/groups/Transcriptor", json={"name": "Voz"}, headers=admin_headers)
     assert r.status_code == 200 and r.json() == {"groups": ["Voz", "Otro/trabajo"]}
     assert client.get(f"/conversations/{mine}", headers=user).json()["group"] == "Voz"

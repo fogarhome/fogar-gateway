@@ -413,7 +413,10 @@ class TitleCache:
 
     Las peticiones a la vez esperan la misma lectura (una tarea compartida: si una petición se
     cancela, la lectura sigue para las demás). Un fallo se recuerda TITLES_FAILURE_TTL_S: con
-    OpenClaw colgado, las listas salen enseguida sin títulos en vez de esperar cada una su tope."""
+    OpenClaw colgado, las listas salen enseguida sin títulos en vez de esperar cada una su tope.
+
+    Abrir una conversación no espera esa lectura (`known`): sale con lo último que se sabe y
+    refresca detrás. Por eso un cambio hecho por el gateway se apunta aquí además de olvidar."""
 
     def __init__(self) -> None:
         self._titles: dict[str, str] = {}
@@ -421,17 +424,37 @@ class TitleCache:
         self._at: float | None = None
         self._failed_at: float | None = None
         self._fetch: asyncio.Task | None = None
+        self._reads: set[asyncio.Task] = set()  # todas las vivas, también las que `forget` soltó
         self._generation = 0  # bumped by `forget`: a read that began before it is not kept
 
     async def get(self, orchestrator: _Requester) -> dict[str, str]:
-        now = time.monotonic()
-        if self._at is not None and now - self._at < TITLES_TTL_S:
+        if self._within(self._at, TITLES_TTL_S):
             return self._titles
-        if self._failed_at is not None and now - self._failed_at < TITLES_FAILURE_TTL_S:
+        if self._within(self._failed_at, TITLES_FAILURE_TTL_S):
             return {}
+        return await asyncio.shield(self._reading(orchestrator))
+
+    def known(self, orchestrator: _Requester, session_key: str) -> tuple[str | None, str | None]:
+        """El título y el grupo de una sesión según la última lectura buena, aunque esté caducada,
+        sin esperar nunca: si toca, la lectura siguiente empieza detrás. (None, None) si no se
+        sabe (aún no hubo lectura, o la sesión es nueva)."""
+        if not self._within(self._at, TITLES_TTL_S) and not self._within(
+            self._failed_at, TITLES_FAILURE_TTL_S
+        ):
+            self._reading(orchestrator)
+        return self._titles.get(session_key), self._groups.get(session_key)
+
+    @staticmethod
+    def _within(at: float | None, ttl: float) -> bool:
+        return at is not None and time.monotonic() - at < ttl
+
+    def _reading(self, orchestrator: _Requester) -> asyncio.Task:
+        """La lectura en marcha, o una nueva."""
         if self._fetch is None or self._fetch.done():
             self._fetch = asyncio.create_task(self._read(orchestrator), name="conversation_titles")
-        return await asyncio.shield(self._fetch)
+            self._reads.add(self._fetch)
+            self._fetch.add_done_callback(self._reads.discard)
+        return self._fetch
 
     async def _read(self, orchestrator: _Requester) -> dict[str, str]:
         generation = self._generation
@@ -462,16 +485,32 @@ class TitleCache:
 
     def forget(self) -> None:
         """After a group or a title changed: the next list reads `sessions.list` again. A read
-        already in flight may carry the old state: it is neither kept nor joined.
-        shortcut: that read keeps running orphaned (`aclose` only cancels the latest one) until
-        its own request timeout; if shutdown ever waits on it, keep every read and cancel them all."""
+        already in flight may carry the old state: it is neither kept nor joined. `known` keeps
+        answering the last read: a change made by the gateway goes through the methods below."""
         self._at = None
         self._generation += 1
         self._fetch = None
 
+    def title_set(self, session_key: str, title: str) -> None:
+        self._titles = {**self._titles, session_key: title}
+        self.forget()
+
+    def group_set(self, session_key: str, group: str | None) -> None:
+        self._groups = {k: g for k, g in self._groups.items() if k != session_key}
+        if group is not None:
+            self._groups[session_key] = group
+        self.forget()
+
+    def group_renamed(self, name: str, to: str | None) -> None:
+        """`to` None: the group was deleted and its sessions have none."""
+        renamed = {k: to if g == name else g for k, g in self._groups.items()}
+        self._groups = {k: g for k, g in renamed.items() if g is not None}
+        self.forget()
+
     async def aclose(self) -> None:
         async with Teardown("títulos de conversaciones") as td:
-            await td.cancel(self._fetch, "lectura de títulos", 5.0)
+            for read in list(self._reads):
+                await td.cancel(read, "lectura de títulos", 5.0)
 
 
 def session_title(row: dict) -> str | None:
@@ -577,7 +616,7 @@ class ConversationTitler:
             if title is None:
                 return
             await self._orchestrator.request("sessions.patch", {"key": session_key, "autoLabel": title})
-            self._titles.forget()
+            self._titles.title_set(session_key.lower(), title)
         except Exception as e:  # noqa: BLE001 — boundary: without a title the conversation stays as it was
             logger.warning(f"Could not store a conversation title ({describe_error(e)})")
 

@@ -64,6 +64,8 @@ ORCHESTRATOR_DEVICE_IDENTITY_REQUIRED_ERROR = "orchestrator_device_identity_requ
 # Métodos que `request()` deja llamar (M19): solo lectura (`operator.read`). Ningún método de
 # admin (`sessions.reset`, `config.*`…) sale del gateway aunque la conexión tenga el permiso.
 READ_METHODS = frozenset({"sessions.list", "chat.history"})
+# Una lectura más lenta deja una línea en el log: de ella depende lo que tarda un chat en abrirse.
+SLOW_READ_S = 0.5
 # Los métodos del plugin «Fogar» de OpenClaw (#480): el enlace de las herramientas de los
 # aparatos (`services/tools/plugin_link.py`). Los registra el plugin, no OpenClaw.
 PLUGIN_METHODS = frozenset({"fogar.hello", "fogar.catalog", "fogar.nextCall", "fogar.result"})
@@ -810,6 +812,7 @@ class OpenClawClient:
         req_id = str(uuid.uuid4())
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         self._health_futures[req_id] = fut
+        started = time.monotonic()
         try:
             await self._ws.send(json.dumps(frames.request(method, req_id, params)))
             try:
@@ -832,6 +835,9 @@ class OpenClawClient:
             raise OrchestratorRequestError(ORCHESTRATOR_UNAVAILABLE_ERROR) from None
         finally:
             self._health_futures.pop(req_id, None)  # también si cancelan la petición
+            elapsed = time.monotonic() - started
+            if method in READ_METHODS and elapsed >= SLOW_READ_S:
+                logger.info("OpenClaw %s was slow (%d ms)", method, round(elapsed * 1000))
         if not res.get("ok"):
             code = _safe_error_code(res.get("error"))
             logger.warning("OpenClaw rejected %s (code=%s)", method, code)
