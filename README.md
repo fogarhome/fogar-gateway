@@ -178,7 +178,7 @@ A household device or the machine has no person: every `/me/vocabulary` route an
 | `/conversations/groups` | POST | Con `conversations:write`: `{"name"}` añade un grupo vacío → `201 {"groups"}` |
 | `/conversations/groups/{name}` | PATCH, DELETE | `manage` (owner/admin con `home:admin`): renombrar (`{"name"}`) o borrar; OpenClaw actualiza todas sus sesiones (`404 group_not_found`, `409 group_exists`) |
 | `/conversations/{id}/group` | PUT | Con `conversations:write`, de una que pueda ver: `{"group": "x" \| null}` (protocolo de cliente, §14) |
-| `/conversations/{id}` | GET | Con `conversations:read`: la conversación, su turno en curso (con el texto que lleva), sus mensajes pendientes y `as_of`, el último id de `/events` que incluye (5.0) |
+| `/conversations/{id}` | GET | Con `conversations:read`: la conversación, su turno en curso (con el texto que lleva), sus mensajes pendientes y `as_of`, el último id de `/events` que incluye (5.0); `?messages=` 1–1000 añade sus últimos mensajes (`messages`, `has_more`), leídos después de `as_of` |
 | `/conversations/{id}/messages` | POST | Con `conversations:write`: `{"text", "interrupt"?}` → `202 {"message_id"}`; lo demás llega por `/events` |
 | `/conversations/{id}/messages/{message_id}` | DELETE | Quita un mensaje pendiente (`204`; `404 not_pending`) |
 | `/conversations/{id}/cancel` | POST | Para el turno en curso para todos (`{"cancelled": bool}`) |

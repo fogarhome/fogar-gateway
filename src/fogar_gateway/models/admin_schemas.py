@@ -340,6 +340,8 @@ ConversationIdPath = Annotated[str, Path(min_length=1, max_length=200)]
 ClientIdFilter = Annotated[str | None, Query(min_length=1, max_length=200)]
 # Mensajes de `GET /conversations/{id}/messages` (el tope de `chat.history` es 1000).
 HistoryLimit = Annotated[int, Query(ge=1, le=1000)]
+# `messages` de `GET /conversations/{id}`: los que se traen al abrirla (sin él, ninguno).
+OpenMessages = Annotated[int | None, Query(ge=1, le=1000)]
 
 
 # Un grupo de conversaciones es una `category` de OpenClaw (`SessionLabelString`: 1-512, contados
@@ -481,5 +483,13 @@ class ConversationMessage(BaseModel):
 
 class ConversationMessages(BaseModel):
     conversation_id: str
+    messages: list[ConversationMessage]
+    has_more: bool
+
+
+class ConversationOpened(ConversationLive):
+    """`GET /conversations/{id}?messages=N`: además, lo dicho (como `ConversationMessages`),
+    leído después de `as_of`."""
+
     messages: list[ConversationMessage]
     has_more: bool

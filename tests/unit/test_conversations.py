@@ -323,6 +323,104 @@ async def test_concurrent_title_requests_share_one_read():
     assert await cache.get(Hanging()) == {} and reads == ["sessions.list"]  # fallo recordado
 
 
+class _SlowOpenClaw:
+    """`sessions.list` se queda esperando a `release`; cada lectura devuelve las filas de su inicio."""
+
+    def __init__(self, *rows) -> None:
+        self.rows = list(rows)
+        self.reads = 0
+        self.fail = False
+        self.release = asyncio.Event()
+
+    async def request(self, method, params, timeout=10.0):
+        self.reads += 1
+        rows = list(self.rows)
+        await self.release.wait()
+        if self.fail:
+            raise RuntimeError("down")
+        return {"sessions": rows, "hasMore": False}
+
+
+async def _warm(*rows) -> tuple[TitleCache, _SlowOpenClaw]:
+    cache, openclaw = TitleCache(), _SlowOpenClaw(*rows)
+    openclaw.release.set()
+    await cache.get(openclaw)
+    openclaw.release.clear()
+    return cache, openclaw
+
+
+async def test_known_never_waits_and_refreshes_behind():
+    cache, openclaw = await _warm({"key": "k", "derivedTitle": "Cena", "category": "Casa"})
+    assert cache.known(openclaw, "k") == ("Cena", "Casa")
+    await asyncio.sleep(0)
+    assert openclaw.reads == 1  # vigente: no se lee
+    cache._at -= 60  # caducada
+    openclaw.rows = [{"key": "k", "derivedTitle": "Comida", "category": "Casa"}]
+    assert cache.known(openclaw, "k") == cache.known(openclaw, "k") == ("Cena", "Casa")
+    listing = asyncio.create_task(cache.get(openclaw))  # la lista sí espera, a la misma lectura
+    await asyncio.sleep(0)
+    openclaw.release.set()
+    assert await listing == {"k": "Comida"}
+    assert openclaw.reads == 2
+    assert cache.known(openclaw, "k") == ("Comida", "Casa")
+
+
+async def test_known_without_any_read_yet_is_unknown_and_starts_one():
+    cache, openclaw = TitleCache(), _SlowOpenClaw({"key": "k", "derivedTitle": "Cena"})
+    openclaw.release.set()
+    assert cache.known(openclaw, "k") == (None, None)
+    await cache.get(openclaw)
+    assert cache.known(openclaw, "k") == ("Cena", None) and openclaw.reads == 1
+
+
+async def test_known_keeps_the_last_read_when_the_refresh_fails():
+    cache, openclaw = await _warm({"key": "k", "derivedTitle": "Cena", "category": "Casa"})
+    cache._at, openclaw.fail = None, True
+    openclaw.release.set()
+    assert await cache.get(openclaw) == {}
+    assert cache.known(openclaw, "k") == ("Cena", "Casa")
+    await asyncio.sleep(0)
+    assert openclaw.reads == 2  # el fallo se recuerda: abrir otra no vuelve a preguntar
+
+
+@pytest.mark.parametrize(("change", "expected"), [
+    (lambda c: c.group_set("k", "Voz"), ("Cena", "Voz")),
+    (lambda c: c.group_set("k", None), ("Cena", None)),
+    (lambda c: c.group_renamed("Casa", "Hogar"), ("Cena", "Hogar")),
+    (lambda c: c.group_renamed("Casa", None), ("Cena", None)),
+    (lambda c: c.group_renamed("Otro", "Hogar"), ("Cena", "Casa")),
+    (lambda c: c.title_set("k", "Comida"), ("Comida", "Casa")),
+])
+async def test_known_shows_a_change_of_the_gateway_at_once(change, expected):
+    """Ni el valor viejo de la caché ni el de una lectura que empezó antes del cambio."""
+    cache, openclaw = await _warm({"key": "k", "derivedTitle": "Cena", "category": "Casa"})
+    cache._at -= 60
+    cache.known(openclaw, "k")
+    await asyncio.sleep(0)
+    [stale] = cache._reads
+    change(cache)
+    openclaw.release.set()
+    await stale
+    openclaw.release.clear()
+    assert cache.known(openclaw, "k") == expected
+    assert cache._fetch is not stale  # y la siguiente lectura es nueva
+    await cache.aclose()
+
+
+async def test_aclose_cancels_every_read_also_one_that_forget_dropped():
+    cache, openclaw = TitleCache(), _SlowOpenClaw()
+    cache.known(openclaw, "k")
+    cache.forget()
+    cache.known(openclaw, "k")
+    await asyncio.sleep(0)
+    reads = list(cache._reads)
+    assert len(reads) == 2
+    await cache.aclose()
+    assert all(r.cancelled() for r in reads)
+    await asyncio.sleep(0)
+    assert not cache._reads
+
+
 # ── sessions.list, paginado ──────────────────────────────────────────────
 
 

@@ -2,12 +2,15 @@
 `DELETE …/messages/{id}`, `POST …/cancel` y el historial con ids. TestClient con la app real y
 el orquestador falso que reproduce `stream_response` por el canal."""
 
+import asyncio
 import json
+import threading
 from unittest.mock import AsyncMock
 
 import pytest
 
 from fogar_gateway.services import events as ev
+from fogar_gateway.services.openclaw.client import OrchestratorRequestError
 from tests.fakes.orchestrator import OrchestratorEvent
 from tests.integration.conftest import ADMIN_TOKEN, CLIENT_ID, VALID_KEY
 
@@ -134,6 +137,91 @@ def test_live_state_and_as_of(client):
     assert body["id"] == conv["id"] and body["turn"] is None and body["pending"] == []
     assert body["as_of"] >= before
     assert client.get("/conversations/nope", headers=BEARER).status_code == 404
+
+
+LIVE_KEYS = {
+    "id", "client_id", "client_name", "agent", "kind", "day", "created_at", "last_turn_at",
+    "turn_count", "title", "group", "owner_user_id", "message_id", "turn", "pending", "as_of",
+}
+
+
+def test_opening_with_messages_adds_the_history_and_without_them_nothing(client, mock_orchestrator):
+    conv = _conversation(client)
+    url = f"/conversations/{conv['id']}"
+    history = {"hasMore": True, "messages": [
+        {"role": "user", "content": "hola", "__openclaw": {"id": "u1"}},
+        {"role": "assistant", "content": "qué tal", "__openclaw": {"id": "a1"}},
+    ]}
+
+    async def request(method, params, timeout=10.0):
+        return history if method == "chat.history" else {"sessions": [], "hasMore": False}
+
+    mock_orchestrator.request = AsyncMock(wraps=request)
+    plain = client.get(url, headers=BEARER).json()
+    assert set(plain) == LIVE_KEYS
+    assert "chat.history" not in [c.args[0] for c in mock_orchestrator.request.await_args_list]
+    opened = client.get(url, headers=BEARER, params={"messages": 50}).json()
+    assert set(opened) == LIVE_KEYS | {"messages", "has_more"}
+    said = client.get(f"{url}/messages", headers=BEARER, params={"limit": 50}).json()
+    assert len(said["messages"]) == 2
+    assert (opened["messages"], opened["has_more"]) == (said["messages"], said["has_more"])
+    assert [c.args[1]["limit"] for c in mock_orchestrator.request.await_args_list
+            if c.args[0] == "chat.history"] == [50, 50]
+    for bad in (0, 1001, "x"):
+        assert client.get(url, headers=BEARER, params={"messages": bad}).status_code == 422
+
+
+@pytest.mark.parametrize(("code", "status"), [
+    ("orchestrator_unavailable", 503), ("orchestrator_disconnected", 503), ("orchestrator_error", 502),
+])
+def test_opening_with_messages_fails_like_the_history(client, mock_orchestrator, code, status):
+    conv = _conversation(client)
+    mock_orchestrator.request = AsyncMock(side_effect=OrchestratorRequestError(code))
+    url = f"/conversations/{conv['id']}"
+    r = client.get(url, headers=BEARER, params={"messages": 50})
+    assert (r.status_code, r.json()) == (status, {"detail": code})
+    assert client.get(url, headers=BEARER).status_code == 200  # el estado solo no lo necesita
+
+
+def test_a_turn_that_ends_between_the_state_and_the_history_is_not_lost(client, mock_orchestrator):
+    """El estado y `as_of` van ANTES que el historial: el final de un turno que acaba entre las
+    dos lecturas tiene un id > `as_of` (el cliente lo aplica) y su respuesta está en el historial."""
+    conv = _conversation(client)
+    url = f"/conversations/{conv['id']}"
+    started, finish = threading.Event(), asyncio.Event()
+
+    async def stream(text, session_key=None):
+        yield OrchestratorEvent(type="token", content="me")
+        started.set()
+        await finish.wait()
+        yield OrchestratorEvent(type="token", content="dia")
+        yield OrchestratorEvent(type="status", content="done")
+
+    async def request(method, params, timeout=10.0):
+        if method != "chat.history":
+            return {"sessions": [], "hasMore": False}
+        channel = client.app.state.channel_hub.get(params["sessionKey"])
+        finish.set()  # el turno acaba con la petición ya empezada
+        async with asyncio.timeout(5):
+            while channel.current_turn is not None:
+                await asyncio.sleep(0.01)
+        return {"hasMore": False, "messages": [
+            {"role": "assistant", "content": "media", "__openclaw": {"id": "a1"}},
+        ]}
+
+    mock_orchestrator.stream_response = stream
+    mock_orchestrator.request = request
+    with client.stream("GET", "/events", headers=BEARER) as events:
+        lines = events.iter_lines()
+        _read(lines, until=lambda e: e["type"] == "ready")
+        assert client.post(f"{url}/messages", json={"text": "a"}, headers=BEARER).status_code == 202
+        assert started.wait(5)
+        body = client.get(url, headers=BEARER, params={"messages": 50}).json()
+        got = _read(lines, until=lambda e: e["type"] == "turn_end")
+    end_id, end = got[-1]
+    assert body["turn"] is not None and body["turn"]["turn_id"] == end["turn_id"]
+    assert end_id > body["as_of"]
+    assert [m["text"] for m in body["messages"]] == ["media"]
 
 
 @pytest.mark.parametrize(("push_enabled", "shown"), [(True, True), (False, False)])
