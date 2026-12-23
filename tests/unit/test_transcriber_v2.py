@@ -295,6 +295,46 @@ async def test_server_ended_final_does_not_settle_a_pending_commit():
         assert r.transcriptions() == [("apaga la luz", True)]
 
 
+@pytest.mark.parametrize("reason", ["buffer_full", "queue_full", "gpu_timeout", "decode_error"])
+async def test_lossy_final_crossing_a_commit_keeps_it_pending(reason):
+    """#542: a loss reason replaces the end reason, so a lossy final may be a server-ended
+    utterance and not the answer to our commit. It must not settle the commit: a drop before
+    the commit's own final still reports the phrase."""
+    async with FakeTranscriberV2() as fake, _Running(_session(fake, endpointing_ms=1000)) as r:
+        conn = await fake.next_conn()
+        await r.s.send_audio(FRAME)
+        await r.s.send_end()  # B's commit, crossing A's lossy server-ended final
+        await conn.wait_for(lambda c: c.commits == 1)
+        await conn.final(1, "apaga la luz", complete=False, reason=reason)
+        await _until(lambda: r.transcriptions())
+        assert r.s._client._pending_finals == 1
+        r.cb.on_incomplete.assert_awaited_once()  # A's own loss, reported as before
+        await conn.close(1011)  # before B's final
+        await fake.next_conn()
+        await _until(lambda: r.cb.on_warning.await_count)
+        r.cb.on_warning.assert_awaited_once_with("phrase_interrupted", None)
+        assert r.cb.on_incomplete.await_args_list[-1] == call("phrase_interrupted")
+
+
+async def test_commit_own_final_settles_it_after_a_lossy_final():
+    """Guard for #542: the commit's own final (no loss) still settles it, so a drop after
+    both finals has nothing in flight to report."""
+    async with FakeTranscriberV2() as fake, _Running(_session(fake, endpointing_ms=1000)) as r:
+        conn = await fake.next_conn()
+        await r.s.send_audio(FRAME)
+        await r.s.send_end()
+        await conn.wait_for(lambda c: c.commits == 1)
+        await conn.final(1, "apaga la luz", complete=False, reason="buffer_full")
+        await conn.final(2, "y la tele")
+        await _until(lambda: len(r.transcriptions()) == 2)
+        assert r.s._client._pending_finals == 0
+        await conn.close(1011)
+        await fake.next_conn()
+        await _until(lambda: r.s._client._is_ready)
+        r.cb.on_warning.assert_not_awaited()
+        assert r.cb.on_incomplete.await_args_list == [call("buffer_full")]
+
+
 async def test_commit_failing_after_a_reconnect_keeps_the_count(monkeypatch):
     """Round 2, minor 1: the reconnect reset the count before the failed commit's except
     ran; the stale failure must not push it below zero (it would hide the next commit)."""

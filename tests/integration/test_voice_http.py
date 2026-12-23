@@ -13,16 +13,18 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import SecretStr
 from sqlmodel import Session
-from starlette.websockets import WebSocketDisconnect
+from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from fogar_gateway.api import dictation_routes
 from fogar_gateway.core.config import settings
 from fogar_gateway.db.models import ClientRecord
 from fogar_gateway.services import events as ev
 from fogar_gateway.services.speech.elevenlabs.stt import ElevenLabsSttProvider
+from fogar_gateway.services.speech.fogar import FogarSttProvider
 from tests.fakes.elevenlabs_stt import FakeElevenLabsStt
 from tests.fakes.orchestrator import OrchestratorEvent
 from tests.fakes.speech import FakeTts, FakeTtsStream
+from tests.fakes.transcriber_v2 import FakeTranscriberV2
 from tests.integration.conftest import CLIENT_ID, VALID_KEY
 
 BEARER = {"authorization": f"Bearer {VALID_KEY}"}
@@ -31,13 +33,19 @@ HELLO = {"protocol": 5, "token": VALID_KEY}
 
 class FakeSttSession:
     def __init__(self, callbacks, answer=True, final_text="hola", partials=True, stream=None,
-                 final_delay=0.0):
+                 final_delay=0.0, incomplete=None, in_run=False):
         self.callbacks = callbacks
         self.answer = answer
         self.final_text = final_text
         self.partials = partials  # the SttSession flag: False = this session streams none
         self.stream = partials if stream is None else stream  # does it send one for this audio?
         self.final_delay = final_delay
+        # An `on_incomplete` reason. `phrase_interrupted` is a phrase cut mid-take (no final comes
+        # for it); any other is a truncated final, reported just before that final.
+        self.incomplete = incomplete
+        self.in_run = in_run  # the final is delivered from `run()`, as the real STT task does
+        self._end = asyncio.Event()
+        self._cut = False
         self.audio = 0
         self.closed = False
         self.later = None
@@ -49,19 +57,30 @@ class FakeSttSession:
 
     async def send_audio(self, frame):
         self.audio += len(frame)
+        if self.incomplete == "phrase_interrupted" and not self._cut:
+            self._cut = True
+            await self.callbacks.on_incomplete(self.incomplete)
         if self.stream:
             await self.callbacks.on_transcription("ho", False)
 
     async def _final(self):
         await asyncio.sleep(self.final_delay)
+        if self.incomplete and self.incomplete != "phrase_interrupted":
+            await self.callbacks.on_incomplete(self.incomplete)
         await self.callbacks.on_transcription(self.final_text, True)
 
     async def send_end(self):
-        if self.answer:
+        if not self.answer:
+            return
+        if self.in_run:
+            self._end.set()
+        else:
             self.later = asyncio.create_task(self._final())  # a slow final, like a long chunk
 
     async def run(self):
-        pass
+        if self.in_run:
+            await self._end.wait()
+            await self._final()
 
     async def close(self):
         self.closed = True
@@ -94,6 +113,20 @@ def voice(client, monkeypatch):
 
 
 # --- Dictado -------------------------------------------------------------------------
+
+
+def _explained(reason, text_sent):
+    """The message that goes right before every 4901 close (#542)."""
+    return {"type": "dictation_incomplete", "reason": reason, "text_sent": text_sent}
+
+
+def _closes(ws):
+    """Everything the gateway sends until it closes, and the close code."""
+    got = []
+    with pytest.raises(WebSocketDisconnect) as exc:
+        while True:
+            got.append(ws.receive_json())
+    return got, exc.value.code
 
 
 def test_dictation_partials_final_and_close_1000(voice):
@@ -152,9 +185,9 @@ def test_dictation_without_partials_and_without_a_final_is_4901(voice, monkeypat
         ws.send_json(HELLO)
         ws.send_bytes(b"\x00" * 8)
         ws.send_json({"type": "end"})
-        with pytest.raises(WebSocketDisconnect) as exc:
-            ws.receive_text()
-    assert exc.value.code == 4901
+        got, code = _closes(ws)
+    assert code == 4901
+    assert got == [_explained("no_final", False)]
 
 
 def test_dictation_of_a_streaming_session_that_never_answers_end_is_1000(voice, monkeypatch):
@@ -178,6 +211,7 @@ def test_dictation_with_stt_off_is_4901(voice):
     voice.client.app.state.speech = SimpleNamespace(stt=FakeStt(name="off"), tts=voice.tts)
     with voice.client.websocket_connect("/speech/dictation") as ws:
         ws.send_json(HELLO)
+        assert ws.receive_json() == _explained("speech_off", False)
         with pytest.raises(WebSocketDisconnect) as exc:
             ws.receive_text()
     assert (exc.value.code, exc.value.reason) == (4901, "speech unavailable")
@@ -191,9 +225,56 @@ def test_dictation_with_a_phrase_left_without_its_final_is_4901(voice, monkeypat
         ws.send_bytes(b"\x00" * 8)
         assert ws.receive_json()["type"] == "transcription_partial"  # una frase a medias
         ws.send_json({"type": "end"})
-        with pytest.raises(WebSocketDisconnect) as exc:
-            ws.receive_text()
-    assert exc.value.code == 4901
+        got, code = _closes(ws)
+    assert code == 4901
+    assert got == [_explained("no_final", False)]
+
+
+@pytest.mark.parametrize(("incomplete", "reason"), [
+    ("buffer_full", "phrase_truncated"), ("phrase_interrupted", "phrase_lost"),
+])
+def test_dictation_with_lost_text_delivers_it_explains_and_closes_4901(
+    voice, incomplete, reason
+):
+    """#542: the STT says the take lost text. What came still goes out, then the explanation
+    (with `text_sent`), then 4901 instead of 1000: the client reviews the text first."""
+    voice.client.app.state.speech = SimpleNamespace(
+        stt=FakeStt(incomplete=incomplete), tts=voice.tts
+    )
+    with voice.client.websocket_connect("/speech/dictation") as ws:
+        ws.send_json(HELLO)
+        ws.send_bytes(b"\x00" * 8)
+        assert ws.receive_json()["type"] == "transcription_partial"
+        ws.send_json({"type": "end"})
+        got, code = _closes(ws)
+    assert code == 4901
+    assert got == [{"type": "transcription", "text": "hola"}, _explained(reason, True)]
+
+
+def test_dictation_truncated_final_is_sent_before_the_take_settles(voice, monkeypatch):
+    """#542, review: `complete:false` reports `on_incomplete` and then the final, both from the
+    STT task. `on_incomplete` must not settle the take: the main path would cancel that task
+    while the final's send is suspended, and the client would get `text_sent: true` with no
+    text. Here the send is slow; the final must still arrive before the explanation."""
+    send_json = WebSocket.send_json
+
+    async def slow(self, data, mode="text"):
+        if data.get("type") == "transcription":
+            await asyncio.sleep(0.3)
+        await send_json(self, data, mode)
+
+    monkeypatch.setattr(WebSocket, "send_json", slow)
+    voice.client.app.state.speech = SimpleNamespace(
+        stt=FakeStt(incomplete="buffer_full", in_run=True), tts=voice.tts
+    )
+    with voice.client.websocket_connect("/speech/dictation") as ws:
+        ws.send_json(HELLO)
+        ws.send_bytes(b"\x00" * 8)
+        assert ws.receive_json()["type"] == "transcription_partial"
+        ws.send_json({"type": "end"})
+        got, code = _closes(ws)
+    assert code == 4901
+    assert got == [{"type": "transcription", "text": "hola"}, _explained("phrase_truncated", True)]
 
 
 def test_dictation_without_speech_ends_1000(voice, monkeypatch):
@@ -253,6 +334,75 @@ def test_dictation_with_elevenlabs_closing_the_phrase_before_end_is_1000(voice, 
         portal.call(fake.stop)
 
 
+FRAME = b"\0" * 640  # 20 ms of float32 silence, as the transcriber fake takes it
+
+
+def _fogar_dictation(voice, portal):
+    """A real fogar STT provider behind `/speech/dictation`, against the scriptable transcriber."""
+    fake = FakeTranscriberV2()
+    portal.call(fake.__aenter__)
+    provider = FogarSttProvider(settings.model_copy(update={
+        "TRANSCRIBER_WS_URL": fake.url, "TRANSCRIBER_RECONNECT_INITIAL_BACKOFF": 0.05,
+    }))
+    voice.client.app.state.speech = SimpleNamespace(stt=provider, tts=voice.tts)
+    return fake
+
+
+def test_dictation_of_a_clean_fogar_take_closes_1000(voice):
+    portal = voice.client.portal
+    fake = _fogar_dictation(voice, portal)
+    try:
+        with voice.client.websocket_connect("/speech/dictation") as ws:
+            ws.send_json(HELLO)
+            ws.send_bytes(FRAME)
+            conn = portal.call(fake.next_conn)
+            portal.call(conn.wait_for, lambda c: c.frames == 1)
+            portal.call(conn.send, {"type": "partial", "utterance": 1, "text": "ho"})
+            assert ws.receive_json() == {"type": "transcription_partial", "text": "ho"}
+            ws.send_json({"type": "end"})
+            portal.call(conn.wait_for, lambda c: c.commits == 1)
+            portal.call(conn.final, 1, "hola")
+            got, code = _closes(ws)
+        assert code == 1000
+        assert got == [{"type": "transcription", "text": "hola"}]  # no explanation
+    finally:
+        portal.call(fake.__aexit__, None, None, None)
+
+
+@pytest.mark.parametrize("when", ["mid_take", "after_commit"])
+def test_dictation_with_a_transcriber_drop_closes_4901_never_1000(voice, when):
+    """#542: the transcriber drops (1011) while a phrase is open or after its commit. The
+    phrase is gone, so the take closes 4901 (review the text) and not 1000 (send it)."""
+    portal = voice.client.portal
+    fake = _fogar_dictation(voice, portal)
+    try:
+        with voice.client.websocket_connect("/speech/dictation") as ws:
+            ws.send_json(HELLO)
+            ws.send_bytes(FRAME)
+            conn = portal.call(fake.next_conn)
+            portal.call(conn.wait_for, lambda c: c.frames == 1)
+            portal.call(conn.send, {"type": "partial", "utterance": 1, "text": "ho"})
+            assert ws.receive_json()["type"] == "transcription_partial"
+            if when == "after_commit":
+                ws.send_json({"type": "end"})
+                portal.call(conn.wait_for, lambda c: c.commits == 1)
+            portal.call(conn.close, 1011)  # after a commit the take ends at once, before any reopen
+            if when == "mid_take":
+                conn2 = portal.call(fake.next_conn)
+                time.sleep(0.3)  # let the new connection become ready
+                ws.send_bytes(FRAME)  # the tail of the cut phrase
+                ws.send_json({"type": "end"})
+                portal.call(conn2.wait_for, lambda c: c.commits == 1)
+                portal.call(conn2.final, 1, "luz")  # without its head: withheld
+            got, code = _closes(ws)
+        assert code == 4901
+        # Nothing truncated is shown, and the empty box is explained: the phrase was lost.
+        assert [m for m in got if m["type"] == "transcription"] == []
+        assert got[-1] == _explained("phrase_lost", False)
+    finally:
+        portal.call(fake.__aexit__, None, None, None)
+
+
 def test_a_second_dictation_of_the_device_closes_the_first(voice):
     with voice.client.websocket_connect("/speech/dictation") as first:
         first.send_json(HELLO)
@@ -260,6 +410,7 @@ def test_a_second_dictation_of_the_device_closes_the_first(voice):
         first.receive_json()  # ya está registrado
         with voice.client.websocket_connect("/speech/dictation") as second:
             second.send_json(HELLO)
+            assert first.receive_json() == _explained("replaced", False)
             with pytest.raises(WebSocketDisconnect) as exc:
                 first.receive_text()
             assert exc.value.code == 4901
@@ -429,7 +580,8 @@ def test_speech_on_demand_gives_up_on_a_stalled_tts(voice, mock_orchestrator, mo
     assert stalled.closed
 
 
-def test_dictation_stt_failure_closes_1011(voice):
+def test_dictation_stt_failure_is_explained_and_closes_1011(voice):
+    """The 1011 of an STT failure mid-take is explained too: no empty box without a reason."""
     class Broken(FakeSttSession):
         async def send_audio(self, frame):
             raise RuntimeError("upstream")
@@ -442,6 +594,7 @@ def test_dictation_stt_failure_closes_1011(voice):
     with voice.client.websocket_connect("/speech/dictation") as ws:
         ws.send_json(HELLO)
         ws.send_bytes(b"\x00" * 8)
+        assert ws.receive_json() == _explained("stt_failed", False)
         with pytest.raises(WebSocketDisconnect) as exc:
             ws.receive_text()
     assert (exc.value.code, exc.value.reason) == (1011, "internal error")

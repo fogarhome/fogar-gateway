@@ -279,12 +279,13 @@ class TranscriberClient:
                     # sees and what the vocabulary learning pairs with the message they send.
                     text = (t_msg.text or "").strip()
                     self._confirmed, self._last_partial = "", None
-                    # shortcut: a server-ended utterance that also lost audio carries the loss
-                    # reason instead (buffer_full...) and settles one of our commits early; a
-                    # drop before that commit's final then loses it silently. Exact fix: match
-                    # finals by `utterance`. Needs back-pressure + a crossed commit + a drop.
                     self.last_final_server_ended = t_msg.reason in _SERVER_ENDED
-                    if not self.last_final_server_ended:
+                    # A loss reason (buffer_full...) replaces the end reason in the server's final, so
+                    # it cannot tell our commit's answer from a server-ended utterance: it settles no
+                    # commit (#542). shortcut: if it did answer ours, the count stays one high until
+                    # the next connect and a later drop asks to repeat (safe side); the exact fix
+                    # needs the server to say who ended the utterance.
+                    if not self.last_final_server_ended and t_msg.complete is not False:
                         self._pending_finals = max(0, self._pending_finals - 1)
                     # Only ids this connection sent (the server's frame is untrusted), once each.
                     applied = t_msg.applied_replacements
