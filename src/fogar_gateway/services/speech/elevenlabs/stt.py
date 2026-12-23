@@ -388,7 +388,11 @@ class ElevenLabsSttSession:
                 self._spawn(self._ensure_upstream())
 
     def _phrase_open(self, up: _Upstream | None) -> bool:
-        """Audio not yet committed, or a commit without its final."""
+        """Audio not yet committed, or a commit without its final.
+
+        shortcut: with STT_AUDIO_GATE=off the trailing silence keeps `_uncommitted` True, so a
+        drop right after the last final can give a false 4901; the default gate is `energy`.
+        """
         return bool(self._uncommitted or self._buf or (up is not None and up.commit_sent))
 
     async def _report_lost(self) -> None:
@@ -397,8 +401,8 @@ class ElevenLabsSttSession:
         logger.warning("ElevenLabs STT: upstream ended with a phrase open")
         try:
             await self._cb.on_incomplete(PHRASE_INTERRUPTED)
-        except Exception as e:  # noqa: BLE001 — frontera: callback de la sesión
-            logger.warning("ElevenLabs STT: on_incomplete falló (%s)", describe_error(e))
+        except Exception as e:  # noqa: BLE001 — boundary: session callback
+            logger.warning("ElevenLabs STT: on_incomplete failed (%s)", describe_error(e))
 
     async def _read(self, up: _Upstream) -> None:
         ws = up.ws
