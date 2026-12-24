@@ -12,7 +12,9 @@ Reglas (las comprueba el gateway, no solo la web):
 - «Activo»: no retirado y `is_active`; si es personal, de una persona activa.
 
 Retirar un aparato (o borrarlo con su persona) lo quita de donde estuviera elegido
-(`clear_notify_device`). Desactivarlo (`is_active` a falso, o desactivar a su persona) no lo
+(`clear_notify_device`), salvo si es él mismo quien cierra sesión y su instalación puede volver
+(`installation_id`): la elección espera y, mientras, se enseña como ninguna (`shown_choice`) y no
+suena. Desactivarlo (`is_active` a falso, o desactivar a su persona) no lo
 quita: la elección vuelve a valer al reactivarlo, y quien reparta los avisos ignora un aparato
 inactivo.
 """
@@ -56,6 +58,12 @@ def clear_notify_device(session: Session, client_id: str) -> None:
             .where(col(table.notify_client_id) == client_id)
             .values(notify_client_id=None)
         )
+
+
+def shown_choice(session: Session, client_id: str | None) -> str | None:
+    """El dispositivo de avisos elegido como lo enseña la API: ninguno mientras esté retirado."""
+    rec = session.get(ClientRecord, client_id) if client_id is not None else None
+    return rec.id if rec is not None and rec.retired_at is None else None
 
 
 def notify_client_for(session: Session, home_id: str, owner_user_id: str | None) -> str | None:

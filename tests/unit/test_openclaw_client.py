@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import logging
+import re
 
 import pytest
 
@@ -175,3 +177,26 @@ async def test_a_timeout_with_the_connection_alive_is_not_a_drop():
         await client.request("fogar.nextCall", {"waitMs": 55000}, 0.01)
     assert str(exc.value) == "orchestrator_unavailable"
     assert exc.value.timed_out is True
+
+
+@pytest.mark.parametrize(("method", "logged"), [
+    ("chat.history", True), ("sessions.list", True), ("sessions.groups.list", False),
+])
+async def test_a_slow_read_is_logged_with_its_time_and_nothing_else(monkeypatch, caplog, method, logged):
+    monkeypatch.setattr("fogar_gateway.services.openclaw.client.SLOW_READ_S", 0.0)
+    client = _client()
+    client._ws = _FakeWs(client, {"ok": True, "payload": {"messages": ["secreto"]}})  # type: ignore[assignment]
+    with caplog.at_level(logging.INFO):
+        await client.request(method, {"sessionKey": "agent:main:fogar-privada"})
+    slow = [r.getMessage() for r in caplog.records if "slow" in r.getMessage()]
+    assert len(slow) == logged
+    if logged:
+        assert re.fullmatch(rf"OpenClaw {re.escape(method)} was slow \(\d+ ms\)", slow[0])
+
+
+async def test_a_fast_read_is_not_logged(caplog):
+    client = _client()
+    client._ws = _FakeWs(client, {"ok": True, "payload": {}})  # type: ignore[assignment]
+    with caplog.at_level(logging.INFO):
+        await client.request("chat.history", {"sessionKey": "k"})
+    assert not caplog.records

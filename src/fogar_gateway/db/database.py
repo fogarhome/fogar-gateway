@@ -4,7 +4,7 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.engine import Engine, make_url
 from sqlmodel import Session, create_engine
 
@@ -144,7 +144,7 @@ def _refuse_old_schema(cfg: Config) -> None:
     """Una BD con una revisión que no es de esta cadena (la 3.x) no se toca: M20 empezó un
     esquema nuevo sin migración de datos."""
     from alembic.script import ScriptDirectory
-    from sqlalchemy import inspect, text
+    from sqlalchemy import inspect
 
     with get_engine().connect() as conn:
         if "alembic_version" not in inspect(conn).get_table_names():
@@ -159,6 +159,12 @@ def _refuse_old_schema(cfg: Config) -> None:
                "Instala de cero en otro directorio base (`fogar-gw --home DIR init`) o mueve "
                "este gateway.db a otro sitio y ejecuta `fogar-gw init`.")
         )
+
+
+def write_lock(session: Session) -> None:
+    """Toma ya la escritura de SQLite: lo que se lea después no cambia hasta el `commit`. Mientras
+    tanto nadie más escribe, tampoco la auditoría por otra conexión (`audit_sync`, `check`)."""
+    session.execute(text("BEGIN IMMEDIATE"))
 
 
 def get_db_session() -> Generator[Session, None, None]:

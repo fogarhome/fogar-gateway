@@ -51,10 +51,11 @@ function write(value: Stored, remember: boolean): void {
   }
 }
 
-function forget(): void {
+// Con `token`, solo la sesión de esta pestaña; sin él, todo lo guardado.
+function forget(token?: string | null): void {
   try {
-    localStorage.removeItem(KEY)
-    sessionStorage.removeItem(KEY)
+    for (const s of [localStorage, sessionStorage])
+      if (token === undefined || (JSON.parse(s.getItem(KEY) ?? 'null') as Partial<Stored> | null)?.token === token) s.removeItem(KEY)
   } catch {
     // nada que borrar
   }
@@ -123,14 +124,26 @@ export const useSessionStore = defineStore('session', () => {
     save()
   }
 
+  /** El token dejó de valer (401, 4200): se olvida solo el de esta pestaña. Entrar en otra lo provoca
+   * (es el mismo dispositivo), y no puede borrar la sesión que esa acaba de guardar. */
   function signOut(): void {
+    forget(token.value)
+    vaciar()
+  }
+
+  /** La persona pulsa «Salir»: no queda ninguna sesión guardada (el navegador puede ser compartido). */
+  function signOutAll(): void {
+    forget()
+    vaciar()
+  }
+
+  function vaciar(): void {
     token.value = null
     deviceId.value = null
     user.value = null
     scopes.value = []
     levels.value = []
-    forget()
   }
 
-  return { token, deviceId, user, scopes, levels, isAdmin, canSeeCasa, signIn, setUser, setScopes, setLevels, signOut }
+  return { token, deviceId, user, scopes, levels, isAdmin, canSeeCasa, signIn, setUser, setScopes, setLevels, signOut, signOutAll }
 })

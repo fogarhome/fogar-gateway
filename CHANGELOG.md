@@ -1,5 +1,23 @@
 # Changelog
 
+## [5.22.0](https://github.com/fogarhome/fogar-gateway/compare/v5.21.5...v5.22.0) (2026-12-23)
+
+### Features
+
+* **auth:** volver a entrar desde la misma instalación es el mismo dispositivo ([#604](https://github.com/fogarhome/fogar-gateway/issues/604)) ([4e6a3e7](https://github.com/fogarhome/fogar-gateway/commit/4e6a3e777d44d088f6e281bf46fd3a4d5a3a66f9))
+
+## [5.21.5](https://github.com/fogarhome/fogar-gateway/compare/v5.21.4...v5.21.5) (2026-12-23)
+
+### Performance Improvements
+
+* **conversations:** abrir un chat en una petición y sin esperar a sessions.list ([#603](https://github.com/fogarhome/fogar-gateway/issues/603)) ([2515826](https://github.com/fogarhome/fogar-gateway/commit/2515826f21dfe1a485625f1801b8c8fd31c77281))
+
+## [5.21.4](https://github.com/fogarhome/fogar-gateway/compare/v5.21.3...v5.21.4) (2026-12-23)
+
+### Bug Fixes
+
+* **elevenlabs:** report lost dictation text, like the fogar transcriber ([#597](https://github.com/fogarhome/fogar-gateway/issues/597)) ([#601](https://github.com/fogarhome/fogar-gateway/issues/601)) ([09492b9](https://github.com/fogarhome/fogar-gateway/commit/09492b90b2b3f485c446a4aa933256859823840a)), closes [#542](https://github.com/fogarhome/fogar-gateway/issues/542)
+
 ## [5.21.3](https://github.com/fogarhome/fogar-gateway/compare/v5.21.2...v5.21.3) (2026-12-23)
 
 ### Bug Fixes

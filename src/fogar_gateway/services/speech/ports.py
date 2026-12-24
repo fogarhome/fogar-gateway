@@ -13,6 +13,10 @@ from typing import Protocol
 from fogar_gateway.models.schemas import Client
 from fogar_gateway.services.reconnection import ConnectionState, ServiceStatus
 
+# `on_incomplete` reason (and client warning code): the utterance in flight was cut and no final
+# will come for it. Any other reason is a truncated final, reported just before that final.
+PHRASE_INTERRUPTED = "phrase_interrupted"
+
 
 @dataclass(frozen=True)
 class SttCapabilities:
@@ -43,7 +47,7 @@ class SttCallbacks:
     on_transcription: Callable[[str, bool], Awaitable[None]]  # (text, is_final)
     on_warning: Callable[[str, str | None], Awaitable[None]]  # (code, message)
     on_status: Callable[[str, str | None], Awaitable[None]]  # ("busy"|"ok", reason)
-    on_incomplete: Callable[[str | None], Awaitable[None]]  # final truncado (solo fogar)
+    on_incomplete: Callable[[str | None], Awaitable[None]]  # lost/truncated text: fogar, ElevenLabs
     # Ids of the rules that changed a final's text, called just before that final's
     # `on_transcription` and only when there are some (only fogar reports them).
     on_applied: Callable[[tuple[str, ...]], Awaitable[None]] | None = None

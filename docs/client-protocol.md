@@ -179,8 +179,17 @@ Para un aparato de una persona: la persona escribe **su usuario y su contraseña
 POST https://<host>/auth/login
 Content-Type: application/json
 
-{"username": "ana", "password": "…", "device_name": "iPhone de Ana", "client_type": "app", "capabilities": ["screen", "mic", "speaker"], "scopes": ["conversations:write"]}
+{"username": "ana", "password": "…", "device_name": "iPhone de Ana", "client_type": "app", "capabilities": ["screen", "mic", "speaker"], "scopes": ["conversations:write"], "installation_id": "9f2c…"}
 ```
+
+**`installation_id` (opcional): volver a entrar es el mismo aparato.** Sin él, cada inicio de sesión crea un aparato nuevo. Con él, si esa persona ya entró desde esa instalación, el gateway reutiliza su aparato.
+
+- **Formato:** de 32 a 128 caracteres `A-Z a-z 0-9 - _` (otro valor es `422`; `null` es como no mandarlo). Créalo una vez con el generador criptográfico del sistema (por ejemplo, 32 bytes aleatorios en hexadecimal) y guárdalo con la instalación. No lo derives del hardware, del nombre ni de la persona.
+- **Consérvalo al cerrar sesión** y mándalo en cada login, entre quien entre: cada persona tiene su propio aparato en esa instalación. Dos instalaciones nunca comparten uno: se echarían la una a la otra. Si no puedes guardarlo, no lo mandes.
+- **No es una credencial:** no da acceso a nada y la contraseña se exige igual. El gateway no lo devuelve ni lo escribe en logs, auditoría ni eventos; no lo escribas tú tampoco.
+- **Al reutilizar**, el `client_id` es el mismo y el `token` es nuevo: el anterior deja de valer y lo que siguiera abierto con él se cierra (4200). Los `scopes` se calculan otra vez y `capabilities` se actualiza si la mandas. Se conservan el nombre (`device_name` y `client_type` solo cuentan al crear el aparato), lo que ajustó un administrador (agentes, voz, avisos, herramientas desactivadas) y sus conversaciones.
+- **Empieza un aparato nuevo**, también con `installation_id`, si el anterior se retiró desde una lista de dispositivos (`DELETE /auth/devices/{id}`, el panel o la CLI) o si un administrador lo desactivó (ese sigue desactivado).
+- Un gateway anterior a este campo lo ignora: puedes mandarlo siempre.
 
 | Respuesta | Qué significa |
 |-----------|---------------|
@@ -194,10 +203,10 @@ Content-Type: application/json
 | Ruta | Qué hace |
 |---|---|
 | `GET /auth/me` | quién eres, tu rol, tu hogar, este aparato, sus `scopes` efectivos y **`levels`**: los niveles de acceso que puedes usar con este aparato, de menor a mayor (`["read", "operate"]`, o `["read", "operate", "sensitive", "manage"]` si eres owner/admin **y** el aparato tiene `home:admin`). Un cliente (el panel web) decide qué enseñar con `levels`, no calculando «admin» por el rol: `manage` = lo del hogar entero. Es lo mismo que contestará el gateway, pero **el gateway decide siempre** |
-| `PATCH /auth/me` | `{"notify_client_id"}` elige tu dispositivo de avisos, uno de tus aparatos personales activos (`422 invalid_notify_device` si no) |
+| `PATCH /auth/me` | `{"notify_client_id"}` elige tu dispositivo de avisos, uno de tus aparatos personales activos (`422 invalid_notify_device` si no). Si ese aparato entró con `installation_id` y cierra sesión, la elección espera: `notify_client_id` es `null` mientras tanto y vuelve cuando inicia sesión otra vez, salvo que hayas elegido otro |
 | `GET /auth/devices` | tus aparatos con sesión |
 | `DELETE /auth/devices/{id}` | retira uno de los tuyos. Si **no es el de esta petición**, exige `{"current_password"}` en el cuerpo (quitarle el acceso a otro aparato con solo un token robado no se puede). Retirar el de esta petición no pide nada. `404` si no es tuyo |
-| `POST /auth/logout` | retira este aparato (al cerrar sesión, **borra también lo que tengas en caché de esa persona**: un iPad puede ser compartido) |
+| `POST /auth/logout` | retira este aparato. Si entró con `installation_id`, su sitio se guarda para el siguiente login de esa instalación, también como dispositivo de avisos (al cerrar sesión, **borra también lo que tengas en caché de esa persona**: un iPad puede ser compartido) |
 
 **La contraseña actual** (`DELETE /auth/devices/{id}` de otro aparato) solo viaja por un transporte que no la lleve en claro, como el login (`403 {"detail": "insecure_transport"}`), y usa el mismo limitador que el login (mismas llaves por IP y por cuenta: los fallos de uno cuentan para el otro; el intento cuenta antes de verificarla): `422 {"detail": "current_password_required"}` si falta, `403 {"detail": "invalid_current_password"}` si no es la actual (queda un deny `invalid_credential` en la auditoría, sin lo que se tecleó) y `429 {"detail": "too_many_attempts"}` + `Retry-After` tras demasiados fallos. **Cambio de contrato (5.4):** antes, `DELETE /auth/devices/{id}` de otro aparato propio devolvía 204 sin cuerpo; ahora, sin `current_password`, `422`. Una contraseña nunca va en el handshake ni se guarda en el cliente.
 
@@ -941,7 +950,7 @@ OpenClaw puede iniciar turnos proactivamente sin que el usuario haya enviado nad
 
 `origin: "push"` lo distingue de un turno tuyo, y `conversation` dice de qué conversación es (puede no ser la tuya, abajo).
 
-**A quién llega (5.0).** Cada conversación tiene un **dispositivo de avisos**: el de su dueña si es privada (`PATCH /auth/me`), el del hogar si es común (`PATCH /home`; ver el [README](../README.md)). Solo cuenta mientras está activo, no retirado, en el mismo hogar y, si es personal, con su persona activa; si no, la conversación no tiene dispositivo de avisos.
+**A quién llega (5.0).** Cada conversación tiene un **dispositivo de avisos**: el de su dueña si es privada (`PATCH /auth/me`), el del hogar si es común (`PATCH /home`; ver el [README](../README.md)). Solo cuenta mientras está activo, no retirado, en el mismo hogar y, si es personal, con su persona activa; si no, la conversación no tiene dispositivo de avisos. Cerrar sesión en un aparato con `installation_id` no pierde la elección, la tuya ni la del hogar: vuelve a valer cuando inicia sesión otra vez.
 
 - **El texto** llega a todas las sesiones que tienen abierta su conversación y pueden verla, cada una con su par (§14). Si no hay ninguna, llega a la sesión del dispositivo de avisos, si está conectado; si el push suena en ella (abajo), también le llega aunque haya otras.
 - **El audio** suena solo en la sesión del dispositivo de avisos, si está conectado y su `output_mode` lleva `audio`, tenga o no abierta esa conversación. Ninguna otra sesión recibe el audio de un push. Sin dispositivo de avisos, un push no suena en ningún sitio.
@@ -1197,7 +1206,7 @@ Las reglas son las mismas para todos los clientes; el gateway no mira el tipo de
 
 Every conversation gets a short title on its own, whatever the client: after the first user message OpenClaw accepts (from a WebSocket session or from /v1) in a conversation with no title, the gateway sets one **in the background**, so the turn and its answer are never delayed or affected.
 
-- **Where it shows up:** `title` of `GET /conversations` and `GET /conversations/{id}` (the same `sessions.list` read as `group`, cached 20 s; the gateway drops the cache after storing a title, so the next list shows it). It also appears in OpenClaw's Control UI. A client never sends or edits it (renaming from Fogar is not part of this).
+- **Where it shows up:** `title` of `GET /conversations` and `GET /conversations/{id}` (the same `sessions.list` read as `group`, cached 20 s; the gateway drops the cache after storing a title, so the next list shows it; `GET /conversations/{id}` never waits for that read, §16). It also appears in OpenClaw's Control UI. A client never sends or edits it (renaming from Fogar is not part of this).
 - **Which title:** the agent's utility model summarises the first message (at most 1000 characters of it go to the model); without a utility model, or if that fails, the message's first sentence, capitalised and cut to 60 characters with «…».
 - **When:** once per conversation. A conversation that already has a title (`label`, `displayName` or `autoLabel`) is never retitled or asked again, a first message that is a slash command (`/…`) is skipped (the next normal message is used), and a failed attempt is not retried until the gateway restarts, so a conversation can stay untitled (`title: null`).
 - **Privacy:** the message text only goes to OpenClaw (the model); it is never logged.
@@ -1206,7 +1215,7 @@ Every conversation gets a short title on its own, whatever the client: after the
 
 Los grupos son **los de OpenClaw**: el `category` de cada sesión y su catálogo (nombres y orden). El gateway no guarda ninguno; lo que se crea o se mueve en Fogar aparece en la Control UI de OpenClaw y al revés. **El catálogo es de todo el OpenClaw, no de cada persona**: quien puede listarlo ve también los nombres que crearon otros (y los de sesiones que no son de Fogar).
 
-- **`group` en cada conversación** (`GET /conversations` y `GET /conversations/{id}`): el nombre de su grupo, o `null` (sin grupo, o OpenClaw no responde; como `title`, de la misma lectura de `sessions.list`, en caché 20 s salvo tras un cambio hecho por el gateway, que se ve en la lista siguiente).
+- **`group` en cada conversación** (`GET /conversations` y `GET /conversations/{id}`): el nombre de su grupo, o `null` (sin grupo, o OpenClaw no responde; como `title`, de la misma lectura de `sessions.list`, en caché 20 s salvo tras un cambio hecho por el gateway, que se ve en la lista siguiente; `GET /conversations/{id}` da el último conocido sin esperar esa lectura, §16).
 
 | Ruta | Permiso | Respuesta |
 |---|---|---|
@@ -1304,6 +1313,18 @@ data: {"type":"turn_start","turn_id":"9f3c…","conversation":"c1","origin":"use
 
 `turn` es el turno en curso con el texto que lleva y, en `steps`, los `turn_step` que lleva, tal cual (5.9; o `null`); `pending`, sus mensajes pendientes; `as_of`, el id del último evento que incluye. **Descarta los eventos de esa conversación con `id` ≤ `as_of`**: ni duplicados ni huecos. El historial terminado: `GET /conversations/{id}/messages` (cada mensaje con su `id` estable; `?before=<id>&limit=N` pagina hacia atrás dentro de los últimos 1000).
 
+**Abrir en una sola petición: `GET /conversations/{id}?messages=N`** (1 a 1000; fuera de rango, `422`). La misma respuesta con dos campos más, con la forma exacta de `GET /conversations/{id}/messages?limit=N`:
+
+```json
+{"id": "c1", "...": "...", "turn": null, "pending": [], "as_of": 1795689600000003, "messages": [{"id": "a1", "role": "assistant", "text": "Hecho.", "timestamp": "2026-12-23T10:00:00Z", "steps": null}], "has_more": true}
+```
+
+- **El gateway lee primero el estado (`turn`, `pending`, `as_of`) y después el historial.** Un turno que acaba entre las dos lecturas sale en `turn` y su respuesta también en `messages`; su `turn_end` llega por `/events` con `id` > `as_of`. No se pierde nada, pero no lo pintes dos veces: si trae `message_id` (§5), es el `id` de esa respuesta en `messages`.
+- **Errores:** si OpenClaw no da el historial, falla la petición entera como `/messages`: `503 orchestrator_unavailable` / `orchestrator_disconnected` o `502 orchestrator_error`. Sin `messages` el estado se sigue pudiendo leer.
+- Sin el parámetro, la respuesta no cambia. Un gateway anterior lo ignora: si la respuesta no trae `messages`, pide `/messages`, después del estado.
+
+`title` y `group` salen aquí sin esperar a OpenClaw: los últimos que conoce el gateway, que se refrescan detrás. Pueden ir por detrás de un cambio hecho fuera del gateway, o ser `null` si aún no los ha leído (recién arrancado); la lista (`GET /conversations`) es la que manda.
+
 ### Escribir, quitar y parar
 
 | Petición | Respuesta |
@@ -1325,7 +1346,7 @@ Un cliente que chatea por HTTP puede dictar y oír la respuesta sin abrir `/ws/s
 2. Envía el audio en frames binarios (PCM float32 LE mono a 16 kHz, el formato de §3) y `{"type": "end"}` al terminar la toma.
 3. Recibes `transcription_partial` y `transcription` (`{"type", "text"}`, como en §12, incluido el campo opcional `applied_replacements` de la `transcription`). Una toma larga puede traer varias `transcription` (una por frase): el texto dictado es su concatenación (todas llevan el mismo `dictation_id`, si lo hay). Tras `end`, el gateway cierra con **1000** en cuanto no queda una frase a medias: si el STT ya había cerrado la última frase antes de `end`, cierra enseguida **sin repetir** esa `transcription`; una toma sin habla cierra 1000 sin ninguna.
 
-With no audio for 10 s, or past 310 s (120 s until 5.19), the take ends as with `end`. With the STT `off`, or if a half-said phrase (one that already got a `transcription_partial`) gets no final within 10 s after `end`: close **4901 `speech unavailable`** (retry with backoff). **The same 4901 closes a take whose text may be incomplete** (#542): the STT reported lost or truncated text during it (the transcriber connection dropped and a phrase was cut, or a final came with `complete:false`). After `end` only the final that answers it settles the take: a phrase the transcriber closed by itself (endpointing, silence timeout) is sent as a `transcription` but does not close the take, so the last phrase is not lost (#599); if the final of the phrase left open never comes, the take is 4901 `no_final` as above. The take is not cut: the rest of the dictation is transcribed and every `transcription` is sent as usual, and only the close is 4901 instead of 1000. An STT failure in the middle of a take: **1011 `internal error`**, explained like a 4901 (`stt_failed`, below). Each connection is one take, and there is **one dictation per device**: opening another closes the previous one with 4901. Removing, disabling or rotating the device's key closes its dictation at once with **4200**.
+With no audio for 10 s, or past 310 s (120 s until 5.19), the take ends as with `end`. With the STT `off`, or if a half-said phrase (one that already got a `transcription_partial`) gets no final within 10 s after `end`: close **4901 `speech unavailable`** (retry with backoff). **The same 4901 closes a take whose text may be incomplete** (#542): the STT reported lost or truncated text during it (the STT connection dropped and a phrase was cut, with the fogar transcriber or with ElevenLabs, or a final came with `complete:false`). After `end` only the final that answers it settles the take: a phrase the transcriber closed by itself (endpointing, silence timeout) is sent as a `transcription` but does not close the take, so the last phrase is not lost (#599); if the final of the phrase left open never comes, the take is 4901 `no_final` as above. The take is not cut: the rest of the dictation is transcribed and every `transcription` is sent as usual, and only the close is 4901 instead of 1000. An STT failure in the middle of a take: **1011 `internal error`**, explained like a 4901 (`stt_failed`, below). Each connection is one take, and there is **one dictation per device**: opening another closes the previous one with 4901. Removing, disabling or rotating the device's key closes its dictation at once with **4200**.
 
 **Every 4901 and every 1011 of a take is explained** (additive; a client that does not know the type ignores it). Right before the close the gateway sends exactly one message, and none on a clean take (1000):
 
@@ -1605,8 +1626,8 @@ Por el `/events` de cada aparato (§16) llegan, **solo si ese aparato tiene `hom
 
 | Evento | Cuándo | Campos |
 |---|---|---|
-| `device_added` | Se da de alta un aparato: desde el panel o la CLI, al emparejarse con un código o al iniciar sesión una persona | `device_id`, `device` |
-| `device_updated` | Un administrador lo cambia (`PATCH /home/devices/{id}`: nombre, tipo, activo, permisos…) | `device_id`, `device` |
+| `device_added` | Se da de alta un aparato: desde el panel o la CLI, al emparejarse con un código o al iniciar sesión una persona (también el que vuelve tras cerrar sesión, con su mismo `device_id`) | `device_id`, `device` |
+| `device_updated` | Un administrador lo cambia (`PATCH /home/devices/{id}`: nombre, tipo, activo, permisos…), o su persona vuelve a iniciar sesión en él sin haberla cerrado (`installation_id`) | `device_id`, `device` |
 | `device_removed` | Se retira (panel o CLI, la persona lo retira o cierra sesión) o se borra con su persona | `device_id` |
 | `device_connected` | Pasa a tener alguna conexión viva | `device_id`, `connected_since` |
 | `device_disconnected` | Ya no le queda ninguna (con el margen de 10 s de `/events`) | `device_id` |
@@ -1618,7 +1639,7 @@ Por el `/events` de cada aparato (§16) llegan, **solo si ese aparato tiene `hom
 ```
 
 - `device` es el aparato tal cual lo da `GET /home/devices/{id}` (nunca su clave: la huella `key_fp`).
-- Un `device_updated` no llega por un cambio de clave (`rotate-key`) ni por cambios de su persona.
+- Un `device_updated` no llega por un cambio de clave de un administrador (`rotate-key`) ni por cambios de su persona.
 - El propio `/events` del aparato cuenta como conexión: al abrirlo puede llegarle su propio `device_connected`.
 - Los permisos que se miran son los del aparato al abrir su stream (cada ~25 s); un cambio del aparato en `/home/devices` le corta el stream al momento.
 - Como el resto de `/events`, un cliente ignora los tipos de evento que no conoce.

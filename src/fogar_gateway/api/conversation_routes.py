@@ -28,7 +28,8 @@ fuente de verdad; el gateway no guarda ninguno. El catálogo es de todo OpenClaw
 Chat por HTTP (5.0, #412; lo que pasa después llega por `GET /events`):
 
   GET    /conversations/{id}                     — la conversación con su turno en curso, sus
-                                                   pendientes y `as_of`
+                                                   pendientes y `as_of`; con `messages=N`,
+                                                   también sus N últimos mensajes
   POST   /conversations/{id}/messages            — escribe (`interrupt`: enviar ahora) → 202
                                                    `{message_id}` en cuanto OpenClaw lo acepta
   DELETE /conversations/{id}/messages/{msg_id}   — quita un pendiente (204; 404 si ya no lo es)
@@ -70,12 +71,14 @@ from fogar_gateway.models.admin_schemas import (
     ConversationLive,
     ConversationMessage,
     ConversationMessages,
+    ConversationOpened,
     ConversationResponse,
     GroupCreate,
     GroupRename,
     GroupSet,
     HistoryLimit,
     MessageCreate,
+    OpenMessages,
 )
 from fogar_gateway.models.schemas import ClientConfig
 from fogar_gateway.services import events as ev
@@ -243,7 +246,7 @@ async def rename_group(
         raise HTTPException(status_code=409, detail="group_exists")
     await audit_required(actor, decision, resource_type="conversation_group")  # sin el nombre
     result = await _openclaw(request, "sessions.groups.rename", {"name": name, "to": body.name})
-    request.app.state.conversation_titles.forget()
+    request.app.state.conversation_titles.group_renamed(name, body.name)
     return ConversationGroups(groups=_group_names(result))
 
 
@@ -259,7 +262,7 @@ async def delete_group(
     await _existing_group(request, name)
     await audit_required(actor, decision, resource_type="conversation_group")
     result = await _openclaw(request, "sessions.groups.delete", {"name": name})
-    request.app.state.conversation_titles.forget()
+    request.app.state.conversation_titles.group_renamed(name, None)
     return ConversationGroups(groups=_group_names(result))
 
 
@@ -285,7 +288,7 @@ async def set_conversation_group(
     await _openclaw(
         request, "sessions.patch", {"key": conversation.session_key, "category": body.group}
     )
-    request.app.state.conversation_titles.forget()
+    request.app.state.conversation_titles.group_set(conversation.session_key.lower(), body.group)
     return body
 
 
@@ -323,17 +326,9 @@ async def get_conversation_messages(
     actor: Actor = Depends(current_actor),
 ) -> ConversationMessages:
     conversation = await _conversation(request, actor, _READ_ACTION, conversation_id)
-    try:
-        payload = await request.app.state.openclaw.request(
-            "chat.history",
-            {"sessionKey": conversation.session_key, "limit": _HISTORY_WINDOW if before else limit},
-        )
-    except OrchestratorRequestError as e:
-        code = str(e)  # estable: orchestrator_unavailable | _disconnected | _error
-        unavailable = code != ORCHESTRATOR_ERROR  # solo un rechazo de OpenClaw es 502
-        raise HTTPException(status_code=503 if unavailable else 502, detail=code) from None
-    messages = history_messages(payload.get("messages"))
-    has_more = bool(payload.get("hasMore"))
+    messages, has_more = await _history(
+        request, conversation, _HISTORY_WINDOW if before else limit
+    )
     if before is not None:
         # shortcut: chat.history no tiene `before`; se recorta una ventana de las últimas
         # _HISTORY_WINDOW. Más atrás, 404: si hace falta, paginar con su `cursor`.
@@ -350,6 +345,16 @@ async def get_conversation_messages(
 
 
 _HISTORY_WINDOW = 1000  # el tope de `chat.history`
+
+
+async def _history(
+    request: Request, conversation: Conversation, limit: int
+) -> tuple[list[dict], bool]:
+    """Lo último dicho (`chat.history`) y si hay más atrás; 503/502 con el código de OpenClaw."""
+    payload = await _openclaw(
+        request, "chat.history", {"sessionKey": conversation.session_key, "limit": limit}
+    )
+    return history_messages(payload.get("messages")), bool(payload.get("hasMore"))
 
 
 @router.post(
@@ -459,21 +464,22 @@ async def _send(
     raise HTTPException(status_code=503, detail="not_sent")  # el canal se cerraba
 
 
-@router.get("/{conversation_id}", response_model=ConversationLive, dependencies=[_READ])
+@router.get(
+    "/{conversation_id}", response_model=ConversationOpened | ConversationLive,
+    dependencies=[_READ],
+)
 async def get_conversation(
     conversation_id: ConversationIdPath,
     request: Request,
+    messages: OpenMessages = None,
     principal: Principal = Depends(require_scope(CONVERSATIONS_READ)),
     actor: Actor = Depends(current_actor),
 ) -> ConversationLive:
+    """Con `messages=N`, también sus N últimos mensajes: abrir un chat en una sola petición."""
     conversation = await _conversation(request, actor, _READ_ACTION, conversation_id)
     row = await request.app.state.conversations.row(conversation.id)
     if row is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
-    cache = request.app.state.conversation_titles
-    titles = await cache.get(request.app.state.openclaw)
-    key = row.record.session_key.lower()
-    base = _response(row, titles.get(key), cache.groups.get(key))
     # Su configuración (avisos, agentes): la máquina lo ve todo.
     config = await _caller_config(principal) if isinstance(principal, Caller) else None
     # Sin await desde aquí: el estado y `as_of` son del mismo instante.
@@ -490,9 +496,19 @@ async def get_conversation(
             "steps": [step.message(turn.id) for step in turn.steps.snapshot()],
         }
     pending = [ev.message_payload(m, me) for m in channel.pending_messages()] if channel else []
-    return ConversationLive(
-        **base.model_dump(), turn=live_turn, pending=pending, as_of=ev.current_id()
+    live = {"turn": live_turn, "pending": pending, "as_of": ev.current_id()}
+    # El historial, SIEMPRE después de `as_of`: el cliente descarta los eventos con id <= as_of y
+    # aplica los posteriores sobre el historial. Al revés, una respuesta que acabase entre las dos
+    # lecturas no estaría ni en el historial ni en los eventos que quedan.
+    if messages is not None:
+        said, has_more = await _history(request, conversation, messages)
+        live |= {"messages": said, "has_more": has_more}
+    # Lo último: si la caché caducó, su lectura empieza detrás del historial, sin competir con él.
+    title, group = request.app.state.conversation_titles.known(
+        request.app.state.openclaw, row.record.session_key.lower()
     )
+    fields = {**_response(row, title, group).model_dump(), **live}
+    return ConversationLive(**fields) if messages is None else ConversationOpened(**fields)
 
 
 @router.post(

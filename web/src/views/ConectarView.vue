@@ -6,7 +6,7 @@ import FgBoton from '@/components/FgBoton.vue'
 import FgCampo from '@/components/FgCampo.vue'
 import FondoVivo from '@/components/FondoVivo.vue'
 import LineaViva from '@/components/LineaViva.vue'
-import { deviceName } from '@/lib/device'
+import { deviceName, installationId } from '@/lib/device'
 import { type SessionUser, useSessionStore } from '@/stores/session'
 
 // Cada persona entra con su cuenta (4.0). Este navegador pasa a ser uno de sus dispositivos.
@@ -53,6 +53,7 @@ async function entrar(): Promise<void> {
         username: usuario.value.trim(),
         password: clave.value,
         device_name: deviceName(navigator.userAgent),
+        installation_id: installationId(),
         client_type: 'web',
         capabilities: ['screen'],
         // Pide todo: el gateway lo recorta al rol de la persona (5.0, #410).
