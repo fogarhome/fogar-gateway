@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.22.1](https://github.com/fogarhome/fogar-gateway/compare/v5.22.0...v5.22.1) (2026-12-24)
+
+### Bug Fixes
+
+* **api:** close a stream's generator when the client leaves mid-send ([#605](https://github.com/fogarhome/fogar-gateway/issues/605)) ([f72f589](https://github.com/fogarhome/fogar-gateway/commit/f72f5896651fe03dd2024af2c697a2dd535fa3a5)), closes [#603](https://github.com/fogarhome/fogar-gateway/issues/603), references [#595](https://github.com/fogarhome/fogar-gateway/issues/595)
+
 ## [5.22.0](https://github.com/fogarhome/fogar-gateway/compare/v5.21.5...v5.22.0) (2026-12-23)
 
 ### Features
