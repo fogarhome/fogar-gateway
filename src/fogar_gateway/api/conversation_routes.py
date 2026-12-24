@@ -60,6 +60,7 @@ from fogar_gateway.api.deps import (
 from fogar_gateway.core.agent_policy import AgentPolicyError, resolve_agent
 from fogar_gateway.core.config import settings
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
+from fogar_gateway.core.streaming import ClosingStreamingResponse
 from fogar_gateway.models.admin_schemas import (
     CancelTurn,
     ClientIdFilter,
@@ -650,7 +651,7 @@ async def message_speech(
         finally:
             await close()
 
-    return StreamingResponse(
+    return ClosingStreamingResponse(
         audio(),
         media_type="audio/L16;rate=24000;channels=1",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},

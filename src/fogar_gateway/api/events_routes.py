@@ -24,6 +24,7 @@ from fastapi.responses import StreamingResponse
 from fogar_gateway.api import tools_routes
 from fogar_gateway.api.deps import Caller, Principal, current_actor, gate, require_scope
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
+from fogar_gateway.core.streaming import ClosingStreamingResponse
 from fogar_gateway.models.schemas import PROTOCOL_VERSION
 from fogar_gateway.services import events as ev
 from fogar_gateway.services.authz import Actor, safe_authorize
@@ -126,7 +127,7 @@ async def get_events(
                 # #480: sin `/events` abierto sus herramientas pasan a la gracia de reconexión.
                 tools_routes.mark_disconnected(request.app, client.id)
 
-    return StreamingResponse(
+    return ClosingStreamingResponse(
         stream(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},

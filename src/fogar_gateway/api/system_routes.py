@@ -32,6 +32,7 @@ from starlette.background import BackgroundTask
 
 from fogar_gateway._version import __version__
 from fogar_gateway.api.deps import confirmation_required, current_actor, gate, require_scope, sees
+from fogar_gateway.core.streaming import ClosingStreamingResponse
 from fogar_gateway.services.audit import audit_required
 from fogar_gateway.services.authz import Actor, Decision
 from fogar_gateway.services.authz.registry import SYSTEM_ACCESS_READ, SYSTEM_SESSIONS_READ
@@ -451,7 +452,7 @@ async def get_state_stream(
             _open_streams -= 1
             forget()
 
-    return StreamingResponse(
+    return ClosingStreamingResponse(
         state_stream(),
         media_type="text/event-stream",
         background=BackgroundTask(forget),

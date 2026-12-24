@@ -24,6 +24,7 @@ from fogar_gateway.api.deps import (
     gate,
     require_any_scope,
 )
+from fogar_gateway.core.streaming import ClosingStreamingResponse
 from fogar_gateway.services import events as ev
 from fogar_gateway.services.ha.policy import actor_kind
 from fogar_gateway.services.scopes import HOME_CONTROL, HOME_READ
@@ -99,7 +100,7 @@ async def get_stream(
         finally:
             listener.close()
 
-    return StreamingResponse(
+    return ClosingStreamingResponse(
         stream(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
