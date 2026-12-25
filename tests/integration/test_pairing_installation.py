@@ -3,12 +3,16 @@ es otro, con otro nombre. El identificador no da acceso a nada."""
 
 import json
 import logging
+from datetime import UTC, datetime
 
 import pytest
 from sqlmodel import Session, select
 
+from fogar_gateway.api import pairing_routes
+from fogar_gateway.db.database import write_lock
 from fogar_gateway.db.models import (
     AuditEventRecord,
+    ClientRecord,
     ConversationRecord,
     HomeRecord,
     MembershipRecord,
@@ -114,7 +118,24 @@ def test_a_default_agent_alone_does_not_lift_the_limit(http, db_engine):  # noqa
     _pair(http, template={**SCREEN, "allowed_agents": ["kids"], "default_agent": "kids"})
     _pair(http, template={**SCREEN, "default_agent": "main"})
     row = _one(db_engine)
-    assert (json.loads(row.allowed_agents), row.default_agent) == (["kids"], None)
+    assert (json.loads(row.allowed_agents), row.default_agent) == (["kids"], "kids")  # el que ya valía
+
+
+def test_a_change_while_waiting_for_the_lock_counts(http, db_engine, monkeypatch):  # noqa: F811
+    first = _pair(http)
+
+    def retired_meanwhile(session):
+        with Session(db_engine) as s:
+            rec = s.get(ClientRecord, first["client_id"])
+            rec.is_active, rec.retired_at = False, datetime.now(UTC)
+            s.add(rec)
+            s.commit()
+        write_lock(session)
+
+    monkeypatch.setattr(pairing_routes, "write_lock", retired_meanwhile)
+    _pair(http)
+    row = _one(db_engine)
+    assert row.is_active and row.retired_at is None
 
 
 def test_a_limited_admin_cannot_take_a_device_beyond_them(http, db_engine):  # noqa: F811

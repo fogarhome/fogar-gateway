@@ -140,12 +140,14 @@ def _bring_back(rec: ClientRecord, template: dict[str, Any], scopes: frozenset[s
     """El mismo aparato, emparejado otra vez: clave nueva y lo que fija el código. Conserva el nombre
     (quien abre el código no sabe cuál tiene) y los ajustes que el código no menciona."""
     fixed = {k: v for k, v in template.items() if k not in ("name", "scopes")}
-    # Un código que solo dice el agente por defecto no quita el límite que tenía: si ese agente queda
-    # fuera, no hay ninguno por defecto. `default_agent` y `allowed_agents` siempre son coherentes.
-    allowed = fixed.get("allowed_agents", json.loads(rec.allowed_agents) if rec.allowed_agents else None)
-    default = fixed.get("default_agent", rec.default_agent)
-    if default is not None and allowed is not None and default.lower() not in [a.lower() for a in allowed]:
-        fixed["default_agent"] = None
+    # Un código que solo dice el agente por defecto no quita el límite que tenía: vale el primero que
+    # quepa en él, el del código o el de antes.
+    allowed = fixed["allowed_agents"] if "allowed_agents" in fixed else json.loads(rec.allowed_agents or "null")
+    if allowed is not None:
+        inside = {a.lower() for a in allowed}
+        fixed["default_agent"] = next(
+            (a for a in (fixed.get("default_agent"), rec.default_agent) if a and a.lower() in inside), None
+        )
     for field, value in fixed.items():
         setattr(rec, field, json.dumps(value) if isinstance(value, list) else value)
     rec.scopes = json.dumps(to_list(scopes))
@@ -260,6 +262,7 @@ def pair(
             # Antes del candado: un «no» se audita por otra conexión.
             check_pairing_touches(session, opener, [known.id])
         write_lock(session)  # el nombre libre y el aparato que vuelve no cambian hasta el commit
+        session.expire_all()  # lo leído antes del candado pudo cambiar
         known = returning()
         if known is not None:
             back, was_retired = True, known.retired_at is not None
