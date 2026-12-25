@@ -62,9 +62,8 @@ def next_occurrence(
     estrictamente posterior a `after`."""
     if not days:
         return _to_utc(local, tz)
-    # Desde la víspera: donde el reloj salta un día entero, la hora de ayer puede caer hoy.
-    first = max(local.date(), after.astimezone(tz).date() - timedelta(days=1))
-    for n in range(10):  # la víspera, una semana y el margen de un día saltado
+    first = max(local.date(), after.astimezone(tz).date())
+    for n in range(8):  # hoy, aunque su hora ya haya pasado, y una semana
         day = first + timedelta(days=n)
         if DAYS[day.weekday()] in days:
             at = _to_utc(datetime.combine(day, local.time()), tz)
