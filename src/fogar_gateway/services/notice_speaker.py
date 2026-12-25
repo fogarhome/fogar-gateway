@@ -162,6 +162,8 @@ class NoticeSpeaker:
             return False
         ok = await heard
         logger.info("notices: dicho client_id=%s id=%s heard=%s", client_id, notice.id, ok)
+        # shortcut: la tele aún no enseña avisos, así que decirlo con la sala vacía lo deja visto;
+        # cuando los enseñe, que lo marque quien lo atienda.
         if not ok or not await self._automations.mark_seen(
             _viewer(session), notice.id, user_id=session.client.user_id, client_id=client_id
         ):
