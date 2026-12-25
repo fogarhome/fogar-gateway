@@ -13,6 +13,7 @@ El texto es dato personal: nunca en un log.
 import asyncio
 import logging
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING, Final
 
 from fogar_gateway.services.automations import Automations, Viewer, spoken_text
@@ -45,6 +46,15 @@ async def tts_ready(tts: TextToSpeechProvider, probe_s: float) -> bool:
     except Exception as e:  # noqa: BLE001 — frontera: una sonda que falla es «TTS no disponible»
         logger.info(f"tts: sonda fallida ({describe_error(e)})")
         return False
+
+
+def _viewer(session: "TurnController") -> Viewer:
+    """El aparato, con los agentes que puede usar ahora: `client` guarda los del handshake y la
+    revalidación de la sesión solo refresca `allowed_agents`."""
+    agents = session.allowed_agents
+    return replace(
+        Viewer.of(session.client), agents=None if agents is None else frozenset(agents)
+    )
 
 
 class NoticeSpeaker:
@@ -120,9 +130,7 @@ class NoticeSpeaker:
         session = self._session(client_id)
         if session is None:
             return False
-        client = session.client
-        viewer = Viewer.of(client)
-        pending = await self._automations.to_speak(viewer, client_id)
+        pending = await self._automations.to_speak(_viewer(session), client_id)
         if not pending:
             return None
         notice = next((n for n in pending if n.id not in failed), None)
@@ -142,7 +150,8 @@ class NoticeSpeaker:
 
         async def still_due() -> bool:
             try:
-                return notice.id in {n.id for n in await self._automations.to_speak(viewer, client_id)}
+                due = await self._automations.to_speak(_viewer(session), client_id)
+                return notice.id in {n.id for n in due}
             except Exception as e:  # noqa: BLE001 — frontera: sin saberlo no se dice; se reintenta
                 logger.warning("notices: no se pudo comprobar (%s)", describe_error(e))
                 return False
@@ -154,7 +163,7 @@ class NoticeSpeaker:
         ok = await heard
         logger.info("notices: dicho client_id=%s id=%s heard=%s", client_id, notice.id, ok)
         if not ok or not await self._automations.mark_seen(
-            viewer, notice.id, user_id=client.user_id, client_id=client_id
+            _viewer(session), notice.id, user_id=session.client.user_id, client_id=client_id
         ):
             failed.add(notice.id)  # que uno que no se puede decir no tape a los demás
         return True

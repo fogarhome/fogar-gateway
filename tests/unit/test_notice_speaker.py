@@ -32,6 +32,7 @@ class Service:
 class Session:
     claimed, closing, wants_audio = True, False, True
     client = Client(id="mac", name="mac", key_hash="h", is_active=True, user_id="ana")
+    allowed_agents: list[str] | None = None
 
     def __init__(self, *outcomes):
         self.outcomes = list(outcomes)  # lo que dura cada aviso: True, False o None (sigue sonando)
@@ -40,7 +41,7 @@ class Session:
 
     def announce(self, text, *, on_done, still_due, muted_ok):
         self.said.append(text)
-        self.done = on_done
+        self.done, self.still_due = on_done, still_due
         outcome = self.outcomes.pop(0) if self.outcomes else True
         if outcome is not None:
             asyncio.get_running_loop().call_soon(on_done, outcome)
@@ -136,6 +137,23 @@ async def test_coming_back_while_the_old_session_dies_retries_at_once(monkeypatc
     old.done(False)
     await finished(s)
     assert new.said == ["a"] and len(service.seen) == 1
+
+
+async def test_an_agent_taken_away_with_the_session_open_counts_at_once():
+    service, session = Service(notice("a")), Session(None)
+    asked = []
+
+    async def to_speak(viewer, client_id):
+        asked.append(viewer.agents)
+        return list(service.pending)
+
+    service.to_speak = to_speak
+    s = speaker(service, [session])
+    s.poke("tv")
+    await asyncio.sleep(0.02)
+    session.allowed_agents = ["main"]
+    assert await session.still_due() and asked == [None, frozenset({"main"})]
+    await s.aclose()
 
 
 async def test_with_the_voice_off_nothing_is_shown_and_closing_stops_it():
