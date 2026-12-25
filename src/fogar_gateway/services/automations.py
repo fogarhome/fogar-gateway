@@ -363,6 +363,7 @@ class Automations:
         la que ya creó esa `request_key`, con False. Lanza `AutomationError`. `request_key` debe
         llevar dentro quién la pide: con la de otro se devolvería lo suyo."""
         spec = _parse(fields)
+        loop = asyncio.get_running_loop()
 
         def insert() -> tuple[AutomationRow, bool]:
             with Session(get_engine()) as session:
@@ -393,14 +394,12 @@ class Automations:
                 )
                 session.add(record)
                 session.commit()
-                return _automation_rows(session, AutomationRecord.id == record.id)[0], True
+                row = _automation_rows(session, AutomationRecord.id == record.id)[0]
+            # Desde aquí: si quien llama se corta (el tope de una herramienta), el reloj se entera igual.
+            loop.call_soon_threadsafe(self._changed, row)
+            return row, True
 
-        row, created = await asyncio.to_thread(insert)
-        if created:
-            self._changed(row)
-        else:
-            self._wake.set()  # quien la creó pudo cortarse antes de despertar el reloj
-        return row, created
+        return await asyncio.to_thread(insert)
 
     async def list_active(self, viewer: Viewer) -> list[AutomationRow]:
         """Las activas que ve, por su próxima hora."""

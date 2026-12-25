@@ -220,6 +220,27 @@ async def test_simultaneous_retries_create_one(service, db):
     assert len({row.id for row, _ in done}) == 1 and sum(c for _, c in done) == 1
 
 
+async def test_a_caller_that_leaves_half_way_still_wakes_the_clock(service, hub, monkeypatch):
+    mac, inside, go = _open(hub, "ana-mac", "ana"), threading.Event(), threading.Event()
+    lock = au.write_lock
+
+    def slow(session):
+        inside.set()
+        go.wait(5)
+        lock(session)
+
+    monkeypatch.setattr(au, "write_lock", slow)
+    task = asyncio.create_task(_create(service))
+    await asyncio.to_thread(inside.wait, 5)
+    task.cancel()
+    await asyncio.wait({task})
+    go.set()
+    async with asyncio.timeout(5):
+        while not service._wake.is_set():
+            await asyncio.sleep(0.01)
+    assert _kinds(mac) == ["automations_changed"]
+
+
 async def test_the_limit_is_per_person_and_for_the_home(service, monkeypatch):
     monkeypatch.setattr(au, "MAX_ACTIVE", 2)
     first, _ = await _create(service, key="a1")
