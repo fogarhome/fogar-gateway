@@ -10,12 +10,13 @@ const { toast } = vi.mocked(await import('@/lib/toasts'))
 
 const casa = (timezone: string | null) => ({ id: 'home', name: 'Casa', agent: null, timezone })
 let app: App | undefined
+let navegador = 'Europe/Madrid'
 
 async function flush(): Promise<void> {
   for (let i = 0; i < 6; i++) await nextTick()
 }
 async function montar() {
-  const el = document.createElement('div')
+  const el = document.body.appendChild(document.createElement('div'))
   app = createApp(HoraView)
   app.component('RouterLink', { template: '<a><slot /></a>' })
   app.mount(el)
@@ -37,13 +38,15 @@ async function enviar(el: HTMLElement): Promise<void> {
 }
 
 beforeEach(() => {
+  navegador = 'Europe/Madrid'
   const real = Intl.DateTimeFormat.prototype.resolvedOptions
   vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(function (this: Intl.DateTimeFormat) {
-    return { ...real.call(this), timeZone: 'Europe/Madrid' }
+    return { ...real.call(this), timeZone: navegador }
   })
 })
 afterEach(() => {
   app?.unmount()
+  document.body.replaceChildren()
   vi.restoreAllMocks()
   vi.clearAllMocks()
 })
@@ -62,6 +65,7 @@ describe('Ajustes → Hora', () => {
     expect(toast).toHaveBeenCalledWith('ok', 'Zona horaria guardada')
     expect(el.textContent).not.toContain('Aún no hay ninguna guardada')
     expect(boton.disabled).toBe(true)
+    expect(document.activeElement).toBe(select)
   })
 
   it('enseña la guardada aunque el navegador no la liste, y manda la elegida', async () => {
@@ -73,6 +77,17 @@ describe('Ajustes → Hora', () => {
     await elegir(select, 'America/Bogota')
     await enviar(el)
     expect(updateHome).toHaveBeenCalledWith({ timezone: 'America/Bogota' })
+  })
+
+  it('propone la del navegador aunque la lista no la traiga, y dice qué hora es en la elegida', async () => {
+    navegador = 'Etc/GMT+12'
+    getHome.mockResolvedValue(casa(null))
+    const { el, select } = await montar()
+    expect(select.value).toBe('Etc/GMT+12')
+    const antes = el.querySelector('#hora-nota')?.textContent
+    expect(antes).toMatch(/Allí es .*\d{2}:\d{2}/)
+    await elegir(select, 'Asia/Tokyo')
+    expect(el.querySelector('#hora-nota')?.textContent).not.toBe(antes)
   })
 
   it('si el gateway no la acepta, lo explica y conserva lo elegido', async () => {

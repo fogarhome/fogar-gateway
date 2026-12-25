@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { getHome, updateHome } from '@/api/admin'
 import { ApiError } from '@/api/http'
 import FgBoton from '@/components/FgBoton.vue'
@@ -15,6 +15,7 @@ const elegida = ref('')
 const loaded = ref(false)
 const error = ref(false)
 const guardando = ref(false)
+const selector = ref<HTMLSelectElement | null>(null)
 
 // La guardada y la del navegador pueden ser nombres antiguos que la lista no trae.
 const zonas = computed(() =>
@@ -54,6 +55,8 @@ async function guardar(): Promise<void> {
     toast('bad', 'No he podido guardarla', texto ?? 'Prueba otra vez.')
   } finally {
     guardando.value = false
+    await nextTick()
+    selector.value?.focus() // el botón se apaga al guardar y se llevaría el foco
   }
 }
 </script>
@@ -73,7 +76,7 @@ async function guardar(): Promise<void> {
     <form v-else @submit.prevent="guardar">
       <label>
         <span>Zona horaria de la casa</span>
-        <select v-model="elegida" :disabled="guardando" aria-describedby="hora-nota">
+        <select ref="selector" v-model="elegida" :disabled="guardando" aria-describedby="hora-nota">
           <option v-for="z in zonas" :key="z" :value="z">{{ z.replaceAll('_', ' ') }}</option>
         </select>
       </label>
