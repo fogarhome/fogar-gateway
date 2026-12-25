@@ -379,6 +379,7 @@ def _ring_device(session: Session, notice: NoticeRecord) -> str | None:
 class _Fired:
     automation: AutomationRow
     notice: NoticeRow | None  # None: ya había avisado, o su persona está desactivada
+    replaced: list[NoticeRow]  # los anteriores de la misma que nadie vio: ya vistos
 
 
 class Automations:
@@ -388,6 +389,7 @@ class Automations:
         self._events = events
         self._wake = asyncio.Event()
         self._pruned_at: datetime | None = None
+        self._seen_ids: set[str] = set()  # los vistos desde que empezó el último disparo
         # Síncrono, en el event loop: el aparato donde debe sonar un aviso recién repartido.
         self.on_ring: Callable[[str], None] | None = None
 
@@ -557,6 +559,7 @@ class Automations:
         return await asyncio.to_thread(write)
 
     def _seen(self, row: NoticeRow) -> None:
+        self._seen_ids.add(row.id)
         self._events.publish_seen_by(
             lambda client, _: Viewer.of(client).sees(row),
             lambda _: {"type": "notice_seen", "id": row.id},
@@ -590,6 +593,7 @@ class Automations:
         """Dispara lo vencido y devuelve cuánto puede dormir. Una que falla no para a las demás."""
         now, failed = _now(), False
         for automation_id in await asyncio.to_thread(_due, now):
+            self._seen_ids.clear()
             try:
                 fired = await asyncio.to_thread(_fire, automation_id)
                 if fired is not None:
@@ -610,6 +614,10 @@ class Automations:
 
     async def _deliver(self, fired: _Fired) -> None:
         automation, notice = fired.automation, fired.notice
+        for row in fired.replaced:
+            self._seen(row)
+        if notice is not None and notice.id in self._seen_ids:
+            notice = None  # visto antes de repartirlo: su `notice_seen` ya salió
         if notice is not None:
             self._events.publish_seen_by(
                 # Con los avisos apagados solo le llega el que suena en él: el temporizador que pidió.
@@ -699,6 +707,14 @@ def _fire(automation_id: str) -> _Fired | None:
                 ring_until=due + RING_FOR if timer else None, created_at=now,
             ).on_conflict_do_nothing(index_elements=["automation_id", "due_at"])
         )
+        # De una repetida solo queda el último: los que nadie vio no se acumulan.
+        replaced = _notice_rows(
+            session, NoticeRecord.automation_id == record.id, NoticeRecord.due_at < due,
+            col(NoticeRecord.seen_at).is_(None),
+        )
+        for row in replaced:
+            session.get_one(NoticeRecord, row.id).seen_at = now
+        session.flush()
         unseen = (
             NoticeRecord.home_id == record.home_id,
             NoticeRecord.owner_user_id == record.owner_user_id,
@@ -717,6 +733,7 @@ def _fire(automation_id: str) -> _Fired | None:
         return _Fired(
             _automation_rows(session, AutomationRecord.id == automation_id)[0],
             notices[0] if notices else None,
+            replaced,
         )
 
 

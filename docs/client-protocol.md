@@ -2030,7 +2030,7 @@ The unseen ones the device sees, oldest first. Call it on start, on every reconn
 
 - `ring`: whether it is **this** device's turn to sound: through its audio session on `/ws/stream` if it has one open and the voice is available (`ready.live_capabilities.tts`, then `status`): the gateway says the notice there and the device must not sound on its own as well. Otherwise, voice down or off included, on its own; if the voice comes back meanwhile, it goes quiet while a push with `conversation: null` speaks on `/ws/stream` and for good on `notice_seen`; a `status` alone is not enough, the gateway may take minutes to retry. Once someone attends it, it sends `POST /notices/{id}/seen`, or the gateway will say it again. A timer rings on the device where it was asked; even with its notices off; if that one is no longer valid (retired, disabled, or not allowed to read notices), on the notice device of its owner (the person's or the household's, §10). A reminder always rings on the notice device. With none chosen, with its notices off, or when it cannot see that notice or may not read any, it rings nowhere and is only shown. The other devices show it in silence.
 - `ring_until`: a timer rings up to 10 minutes after its time; from then on `ring` is `false`. `null` in a reminder.
-- `late`: more than a minute has passed since its time (the gateway or the device was off). Of a repeated one that was missed several times, only the last one leaves a notice.
+- `late`: more than a minute has passed since its time (the gateway or the device was off). Of a repeated one that was missed several times, only the last one leaves a notice. And when it fires again, its earlier notices nobody saw become seen (`notice_seen`): there is never more than one unseen notice per automation.
 
 ### `POST /notices/{id}/seen`
 
@@ -2040,9 +2040,9 @@ The unseen ones the device sees, oldest first. Call it on start, on every reconn
 
 `{"in_s":600,"request_id":"…"}`: marks it as seen and creates one just like it, once, `in_s` seconds from now. Both or neither. It keeps its `kind`, text, conversation and owner (a household notice stays the household's); the device that snoozes becomes its `device`. A repeating reminder keeps its own schedule.
 
-`201` with the automation, or `200` with the same one if `request_id` is repeated for that notice. `404 notice_not_found`; `409 notice_seen` if somebody already dealt with it (hide it, it is not an error for the person); `422 invalid_automation` and `409 automations_limit` as in `POST /automations`. The others receive `notice_seen` and `automations_changed`.
+`201` with the automation, or `200` with the same one if `request_id` is repeated for that notice. `404 notice_not_found`; `409 notice_seen` if somebody already dealt with it or a newer one replaced it (hide it, it is not an error for the person); `422 invalid_automation` and `409 automations_limit` as in `POST /automations`. The others receive `notice_seen` and `automations_changed`.
 
-A notice the gateway says through an audio session counts as seen when its voice ends or a `cancel` stops it: from then on it answers `409`. To snooze it, send this first and the `cancel` after.
+A notice the gateway says through an audio session counts as seen when its voice ends or a `cancel` stops it: from then on it answers `409`. If another device marks it as seen while the voice is speaking, the voice finishes the notice; only a `cancel` or a `send` with `interrupt` cuts it (the latter does not count as seen). To snooze it, send this first and the `cancel` after.
 
 ### `POST /notices/{id}/speech`
 
@@ -2053,7 +2053,7 @@ The voice of the notice, as the one of a message (§16): streaming PCM16 at 24 k
 | Event | When |
 |---|---|
 | `{"type":"notice","notice":{…}}` | One has just fired: the notice as in `GET /notices`, with the `ring` of this device. A device with its notices off (`push_enabled: false`) only gets the timer that was asked on it; the rest it can still list |
-| `{"type":"notice_seen","id":"a90d…"}` | Somebody marked it as seen: hide it and stop sounding |
+| `{"type":"notice_seen","id":"a90d…"}` | Somebody marked it as seen, or a newer notice of the same automation replaced it: hide it and stop sounding. It may name a notice this device never received: ignore it |
 | `{"type":"automations_changed"}` | The list changed (created, cancelled, fired or a new time zone): ask for `GET /automations` again |
 
 A notice may arrive both by `/events` and in `GET /notices`: tell them apart by `id`.
