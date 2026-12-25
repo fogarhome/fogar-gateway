@@ -2028,7 +2028,7 @@ The unseen ones the device sees, oldest first. Call it on start, on every reconn
    "ring_until":"2026-12-25T18:20:00Z","owner":"person","conversation":"c-1"}]}
 ```
 
-- `ring`: whether it is **this** device's turn to sound: through its audio session on `/ws/stream` if it has one open and the voice is available (`ready.live_capabilities.tts`, then `status`): the gateway says the notice there and the device must not sound on its own as well. Otherwise, voice down or off included, on its own. A timer rings on the device where it was asked; even with its notices off; if that one is no longer valid (retired or disabled), on the notice device of its owner (the person's or the household's, §10). A reminder always rings on the notice device. With none chosen, with its notices off, or when it cannot see that notice, it rings nowhere and is only shown. The other devices show it in silence.
+- `ring`: whether it is **this** device's turn to sound: through its audio session on `/ws/stream` if it has one open and the voice is available (`ready.live_capabilities.tts`, then `status`): the gateway says the notice there and the device must not sound on its own as well. Otherwise, voice down or off included, on its own; if the voice comes back meanwhile, it goes quiet while a push with `conversation: null` speaks on `/ws/stream` and for good on `notice_seen`; a `status` alone is not enough, the gateway may take minutes to retry. Once someone attends it, it sends `POST /notices/{id}/seen`, or the gateway will say it again. A timer rings on the device where it was asked; even with its notices off; if that one is no longer valid (retired or disabled), on the notice device of its owner (the person's or the household's, §10). A reminder always rings on the notice device. With none chosen, with its notices off, or when it cannot see that notice, it rings nowhere and is only shown. The other devices show it in silence.
 - `ring_until`: a timer rings up to 10 minutes after its time; from then on `ring` is `false`. `null` in a reminder.
 - `late`: more than a minute has passed since its time (the gateway or the device was off). Of a repeated one that was missed several times, only the last one leaves a notice.
 
@@ -2041,6 +2041,8 @@ The unseen ones the device sees, oldest first. Call it on start, on every reconn
 `{"in_s":600,"request_id":"…"}`: marks it as seen and creates one just like it, once, `in_s` seconds from now. Both or neither. It keeps its `kind`, text, conversation and owner (a household notice stays the household's); the device that snoozes becomes its `device`. A repeating reminder keeps its own schedule.
 
 `201` with the automation, or `200` with the same one if `request_id` is repeated for that notice. `404 notice_not_found`; `409 notice_seen` if somebody already dealt with it (hide it, it is not an error for the person); `422 invalid_automation` and `409 automations_limit` as in `POST /automations`. The others receive `notice_seen` and `automations_changed`.
+
+A notice the gateway says through an audio session counts as seen when its voice ends or a `cancel` stops it: from then on it answers `409`. To snooze it, send this first and the `cancel` after.
 
 ### `POST /notices/{id}/speech`
 
