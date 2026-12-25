@@ -621,6 +621,71 @@ async def test_two_devices_and_seen(service, db, hub, clock):
     assert record.seen_by_user_id == "ana" and record.seen_by_client_id in ("ana-mac", "ana-phone")
 
 
+async def _snooze(service, notice, viewer=ANA, *, user="ana", client="ana-phone", key="s1", in_s=300):
+    return await service.snooze(
+        viewer, notice.id, in_s, user_id=user, client_id=client, request_key=key)
+
+
+async def _noticed(service, clock, viewer=ANA, fields=None, **kw):
+    await _create(service, fields or {"kind": "reminder", "in_s": 600, "text": "a"}, **kw)
+    clock.forward(minutes=10)
+    await service.tick()
+    return (await service.unseen(viewer))[-1]
+
+
+async def test_snoozing_a_household_notice_keeps_it_the_households(service, db, hub, clock):
+    notice = await _noticed(service, clock, TV, owner=None, client="tv")
+    mac, tv = _open(hub, "ana-mac", "ana"), _open(hub, "tv")
+    row, created = await _snooze(service, notice)
+    assert created and (row.kind, row.text, row.owner_user_id, row.conversation_id, row.client_id) == (
+        "reminder", "a", None, None, "ana-phone")
+    assert au.iso(row.next_at) == "2026-12-25T18:15:00Z"
+    assert await service.unseen(TV) == []
+    await asyncio.sleep(0)
+    assert _kinds(mac) == _kinds(tv) == ["notice_seen", "automations_changed"]
+    [stored] = [r for r in _rows(db, AutomationRecord) if r.id == row.id]
+    assert stored.created_by_user_id == "ana"
+    again, created = await _snooze(service, notice)  # el reintento lo encuentra ya visto
+    assert (again.id, created) == (row.id, False)
+
+
+async def test_two_people_snoozing_at_once_create_one(service, db, clock):
+    notice = await _noticed(service, clock, TV, owner=None, client="tv")
+    done = await asyncio.gather(
+        _snooze(service, notice, key="a"),
+        _snooze(service, notice, BEA, user="bea", client="bea-mac", key="b"),
+        return_exceptions=True,
+    )
+    [error] = [d for d in done if isinstance(d, au.AutomationError)]
+    assert error.code == "notice_seen"
+    assert len([r for r in _rows(db, AutomationRecord) if r.status == "active"]) == 1
+
+
+async def test_a_snooze_that_fails_leaves_the_notice_unseen(service, db, clock, monkeypatch):
+    notice = await _noticed(service, clock)
+
+    async def code(viewer=ANA, **kw):
+        with pytest.raises(au.AutomationError) as e:
+            await _snooze(service, notice, viewer, **kw)
+        return e.value.code
+
+    for in_s in (None, 0, True, "5", 367 * 86400):
+        assert await code(in_s=in_s) == "invalid_automation"
+    assert await code(BEA) == await code(TV) == "notice_not_found"
+    monkeypatch.setattr(au, "MAX_ACTIVE", 0)
+    assert await code() == "automations_limit"
+    assert [n.id for n in await service.unseen(ANA)] == [notice.id]
+
+
+async def test_snoozing_leaves_the_series_alone(service, clock):
+    clock.at = datetime(2026, 12, 26, 7, 50, tzinfo=UTC)
+    notice = await _noticed(service, clock, fields={
+        "kind": "reminder", "text": "a", "at": "2026-12-26T09:00:00", "days": list(au.DAYS)})
+    row, _ = await _snooze(service, notice)
+    assert row.days == () and [au.iso(r.next_at) for r in await service.list_active(ANA)] == [
+        "2026-12-26T08:05:00Z", "2026-12-27T08:00:00Z"]
+
+
 async def test_unseen_notices_have_a_cap_per_owner(service, db, clock, monkeypatch):
     monkeypatch.setattr(au, "MAX_UNSEEN", 2)
     await _create(service, owner=None, client="tv", key="home")
