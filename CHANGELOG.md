@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.26.0](https://github.com/fogarhome/fogar-gateway/compare/v5.25.1...v5.26.0) (2026-12-25)
+
+### Features
+
+* temporizadores, recordatorios y avisos propios ([#627](https://github.com/fogarhome/fogar-gateway/issues/627)) ([8f6c21d](https://github.com/fogarhome/fogar-gateway/commit/8f6c21d5072f3e6d432dac7045d3b82b0e63fb3b)), references [#618](https://github.com/fogarhome/fogar-gateway/issues/618) [#628](https://github.com/fogarhome/fogar-gateway/issues/628)
+
 ## [5.25.1](https://github.com/fogarhome/fogar-gateway/compare/v5.25.0...v5.25.1) (2026-12-25)
 
 ### Bug Fixes
