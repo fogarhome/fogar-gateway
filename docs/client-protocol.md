@@ -153,10 +153,13 @@ Content-Type: application/json
 | Campo | Requerido | Quién lo pone |
 |-------|-----------|---------------|
 | `code` | ✓ | La persona. El gateway ignora los espacios (`"482 913"`); comprueba en el cliente que quedan 6 cifras antes de enviarlo, para no gastar un intento en una errata |
-| `name` | — | El cliente propone uno (el nombre del dispositivo o el que elija el usuario, si le dejas). Si el administrador fijó otro, gana el suyo; si nadie da uno, el gateway pone `<tipo>-xxxx` |
+| `name` | — | El cliente propone uno (el nombre del dispositivo o el que elija el usuario, si le dejas). Si el administrador fijó otro, gana el suyo; si nadie da uno, el gateway pone `<tipo>-xxxx`. Si ya lo lleva otro aparato del hogar, añade un número («Salón 2»). Un aparato que vuelve conserva el que tenía |
 | `client_type` | — | Fijo en tu cliente: `ha`, `esp32`, `web`, `app` o `screen` |
 | `output_mode` | — | Fijo en tu cliente: lo que sabe reproducir (`"audio"`, `"text"`, `"status"`, como en §1). Se guarda en la ficha del cliente para el administrador; en cada sesión manda el `output_mode` del handshake |
 | `scopes` | — | Fijo en tu cliente: los permisos que necesita (5.0). Se concede lo pedido ∩ lo que aprobó el administrador al abrir el código; sin la lista, lo aprobado |
+| `installation_id` | — | Identifica esta instalación, con el mismo formato y cuidados que en el login (abajo). **Mándalo siempre:** con él, volver a emparejar es el mismo aparato; sin él, otro más. Créalo y guárdalo **antes** de llamar, y consérvalo al olvidar la conexión |
+
+**Volver a emparejar es el mismo aparato.** Con un `installation_id` que el hogar ya conoce y el mismo `client_type`, el gateway reutiliza su ficha, también si se retiró o se desactivó. El `client_id` es el mismo y el `token`, nuevo: el anterior deja de valer y lo que siguiera abierto con él se cierra (4200). Valen los permisos y ajustes que fije el código; se conservan el nombre, los demás ajustes y sus conversaciones. El código se exige igual: el identificador no da acceso a nada.
 
 Regla: **el cliente dice qué es** (tipo y formatos) **y el administrador decide cómo se comporta**. Lo que fijó el administrador al abrir el código manda sobre lo que mandes. El handshake de cada sesión (§1) sigue llevando `input_mode` y `output_mode`; no mandes `agent` salvo que el usuario elija uno, para que valga el que fijó el administrador.
 
@@ -189,7 +192,8 @@ Content-Type: application/json
 - **Consérvalo al cerrar sesión** y mándalo en cada login, entre quien entre: cada persona tiene su propio aparato en esa instalación. Dos instalaciones nunca comparten uno: se echarían la una a la otra. Si no puedes guardarlo, no lo mandes.
 - **No es una credencial:** no da acceso a nada y la contraseña se exige igual. El gateway no lo devuelve ni lo escribe en logs, auditoría ni eventos; no lo escribas tú tampoco.
 - **Al reutilizar**, el `client_id` es el mismo y el `token` es nuevo: el anterior deja de valer y lo que siguiera abierto con él se cierra (4200). Los `scopes` se calculan otra vez y `capabilities` se actualiza si la mandas. Se conservan el nombre (`device_name` y `client_type` solo cuentan al crear el aparato), lo que ajustó un administrador (agentes, voz, avisos, herramientas desactivadas) y sus conversaciones.
-- **Empieza un aparato nuevo**, también con `installation_id`, si el anterior se retiró desde una lista de dispositivos (`DELETE /auth/devices/{id}`, el panel o la CLI) o si un administrador lo desactivó (ese sigue desactivado).
+- **También vuelve el que se retiró** desde una lista de dispositivos (`DELETE /auth/devices/{id}`, el panel o la CLI), pero ya no es dispositivo de avisos: hay que elegirlo otra vez.
+- **Empieza un aparato nuevo**, también con `installation_id`, si un administrador desactivó el anterior (ese sigue desactivado). Si otro aparato tuyo ya lleva ese nombre, el nuevo recibe un número («iPhone 2»).
 - Un gateway anterior a este campo lo ignora: puedes mandarlo siempre.
 
 | Respuesta | Qué significa |

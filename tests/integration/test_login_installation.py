@@ -179,7 +179,7 @@ def test_a_device_an_admin_disabled_is_not_reactivated(http, db_engine, admin_he
 
 
 @pytest.mark.parametrize("how", ["admin", "mine", "this_one"])
-def test_a_device_retired_from_a_list_never_comes_back(http, db_engine, admin_headers, how):  # noqa: F811
+def test_a_device_retired_from_a_list_comes_back_as_itself(http, db_engine, admin_headers, how):  # noqa: F811
     first = _enter(http)
     if how == "admin":
         r = http.delete(f"/home/devices/{first['client_id']}", headers=admin_headers)
@@ -188,10 +188,15 @@ def test_a_device_retired_from_a_list_never_comes_back(http, db_engine, admin_he
     else:
         r = retire(http, first["client_id"], first["token"], None)
     assert r.status_code == 204
-    assert _enter(http)["client_id"] != first["client_id"]
-    with Session(db_engine) as s:
-        old = s.get(ClientRecord, first["client_id"])
-    assert old.retired_at is not None and old.installation_id is None
+    assert not _alive(http, first)
+    second = _enter(http)
+    assert second["client_id"] == first["client_id"] and _alive(http, second) and not _alive(http, first)
+
+
+def test_two_installations_with_the_same_name_can_be_told_apart(http, db_engine):  # noqa: F811
+    _enter(http, device_name="Mac")
+    _enter(http, installation_id=OTHER, device_name="Mac")
+    assert sorted(r.name for r in _rows(db_engine)) == ["Mac", "Mac 2"]
 
 
 # ── el dispositivo de avisos ─────────────────────────────────────────────────────────────────

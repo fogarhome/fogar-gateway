@@ -815,6 +815,23 @@ def device_retired(app: FastAPI, client_id: str, *, personal: bool, keep: bool =
     device_feed.publish(app, device_feed.removed_event(client_id), personal)
 
 
+def free_name(session: Session, home_id: str, user_id: str | None, name: str) -> str:
+    """`name`, o `name 2`, `name 3`… si ya lo lleva otro aparato sin retirar del mismo dueño (la
+    persona, o el hogar): dos teles son dos aparatos que se distinguen."""
+    used = set(session.exec(
+        select(ClientRecord.name).where(
+            ClientRecord.home_id == home_id,
+            ClientRecord.user_id == user_id,
+            ClientRecord.retired_at.is_(None),  # type: ignore[union-attr]
+        )
+    ).all())
+    free, n = name, 1
+    while free in used:
+        n += 1
+        free = f"{name[:190]} {n}"
+    return free
+
+
 def create_client_record(
     session: Session,
     body: ClientCreate,
@@ -1156,13 +1173,12 @@ def retire_client(
     (#407). Sus sesiones vivas las corta `close_client_sessions`. `on_retire(session)` escribe la
     fila de auditoría en la misma transacción.
 
-    `keep`: el aparato cierra su propia sesión y su instalación puede volver a entrar. Conserva su
-    `installation_id`, dónde estaba elegido para los avisos y las herramientas que un admin le
-    desactivó; en cualquier otro retiro se borran, y el siguiente login es un aparato nuevo."""
+    Conserva siempre su `installation_id`: si vuelve a entrar o a emparejarse, es el mismo aparato.
+    `keep`: el aparato cierra su propia sesión. Conserva además dónde estaba elegido para los avisos
+    y las herramientas que un admin le desactivó; en cualquier otro retiro se borran."""
     if not keep:
         clear_notify_device(session, rec.id)
         tools_store.forget_device(session, rec.id)  # sus familias del hogar quedan vacantes
-        rec.installation_id = None
     # Sus perfiles personales (#480) no sirven a un aparato retirado: fuera, no solo sin enlazar.
     session.execute(delete(DeviceProfileRecord).where(
         col(DeviceProfileRecord.client_id) == rec.id

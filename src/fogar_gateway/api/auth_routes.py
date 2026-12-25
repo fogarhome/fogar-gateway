@@ -52,6 +52,7 @@ from fogar_gateway.api.home_routes import (
     create_client_record,
     device_retired,
     device_view,
+    free_name,
     publish_device,
     retire_client,
 )
@@ -126,8 +127,8 @@ def _limiter(request: Request) -> LoginLimiter:
 def _returning_device(
     session: Session, user_id: str, installation_id: str
 ) -> ClientRecord | None:
-    """El aparato de esta persona en esa instalación, si puede volver: sigue activo o cerró él mismo
-    la sesión. El que un admin desactivó se queda como está, sin el id: quien entra recibe un aparato
+    """El aparato de esta persona en esa instalación, si puede volver: sigue activo o se retiró
+    (cerró sesión o lo quitaron de una lista). El que un admin desactivó se queda como está, sin el id: quien entra recibe un aparato
     nuevo, como sin `installation_id`. Deja tomada la escritura (dos logins a la vez van en serie)."""
     write_lock(session)
     rec = session.exec(
@@ -214,7 +215,7 @@ def login(body: LoginRequest, request: Request) -> dict[str, Any]:
             device = create_client_record(
                 session,
                 ClientCreate(
-                    name=body.device_name,
+                    name=free_name(session, membership.home_id, user.id, body.device_name),
                     client_type=body.client_type,
                     client_key=key,
                     scopes=cast(list[Scope], to_list(stored)),

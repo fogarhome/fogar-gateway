@@ -116,9 +116,10 @@ class ClientRecord(SQLModel, table=True):
     de sesión de ese usuario). Retirar no borra (`retired_at`): sus conversaciones conservan
     siempre hogar y dispositivo (M20).
 
-    `installation_id`: el identificador opaco de la instalación de un aparato personal (lo manda en
-    el login, no es una credencial); con él, volver a entrar reutiliza su fila. Un retirado solo lo
-    conserva si cerró sesión él mismo: retirarlo desde una lista lo borra (`retire_client`)."""
+    `installation_id`: el identificador opaco de la instalación (lo manda en el login o al
+    emparejarse, no es una credencial); con él, volver a entrar reutiliza su fila, también si se
+    retiró. El índice único no frena a los del hogar (`user_id` NULL): esos van en serie por el
+    candado de `PairingStore.redeem`."""
 
     __tablename__ = "clients"
     __table_args__ = (
