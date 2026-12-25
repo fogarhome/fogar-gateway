@@ -428,24 +428,23 @@ class Automations:
 
     async def cancel(self, viewer: Viewer, automation_id: str) -> bool:
         """False si no existe, no la ve o ya terminó; repetirlo sobre una cancelada es True."""
+        loop = asyncio.get_running_loop()
 
-        def write() -> tuple[bool, AutomationRow | None]:
+        def write() -> bool:
             with Session(get_engine()) as session:
                 write_lock(session)
                 rows = _automation_rows(session, AutomationRecord.id == automation_id)
                 if not rows or not viewer.sees(rows[0]) or rows[0].status == "ended":
-                    return False, None
+                    return False
                 if rows[0].status == "cancelled":
-                    return True, None
+                    return True
                 record = session.get_one(AutomationRecord, automation_id)
                 record.status, record.ended_at = "cancelled", _now()
                 session.commit()
-                return True, rows[0]
+            loop.call_soon_threadsafe(self._changed, rows[0])  # como en `create`
+            return True
 
-        found, row = await asyncio.to_thread(write)
-        if row is not None:
-            self._changed(row)
-        return found
+        return await asyncio.to_thread(write)
 
     async def timezone_changed(self, home_id: str) -> None:
         """Tras guardar una zona nueva (`move_to_timezone`): despierta el reloj y avisa."""
@@ -488,25 +487,24 @@ class Automations:
         self, viewer: Viewer, notice_id: str, *, user_id: str | None, client_id: str | None
     ) -> bool:
         """Atendido, para todos. False si no existe o no lo ve; repetirlo es True."""
+        loop = asyncio.get_running_loop()
 
-        def write() -> tuple[bool, NoticeRow | None]:
+        def write() -> bool:
             with Session(get_engine()) as session:
                 write_lock(session)
                 rows = _notice_rows(session, NoticeRecord.id == notice_id)
                 if not rows or not viewer.sees(rows[0]):
-                    return False, None
+                    return False
                 record = session.get_one(NoticeRecord, notice_id)
                 if record.seen_at is not None:
-                    return True, None
+                    return True
                 record.seen_at = _now()
                 record.seen_by_user_id, record.seen_by_client_id = user_id, client_id
                 session.commit()
-                return True, rows[0]
+            loop.call_soon_threadsafe(self._seen, rows[0])  # como en `create`
+            return True
 
-        found, row = await asyncio.to_thread(write)
-        if row is not None:
-            self._seen(row)
-        return found
+        return await asyncio.to_thread(write)
 
     async def snooze(
         self, viewer: Viewer, notice_id: str, in_s: Any, *,
@@ -725,6 +723,8 @@ def _advance(
 
 def _last_offset(due: datetime, local: datetime, days: tuple[str, ...]) -> timezone:
     """El desfase con el que `due` cae a la hora de `local` en uno de sus días."""
+    # shortcut: con dos días seguidos en UTC-10 o desde UTC+13 puede errar un día; si alguna vez falta
+    # una zona guardada en serio, guardar el desfase en la fila.
     utc = due.replace(tzinfo=None)
     for shift in (0, 1, -1):
         wall = datetime.combine(utc.date() + timedelta(days=shift), local.time())
