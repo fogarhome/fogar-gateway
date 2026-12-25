@@ -12,8 +12,8 @@ Reglas (las comprueba el gateway, no solo la web):
 - «Activo»: no retirado y `is_active`; si es personal, de una persona activa.
 
 Retirar un aparato (o borrarlo con su persona) lo quita de donde estuviera elegido
-(`clear_notify_device`), salvo si es él mismo quien cierra sesión y su instalación puede volver
-(`installation_id`): la elección espera y, mientras, se enseña como ninguna (`shown_choice`) y no
+(`clear_notify_device`), salvo si es él mismo quien cierra sesión y tiene `installation_id`
+(volverá): la elección espera y, mientras, se enseña como ninguna (`shown_choice`) y no
 suena. Desactivarlo (`is_active` a falso, o desactivar a su persona) no lo
 quita: la elección vuelve a valer al reactivarlo, y quien reparta los avisos ignora un aparato
 inactivo.

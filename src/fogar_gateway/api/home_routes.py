@@ -729,8 +729,9 @@ def _lock_device(session: Session, client_id: str, seen: Reach) -> None:
     _lock_if_same(session, seen, lambda: _device_reach(session, client_id), "device_changed")
 
 
-def check_replaces_ha(session: Session, actor: Actor, ids: list[str]) -> None:
-    """Abrir un código que echará a estos Home Assistant es retirarlos: con la misma regla."""
+def check_pairing_touches(session: Session, actor: Actor, ids: list[str]) -> None:
+    """Un código que echa a estos Home Assistant, o que da otra clave a este aparato que vuelve, los
+    toca: con la misma regla que retirarlos o rotarla (403 `beyond_you`)."""
     for client_id in ids:
         _get_device_for(session, client_id, actor, "pairing.open")
 
@@ -1173,12 +1174,15 @@ def retire_client(
     (#407). Sus sesiones vivas las corta `close_client_sessions`. `on_retire(session)` escribe la
     fila de auditoría en la misma transacción.
 
-    Conserva siempre su `installation_id`: si vuelve a entrar o a emparejarse, es el mismo aparato.
+    Conserva su `installation_id`: si vuelve a entrar o a emparejarse, es el mismo aparato. Menos el
+    personal que un admin desactivó: su persona no lo reactiva retirándolo y entrando otra vez.
     `keep`: el aparato cierra su propia sesión. Conserva además dónde estaba elegido para los avisos
     y las herramientas que un admin le desactivó; en cualquier otro retiro se borran."""
     if not keep:
         clear_notify_device(session, rec.id)
         tools_store.forget_device(session, rec.id)  # sus familias del hogar quedan vacantes
+    if rec.user_id is not None and not rec.is_active:
+        rec.installation_id = None
     # Sus perfiles personales (#480) no sirven a un aparato retirado: fuera, no solo sin enlazar.
     session.execute(delete(DeviceProfileRecord).where(
         col(DeviceProfileRecord.client_id) == rec.id

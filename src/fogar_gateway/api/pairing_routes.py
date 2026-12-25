@@ -43,7 +43,7 @@ from fogar_gateway.api.deps import PUBLIC, current_actor, gate, request_trace_id
 from fogar_gateway.api.home_routes import (
     _check_agent_consistency,
     check_household_scopes,
-    check_replaces_ha,
+    check_pairing_touches,
     close_client_sessions,
     create_client_record,
     device_retired,
@@ -124,14 +124,13 @@ def _retire_previous_ha(session: Session, new: ClientRecord) -> list[str]:
     return [rec.id for rec in old]
 
 
-def _returning(session: Session, home_id: str, client_type: str | None, installation_id: str) -> ClientRecord | None:
+def _returning(session: Session, home_id: str, installation_id: str) -> ClientRecord | None:
     """El aparato del hogar de esa instalación, también retirado o desactivado: el código lo ha
-    abierto quien puede dar de alta aparatos. De otro tipo no cuenta: es otro aparato."""
+    abierto quien puede dar de alta aparatos."""
     return session.exec(
         select(ClientRecord).where(
             ClientRecord.home_id == home_id,
             ClientRecord.user_id.is_(None),  # type: ignore[union-attr]
-            ClientRecord.client_type == client_type,
             ClientRecord.installation_id == installation_id,
         )
     ).first()
@@ -140,9 +139,13 @@ def _returning(session: Session, home_id: str, client_type: str | None, installa
 def _bring_back(rec: ClientRecord, template: dict[str, Any], scopes: frozenset[str], key: str) -> None:
     """El mismo aparato, emparejado otra vez: clave nueva y lo que fija el código. Conserva el nombre
     (quien abre el código no sabe cuál tiene) y los ajustes que el código no menciona."""
-    fixed = {k: v for k, v in template.items() if k not in ("name", "scopes", "client_type")}
-    if "default_agent" in fixed or "allowed_agents" in fixed:  # los agentes van juntos
-        fixed = {"default_agent": None, "allowed_agents": None, **fixed}
+    fixed = {k: v for k, v in template.items() if k not in ("name", "scopes")}
+    # Un código que solo dice el agente por defecto no quita el límite que tenía: si ese agente queda
+    # fuera, no hay ninguno por defecto. `default_agent` y `allowed_agents` siempre son coherentes.
+    allowed = fixed.get("allowed_agents", json.loads(rec.allowed_agents) if rec.allowed_agents else None)
+    default = fixed.get("default_agent", rec.default_agent)
+    if default is not None and allowed is not None and default.lower() not in [a.lower() for a in allowed]:
+        fixed["default_agent"] = None
     for field, value in fixed.items():
         setattr(rec, field, json.dumps(value) if isinstance(value, list) else value)
     rec.scopes = json.dumps(to_list(scopes))
@@ -151,25 +154,27 @@ def _bring_back(rec: ClientRecord, template: dict[str, Any], scopes: frozenset[s
     rec.retired_at = None
 
 
-def _still_gives(
-    session: Session, opener: Actor, scopes: frozenset[str], template: dict[str, Any]
-) -> bool:
-    """¿Podría quien abrió el código abrirlo ahora? Si entre tanto pudo menos, su código no vale."""
+def _opener_now(session: Session, opener: Actor) -> Actor | None:
+    """Quien abrió el código, con lo que puede ahora; None si ya no está."""
     if opener.kind == "system":
-        return True
+        return opener
     user = session.get(UserRecord, opener.user_id)
     m = session.get(MembershipRecord, (opener.user_id, opener.home_id))
     if user is None or not user.is_active or m is None:
-        return False
+        return None
     try:
         agents = person_agents(m)
     except ValueError:  # ilegible: no concede ninguno
         agents = []
-    now = replace(
+    return replace(
         opener, role=m.role, actions=custom_actions(session, m),
         agents=None if agents is None else frozenset(a.lower() for a in agents),
     )
-    return (
+
+
+def _still_gives(now: Actor, scopes: frozenset[str], template: dict[str, Any]) -> bool:
+    """¿Podría quien abrió el código abrirlo ahora? Si entre tanto pudo menos, su código no vale."""
+    return now.kind == "system" or (
         safe_authorize(now, ACTIONS["pairing.open"]).effect == "allow"
         and not more_scopes(now, scopes)
         and not more_agents(now, template.get("allowed_agents"))
@@ -222,8 +227,11 @@ def pair(
             approved = SCREEN_PAIRING_SCOPES  # una pantalla ofrece herramientas (#480)
         else:
             approved = DEFAULT_SCOPES
-        if item.opened_by is not None and not _still_gives(session, item.opened_by, approved, template):
-            raise InvalidCode
+        opener = None
+        if item.opened_by is not None:
+            opener = _opener_now(session, item.opened_by)
+            if opener is None or not _still_gives(opener, approved, template):
+                raise InvalidCode
         granted = approved & normalize_scopes(body.scopes) if body.scopes is not None else approved
         fields["scopes"] = to_list(granted)
         fields.setdefault("name", f"{fields.get('client_type') or 'cliente'}-{secrets.token_hex(2)}")
@@ -242,15 +250,25 @@ def pair(
                 detail={"pairing_id": pairing_id, "origin": origin_class(request)},
             )
 
+        def returning() -> ClientRecord | None:
+            if body.installation_id is None:
+                return None
+            return _returning(session, DEFAULT_HOME_ID, body.installation_id)
+
+        known = returning()
+        if known is not None and known.retired_at is None and opener is not None:
+            # Antes del candado: un «no» se audita por otra conexión.
+            check_pairing_touches(session, opener, [known.id])
         write_lock(session)  # el nombre libre y el aparato que vuelve no cambian hasta el commit
-        known = (
-            _returning(session, DEFAULT_HOME_ID, fields.get("client_type"), body.installation_id)
-            if body.installation_id is not None else None
-        )
+        known = returning()
         if known is not None:
-            check_household_scopes(granted, known.client_type)
             back, was_retired = True, known.retired_at is not None
-            _bring_back(known, template, granted, key)
+            if was_retired:  # mientras no estaba, otro pudo tomar su nombre
+                known.name = free_name(session, known.home_id, None, known.name)
+            # `output_mode`: lo que sabe reproducir lo dice el aparato, también al volver.
+            kept = {k: v for k, v in offered.items() if k == "output_mode"}
+            _bring_back(known, {**kept, **template}, granted, key)
+            check_household_scopes(granted, known.client_type)
             redeemed(session, known)
             session.add(known)
             session.commit()
@@ -350,7 +368,7 @@ def open_pairing(
         check_household_scopes(normalize_scopes(body.scopes), body.client_type)
         if body.client_type == HA and HA_BRIDGE in normalize_scopes(body.scopes):
             home_id = actor.home_id or DEFAULT_HOME_ID
-            check_replaces_ha(session, actor, [rec.id for rec in _ha_bridges(session, home_id)])
+            check_pairing_touches(session, actor, [rec.id for rec in _ha_bridges(session, home_id)])
     try:
         # Sin los null: no deben pisar lo que proponga el cliente (ni dejarlo sin nombre).
         template = body.model_dump(exclude_unset=True, exclude_none=True)

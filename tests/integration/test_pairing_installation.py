@@ -7,10 +7,17 @@ import logging
 import pytest
 from sqlmodel import Session, select
 
-from fogar_gateway.db.models import AuditEventRecord, ConversationRecord, HomeRecord
+from fogar_gateway.db.models import (
+    AuditEventRecord,
+    ConversationRecord,
+    HomeRecord,
+    MembershipRecord,
+    UserRecord,
+)
 from fogar_gateway.main import app
 from fogar_gateway.services import device_feed
 from fogar_gateway.services.auth import hash_key
+from fogar_gateway.services.authz import Actor
 from tests.integration.test_pairing import (  # noqa: F401 — `http` y `make_client` son fixtures
     ADMIN,
     _open,
@@ -85,10 +92,50 @@ def test_the_name_of_a_retired_device_is_free(http):  # noqa: F811
     assert _pair(http, OTHER)["name"] == "Salón"
 
 
-def test_another_type_does_not_inherit_the_device(http, db_engine):  # noqa: F811
+def test_changing_its_type_does_not_split_the_device(http, db_engine):  # noqa: F811
     first = _pair(http)
-    other = _pair(http, template={"client_type": "esp32"})
-    assert other["client_id"] != first["client_id"] and len(_rows(db_engine)) == 2
+    path = f"/home/devices/{first['client_id']}"
+    assert http.patch(path, json={"client_type": "app"}, headers=ADMIN).status_code == 200
+    _pair(http, template={}, output_mode=["text"])
+    row = _one(db_engine)
+    assert (row.client_type, row.output_mode) == ("app", '["text"]')
+
+
+def test_a_name_taken_meanwhile_is_not_repeated(http, db_engine):  # noqa: F811
+    first = _pair(http)
+    http.delete(f"/home/devices/{first['client_id']}", headers=ADMIN)
+    _pair(http, OTHER)
+    back = _pair(http)
+    assert (back["client_id"], back["name"]) == (first["client_id"], "Salón 2")
+    assert _pair(http)["name"] == "Salón 2"  # sin retirar, el suyo
+
+
+def test_a_default_agent_alone_does_not_lift_the_limit(http, db_engine):  # noqa: F811
+    _pair(http, template={**SCREEN, "allowed_agents": ["kids"], "default_agent": "kids"})
+    _pair(http, template={**SCREEN, "default_agent": "main"})
+    row = _one(db_engine)
+    assert (json.loads(row.allowed_agents), row.default_agent) == (["kids"], None)
+
+
+def test_a_limited_admin_cannot_take_a_device_beyond_them(http, db_engine):  # noqa: F811
+    _pair(http)  # todos los agentes
+    before = _one(db_engine).model_dump()
+    item = _open(http, **SCREEN, allowed_agents=["kids"])
+    opened = app.state.pairing.get(item["id"])
+    with Session(db_engine) as s:
+        s.add(UserRecord(id="ana", username="ana", display_name="Ana", password_hash="x"))
+        s.commit()
+        s.add(MembershipRecord(user_id="ana", home_id="home", role="admin", allowed_agents='["kids"]'))
+        s.commit()
+    opened.opened_by = Actor(
+        "person", "admin", "home", "ana", None, frozenset({"home:admin"}), "http", None,
+        agents=frozenset({"kids"}),
+    )
+    r = http.post("/pair", json={"code": item["code"], "installation_id": TV, **SCREEN})
+    assert (r.status_code, r.json()["detail"]) == (403, "beyond_you")
+    assert _one(db_engine).model_dump() == before
+    r = http.post("/pair", json={"code": item["code"], "installation_id": OTHER, **SCREEN})
+    assert r.status_code == 201  # uno nuevo sí puede
 
 
 def test_the_code_decides_agents_and_scopes_again(http, db_engine):  # noqa: F811

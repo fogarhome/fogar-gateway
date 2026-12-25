@@ -231,6 +231,8 @@ def login(body: LoginRequest, request: Request) -> dict[str, Any]:
             device = known
             device.key_hash = hash_key(key)
             device.scopes = json.dumps(to_list(stored))
+            if device.retired_at is not None:  # mientras no estaba, otro pudo tomar su nombre
+                device.name = free_name(session, device.home_id, user.id, device.name)
             device.is_active = True
             device.retired_at = None
             if body.capabilities is not None:
@@ -373,7 +375,7 @@ def my_devices(
 
 
 def _retire_own(caller: PersonalCaller, device_id: str, *, logout: bool = False) -> bool | None:
-    """Retira uno de los suyos: None si no lo hizo; si no, si la instalación puede volver (`keep`)."""
+    """Retira uno de los suyos: None si no lo hizo; si no, si se guarda su sitio (`keep`)."""
     with Session(get_engine()) as session:
         write_lock(session)
         rec = session.get(ClientRecord, device_id)
@@ -381,7 +383,7 @@ def _retire_own(caller: PersonalCaller, device_id: str, *, logout: bool = False)
             return None
         if device_id == caller.device.id and rec.key_hash != caller.device.key_hash:
             return None  # la misma instalación volvió a entrar entre medias: no se corta la sesión nueva
-        # Desactivado por un admin mientras salía: no se guarda sitio, o volver a entrar lo activaría.
+        # Desactivado por un admin mientras salía: no se guarda sitio (ni su instalación: `retire_client`).
         keep = logout and rec.installation_id is not None and rec.is_active
         retire_client(session, rec, keep=keep)
         return keep

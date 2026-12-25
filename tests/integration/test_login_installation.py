@@ -193,6 +193,22 @@ def test_a_device_retired_from_a_list_comes_back_as_itself(http, db_engine, admi
     assert second["client_id"] == first["client_id"] and _alive(http, second) and not _alive(http, first)
 
 
+def test_a_disabled_device_stays_off_even_if_retired(http, db_engine, admin_headers):  # noqa: F811
+    first = _enter(http)
+    path = f"/home/devices/{first['client_id']}"
+    assert http.patch(path, json={"is_active": False}, headers=admin_headers).status_code == 200
+    assert http.delete(path, headers=admin_headers).status_code == 204
+    assert _enter(http)["client_id"] != first["client_id"]
+
+
+def test_a_name_taken_while_logged_out_is_not_repeated(http, db_engine):  # noqa: F811
+    first = _enter(http, device_name="Mac")
+    _logout(http, first)
+    _enter(http, installation_id=OTHER, device_name="Mac")
+    assert _enter(http)["client_id"] == first["client_id"]
+    assert sorted(r.name for r in _rows(db_engine)) == ["Mac", "Mac 2"]
+
+
 def test_two_installations_with_the_same_name_can_be_told_apart(http, db_engine):  # noqa: F811
     _enter(http, device_name="Mac")
     _enter(http, installation_id=OTHER, device_name="Mac")

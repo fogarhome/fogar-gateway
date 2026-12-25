@@ -159,7 +159,7 @@ Content-Type: application/json
 | `scopes` | — | Fijo en tu cliente: los permisos que necesita (5.0). Se concede lo pedido ∩ lo que aprobó el administrador al abrir el código; sin la lista, lo aprobado |
 | `installation_id` | — | Identifica esta instalación, con el mismo formato y cuidados que en el login (abajo). **Mándalo siempre:** con él, volver a emparejar es el mismo aparato; sin él, otro más. Créalo y guárdalo **antes** de llamar, y consérvalo al olvidar la conexión |
 
-**Volver a emparejar es el mismo aparato.** Con un `installation_id` que el hogar ya conoce y el mismo `client_type`, el gateway reutiliza su ficha, también si se retiró o se desactivó. El `client_id` es el mismo y el `token`, nuevo: el anterior deja de valer y lo que siguiera abierto con él se cierra (4200). Valen los permisos y ajustes que fije el código; se conservan el nombre, los demás ajustes y sus conversaciones. El código se exige igual: el identificador no da acceso a nada.
+**Volver a emparejar es el mismo aparato.** Con un `installation_id` que el hogar ya conoce, el gateway reutiliza su ficha, también si se retiró o se desactivó. El `client_id` es el mismo y el `token`, nuevo: el anterior deja de valer y lo que siguiera abierto con él se cierra (4200). Valen los permisos y ajustes que fije el código; se conservan el nombre (con un número si otro lo tomó mientras estaba retirado), los demás ajustes y sus conversaciones. Si estaba retirado, no recupera el papel de dispositivo de avisos, sus herramientas desactivadas ni sus familias del hogar (§19): las asigna un admin. Si quien abrió el código no puede tocar ese aparato (tiene agentes que él no), `403 {"detail": "beyond_you"}` y no cambia nada. El código se exige igual: el identificador no da acceso a nada.
 
 Regla: **el cliente dice qué es** (tipo y formatos) **y el administrador decide cómo se comporta**. Lo que fijó el administrador al abrir el código manda sobre lo que mandes. El handshake de cada sesión (§1) sigue llevando `input_mode` y `output_mode`; no mandes `agent` salvo que el usuario elija uno, para que valga el que fijó el administrador.
 
@@ -192,8 +192,8 @@ Content-Type: application/json
 - **Consérvalo al cerrar sesión** y mándalo en cada login, entre quien entre: cada persona tiene su propio aparato en esa instalación. Dos instalaciones nunca comparten uno: se echarían la una a la otra. Si no puedes guardarlo, no lo mandes.
 - **No es una credencial:** no da acceso a nada y la contraseña se exige igual. El gateway no lo devuelve ni lo escribe en logs, auditoría ni eventos; no lo escribas tú tampoco.
 - **Al reutilizar**, el `client_id` es el mismo y el `token` es nuevo: el anterior deja de valer y lo que siguiera abierto con él se cierra (4200). Los `scopes` se calculan otra vez y `capabilities` se actualiza si la mandas. Se conservan el nombre (`device_name` y `client_type` solo cuentan al crear el aparato), lo que ajustó un administrador (agentes, voz, avisos, herramientas desactivadas) y sus conversaciones.
-- **También vuelve el que se retiró** desde una lista de dispositivos (`DELETE /auth/devices/{id}`, el panel o la CLI), pero ya no es dispositivo de avisos: hay que elegirlo otra vez.
-- **Empieza un aparato nuevo**, también con `installation_id`, si un administrador desactivó el anterior (ese sigue desactivado). Si otro aparato tuyo ya lleva ese nombre, el nuevo recibe un número («iPhone 2»).
+- **También vuelve el que se retiró** desde una lista de dispositivos (`DELETE /auth/devices/{id}`, el panel o la CLI), pero ya no es dispositivo de avisos (hay que elegirlo otra vez) ni conserva las herramientas que un admin le desactivó.
+- **Empieza un aparato nuevo**, también con `installation_id`, si un administrador desactivó el anterior (ese sigue desactivado, también si después se retira). Si otro aparato tuyo ya lleva ese nombre, el nuevo recibe un número («iPhone 2»).
 - Un gateway anterior a este campo lo ignora: puedes mandarlo siempre.
 
 | Respuesta | Qué significa |
@@ -1636,8 +1636,8 @@ Por el `/events` de cada aparato (§16) llegan, **solo si ese aparato tiene `hom
 
 | Evento | Cuándo | Campos |
 |---|---|---|
-| `device_added` | Se da de alta un aparato: desde el panel o la CLI, al emparejarse con un código o al iniciar sesión una persona (también el que vuelve tras cerrar sesión, con su mismo `device_id`) | `device_id`, `device` |
-| `device_updated` | Un administrador lo cambia (`PATCH /home/devices/{id}`: nombre, tipo, activo, permisos…), o su persona vuelve a iniciar sesión en él sin haberla cerrado (`installation_id`) | `device_id`, `device` |
+| `device_added` | Se da de alta un aparato: desde el panel o la CLI, al emparejarse con un código o al iniciar sesión una persona (también el que vuelve tras retirarse o cerrar sesión, con su mismo `device_id`) | `device_id`, `device` |
+| `device_updated` | Un administrador lo cambia (`PATCH /home/devices/{id}`: nombre, tipo, activo, permisos…), o su persona vuelve a iniciar sesión en él sin haberla cerrado, o se empareja otra vez sin haberse retirado (`installation_id`) | `device_id`, `device` |
 | `device_removed` | Se retira (panel o CLI, la persona lo retira o cierra sesión) o se borra con su persona | `device_id` |
 | `device_connected` | Pasa a tener alguna conexión viva | `device_id`, `connected_since` |
 | `device_disconnected` | Ya no le queda ninguna (con el margen de 10 s de `/events`) | `device_id` |
