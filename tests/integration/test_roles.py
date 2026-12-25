@@ -5,12 +5,13 @@ import json
 
 import pytest
 from sqlmodel import Session, select
+from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from fogar_gateway.api import home_routes, role_routes
 from fogar_gateway.db.models import AuditEventRecord, ClientRecord, MembershipRecord, RoleRecord
 from fogar_gateway.services.tools import store
-from tests.integration.test_auth import PASSWORD, _add_user, http  # noqa: F401
+from tests.integration.test_auth import PASSWORD, _add_user
 from tests.integration.test_person_agents import ADMIN, PW, _device, _limit_person, world  # noqa: F401
 
 FULL = [*ADMIN, "home:control"]
@@ -89,7 +90,8 @@ def test_only_what_the_role_says(client, w):
     denied(client.post("/system/restart", headers=w.joan), "role_not_allowed")
     denied(client.post("/home/roles", json={"name": "x", "permissions": []}, headers=w.joan), "role_not_allowed")
     with pytest.raises(WebSocketDisconnect) as e, client.websocket_connect("/ws/stream") as ws:
-        ws.send_json({"protocol": 5, "token": next(iter(w.joan.values())).split()[1]})
+        ws.send_json({"protocol": 5, "token": next(iter(w.joan.values())).split()[1],
+                      "input_mode": "text", "output_mode": ["text"]})
         ws.receive_json()
     assert e.value.code == 4011
 
@@ -240,10 +242,11 @@ def test_a_role_taken_meanwhile_is_not_deleted(client, w, db_engine, monkeypatch
 # ── La sesión y el agente ─────────────────────────────────────────────────────
 
 
-def test_login_keeps_what_was_asked_and_gives_what_the_role_allows(client, http, w,  # noqa: F811
+def test_login_keeps_what_was_asked_and_gives_what_the_role_allows(client, w,
                                                                     db_engine):
     rid = joan_with(client, w, "chat")
-    r = http.post("/auth/login", json={
+    local = TestClient(client.app, client=("127.0.0.1", 50000))  # una contraseña no viaja por HTTP de fuera
+    r = local.post("/auth/login", json={
         "username": "joan", "password": PASSWORD, "device_name": "Mac", "scopes": ["conversations:write", "home:admin"],
     }).json()
     assert r["permissions"] == ["chat"] and "home:admin" not in r["scopes"]
