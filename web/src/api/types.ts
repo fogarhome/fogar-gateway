@@ -402,6 +402,8 @@ export interface Home {
   agent: string | null
   /** El dispositivo de avisos del hogar; `null`, ninguno. */
   notify_client_id?: string | null
+  /** Nombre IANA (`Europe/Madrid`); `null`, sin elegir. */
+  timezone?: string | null
 }
 
 export interface MyDevice {

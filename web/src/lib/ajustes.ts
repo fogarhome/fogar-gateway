@@ -23,4 +23,10 @@ export const SECCIONES: SeccionAjustes[] = [
     resumen: 'De dónde sale la transcripción y la voz de Fogar: servicio, dirección y claves.',
     vista: () => import('@/views/VozView.vue'),
   },
+  {
+    id: 'hora',
+    titulo: 'Hora',
+    resumen: 'La zona horaria de la casa, para los recordatorios y el día de las conversaciones.',
+    vista: () => import('@/views/HoraView.vue'),
+  },
 ]
