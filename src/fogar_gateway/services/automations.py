@@ -17,8 +17,8 @@ import logging
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
-from typing import Any, Final
+from datetime import UTC, datetime, timedelta, timezone
+from typing import Any, Final, cast
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -52,6 +52,7 @@ logger = logging.getLogger(__name__)
 
 TEXT_MAX: Final = 500
 MAX_ACTIVE: Final = 100  # por persona, y otras tantas del hogar
+MAX_UNSEEN: Final = 200  # avisos sin ver por persona, y otros tantos del hogar: sale el más antiguo
 MAX_AHEAD: Final = timedelta(days=366)  # «hasta un año», también en uno bisiesto
 RING_FOR: Final = timedelta(minutes=10)  # cuánto después de su hora puede sonar un temporizador
 LATE_AFTER: Final = timedelta(seconds=60)
@@ -63,7 +64,6 @@ FIRED_ACTION: Final = "automations.fired"  # en la auditoría: nadie la pide, as
 
 _LOCAL = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?")
 _FIELDS: Final = frozenset({"kind", "text", "in_s", "at", "days"})
-_UTC: Final = ZoneInfo("UTC")
 
 _now: Callable[[], datetime] = lambda: datetime.now(UTC)  # noqa: E731 — los tests lo cambian
 
@@ -90,6 +90,14 @@ class Viewer:
     def of(cls, client: Client) -> "Viewer":
         """Un aparato: lo del hogar y, si es personal, lo de su persona."""
         return cls(client.home_id, frozenset({None, client.user_id}), client.agents)
+
+    def where(self, table: type[AutomationRecord] | type[NoticeRecord]) -> tuple[Any, ...]:
+        """Su hogar y sus dueños, en SQL: lo de otros no cuesta nada. Falta el agente (`sees`)."""
+        mine = [owner for owner in self.owners if owner is not None]
+        owner: Any = col(table.owner_user_id).in_(mine)
+        if None in self.owners:
+            owner = or_(owner, col(table.owner_user_id).is_(None))
+        return table.home_id == self.home_id, owner
 
     def sees(self, row: "AutomationRow | NoticeRow") -> bool:
         return (
@@ -157,7 +165,7 @@ def view_automation(row: AutomationRow, client_id: str | None) -> dict[str, Any]
         "days": list(row.days),
         "owner": _owner(row),
         "conversation": row.conversation_id,
-        "device": None if row.client_id is None else {
+        "device": None if row.client_name is None else {
             "id": row.client_id, "name": row.client_name, "self": row.client_id == client_id,
         },
         "created_at": iso(row.created_at),
@@ -200,7 +208,7 @@ def _parse(fields: Mapping[str, Any]) -> _Spec:
     """Los campos de `POST /automations`, sin mirar la hora. Todo fallo es `invalid_automation`."""
     invalid = AutomationError("invalid_automation")
     kind, text, in_s, at = (fields.get(k) for k in ("kind", "text", "in_s", "at"))
-    days = fields.get("days") or []
+    days = fields["days"] if fields.get("days") is not None else []
     if not set(fields) <= _FIELDS or kind not in ("timer", "reminder"):
         raise invalid
     if text is not None:
@@ -256,7 +264,12 @@ def _first_at(spec: _Spec, zone: ZoneInfo | None, now: datetime) -> datetime:
 def _automation_rows(session: Session, *where: Any) -> list[AutomationRow]:
     found = session.exec(
         select(AutomationRecord, ClientRecord.name, ConversationRecord.agent)
-        .join(ClientRecord, col(ClientRecord.id) == AutomationRecord.client_id, isouter=True)
+        .join(
+            ClientRecord,
+            (col(ClientRecord.id) == AutomationRecord.client_id)
+            & col(ClientRecord.retired_at).is_(None),
+            isouter=True,
+        )
         .join(
             ConversationRecord,
             col(ConversationRecord.id) == AutomationRecord.conversation_id,
@@ -385,6 +398,8 @@ class Automations:
         row, created = await asyncio.to_thread(insert)
         if created:
             self._changed(row)
+        else:
+            self._wake.set()  # quien la creó pudo cortarse antes de despertar el reloj
         return row, created
 
     async def list_active(self, viewer: Viewer) -> list[AutomationRow]:
@@ -394,7 +409,7 @@ class Automations:
             with Session(get_engine()) as session:
                 return _automation_rows(
                     session,
-                    AutomationRecord.home_id == viewer.home_id,
+                    *viewer.where(AutomationRecord),
                     AutomationRecord.status == "active",
                 )
 
@@ -422,34 +437,13 @@ class Automations:
         return found
 
     async def timezone_changed(self, home_id: str) -> None:
-        """La zona del hogar cambió: las que van por hora local se recalculan. Lo ya vencido se deja
-        al reloj."""
+        """Tras guardar una zona nueva (`move_to_timezone`): despierta el reloj y avisa."""
 
-        def write() -> list[AutomationRow]:
+        def read() -> list[AutomationRow]:
             with Session(get_engine()) as session:
-                write_lock(session)
-                home = session.get(HomeRecord, home_id)
-                zone = load_zone(home.timezone if home else None)
-                if zone is None:
-                    return []
-                now = _now()
-                where = (
-                    AutomationRecord.home_id == home_id,
-                    AutomationRecord.status == "active",
-                    col(AutomationRecord.local_time).is_not(None),
-                    AutomationRecord.next_at > now,
-                )
-                for record in session.exec(select(AutomationRecord).where(*where)).all():
-                    local = datetime.fromisoformat(record.local_time or "")
-                    record.next_at = next_occurrence(local, _days(record), zone, now)
-                rows = _automation_rows(
-                    session, *where[:-1]  # una hora única puede quedar en el pasado: salta ya
-                )
-                session.commit()
-                return rows
+                return _automation_rows(session, *_by_local_time(home_id))
 
-        rows = await asyncio.to_thread(write)
-        if rows:
+        if rows := await asyncio.to_thread(read):
             self._changed(*rows)
 
     async def unseen(self, viewer: Viewer) -> list[NoticeRow]:
@@ -459,20 +453,15 @@ class Automations:
             with Session(get_engine()) as session:
                 return _notice_rows(
                     session,
-                    NoticeRecord.home_id == viewer.home_id,
+                    *viewer.where(NoticeRecord),
                     col(NoticeRecord.seen_at).is_(None),
                 )
 
         return [row for row in await asyncio.to_thread(read) if viewer.sees(row)]
 
-    async def to_speak(self, client_id: str) -> list[NoticeRow]:
-        """Los avisos sin ver que deben sonar ahora en ese aparato, por su hora."""
-
-        def read() -> list[NoticeRow]:
-            with Session(get_engine()) as session:
-                return _notice_rows(session, col(NoticeRecord.seen_at).is_(None))
-
-        return [row for row in await asyncio.to_thread(read) if row.ring_client_id == client_id]
+    async def to_speak(self, viewer: Viewer, client_id: str) -> list[NoticeRow]:
+        """Los avisos sin ver que deben sonar ahora en ese aparato (`viewer`, el suyo), por su hora."""
+        return [row for row in await self.unseen(viewer) if row.ring_client_id == client_id]
 
     async def notice(self, viewer: Viewer, notice_id: str) -> NoticeRow | None:
         """Un aviso que ve, visto o no."""
@@ -569,18 +558,40 @@ class Automations:
             )
         self._changed(automation)
         logger.info("automations: disparada id=%s kind=%s", automation.id, automation.kind)
-        # Lo que corre solo queda en la auditoría: ids, nunca el texto.
+        # Lo que corre solo queda en la auditoría: ids, nunca el texto; de algo privado, ni de quién
+        # ni cuál, que un admin la lee.
+        private = automation.owner_user_id is not None
         await audit(
             Actor(
-                "system", "owner", automation.home_id, automation.owner_user_id, None, frozenset(),
+                "system", "owner", automation.home_id, None, None, frozenset(),
                 "http", str(uuid4()),
             ),
             Decision("allow", None, "operate", FIRED_ACTION),
-            resource_type="automation", resource_id=automation.id,
-            conversation_id=automation.conversation_id,
+            resource_type="automation", resource_id=None if private else automation.id,
+            conversation_id=None if private else automation.conversation_id,
         )
         if self.on_ring is not None and notice is not None and notice.ring_client_id is not None:
             self.on_ring(notice.ring_client_id)
+
+
+def _by_local_time(home_id: str) -> tuple[Any, ...]:
+    return (
+        AutomationRecord.home_id == home_id,
+        AutomationRecord.status == "active",
+        col(AutomationRecord.local_time).is_not(None),
+    )
+
+
+def move_to_timezone(session: Session, home: HomeRecord) -> None:
+    """Recalcula las que van por hora local con la zona de `home`, en la transacción que la guarda.
+    Lo ya vencido se deja al reloj; una hora única que quede en el pasado avisa ya."""
+    zone, now = load_zone(home.timezone), _now()
+    if zone is None:
+        return
+    where = (*_by_local_time(home.id), AutomationRecord.next_at > now)
+    for record in session.exec(select(AutomationRecord).where(*where)).all():
+        local = datetime.fromisoformat(record.local_time or "")
+        record.next_at = next_occurrence(local, _days(record), zone, now)
 
 
 def _due(now: datetime) -> list[str]:
@@ -627,6 +638,15 @@ def _fire(automation_id: str) -> _Fired | None:
                 ring_until=due + RING_FOR if timer else None, created_at=now,
             ).on_conflict_do_nothing(index_elements=["automation_id", "due_at"])
         )
+        unseen = (
+            NoticeRecord.home_id == record.home_id,
+            NoticeRecord.owner_user_id == record.owner_user_id,
+            col(NoticeRecord.seen_at).is_(None),
+        )
+        session.execute(delete(NoticeRecord).where(col(NoticeRecord.id).in_(
+            select(NoticeRecord.id).where(*unseen)
+            .order_by(col(NoticeRecord.due_at).desc()).offset(MAX_UNSEEN).limit(-1)
+        )))
         session.commit()
         notices = _notice_rows(session, NoticeRecord.id == notice_id)
         if record.owner_user_id is not None:  # de una persona desactivada: guardado, sin repartir
@@ -645,8 +665,8 @@ def _advance(
     """(la última hora ya pasada, la próxima) de una repetida: de las perdidas, solo avisa la última."""
     due, days = record.next_at, _days(record)
     local = datetime.fromisoformat(record.local_time or "")
-    if zone is None:  # sin zona (quitada, o ya no se carga): el mismo instante del día, hasta que vuelva
-        local, zone = due.replace(tzinfo=None), _UTC
+    if zone is None:  # ya no se carga: con el desfase que tenía, hasta que vuelva
+        zone = cast(ZoneInfo, _last_offset(due, local, days))
     # Una semana atrás ya cae la última perdida: no hace falta recorrerlas todas.
     after = max(due, now - timedelta(days=8))
     while (upcoming := next_occurrence(local, days, zone, after)) <= now:
@@ -654,12 +674,22 @@ def _advance(
     return due, upcoming
 
 
+def _last_offset(due: datetime, local: datetime, days: tuple[str, ...]) -> timezone:
+    """El desfase con el que `due` cae a la hora de `local` en uno de sus días."""
+    utc = due.replace(tzinfo=None)
+    for shift in (0, 1, -1):
+        wall = datetime.combine(utc.date() + timedelta(days=shift), local.time())
+        if timedelta(hours=-12) <= wall - utc <= timedelta(hours=14) and DAYS[wall.weekday()] in days:
+            return timezone(wall - utc)
+    return UTC
+
+
 def _prune(now: datetime) -> None:
     cut = now - KEEP
     with Session(get_engine()) as session:
         session.execute(delete(NoticeRecord).where(or_(
             col(NoticeRecord.seen_at) < cut,
-            col(NoticeRecord.seen_at).is_(None) & (col(NoticeRecord.due_at) < cut),
+            col(NoticeRecord.seen_at).is_(None) & (col(NoticeRecord.created_at) < cut),
         )))
         session.execute(delete(AutomationRecord).where(
             col(AutomationRecord.status) != "active", col(AutomationRecord.ended_at) < cut

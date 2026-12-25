@@ -131,6 +131,8 @@ TV = au.Viewer("home", frozenset({None}))
     {"kind": "timer", "in_s": 10**400},
     {"kind": "timer", "in_s": 367 * 86400},
     {"kind": "timer", "in_s": 5, "days": ["mon"]},
+    {"kind": "timer", "in_s": 5, "days": False},
+    {"kind": "timer", "in_s": 5, "days": ""},
     {"kind": "timer", "in_s": 5, "extra": 1},
     {"kind": "timer", "in_s": 5, "text": 3},
     {"kind": "timer", "in_s": 5, "text": "x" * 501},
@@ -340,7 +342,6 @@ async def test_a_crash_before_the_commit_leaves_nothing_and_fires_later(service,
 
 async def test_cancel_and_fire_at_once_never_both(service, db, clock):
     """Dos conexiones de verdad a la vez: o avisa o se cancela."""
-    outcomes = set()
     for n in range(12):
         row, _ = await _create(service, key=f"k{n}")
         clock.forward(minutes=10)
@@ -356,7 +357,6 @@ async def test_cancel_and_fire_at_once_never_both(service, db, clock):
 
         fired, cancelled = await asyncio.gather(asyncio.to_thread(fire), cancel())
         assert (fired is not None) != cancelled
-        outcomes.add(cancelled)
         stored = [r for r in _rows(db, NoticeRecord) if r.automation_id == row.id]
         assert len(stored) == (0 if cancelled else 1)
 
@@ -388,11 +388,40 @@ async def test_a_repeated_one_survives_a_home_without_timezone(service, db, cloc
     assert au.iso((await service.list_active(ANA))[0].next_at) == "2026-12-27T08:00:00Z"
 
 
+@pytest.mark.parametrize("zone, at, day", [
+    ("Europe/Madrid", "2026-12-28T00:30:00", "mon"),  # aún domingo en UTC
+    ("America/Los_Angeles", "2026-12-28T20:00:00", "mon"),  # ya martes en UTC
+    ("Pacific/Auckland", "2026-12-28T09:00:00", "mon"),  # +13, aún domingo
+])
+async def test_without_timezone_it_stays_on_its_day(service, db, clock, zone, at, day):
+    with Session(db) as s:
+        s.get_one(HomeRecord, "home").timezone = zone
+        s.commit()
+    row, _ = await _create(service, {"kind": "reminder", "text": "a", "at": at, "days": [day]})
+    with Session(db) as s:
+        s.get_one(HomeRecord, "home").timezone = None
+        s.commit()
+    clock.at = row.next_at
+    await service.tick()
+    assert (await service.list_active(ANA))[0].next_at == row.next_at + timedelta(days=7)
+
+
+async def test_a_retired_device_is_no_longer_named(service, db):
+    await _create(service)
+    with Session(db) as s:
+        s.get_one(ClientRecord, "ana-mac").retired_at = START
+        s.commit()
+    [row] = await service.list_active(ANA)
+    assert au.view_automation(row, "ana-phone")["device"] is None
+
+
 async def test_a_new_timezone_moves_what_goes_by_local_time(service, db, hub):
     await _create(service, {"kind": "reminder", "text": "a", "at": "2026-12-26T09:00:00"}, key="r")
     await _create(service, key="t")
     with Session(db) as s:
-        s.get_one(HomeRecord, "home").timezone = "America/New_York"
+        home = s.get_one(HomeRecord, "home")
+        home.timezone = "America/New_York"
+        au.move_to_timezone(s, home)
         s.commit()
     mac, tv = _open(hub, "ana-mac", "ana"), _open(hub, "tv")
     await service.timezone_changed("home")
@@ -509,11 +538,11 @@ async def test_what_the_gateway_must_say_aloud(service, clock):
     clock.forward(minutes=10)
     await service.tick()
     assert sorted(rung) == ["ana-mac", "ana-phone"]
-    [timer], [reminder] = await service.to_speak("ana-mac"), await service.to_speak("ana-phone")
+    [timer], [reminder] = await service.to_speak(ANA, "ana-mac"), await service.to_speak(ANA, "ana-phone")
     assert (au.spoken_text(timer), au.spoken_text(reminder)) == ("Ha terminado el temporizador", "pasta")
     assert await service.mark_seen(ANA, reminder.id, user_id=None, client_id="ana-phone")
     clock.forward(minutes=10)  # el temporizador ya no suena
-    assert await service.to_speak("ana-mac") == [] == await service.to_speak("ana-phone")
+    assert await service.to_speak(ANA, "ana-mac") == [] == await service.to_speak(ANA, "ana-phone")
 
 
 async def test_a_deactivated_person_gets_nothing_delivered(service, db, hub, clock):
@@ -571,6 +600,27 @@ async def test_two_devices_and_seen(service, db, hub, clock):
     assert record.seen_by_user_id == "ana" and record.seen_by_client_id in ("ana-mac", "ana-phone")
 
 
+async def test_unseen_notices_have_a_cap_per_owner(service, db, clock, monkeypatch):
+    monkeypatch.setattr(au, "MAX_UNSEEN", 2)
+    await _create(service, owner=None, client="tv", key="home")
+    for n in range(4):
+        await _create(service, {"kind": "timer", "in_s": 600 + n}, key=f"k{n}")
+    clock.forward(minutes=11)
+    await service.tick()
+    assert [au.iso(n.due_at) for n in await service.unseen(ANA)] == [
+        "2026-12-25T18:10:00Z", "2026-12-25T18:10:02Z", "2026-12-25T18:10:03Z"]
+    assert len(await service.unseen(TV)) == 1
+
+
+async def test_what_others_have_is_not_even_read(service, clock, monkeypatch):
+    await _create(service)
+    clock.forward(minutes=10)
+    await service.tick()
+    looked = []
+    monkeypatch.setattr(au, "_ring_device", lambda _, notice: looked.append(notice.id))
+    assert await service.unseen(BEA) == [] == looked
+
+
 async def test_cleanup_after_thirty_days(service, db, clock):
     await _create(service, key="fired")
     cancelled, _ = await _create(service, key="cancelled")
@@ -611,6 +661,8 @@ async def test_the_text_is_in_no_log_nor_audit(service, db, clock, caplog):
     [notice] = await service.unseen(ANA)
     await service.mark_seen(ANA, notice.id, user_id="ana", client_id="ana-mac")
     [event] = _rows(db, AuditEventRecord)
-    assert (event.action, event.resource_id, event.effect) == ("automations.fired", row.id, "allow")
+    # Un admin la lee: de algo privado, ni quién ni cuál.
+    assert (event.action, event.effect) == ("automations.fired", "allow")
+    assert event.resource_id is event.user_id is event.conversation_id is None
     assert SECRET not in event.model_dump_json() and SECRET not in caplog.text
     assert row.id in caplog.text
