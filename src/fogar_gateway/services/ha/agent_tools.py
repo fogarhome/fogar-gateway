@@ -28,6 +28,7 @@ from functools import partial
 from typing import Final
 
 from fogar_gateway.db.models import DEFAULT_HOME_ID
+from fogar_gateway.services.authz import Actor
 from fogar_gateway.services.ha import actions as catalog
 from fogar_gateway.services.ha import control, store
 from fogar_gateway.services.ha.home import HomeAssistantHome
@@ -208,14 +209,14 @@ def _visible(entity: dict, kind: ActorKind, override: Override | None) -> bool:
 
 
 def _verdict(
-    kind: ActorKind, entity: dict, spec: catalog.ActionSpec, override: Override | None
+    who: Actor, entity: dict, spec: catalog.ActionSpec, override: Override | None
 ) -> tuple[CheckDecision, str | None]:
     """What an action on a visible entity means for the speaker, through the agent: `allow` for an
     everyday act the policy allows, `approval` for anything sensitive (the agent ceiling: never
     `allow`, whoever speaks; who approves is checked again when it runs), `deny` with the policy's
     reason otherwise (a blocked entity, not exposed, the policy failing)."""
     decision = safe_decide(
-        kind, catalog.level_of(spec, entity), control.exposed(entity), override,
+        who, catalog.level_of(spec, entity), control.exposed(entity), override,
         security=security_floor(spec.domain, spec.action, entity.get("device_class")),
     )
     if decision.kind == "deny" and decision.reason != "delicate_requires_admin":
@@ -361,7 +362,7 @@ def _actions(view: _View, entity: dict) -> list[dict]:
     override = view.overrides.get(entity["entity_id"])
     out = []
     for spec in catalog.available(entity):
-        decision, _ = _verdict(view.req.kind, entity, spec, override)
+        decision, _ = _verdict(view.req.who, entity, spec, override)
         row: dict[str, object] = {"action": spec.action, "decision": decision}
         if spec.params:
             row["params"] = list(spec.params)
@@ -449,7 +450,7 @@ async def check_act(home: HomeAssistantHome, call: GatewayCall) -> CheckResult:
     except ToolFailure as e:
         return CheckResult("deny", reason=e.code)
     decision, reason = _verdict(
-        view.req.kind, entity, spec, view.overrides.get(entity["entity_id"])
+        view.req.who, entity, spec, view.overrides.get(entity["entity_id"])
     )
     if decision != "approval":
         return CheckResult(decision, reason=reason)
@@ -472,7 +473,7 @@ async def check_act(home: HomeAssistantHome, call: GatewayCall) -> CheckResult:
 async def act(home: HomeAssistantHome, call: GatewayCall) -> dict:
     # Decided again from the real arguments, with the copy and visibility of NOW (C7).
     view, entity, spec, _ = await _target(home, call)
-    decision, _ = _verdict(view.req.kind, entity, spec, view.overrides.get(entity["entity_id"]))
+    decision, _ = _verdict(view.req.who, entity, spec, view.overrides.get(entity["entity_id"]))
     if decision == "approval":
         if call.approver is None:
             raise ToolFailure("not_approved")  # HA is not touched

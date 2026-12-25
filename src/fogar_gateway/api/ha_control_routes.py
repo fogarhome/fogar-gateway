@@ -52,7 +52,6 @@ from fogar_gateway.services.ha.home import HomeAssistantHome
 from fogar_gateway.services.ha.policy import (
     Decision,
     Override,
-    actor_kind,
     kind_of,
     safe_decide,
     security_floor,
@@ -205,6 +204,7 @@ async def post_action(
 async def get_controls(
     request: Request,
     principal: Principal = Depends(require_any_scope(HOME_READ, HOME_CONTROL)),
+    who: Actor = Depends(current_actor),
 ) -> dict:
     home: HomeAssistantHome = request.app.state.ha_home
     if home.status != "ready":
@@ -212,7 +212,7 @@ async def get_controls(
     overrides = await asyncio.to_thread(store.overrides, _home_id(principal))
     if home.status != "ready":  # it changed while the DB was being read
         raise _unavailable(home)
-    actor = actor_kind(principal)
+    kind = kind_of(who)
     # Whoever sees the house without `home:control` cannot act: the same the `POST` would say,
     # without evaluating the policy: every row comes out `deny missing_scope` in the response (a
     # 200, not an access denied: it leaves no audit row).
@@ -225,14 +225,14 @@ async def get_controls(
             continue
         override = overrides.get(entity_id)
         exposed = control.exposed(entity)
-        if actor == "limited" and exposed is not True:
+        if kind == "limited" and exposed is not True:
             continue  # as `/home/ha/home` and the stream: what is not exposed does not exist for them
         rows = []
         for spec in specs:
             level = catalog.level_of(spec, entity)
             decision = (
                 safe_decide(
-                    actor, level, exposed, override,
+                    who, level, exposed, override,
                     security=security_floor(spec.domain, spec.action, entity.get("device_class")),
                 )
                 if can_act else Decision("deny", MISSING_SCOPE)

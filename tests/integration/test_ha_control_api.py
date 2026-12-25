@@ -519,13 +519,14 @@ async def test_cut_listener_ends_its_stream(monkeypatch):
 
     from fogar_gateway.api import ha_home_routes
     from fogar_gateway.api.deps import Caller
+    from fogar_gateway.models.schemas import Client
     from fogar_gateway.services import events as ev
     from fogar_gateway.services.ha.home import HomeAssistantHome
 
     monkeypatch.setattr(ev, "STREAM_MAX_S", 5.0)
     home = HomeAssistantHome()
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(ha_home=home)))
-    caller = Caller(device=SimpleNamespace(id="tele", scopes=frozenset({"home:read"})))
+    caller = Caller(Client(id="tele", key_hash="h", is_active=True, scopes=frozenset({"home:read"})))
     stream = (await ha_home_routes.get_stream(request, caller)).body_iterator
     await anext(stream)  # retry
     await anext(stream)  # status

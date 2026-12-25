@@ -10,9 +10,27 @@ import pytest
 from fogar_gateway.api.deps import Caller, Machine
 from fogar_gateway.db.models import MembershipRecord, UserRecord
 from fogar_gateway.models.schemas import Client
+from fogar_gateway.services.authz import Actor
 from fogar_gateway.services.ha import policy
-from fogar_gateway.services.ha.policy import Decision, actor_kind, decide, safe_decide
+from fogar_gateway.services.ha.policy import Decision, actor_kind
+from fogar_gateway.services.scopes import ALL_SCOPES
 from fogar_gateway.services.stats import gateway_stats
+
+WHO = {
+    "machine": Actor("system", "owner", None, None, None, ALL_SCOPES, "http", ""),
+    "admin": Actor("person", "admin", None, None, None, frozenset({"home:admin"}), "http", ""),
+    "limited": Actor("unknown", "member", None, None, None, frozenset(), "http", ""),
+    "otro": Actor("otro", "owner", None, None, None, ALL_SCOPES, "http", ""),  # type: ignore[arg-type]
+}
+
+
+def decide(actor, *args, **kwargs):
+    return policy.decide(WHO[actor], *args, **kwargs)
+
+
+def safe_decide(actor, *args, **kwargs):
+    return policy.safe_decide(WHO[actor], *args, **kwargs)
+
 
 # ── La política vieja, congelada ────────────────────────────────────────────────────────────
 OldActorKind = Literal["machine", "admin", "limited"]
@@ -56,15 +74,14 @@ def test_the_view_covers_the_whole_old_table():
     assert len(list(product(ACTORS, LEVELS, EXPOSED, OVERRIDES))) == 225
 
 
-def test_invalid_actor_or_override_still_raises_and_safe_decide_denies():
-    # Una entrada inválida levanta (como antes) y `safe_decide` la convierte en deny `policy_error`.
-    # La única diferencia con la política vieja: con un actor inválido y `blocked` a la vez, el
-    # actor se valida primero (deny `policy_error` en vez de `entity_blocked`); ambos son deny.
-    for bad in (("otro", "everyday", True, None), ("admin", "everyday", True, "raro")):
-        with pytest.raises(ValueError):
-            decide(*bad)
-        assert safe_decide(*bad) == Decision("deny", "policy_error")
-    assert gateway_stats.snapshot()["home_assistant"]["policy_errors"] == 2
+def test_invalid_actor_or_override_is_a_policy_error_deny():
+    # Un ajuste inválido levanta (como antes) y `safe_decide` lo convierte en deny; un tipo de actor
+    # inválido ya lo deniega `authorize`.
+    with pytest.raises(ValueError):
+        decide("admin", "everyday", True, "raro")
+    assert safe_decide("admin", "everyday", True, "raro") == Decision("deny", "policy_error")
+    assert gateway_stats.snapshot()["home_assistant"]["policy_errors"] == 1
+    assert decide("otro", "everyday", True, None) == Decision("deny", "policy_error")
 
 
 def _caller(scopes, role=None) -> Caller:

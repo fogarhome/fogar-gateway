@@ -3,6 +3,7 @@ falla cerrado."""
 
 import inspect
 import logging
+from dataclasses import replace
 from itertools import product
 
 import pytest
@@ -10,9 +11,27 @@ import pytest
 from fogar_gateway.api.deps import Caller, Machine
 from fogar_gateway.db.models import MembershipRecord, UserRecord
 from fogar_gateway.models.schemas import Client
+from fogar_gateway.services.authz import Actor
 from fogar_gateway.services.ha import policy
-from fogar_gateway.services.ha.policy import Decision, actor_kind, decide, safe_decide
+from fogar_gateway.services.ha.policy import Decision, actor_kind
+from fogar_gateway.services.scopes import ALL_SCOPES
 from fogar_gateway.services.stats import gateway_stats
+
+WHO = {
+    "machine": Actor("system", "owner", None, None, None, ALL_SCOPES, "http", ""),
+    "admin": Actor("person", "admin", None, None, None, frozenset({"home:admin"}), "http", ""),
+    "limited": Actor("unknown", "member", None, None, None, frozenset(), "http", ""),
+    "otro": Actor("otro", "owner", None, None, None, ALL_SCOPES, "http", ""),  # type: ignore[arg-type]
+}
+
+
+def decide(actor, *args, **kwargs):
+    return policy.decide(WHO[actor], *args, **kwargs)
+
+
+def safe_decide(actor, *args, **kwargs):
+    return policy.safe_decide(WHO[actor], *args, **kwargs)
+
 
 ACTORS = ("machine", "admin", "limited")
 LEVELS = ("everyday", "delicate")
@@ -216,3 +235,21 @@ def test_security_cover_tables_match_the_catalog():
 
     assert policy._SECURITY_COVERS == actions._DELICATE_COVER_CLASSES
     assert policy._SECURITY_COVER_ACTIONS == actions._DELICATE_COVER_ACTIONS
+
+
+def test_a_custom_role_reaches_the_policy_of_the_house():
+    """La casa decide con la persona real, no con «admin o limitado»: su lista de acciones cuenta."""
+    base = Actor("person", "member", "home", "u1", "phone", frozenset({"home:admin"}), "agent", "t")
+    guard = replace(base, actions=frozenset({"ha.entity.act", "ha.entity.act.delicate"}))
+    nobody = replace(base, actions=frozenset())
+    assert policy.decide(guard, "delicate", False, None).kind == "confirm" and policy.kind_of(guard) == "admin"
+    assert policy.decide(nobody, "everyday", True, None).kind == "deny" and policy.kind_of(nobody) == "limited"
+
+
+def test_the_audited_reason_tells_a_missing_scope_from_a_missing_role():
+    """Un dueño en un aparato sin `home:admin`: el cliente ve lo mismo; la auditoría, el motivo exacto."""
+    owner = Actor("person", "owner", "home", "u1", "phone", frozenset({"home:control"}), "http", "t")
+    for who, reason in ((owner, "missing_scope"), (replace(owner, role="member"), "insufficient_role")):
+        decision = policy.decide(who, "delicate", True, None)
+        assert decision.reason == "delicate_requires_admin"
+        assert decision.fine is not None and decision.fine.reason == reason
