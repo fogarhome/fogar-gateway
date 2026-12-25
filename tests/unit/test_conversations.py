@@ -12,7 +12,7 @@ from sqlmodel import Session, SQLModel, create_engine
 
 from fogar_gateway.api.deps import open_conversation
 from fogar_gateway.core.config import settings
-from fogar_gateway.db.models import ClientRecord, ConversationRecord
+from fogar_gateway.db.models import DEFAULT_HOME_ID, ClientRecord, ConversationRecord, HomeRecord
 from fogar_gateway.services import conversations as conv_mod
 from fogar_gateway.services.auth import hash_key
 from fogar_gateway.services.authz import ACTIONS, Actor
@@ -603,6 +603,30 @@ async def test_a_default_session_moves_to_the_new_day(service, clock):
     assert session.current.day == date(2026, 11, 15)
     assert moves == [(first.id, session.id)]
     assert session.id_for_key(first.session_key) == first.id  # ayer sigue en el índice
+
+
+async def test_the_day_follows_the_home_timezone(service, monkeypatch):
+    """El servidor va en UTC y la casa no: el corte es a las 5 de la casa."""
+    import time
+
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    try:
+        monkeypatch.setattr(conv_mod, "_now", lambda: datetime(2026, 7, 15, 3, 30))
+        first = await service.default_for("tv", "main")
+        assert first.day == date(2026, 7, 14)
+        with Session(service._get_engine()) as s:
+            home = s.get(HomeRecord, DEFAULT_HOME_ID)
+            home.timezone = "Europe/Madrid"  # allí son las 5:30
+            s.add(home)
+            s.commit()
+        session = SessionConversation(first, explicit=False, service=service)
+        await session.refresh()
+        assert session.current.day == date(2026, 7, 15)
+        assert await service.default_for("tv", "main") == session.current
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 @pytest.mark.parametrize("make", ["created", "explicit_default"])

@@ -240,7 +240,7 @@ def test_each_person_talks_to_their_agent_and_the_home_to_its_own(
 
     r = http.patch("/home", json={"agent": "A"}, headers=admin_headers)
     assert r.status_code == 200 and r.json() == {"id": "home", "name": "Mi hogar", "agent": "a",
-                                           "notify_client_id": None}
+                                           "notify_client_id": None, "timezone": None}
     assert http.post("/conversations", json={}, headers=sito).json()["agent"] == "a"
     with Session(db_engine) as s:
         tv = ClientRecord(name="Tele", key_hash="h-tv")
@@ -268,7 +268,22 @@ def test_home_patch_validates(http, admin_headers):
     assert http.patch("/home", json={"name": None}, headers=admin_headers).status_code == 422
     assert http.patch("/home", json={"x": 1}, headers=admin_headers).status_code == 422
     r = http.patch("/home", json={"name": "Casa", "agent": None}, headers=admin_headers)
-    assert r.json() == {"id": "home", "name": "Casa", "agent": None, "notify_client_id": None}
+    assert r.json() == {"id": "home", "name": "Casa", "agent": None, "notify_client_id": None, "timezone": None}
+
+
+def test_home_timezone_is_empty_until_chosen_and_validated(http, admin_headers):
+    def patch(value):
+        return http.patch("/home", json={"timezone": value}, headers=admin_headers)
+
+    assert http.get("/home", headers=admin_headers).json()["timezone"] is None
+    assert patch("Europe/Madrid").json()["timezone"] == "Europe/Madrid"
+    # Una carpeta, una ruta, otras mayúsculas, vacío: nada cambia.
+    for bad in ("Europe", "../etc/passwd", "/etc/localtime", "europe/madrid", "", "CET-1", "x\0"):
+        r = patch(bad)
+        assert (r.status_code, r.json()["detail"]) == (422, "invalid_timezone"), bad
+    assert patch(3).status_code == 422
+    assert patch(None).json()["detail"] == "null_not_allowed"
+    assert http.get("/home", headers=admin_headers).json()["timezone"] == "Europe/Madrid"
 
 
 @pytest.mark.parametrize("method, path, body", [
