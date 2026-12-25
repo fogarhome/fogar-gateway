@@ -217,6 +217,7 @@ async def open_conversation(
     await enforce(actor, action, Resource(
         "conversation", conversation.id,
         home_id=conversation.home_id, owner_user_id=conversation.owner_user_id,
+        agent=conversation.agent.lower(),
     ))
     if actor.kind != "system":
         service.index.add(conversation)

@@ -41,11 +41,13 @@ RETAIN_SHORT_DAYS: Final = 30  # operate/read permitido (el del agente)
 DENY_ROWS_PER_MINUTE: Final = 30
 AUDIT_PRUNE_EVERY_S: Final = 86_400
 # `role`/`was_role`/`active`/`scopes_*`: el delta de una persona o un aparato (nunca nombres);
+# `agents`/`was_agents`: los ids de los agentes que puede usar una persona (`*` = todos);
 # `pairing_id`: el código de emparejamiento usado; `stt_provider`, `tts_provider`, `stt_fallback`,
 # `stt_address`, `tts_address`: los valores NUEVOS de ajustes de voz que cambia un guardado desde el
 # dashboard (proveedor y `host:puerto`, nunca un secreto).
 DETAIL_KEYS: Final = frozenset({
     "origin", "fp", "suppressed", "role", "was_role", "active", "scopes_added", "scopes_removed",
+    "agents", "was_agents",
     "pairing_id", "stt_provider", "tts_provider", "stt_fallback", "stt_address", "tts_address",
 })
 SUPPRESSED_ACTION: Final = "audit.deny.suppressed"
@@ -103,7 +105,7 @@ def _detail(detail: Mapping[str, Any] | None) -> str | None:
     if not detail:
         return None
     kept = {
-        k: (v[: _SCOPES_MAX if k.startswith("scopes_") else _DETAIL_VALUE_MAX] if isinstance(v, str) else v)
+        k: (v[: _SCOPES_MAX if k.startswith("scopes_") or k in ("agents", "was_agents") else _DETAIL_VALUE_MAX] if isinstance(v, str) else v)
         for k, v in detail.items()
         if k in DETAIL_KEYS and isinstance(v, str | int | bool)
     }
@@ -238,21 +240,26 @@ def foreign_conversations(
     session: Session, viewer: Actor, ids: Collection[str]
 ) -> Callable[[str | None], bool]:
     """¿Es `conversation_id` una conversación privada de otra persona (o una que ya no existe: no se
-    puede probar que no lo fuera)? Para enmascarar sus ids en lo que lee un admin (`/home/audit`,
+    puede probar que no lo fuera), o una común con un agente que quien mira no puede usar? Para enmascarar sus ids en lo que lee un admin (`/home/audit`,
     `/home/tools/calls`): el mismo criterio en los dos sitios. La máquina las ve todas."""
-    owners: dict[str, str | None] = {}
+    seen: set[str] = set()
     if ids and viewer.kind != "system":
         found = session.exec(
-            select(ConversationRecord.id, ConversationRecord.owner_user_id).where(
+            select(ConversationRecord.id, ConversationRecord.owner_user_id, ConversationRecord.agent).where(
                 col(ConversationRecord.id).in_(ids)
             )
         ).all()
-        owners = dict(found)
+        seen = {
+            cid
+            for cid, owner, agent in found
+            if (owner is None and (viewer.agents is None or agent.lower() in viewer.agents))
+            or (owner is not None and owner == viewer.user_id)
+        }
 
     def foreign(conversation_id: str | None) -> bool:
         if conversation_id is None or viewer.kind == "system":
             return False
-        return conversation_id not in owners or owners[conversation_id] not in (None, viewer.user_id)
+        return conversation_id not in seen
 
     return foreign
 

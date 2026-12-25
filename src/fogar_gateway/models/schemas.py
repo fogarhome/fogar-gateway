@@ -24,6 +24,8 @@ class Client(BaseModel):
     home_id: str = "home"
     # 5.0 (#410): los efectivos ahora, lo concedido ∩ el tope de hoy (services/scopes.py).
     scopes: frozenset[str] = frozenset()
+    # Los agentes que puede usar ahora: los de su persona ∩ los del aparato. None = todos.
+    agents: frozenset[str] | None = None
 
     model_config = ConfigDict(extra="allow")
 

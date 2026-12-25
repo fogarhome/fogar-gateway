@@ -116,12 +116,17 @@ def authorize(actor: Actor, action: Action, resource: Resource | None = None) ->
 
 def _sees_conversation(actor: Actor, resource: Resource) -> bool:
     """`visible_to`: las del hogar las ve toda persona o aparato de ese hogar; una privada, solo su
-    dueño (ni un admin)."""
-    return (
-        actor.home_id is not None
-        and resource.home_id == actor.home_id
-        and resource.owner_user_id in (None, actor.user_id)
-    )
+    dueño (ni un admin). Con los agentes limitados, además, la de un agente que no puede usar no
+    existe para él, salvo que sea suya (la lee, no la continúa). Sin saber su agente, no se ve."""
+    if (
+        actor.home_id is None
+        or resource.home_id != actor.home_id
+        or resource.owner_user_id not in (None, actor.user_id)
+    ):
+        return False
+    # Un aparato del hogar no tiene conversaciones suyas: `None == None` no cuenta.
+    own = actor.user_id is not None and resource.owner_user_id == actor.user_id
+    return own or actor.agents is None or resource.agent in actor.agents
 
 
 def usable_levels(actor: Actor) -> list[Level]:
@@ -151,7 +156,8 @@ def device_actor(device: Client, channel: Channel, trace_id: str) -> Actor:
     La auditoría de un corte lo anota como `member`."""
     kind: ActorKind = "person" if device.user_id is not None else "unknown"
     return Actor(
-        kind, MEMBER, device.home_id, device.user_id, device.id, device.scopes, channel, trace_id
+        kind, MEMBER, device.home_id, device.user_id, device.id, device.scopes, channel, trace_id,
+        agents=device.agents,
     )
 
 
@@ -177,5 +183,9 @@ def actor_from_principal(
         return Actor(
             "person", role if role in _ROLES else MEMBER,  # type: ignore[arg-type]
             device.home_id, device.user_id, device.id, device.scopes, channel, trace_id,
+            agents=device.agents,
         )
-    return Actor("unknown", MEMBER, device.home_id, None, device.id, device.scopes, channel, trace_id)
+    return Actor(
+        "unknown", MEMBER, device.home_id, None, device.id, device.scopes, channel, trace_id,
+        agents=device.agents,
+    )

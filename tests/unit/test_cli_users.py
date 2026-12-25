@@ -32,17 +32,37 @@ def test_list_shows_roles_and_the_shared_agent_warning(use_api):
 
 def test_add_reads_the_password_from_stdin_never_from_an_argument(use_api, no_tty):
     fake = use_api(FakeApi({("POST", "/home/users"): {**ANA, "role": "admin"}}))
-    r = run("users", "add", "Ana", "--role", "admin", "--agent", "ana", input="contraseña larga\n")
+    r = run("users", "add", "Ana", "--role", "admin", "--agent", "ana", "--allow-agent", "ana",
+            "--allow-agent", "casa", input="contraseña larga\n")
     assert r.exit_code == 0, r.output
     assert fake.calls == [("POST", "/home/users", {
         "username": "Ana", "display_name": "Ana", "role": "admin", "password": "contraseña larga",
-        "agent": "ana"})]
+        "agent": "ana", "allowed_agents": ["ana", "casa"]})]
     assert "contraseña larga" not in r.output
 
 
 def test_add_without_a_password_is_an_error(use_api, no_tty):
     use_api(FakeApi({}))
     assert run("users", "add", "ana", input="").exit_code == 2
+
+
+def test_add_makes_you_choose_the_agents(use_api, no_tty):
+    fake = use_api(FakeApi({("POST", "/home/users"): ANA}))
+    r = run("users", "add", "ana", input="contraseña larga\n")
+    assert r.exit_code == 2 and "--all-agents" in r.output and fake.calls == []
+    both = run("users", "add", "ana", "--all-agents", "--allow-agent", "a", input="contraseña larga\n")
+    assert both.exit_code == 2 and fake.calls == []
+    for extra in (["--all-agents"], ["--role", "owner"]):  # un dueño los tiene todos
+        assert run("users", "add", "ana", *extra, input="contraseña larga\n").exit_code == 0
+        assert fake.calls[-1][2]["allowed_agents"] is None
+
+
+def test_edit_the_agents(use_api):
+    fake = use_api(FakeApi({**LIST, ("PATCH", "/home/users/u-ana"): ANA}))
+    assert run("users", "edit", "ana", "--agent", "a", "--allow-agent", "a").exit_code == 0
+    assert ("PATCH", "/home/users/u-ana", {"agent": "a", "allowed_agents": ["a"]}) in fake.calls
+    assert run("users", "edit", "ana", "--all-agents").exit_code == 0
+    assert ("PATCH", "/home/users/u-ana", {"allowed_agents": None}) in fake.calls
 
 
 def test_reset_password_finds_by_username(use_api, no_tty):

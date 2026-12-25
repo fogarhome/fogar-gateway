@@ -256,6 +256,7 @@ class PairRequest(BaseModel):
 # Sesión de usuario (M20)
 # ---------------------------------------------------------------------------
 
+AgentList = Annotated[list[AgentName], Field(max_length=100)]
 Username = Annotated[
     str, StringConstraints(strip_whitespace=True, to_lower=True, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 ]
@@ -269,16 +270,19 @@ class UserCreate(BaseModel):
     password: Password
     role: Role = MEMBER
     agent: AgentName | None = None
+    # Sin valor por defecto a propósito: quien da de alta elige (null = todos), nunca por descuido.
+    allowed_agents: AgentList | None
 
 
 class UserUpdate(BaseModel):
-    """Solo lo que llega cambia; `agent: null` vuelve al del hogar."""
+    """Solo lo que llega cambia; `agent: null` vuelve al del hogar y `allowed_agents: null`, a todos."""
 
     model_config = ConfigDict(extra="forbid")
 
     display_name: _Name | None = None
     role: Role | None = None
     agent: AgentName | None = None
+    allowed_agents: AgentList | None = None
     is_active: bool | None = None
 
 

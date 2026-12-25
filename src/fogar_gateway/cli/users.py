@@ -22,6 +22,7 @@ COLUMNS = [
     ("NOMBRE", "display_name"),
     ("ROL", "role_name"),
     ("AGENTE", "agent_text"),
+    ("PUEDE USAR", "allowed_text"),
     ("ACTIVO", "is_active"),
 ]
 
@@ -29,8 +30,18 @@ SHARED_NOTE = ("* comparte agente con otra persona: su memoria es común aunque 
                "sean privadas.")
 
 
+def _agents(allow: tuple[str, ...], all_agents: bool) -> list[str] | None:
+    if allow and all_agents:
+        raise api.ApiError("--allow-agent y --all-agents no van juntos.", 2)
+    return None if all_agents else list(allow)
+
+
 def _out(ctx: click.Context) -> Out:
     return Out(ctx.find_root().obj["json"])
+
+
+def _allowed_text(agents: list[str] | None) -> str:
+    return "todos" if agents is None else ", ".join(agents) or "ninguno"
 
 
 def _stdin_isatty() -> bool:
@@ -78,7 +89,8 @@ def list_(ctx: click.Context) -> None:
         return
     out.table(COLUMNS, [
         {**r, "role_name": ROLE_NAMES.get(r["role"], r["role"]),
-         "agent_text": f"{r.get('effective_agent') or '?'}{' *' if r.get('agent_shared') else ''}"}
+         "agent_text": f"{r.get('effective_agent') or '?'}{' *' if r.get('agent_shared') else ''}",
+         "allowed_text": _allowed_text(r.get("allowed_agents"))}
         for r in rows
     ])
     if any(r.get("agent_shared") for r in rows):
@@ -90,12 +102,19 @@ def list_(ctx: click.Context) -> None:
 @click.option("--name", "display_name", help="Nombre visible (por defecto, el de usuario).")
 @click.option("--role", type=click.Choice(ROLES), default=MEMBER, show_default=True)
 @click.option("--agent", help="Agente que la atiende (por defecto, el de lo común).")
+@click.option("--allow-agent", "allow", multiple=True, metavar="AGENT",
+              help="Solo puede usar este agente (repetible).")
+@click.option("--all-agents", is_flag=True, help="Puede usar todos los agentes.")
 @click.pass_context
 def add(ctx: click.Context, username: str, display_name: str | None, role: str,
-        agent: str | None) -> None:
+        agent: str | None, allow: tuple[str, ...], all_agents: bool) -> None:
     """Da de alta a una persona; la contraseña, oculta o por stdin."""
+    if not allow and not all_agents and role != OWNER:
+        raise api.ApiError("Di qué agentes puede usar: --allow-agent AGENT (repetible) o "
+                           "--all-agents.", 2)
+    allowed = _agents(allow, all_agents or (role == OWNER and not allow))
     body: dict[str, Any] = {"username": username, "display_name": display_name or username,
-                            "role": role, "password": _password()}
+                            "role": role, "allowed_agents": allowed, "password": _password()}
     if agent:
         body["agent"] = agent
     data = api.from_context(ctx).request("POST", "/home/users", body)
@@ -123,10 +142,13 @@ def _patch(ctx: click.Context, ref: str, body: dict[str, Any], done: str) -> Non
 @click.option("--role", type=click.Choice(ROLES))
 @click.option("--agent", help="Agente que la atiende.")
 @click.option("--common-agent", is_flag=True, help="Que la atienda el agente de lo común.")
+@click.option("--allow-agent", "allow", multiple=True, metavar="AGENT",
+              help="Solo puede usar este agente (repetible; sustituye a los de antes).")
+@click.option("--all-agents", is_flag=True, help="Puede usar todos los agentes.")
 @click.pass_context
 def edit(ctx: click.Context, ref: str, display_name: str | None, role: str | None,
-         agent: str | None, common_agent: bool) -> None:
-    """Cambia el nombre, el rol o el agente de una persona."""
+         agent: str | None, common_agent: bool, allow: tuple[str, ...], all_agents: bool) -> None:
+    """Cambia el nombre, el rol o los agentes de una persona."""
     if agent and common_agent:
         raise api.ApiError("--agent y --common-agent no van juntos.", 2)
     body: dict[str, Any] = {}
@@ -138,6 +160,8 @@ def edit(ctx: click.Context, ref: str, display_name: str | None, role: str | Non
         body["agent"] = agent
     if common_agent:
         body["agent"] = None
+    if allow or all_agents:
+        body["allowed_agents"] = _agents(allow, all_agents)
     if not body:
         raise api.ApiError("Nada que cambiar: indica al menos una opción.", 2)
     _patch(ctx, ref, body, "«{username}» actualizado.")

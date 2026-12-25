@@ -150,7 +150,8 @@ async def list_conversations(
     principal: Principal = Depends(require_scope(CONVERSATIONS_READ)),
 ) -> list[ConversationResponse]:
     rows = await request.app.state.conversations.list_rows(
-        client_id, visible_to=_visible_to(principal)
+        client_id, visible_to=_visible_to(principal),
+        agents=principal.device.agents if isinstance(principal, Caller) else None,
     )
     cache = request.app.state.conversation_titles
     titles = await cache.get(request.app.state.openclaw) if rows else {}
@@ -429,6 +430,9 @@ async def _send(
     uno transitorio suscrito hasta el ack. Sin `await` entre crear el canal y suscribirse."""
     if not text.strip():
         raise HTTPException(status_code=422, detail="empty_message")
+    # Con la configuración de esta petición: la del `/events` abierto puede ser la de antes.
+    if not ev.agent_allowed(config, conversation.session_key):
+        raise HTTPException(status_code=403, detail="agent_not_permitted")
     hub = request.app.state.channel_hub
     channel = hub.get_or_create(conversation)
     device = request.app.state.events.device(caller.device.id)
@@ -440,8 +444,6 @@ async def _send(
             raise HTTPException(status_code=503, detail="not_sent")
         sender = transient
     try:
-        if not sender.agent_allowed(channel.session_key):
-            raise HTTPException(status_code=403, detail="agent_not_permitted")
         try:
             # Detrás de un /v1 en marcha (`send_exclusive`) espera su turno: con tope.
             async with asyncio.timeout(settings.TURN_TIMEOUT_S):

@@ -21,7 +21,7 @@ def http(mock_services, mock_registry, monkeypatch):
 
 def _create(http, headers, username, role="member", **extra):
     body = {"username": username, "display_name": username.title(), "password": PW, "role": role,
-            **extra}
+            "allowed_agents": None, **extra}
     return http.post("/home/users", json=body, headers=headers)
 
 
@@ -74,7 +74,7 @@ def test_the_last_owner_cannot_go(http, admin_headers, owner_id):
     r = http.delete(f"/home/users/{owner_id}", headers=admin_headers)
     assert r.status_code == 409
     second = _create(http, admin_headers, "pilar", "owner").json()["id"]
-    assert http.patch(f"/home/users/{owner_id}", json={"role": "admin"},
+    assert http.patch(f"/home/users/{owner_id}", json={"role": "admin", "allowed_agents": None},
                       headers=admin_headers).status_code == 200
     assert http.delete(f"/home/users/{second}", headers=admin_headers).status_code == 409
 

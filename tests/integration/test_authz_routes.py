@@ -45,7 +45,8 @@ def _text(rows) -> str:
 def _new_user(client, headers, name="nueva", role="member"):
     r = client.post(
         "/home/users",
-        json={"username": name, "display_name": name.title(), "password": PASSWORD, "role": role},
+        json={"username": name, "display_name": name.title(), "password": PASSWORD, "role": role,
+              "allowed_agents": None},
         headers=headers,
     )
     assert r.status_code == 201, r.text
@@ -70,7 +71,7 @@ def test_a_manage_change_leaves_its_row_with_the_delta_and_no_personal_data(clie
         ("home.users.delete", "allow", "manage", "person", uid),
     ]
     assert [json.loads(r.detail) if r.detail else None for r in rows] == [
-        {"role": "member"}, {"active": False, "role": "admin", "was_role": "member"},
+        {"role": "member", "agents": "*"}, {"active": False, "role": "admin", "was_role": "member"},
         {"was_role": "admin"},
     ]
     # Quién fue: la dueña, por su móvil. Y de la persona, solo su id: nada de nombres ni claves.
@@ -119,7 +120,8 @@ def test_if_the_row_cannot_be_written_the_change_does_not_happen(
     monkeypatch.setattr(audit, "_row", _boom)  # lo que `add_audit` usa: sin fila, sin cambio
     call = {
         "create_user": lambda: client.post("/home/users", json={
-            "username": "tercera", "display_name": "T", "password": PASSWORD}, headers=admin_headers),
+            "username": "tercera", "display_name": "T", "password": PASSWORD,
+            "allowed_agents": None}, headers=admin_headers),
         "update_user": lambda: client.patch(f"/home/users/{uid}", json={"display_name": "Cambiado"},
                                             headers=admin_headers),
         "delete_user": lambda: client.delete(f"/home/users/{uid}", headers=admin_headers),
@@ -184,7 +186,7 @@ def test_an_admin_cannot_touch_an_owner_and_the_deny_keeps_its_fine_reason(clien
     admin_id = _add_user(db_engine, "otra-admin", "admin")
     admin = _add(db_engine, "movil-otra-admin", SCOPES_ADMIN, admin_id)
     owner_id = world["owner_id"]
-    body = {"username": "x", "display_name": "X", "password": PASSWORD}
+    body = {"username": "x", "display_name": "X", "password": PASSWORD, "allowed_agents": None}
     for r in (
         client.patch(f"/home/users/{owner_id}", json={"display_name": "X"}, headers=admin),
         client.put(f"/home/users/{owner_id}/password", json={"password": "una frase larga"}, headers=admin),

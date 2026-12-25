@@ -375,6 +375,8 @@ export interface UserRow {
   role: UserRole
   /** El suyo; `null`, el de lo común. */
   agent: string | null
+  /** Los que puede usar; `null`, todos. */
+  allowed_agents: string[] | null
   is_active: boolean
   created_at: string
   /** El que la atiende de verdad (el suyo, el del hogar o la cascada). */
@@ -389,6 +391,8 @@ export interface UserInput {
   password?: string
   role?: UserRole
   agent?: string | null
+  /** Obligatorio al dar de alta: `null` son todos. */
+  allowed_agents?: string[] | null
   is_active?: boolean
 }
 

@@ -882,7 +882,7 @@ def test_answers_create_the_owner(gw, tmp_path):
     owner = {"username": "ana", "display_name": "Ana", "password": "contraseña larga"}
     r = onboard(write_answers(tmp_path, owner=owner))
     assert r.exit_code == 0, r.output
-    assert ("POST", "/home/users", {**owner, "role": "owner"}) in gw.api.calls
+    assert ("POST", "/home/users", {**owner, "role": "owner", "allowed_agents": None}) in gw.api.calls
     assert "contraseña larga" not in r.output
     assert "tu usuario «ana»" in r.output
 
@@ -922,7 +922,7 @@ def test_interactive_creates_the_owner_and_retries_on_mismatch(gw, tty, monkeypa
     assert "No coinciden" in r.output
     posts = [c[2] for c in gw.api.calls if c[:2] == ("POST", "/home/users")]
     assert posts == [{"username": "ana.g", "display_name": "Ana.G", "password": "contraseña larga",
-                      "role": "owner"}]
+                      "role": "owner", "allowed_agents": None}]
     assert "contraseña larga" not in r.output
 
 
