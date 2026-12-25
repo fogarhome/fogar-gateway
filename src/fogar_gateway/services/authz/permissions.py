@@ -51,7 +51,8 @@ PERMISSIONS: Final = (
        "conversations.read conversations.write conversations.stream conversations.groups.read "
        "conversations.groups.create conversations.group.set events.read speech.dictation "
        "openai.models.read openai.chat.write links.preview approvals.read approvals.resolve "
-       "self.vocabulary.read self.vocabulary.write tools.call.read tools.call.operate"),
+       "self.vocabulary.read self.vocabulary.write tools.call.read tools.call.operate "
+       "automations.read automations.write notices.read notices.write"),
     _p("chat.approve", _CHAT, "Aprobar acciones delicadas de un agente",
        "Las de la casa piden además poder abrir puertas",
        "approvals.resolve.sensitive tools.call.sensitive", "chat"),

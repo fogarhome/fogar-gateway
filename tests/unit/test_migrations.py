@@ -639,7 +639,7 @@ def test_migration_vocabulary(tmp_path, monkeypatch):
 
     _point_at(monkeypatch, tmp_path / "vocabulary.db")
     cfg = database._alembic_config()
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f00010"]
+    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f00011"]
     command.upgrade(cfg, "50a0e1f0000a")
     engine = database.get_engine()
     new = {"vocabulary_terms", "vocabulary_replacements"}
@@ -787,3 +787,54 @@ def test_migration_adds_roles(tmp_path, monkeypatch):
         assert c.execute(text("SELECT role FROM memberships WHERE user_id = 'u'")).scalar() == "member"
         assert "roles" not in inspect(c).get_table_names()
         assert c.execute(text("PRAGMA foreign_key_check")).all() == []
+
+
+def test_migration_adds_automations(tmp_path, monkeypatch):
+    """Una base con datos gana `automations` y `notices` vacías; al bajar se van y no se pierde nada
+    de lo demás. Con la persona se borra lo suyo; con la conversación o el aparato, solo el enlace."""
+    from alembic import command
+    from sqlalchemy import text
+    from sqlalchemy.exc import IntegrityError
+
+    _point_at(monkeypatch, tmp_path / "automations.db")
+    cfg = database._alembic_config()
+    command.upgrade(cfg, "50a0e1f00010")
+    engine = database.get_engine()
+    new = {"automations", "notices"}
+    insert = (
+        "INSERT INTO automations (id, home_id, owner_user_id, client_id, conversation_id, kind, text, "
+        "next_at, days, status, request_key, created_at) VALUES (:id, 'home', :owner, 'tv', 'c-tv', "
+        "'timer', '', '2026-12-25 10:00:00', '', 'active', :id, '2026-12-25 09:00:00')"
+    )
+    try:
+        with engine.begin() as c:
+            assert not new & set(inspect(c).get_table_names())
+            c.execute(text(
+                "INSERT INTO users (id, username, display_name, password_hash, is_active, created_at) "
+                "VALUES ('ana', 'ana', 'ana', 'h', 1, '2026-12-23')"
+            ))
+            _insert_client(c, "tv")
+            _insert_conversation(c, "c-tv", "tv")
+        database.run_migrations()
+        with engine.begin() as c:
+            assert new <= set(inspect(c).get_table_names())
+            for owner, id_ in ((None, "comun"), ("ana", "suya")):
+                c.execute(text(insert), {"id": id_, "owner": owner})
+        with pytest.raises(IntegrityError), engine.begin() as c:  # un reintento no la duplica
+            c.execute(text(insert.replace("VALUES (:id", "VALUES ('otra'")), {"id": "suya", "owner": "ana"})
+        with engine.begin() as c:
+            c.execute(text("DELETE FROM users WHERE id = 'ana'"))
+            c.execute(text("DELETE FROM conversations WHERE id = 'c-tv'"))
+            assert c.execute(text("SELECT id, client_id, conversation_id FROM automations")).all() == [
+                ("comun", "tv", None)]
+        engine.dispose()
+        command.downgrade(cfg, "50a0e1f00010")
+        with engine.connect() as c:
+            assert not new & set(inspect(c).get_table_names())
+            assert c.execute(text("SELECT id FROM clients")).scalars().all() == ["tv"]
+            assert c.execute(text("PRAGMA foreign_key_check")).all() == []
+        database.run_migrations()  # y vuelve a subir
+        with engine.connect() as c:
+            assert c.execute(text("SELECT COUNT(*) FROM automations")).scalar() == 0
+    finally:
+        database.dispose_engine()

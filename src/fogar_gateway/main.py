@@ -16,6 +16,7 @@ from fogar_gateway._version import __version__
 from fogar_gateway.api.announce_routes import router as announce_router
 from fogar_gateway.api.approval_routes import router as approval_router
 from fogar_gateway.api.auth_routes import router as auth_router
+from fogar_gateway.api.automation_routes import router as automation_router
 from fogar_gateway.api.config_routes import ConfigState
 from fogar_gateway.api.config_routes import router as config_router
 from fogar_gateway.api.conversation_routes import router as conversation_router
@@ -63,6 +64,7 @@ from fogar_gateway.services import device_feed
 from fogar_gateway.services.approvals import Approvals
 from fogar_gateway.services.audit import AuditUnavailable, prune_audit_loop
 from fogar_gateway.services.auth import LoginLimiter
+from fogar_gateway.services.automations import Automations
 from fogar_gateway.services.channel import ChannelHub
 from fogar_gateway.services.conversations import (
     ConversationService,
@@ -271,6 +273,11 @@ async def _lifespan_body(app: FastAPI):
     # The dictations waiting for their message, and what is learned from the pair (G2): in
     # memory only; what it learns reaches the person on their `/events`.
     app.state.vocabulary_pairing = Pairing(notify=events.tell_person)  # (home_id, user_id, event)
+    # Temporizadores y recordatorios: su reloj recoge al arrancar lo que venció con el gateway apagado.
+    app.state.automations = Automations(events)
+    app.state.automations_clock = asyncio.create_task(
+        app.state.automations.run(), name="automations-clock"
+    )
     app.state.presence = presence
     # Cada conexión o desconexión de un aparato, por /events a quien puede leer /home/devices.
     presence.on_change = lambda client_id, connected, since: events.publish_home(
@@ -384,6 +391,7 @@ async def _lifespan_body(app: FastAPI):
                 await td.step(provider.aclose(), f"cierre del proveedor {provider.name}")
             await td.step(app.state.conversation_titles.aclose(), "títulos de conversaciones")
             await td.step(app.state.ha_home.aclose(), "copia de la casa de Home Assistant")
+            await td.cancel(app.state.automations_clock, "reloj de recordatorios")
             await td.cancel(app.state.ha_actions_prune, "poda del registro de la casa")
             await td.cancel(app.state.tools_prune, "poda del registro de herramientas")
             await td.cancel(app.state.audit_prune, "poda de la auditoría")
@@ -503,6 +511,7 @@ app.include_router(ha_home_router)  # HTTP /home/ha (#462, copia de la casa de H
 app.include_router(ha_control_router)  # HTTP /home/ha (#464, control, ajustes y registro)
 app.include_router(tools_router)  # HTTP /tools/*, /home/tools/calls (#480)
 app.include_router(conversation_router)  # HTTP /conversations
+app.include_router(automation_router)  # HTTP /automations, /notices (recordatorios y avisos)
 app.include_router(events_router)  # HTTP /events (5.0, SSE por aparato)
 app.include_router(dictation_router)  # WS /speech/dictation (5.0, dictado)
 app.include_router(link_router)  # HTTP /links/preview (tarjetas de enlaces del chat)
