@@ -32,6 +32,8 @@ Reglas:
 - **Un administrador no toca a un dueño** ni da el rol de dueño (403 `owner_only`): solo un dueño o
   la máquina. Así un administrador no puede quedarse con el hogar. Tampoco sus dispositivos
   personales: ni editarlos, ni retirarlos, ni rotar su clave.
+- **Nadie toca a quien puede algo que él no** (403 `beyond_you`), ni a la persona ni a sus aparatos ni a
+  uno del hogar; solo un dueño quita a un administrador, y nadie cambia su propio rol (403 `own_role`).
 - **Agentes** (`allowed_agents`): nadie da los que no tiene (403 `agents_not_yours`) ni cambia su
   propia lista (403 `own_agents`); un dueño los tiene todos.
 - Desactivar o borrar a alguien cierra ya las sesiones vivas de sus aparatos (4200).
@@ -94,7 +96,7 @@ from fogar_gateway.services.audit import add_audit, audit, audit_sync, list_even
 from fogar_gateway.services.auth import hash_key, hash_password, new_key
 from fogar_gateway.services.authz import ACTIONS, Actor, Decision, Resource, safe_authorize
 from fogar_gateway.services.authz.registry import HOME_DEVICES_PERSONAL_READ, HOME_USERS_LIST
-from fogar_gateway.services.db_client import effective_scopes, person_agents
+from fogar_gateway.services.db_client import effective_agents, effective_scopes, person_agents
 from fogar_gateway.services.notify_device import (
     INVALID_NOTIFY_DEVICE,
     clear_notify_device,
@@ -103,6 +105,8 @@ from fogar_gateway.services.notify_device import (
 )
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import (
+    ADMIN,
+    ADMIN_ROLES,
     DEFAULT_SCOPES,
     HA,
     HA_ONLY,
@@ -155,19 +159,46 @@ def _agents_of(m: MembershipRecord) -> list[str] | None:
         return []
 
 
-def _may_grant(actor: Actor, new: list[str] | None, had: list[str] | None) -> bool:
-    """Nadie da agentes que él no tiene; los que la persona ya tenía (`had`) se conservan."""
-    if actor.agents is None or had is None:
-        return True
-    return new is not None and set(new) <= actor.agents | set(had)
+def _beyond(actor: Actor, agents: list[str] | None) -> bool:
+    """¿Hay en `agents` (None = todos) alguno que `actor` no puede usar?"""
+    if actor.agents is None:
+        return False
+    return agents is None or not {a.lower() for a in agents} <= actor.agents
 
 
-def _deny_agents(
-    actor: Actor, decision: Decision, reason: Literal["agents_not_yours", "own_agents"], user_id: str | None
+def _deny(
+    actor: Actor, decision: Decision, reason: Literal["agents_not_yours", "own_agents", "own_role"],
+    resource_type: str, resource_id: str | None,
 ) -> HTTPException:
     """El 403, apuntado como los de `check`. Sin la escritura tomada: el apunte va por otra conexión."""
-    audit_sync(actor, replace(decision, effect="deny", reason=reason), resource_type="person", resource_id=user_id)
+    audit_sync(actor, replace(decision, effect="deny", reason=reason),
+               resource_type=resource_type, resource_id=resource_id)
     return HTTPException(status_code=403, detail=reason)
+
+
+def check_device_agents(
+    actor: Actor, decision: Decision, agents: list[str] | None, resource_type: str, resource_id: str | None = None
+) -> None:
+    """403 si un aparato del hogar (o el código que lo creará) iba a poder más agentes que quien lo pide."""
+    if _beyond(actor, agents):
+        raise _deny(actor, decision, "agents_not_yours", resource_type, resource_id)
+
+
+def with_creator_agents[C: ClientCreate](
+    actor: Actor, decision: Decision, body: C, resource_type: str
+) -> C:
+    """Lo que alguien con agentes limitados da a un aparato nuevo: si no lo dice, los suyos (y el que
+    le atiende, o el de lo común podría no estar entre ellos); si pide más, 403."""
+    if actor.agents is not None and "allowed_agents" not in body.model_fields_set:
+        with Session(get_engine()) as session:
+            m = session.get(MembershipRecord, (actor.user_id, actor.home_id))
+        update: dict[str, Any] = {"allowed_agents": sorted(actor.agents)}
+        if body.default_agent is None and actor.agents:
+            own = (m.agent or "").lower() if m is not None else ""
+            update["default_agent"] = own if own in actor.agents else min(actor.agents)
+        body = body.model_copy(update=update)
+    check_device_agents(actor, decision, body.allowed_agents, resource_type)
+    return body
 
 
 def _check_person_agents(role: str, agent: str | None, allowed: list[str] | None) -> None:
@@ -211,6 +242,27 @@ def _get(session: Session, user_id: str) -> tuple[UserRecord, MembershipRecord]:
     if user is None or membership is None:
         raise HTTPException(status_code=404, detail="User not found")
     return user, membership
+
+
+type Reach = tuple[str | None, list[str] | None]  # el rol y los agentes con los que se decide
+
+
+def _lock_if_same(session: Session, seen: Reach, read: Callable[[], Reach], detail: str) -> None:
+    """Toma la escritura; 409 `detail` si lo que se miró para decidir (`seen`) cambió entre medias.
+    Después de decidir, nunca antes: un deny se apunta por otra conexión."""
+    write_lock(session)
+    session.expire_all()
+    if read() != seen:
+        raise HTTPException(status_code=409, detail=detail)
+
+
+def _person_reach(session: Session, user_id: str) -> Reach:
+    _, m = _get(session, user_id)
+    return m.role, _agents_of(m)
+
+
+def _lock_person(session: Session, user_id: str, seen: Reach) -> None:
+    _lock_if_same(session, seen, lambda: _person_reach(session, user_id), "user_changed")
 
 
 def _other_active_owners(session: Session, user_id: str) -> int:
@@ -270,8 +322,8 @@ def create_user(body: UserCreate, actor: Actor = Depends(current_actor)) -> User
         actor, ACTIONS["home.users.create"], Resource("person", None, owner=body.role == OWNER)
     )
     _check_person_agents(body.role, body.agent, body.allowed_agents)
-    if not _may_grant(actor, body.allowed_agents, []):
-        raise _deny_agents(actor, decision, "agents_not_yours", None)
+    if _beyond(actor, body.allowed_agents):
+        raise _deny(actor, decision, "agents_not_yours", "person", None)
     password_hash = hash_password(body.password)
     with Session(get_engine()) as session:
         user = UserRecord(
@@ -307,18 +359,21 @@ def _update(
         raise HTTPException(status_code=422, detail="null_not_allowed")
     with Session(get_engine()) as session:
         user, m = _get(session, user_id)
+        seen = (m.role, _agents_of(m))
+        role = patch.get("role", m.role)
+        own_role = actor.user_id == user_id and role != m.role
+        # Un admin nombra a otro, pero solo un dueño lo quita.
+        removes_admin = m.role == ADMIN and (role != ADMIN or patch.get("is_active") is False)
         decision = check(
             actor, ACTIONS["home.users.update"],
-            Resource("person", user_id, owner=OWNER in (m.role, patch.get("role"))),
+            Resource("person", user_id, owner=OWNER in (m.role, role) or (removes_admin and not own_role),
+                     beyond=_beyond(actor, seen[1])),
         )
+        if own_role:
+            raise _deny(actor, decision, "own_role", "person", user_id)
         # Releída con la escritura tomada (como `update_client`): otro cambio entre medias no se pisa
-        # ni se valida contra una lista vieja. Si acaba de pasar a dueño, ya no vale lo decidido.
-        role_seen = m.role
-        write_lock(session)
-        session.expire_all()
-        user, m = _get(session, user_id)
-        if m.role != role_seen and OWNER in (m.role, role_seen):
-            raise HTTPException(status_code=409, detail="user_changed")
+        # ni se valida contra una lista vieja. Si cambió su rol o sus agentes, ya no vale lo decidido.
+        _lock_person(session, user_id, seen)
         loses_owner = (patch.get("role", OWNER) != OWNER) or patch.get("is_active") is False
         if loses_owner:
             _keep_an_owner(session, user, m)
@@ -337,9 +392,9 @@ def _update(
         agents_changed = "allowed_agents" in patch and patch["allowed_agents"] != had
         if agents_changed:
             own = actor.user_id == user_id
-            if own or not _may_grant(actor, patch["allowed_agents"], had):
+            if own or _beyond(actor, patch["allowed_agents"]):
                 session.rollback()
-                raise _deny_agents(actor, decision, "own_agents" if own else "agents_not_yours", user_id)
+                raise _deny(actor, decision, "own_agents" if own else "agents_not_yours", "person", user_id)
             delta |= {"was_agents": _agents_text(had), "agents": _agents_text(patch["allowed_agents"])}
         if "is_active" in patch:
             delta["active"] = patch["is_active"]
@@ -389,9 +444,12 @@ def set_password(
     password_hash = hash_password(body.password)
     with Session(get_engine()) as session:
         user, m = _get(session, user_id)
+        seen = (m.role, _agents_of(m))
         decision = check(
-            actor, ACTIONS["home.users.password.set"], Resource("person", user_id, owner=m.role == OWNER)
+            actor, ACTIONS["home.users.password.set"],
+            Resource("person", user_id, owner=m.role == OWNER, beyond=_beyond(actor, seen[1])),
         )
+        _lock_person(session, user_id, seen)
         user.password_hash = password_hash
         session.add(user)
         add_audit(session, actor, decision, resource_type="person", resource_id=user_id)
@@ -402,9 +460,12 @@ def _delete(user_id: str, actor: Actor) -> tuple[list[str], list[str]]:
     """Borra a la persona; devuelve (todos sus aparatos, los que no estaban retirados)."""
     with Session(get_engine()) as session:
         user, m = _get(session, user_id)
+        seen = (m.role, _agents_of(m))
         decision = check(
-            actor, ACTIONS["home.users.delete"], Resource("person", user_id, owner=m.role == OWNER)
+            actor, ACTIONS["home.users.delete"],  # a un admin también lo quita solo un dueño
+            Resource("person", user_id, owner=m.role in ADMIN_ROLES, beyond=_beyond(actor, seen[1])),
         )
+        _lock_person(session, user_id, seen)
         _keep_an_owner(session, user, m)
         devices = _device_ids(session, user_id)
         live = list(session.exec(
@@ -518,16 +579,39 @@ def _get_or_404(session: Session, client_id: str) -> ClientRecord:
 
 def _get_device_for(
     session: Session, client_id: str, actor: Actor, action_id: str
-) -> tuple[ClientRecord, Decision]:
+) -> tuple[ClientRecord, Decision, Reach]:
     """El dispositivo y la decisión de `action_id` sobre él: el personal de un dueño solo lo toca un
-    dueño o la máquina (`owner_required`, 403 `owner_only`, como en `/home/users`): rotar su clave
-    sería entrar como él."""
+    dueño o la máquina (`owner_required`, 403 `owner_only`, como en `/home/users`), y nadie el que
+    puede usar agentes que él no (403 `beyond_you`): rotar su clave sería entrar como él."""
     rec = _get_or_404(session, client_id)
-    owner = False
+    role, agents = _device_reach(session, client_id)
+    decision = check(actor, ACTIONS[action_id], Resource(
+        "device", client_id, owner=role == OWNER, beyond=_beyond(actor, agents)
+    ))
+    return rec, decision, (role, agents)
+
+
+def _device_reach(session: Session, client_id: str) -> Reach:
+    """El rol de su persona y los agentes a los que da acceso. En uno personal, los de ella aunque el
+    aparato tenga menos: con su clave se leen todas sus conversaciones privadas."""
+    rec = _get_or_404(session, client_id)
     if rec.user_id is not None:
         m = session.get(MembershipRecord, (rec.user_id, rec.home_id))
-        owner = m is not None and m.role == OWNER
-    return rec, check(actor, ACTIONS[action_id], Resource("device", client_id, owner=owner))
+        return (m.role, _agents_of(m)) if m is not None else (None, [])
+    try:
+        return None, effective_agents(rec, None)
+    except ValueError:  # ilegible: no concede ninguno
+        return None, []
+
+
+def _lock_device(session: Session, client_id: str, seen: Reach) -> None:
+    _lock_if_same(session, seen, lambda: _device_reach(session, client_id), "device_changed")
+
+
+def check_replaces_ha(session: Session, actor: Actor, ids: list[str]) -> None:
+    """Abrir un código que echará a estos Home Assistant es retirarlos: con la misma regla."""
+    for client_id in ids:
+        _get_device_for(session, client_id, actor, "pairing.open")
 
 
 def _check_agent_consistency(default_agent: str | None, allowed_agents: list[str] | None) -> None:
@@ -668,6 +752,7 @@ def create_client(
     decision: Decision = gate("home.devices.create"),
     actor: Actor = Depends(current_actor),
 ) -> ClientWithKey:
+    body = with_creator_agents(actor, decision, body, "device")
     key = body.client_key or new_key()
     record = create_client_record(
         session, body.model_copy(update={"client_key": key}),
@@ -734,7 +819,7 @@ def set_device_tool(
     puede llamar. Se guarda aunque el aparato aún no la declare (vale cuando la declare)."""
     if not TOOL_NAME.fullmatch(tool):
         raise HTTPException(status_code=422, detail={"code": "invalid_tool"})
-    _, decision = _get_device_for(session, client_id, actor, "home.devices.tools.set")
+    _, decision, _ = _get_device_for(session, client_id, actor, "home.devices.tools.set")
     if tools_store.set_tool_enabled(session, client_id, tool, body.enabled):
         add_audit(session, actor, decision, resource_type="device", resource_id=client_id,
                   target=tool, detail={"active": body.enabled})
@@ -837,7 +922,7 @@ def link_device_profile(
     session: Session = Depends(get_db_session),
     actor: Actor = Depends(current_actor),
 ) -> None:
-    _, decision = _get_device_for(session, client_id, actor, "home.devices.profiles.link")
+    _, decision, _ = _get_device_for(session, client_id, actor, "home.devices.profiles.link")
     try:  # el enlace vive en `tools_store`: la fila va en su transacción, solo si hay cambio
         tools_store.link_profile(
             client_id, profile_id, body.user_id,
@@ -861,7 +946,7 @@ def delete_device_profile(
     session: Session = Depends(get_db_session),
     actor: Actor = Depends(current_actor),
 ) -> None:
-    _, decision = _get_device_for(session, client_id, actor, "home.devices.profiles.delete")
+    _, decision, _ = _get_device_for(session, client_id, actor, "home.devices.profiles.delete")
     if not tools_store.delete_profile(
         client_id, profile_id,
         on_change=lambda s: add_audit(s, actor, decision, resource_type="device", resource_id=client_id),
@@ -880,12 +965,12 @@ def update_client(
     session: Session = Depends(get_db_session),
     actor: Actor = Depends(current_actor),
 ) -> ClientResponse:
-    rec, decision = _get_device_for(session, client_id, actor, "home.devices.update")
+    rec, decision, seen = _get_device_for(session, client_id, actor, "home.devices.update")
+    if "allowed_agents" in body.model_fields_set and rec.user_id is None:  # al personal lo limita su persona
+        check_device_agents(actor, decision, body.allowed_agents, "device", client_id)
     # Releída con la escritura tomada (después de decidir: un deny se apunta por otra conexión). Si
     # acaba de cerrar sesión, 404: desactivar una fila que va a volver a entrar se perdería.
-    write_lock(session)
-    session.expire(rec)
-    rec = _get_or_404(session, client_id)
+    _lock_device(session, client_id, seen)
     patch = body.model_dump(exclude_unset=True)
     # Solo si el PATCH toca alguno de los dos campos: una fila antigua inconsistente
     # que se edita por otros campos no debe fallar (solo se valida la entrada, #122).
@@ -1016,7 +1101,8 @@ def close_client_events(app: FastAPI, client_id: str) -> None:
 def _retire_client_record(client_id: str, actor: Actor) -> bool:
     """Retira el aparato; True si era el de una persona."""
     with Session(get_engine()) as session:
-        rec, decision = _get_device_for(session, client_id, actor, "home.devices.delete")
+        rec, decision, seen = _get_device_for(session, client_id, actor, "home.devices.delete")
+        _lock_device(session, client_id, seen)
         personal = rec.user_id is not None
         retire_client(
             session, rec,
@@ -1046,7 +1132,8 @@ def rotate_client_key(
     session: Session = Depends(get_db_session),
     actor: Actor = Depends(current_actor),
 ) -> ClientWithKey:
-    rec, decision = _get_device_for(session, client_id, actor, "home.devices.rotate_key")
+    rec, decision, seen = _get_device_for(session, client_id, actor, "home.devices.rotate_key")
+    _lock_device(session, client_id, seen)
     for _ in range(_ROTATE_KEY_ATTEMPTS):
         key = new_key()
         rec.key_hash = hash_key(key)

@@ -252,14 +252,13 @@ def test_creating_someone_needs_their_agents(client, admin_headers, world):
 def test_a_limited_admin_gives_only_what_they_have(client, db_engine, world):
     admi, ana = world.admi, world.ids["ana"]
     _limit_person(db_engine, world.ids["admi"], ["a"])
-    _limit_person(db_engine, ana, ["main"])
+    _limit_person(db_engine, ana, [])
     for r in (_new(client, admi, allowed_agents=None), _new(client, admi, allowed_agents=["main"], agent="main"),
               client.patch(f"/home/users/{ana}", json={"allowed_agents": None}, headers=admi),
               client.patch(f"/home/users/{ana}", json={"allowed_agents": ["main", "openclaw"], "agent": "main"},
                            headers=admi)):
         assert (r.status_code, r.json()["detail"]) == (403, "agents_not_yours")
-    # Da los suyos y conserva los que ella ya tenía.
-    r = client.patch(f"/home/users/{ana}", json={"allowed_agents": ["main", "a"], "agent": "a"}, headers=admi)
+    r = client.patch(f"/home/users/{ana}", json={"allowed_agents": ["a"], "agent": "a"}, headers=admi)
     assert r.status_code == 200, r.text
     assert _new(client, admi, allowed_agents=["a"], agent="a").status_code == 201
 
@@ -337,20 +336,18 @@ def test_two_changes_at_once_do_not_give_back_a_removed_agent(client, db_engine,
 
     ana = world.ids["ana"]
     _limit_person(db_engine, world.ids["admi"], ["a"])
-    _limit_person(db_engine, ana, ["main"])
+    _limit_person(db_engine, ana, ["a"])
     real = home_routes.check
 
     def check(*args, **kwargs):
-        _limit_person(db_engine, ana, ["b"])  # el dueño se lo quita justo ahora
+        _limit_person(db_engine, ana, ["b"])  # el dueño los cambia justo ahora
         return real(*args, **kwargs)
 
     monkeypatch.setattr(home_routes, "check", check)
-    r = client.patch(f"/home/users/{ana}", json={"allowed_agents": ["main", "a"], "agent": "a"}, headers=world.admi)
-    assert (r.status_code, r.json()["detail"]) == (403, "agents_not_yours")
+    r = client.patch(f"/home/users/{ana}", json={"allowed_agents": ["a"], "agent": "a"}, headers=world.admi)
+    assert (r.status_code, r.json()["detail"]) == (409, "user_changed")
     with Session(db_engine) as s:
         assert json.loads(s.get(MembershipRecord, (ana, "home")).allowed_agents) == ["b"]
-        row = s.exec(select(AuditEventRecord).where(AuditEventRecord.reason == "agents_not_yours")).one()
-    assert (row.effect, row.user_id, row.resource_id) == ("deny", world.ids["admi"], ana)
 
 
 def test_an_owner_who_stops_being_one_needs_their_agents(client, db_engine, world):

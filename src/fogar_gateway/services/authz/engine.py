@@ -130,6 +130,9 @@ def authorize(actor: Actor, action: Action, resource: Resource | None = None) ->
     # Tocar a un dueño o su aparato (o dar ese rol): solo un dueño o la máquina.
     if resource is not None and resource.owner and not (system or role == OWNER):
         return decision("deny", "owner_required")
+    # Tocar a quien puede más (su contraseña, su clave) es ponerse en su lugar.
+    if resource is not None and resource.beyond and not (system or action.read_only):
+        return decision("deny", "beyond_you")
     if level == "manage" or action.read_only:
         return decision("allow")
     return decision("confirm")  # un acto sensible: el mismo llamante repite con `confirm: true`
