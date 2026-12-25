@@ -26,6 +26,8 @@ class Client(BaseModel):
     scopes: frozenset[str] = frozenset()
     # Los agentes que puede usar ahora: los de su persona ∩ los del aparato. None = todos.
     agents: frozenset[str] | None = None
+    # Las acciones que le permite el rol propio de su persona (`Actor.actions`). None = rol de serie.
+    actions: frozenset[str] | None = None
 
     model_config = ConfigDict(extra="allow")
 

@@ -49,6 +49,8 @@ class Actor:
     agent_id: str | None = None
     run_id: str | None = None
     agents: frozenset[str] | None = None  # los que puede usar (`Client.agents`); None = todos
+    # Los ids de las acciones que le permite un rol propio; None = lo que da `role`, por nivel.
+    actions: frozenset[str] | None = None
 
 
 @dataclass(frozen=True)

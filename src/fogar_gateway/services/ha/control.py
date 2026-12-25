@@ -234,7 +234,7 @@ async def act(
         return resolved
     spec, data = resolved
     decision = safe_decide(
-        req.kind,
+        req.who,
         catalog.level_of(spec, fresh),
         exposed(fresh),
         overrides.get(entity_id),
