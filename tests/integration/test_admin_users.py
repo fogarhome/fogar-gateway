@@ -1,10 +1,12 @@
 """/home/users (M20): usuarios del hogar, siempre con un dueño."""
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 from sqlmodel import Session, select
 from starlette.testclient import TestClient
 
-from fogar_gateway.db.models import ClientRecord, ConversationRecord, UserRecord
+from fogar_gateway.db.models import AutomationRecord, ClientRecord, ConversationRecord, UserRecord
 from fogar_gateway.main import app
 from fogar_gateway.services.auth import verify_password
 from tests.integration.conftest import _configure_app_mocks
@@ -284,6 +286,22 @@ def test_home_timezone_is_empty_until_chosen_and_validated(http, admin_headers):
     assert patch(3).status_code == 422
     assert patch(None).json()["detail"] == "null_not_allowed"
     assert http.get("/home", headers=admin_headers).json()["timezone"] == "Europe/Madrid"
+
+
+def test_a_new_home_timezone_recomputes_the_reminders(http, admin_headers, db_engine):
+    def patch(zone):
+        assert http.patch("/home", json={"timezone": zone}, headers=admin_headers).status_code == 200
+        with Session(db_engine) as s:
+            return s.get_one(AutomationRecord, "a1").next_at
+
+    now = datetime.now(UTC)
+    with Session(db_engine) as s:
+        s.add(AutomationRecord(
+            id="a1", home_id="home", kind="reminder", text="x", local_time="2026-01-01T09:00:00",
+            days="mon", next_at=now + timedelta(days=9), request_key="k", created_at=now))
+        s.commit()
+    assert patch("Asia/Tokyo").hour == 0  # las 9 de Tokio
+    assert patch("Etc/UTC").hour == 9
 
 
 @pytest.mark.parametrize("method, path, body", [
