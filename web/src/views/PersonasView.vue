@@ -259,7 +259,7 @@ async function crear(): Promise<void> {
           <tr role="row">
             <th role="columnheader">Persona</th>
             <th role="columnheader">Rol</th>
-            <th role="columnheader" class="opcional">Agente</th>
+            <th role="columnheader" >Agente</th>
             <th role="columnheader">Estado</th>
             <th role="columnheader"><span class="fg-solo-lector">Acciones</span></th>
           </tr>
@@ -284,7 +284,7 @@ async function crear(): Promise<void> {
               </select>
               <span v-else>{{ ROLES[u.role] }}</span>
             </td>
-            <td role="cell" class="opcional agente">
+            <td role="cell" class="agente">
               {{ u.effective_agent ?? '?' }}<span v-if="u.agent_shared" class="fg-tenue"> · compartido</span>
               <span class="fg-tenue puede">{{ puedeUsar(u) }}</span>
             </td>
@@ -432,7 +432,7 @@ td select {
   justify-content: flex-end;
 }
 /* Estrecho: cada persona en dos líneas (nombre y rol; estado y botones), sin cortar los botones. */
-@media (max-width: 560px) {
+@media (max-width: 760px) {
   .fg-tabla,
   .fg-tabla tbody {
     display: block;
@@ -456,11 +456,11 @@ td select {
     padding: 0;
     border: 0;
   }
-  .fg-tabla td:not(.accion, .opcional) {
+  .fg-tabla td:not(.accion) {
     display: block;
   }
   /* Qué agentes puede usar se ve también en el móvil. */
-  .fg-tabla td.opcional.agente,
+  .fg-tabla td.agente,
   .fg-tabla tr.edicion > td {
     display: block;
     grid-column: 1 / -1;
