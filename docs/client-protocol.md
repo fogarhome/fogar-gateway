@@ -2042,7 +2042,7 @@ The unseen ones the device sees, oldest first. Call it on start, on every reconn
 
 `201` with the automation, or `200` with the same one if `request_id` is repeated for that notice. `404 notice_not_found`; `409 notice_seen` if somebody already dealt with it or a newer one replaced it (hide it, it is not an error for the person); `422 invalid_automation` and `409 automations_limit` as in `POST /automations`. The others receive `notice_seen` and `automations_changed`.
 
-A notice the gateway says through an audio session counts as seen when its voice ends or a `cancel` stops it: from then on it answers `409`. If another device marks it as seen while the voice is speaking, the voice finishes the notice; only a `cancel` cuts it. To snooze it, send this first and the `cancel` after.
+A notice the gateway says through an audio session counts as seen when its voice ends or a `cancel` stops it: from then on it answers `409`. If another device marks it as seen while the voice is speaking, the voice finishes the notice; only a `cancel` or a `send` with `interrupt` cuts it (the latter does not count as seen). To snooze it, send this first and the `cancel` after.
 
 ### `POST /notices/{id}/speech`
 
