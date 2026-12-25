@@ -8,7 +8,7 @@ Reglas, iguales para todos los clientes (el gateway no mira el tipo de cliente):
 - Un cliente puede elegir una de **sus** conversaciones o crear una (`conversation` en el
   handshake: un id o `"new"`). Esa sesión no cambia nunca de conversación por sí sola.
 - Quien no elige cae en la **conversación por defecto**: una por cliente, agente y día. El día
-  empieza a las `CONVERSATION_DAY_START_HOUR` (hora local del host) y se evalúa al empezar cada
+  empieza a las `CONVERSATION_DAY_START_HOUR` (hora del hogar; sin zona, la del host) y se evalúa al empezar cada
   turno: una sesión abierta días (la tele) pasa a la del día nuevo en su primer turno tras el corte.
 - Una conversación puede estar abierta en varias sesiones a la vez (5.0, #406): cada una se
   adjunta a su canal (services/channel.py). El 4102 «conversation opened elsewhere» se retiró.
@@ -34,9 +34,15 @@ from sqlmodel import Session, col, select
 
 from fogar_gateway.core.config import settings
 from fogar_gateway.db.database import get_engine
-from fogar_gateway.db.models import DEFAULT_HOME_ID, ClientRecord, ConversationRecord
+from fogar_gateway.db.models import (
+    DEFAULT_HOME_ID,
+    ClientRecord,
+    ConversationRecord,
+    HomeRecord,
+)
 from fogar_gateway.services.openclaw.chat_text import extract_message_text
 from fogar_gateway.services.reconnection import describe_error
+from fogar_gateway.services.schedule import load_zone
 from fogar_gateway.services.teardown import Teardown
 from fogar_gateway.services.text import clean_display
 from fogar_gateway.services.turn_progress import (
@@ -67,9 +73,12 @@ def session_key_for(agent: str, conversation_id: str) -> str:
     return f"agent:{agent}:{_KEY_PREFIX}{conversation_id}".lower()
 
 
-def conversation_day(now: datetime | None = None) -> date:
-    """El día de las conversaciones por defecto: empieza a las CONVERSATION_DAY_START_HOUR."""
+def conversation_day(now: datetime | None = None, timezone: str | None = None) -> date:
+    """El día de las conversaciones por defecto: empieza a las CONVERSATION_DAY_START_HOUR del
+    hogar (`timezone`) o, sin zona, del host."""
     now = now if now is not None else _now()
+    if (tz := load_zone(timezone)) is not None:
+        now = now.astimezone(tz)
     return (now - timedelta(hours=settings.CONVERSATION_DAY_START_HOUR)).date()
 
 
@@ -200,13 +209,21 @@ class ConversationService:
 
     async def default_for(self, client_id: str, agent: str, day: date | None = None) -> Conversation:
         """La conversación por defecto de (cliente, agente, día); la crea si no existe."""
-        day = day if day is not None else conversation_day()
         conv = await asyncio.to_thread(self._default_for, client_id, agent, day)
         self.index.add(conv)
         return conv
 
-    def _default_for(self, client_id: str, agent: str, day: date) -> Conversation:
+    async def today(self, client_id: str) -> date:
+        """El día de hoy de las conversaciones en el hogar del dispositivo."""
+        return await asyncio.to_thread(self._today, client_id)
+
+    def _today(self, client_id: str) -> date:
         with Session(self._get_engine()) as s:
+            return _home_day(s, client_id)
+
+    def _default_for(self, client_id: str, agent: str, day: date | None) -> Conversation:
+        with Session(self._get_engine()) as s:
+            day = day if day is not None else _home_day(s, client_id)
             found = self._find_default(s, client_id, agent, day)
             if found is not None:
                 return Conversation.from_record(found)
@@ -362,6 +379,15 @@ def _stamp(s: Session, record: ConversationRecord) -> None:
     if client is None:
         raise ConversationClientMissing()
     record.home_id, record.owner_user_id = client.home_id, client.user_id
+
+
+def _home_day(s: Session, client_id: str) -> date:
+    timezone = s.exec(
+        select(HomeRecord.timezone)
+        .join(ClientRecord, col(ClientRecord.home_id) == HomeRecord.id)
+        .where(ClientRecord.id == client_id)
+    ).first()
+    return conversation_day(timezone=timezone)
 
 
 def _require_client(s: Session, client_id: str) -> None:
@@ -835,10 +861,10 @@ class SessionConversation:
         conv = self.current
         if self._explicit or conv.kind != "default" or self._service is None:
             return
-        today = conversation_day()
-        if conv.day == today:
-            return
         try:
+            today = await self._service.today(conv.client_id)
+            if conv.day == today:
+                return
             new = await self._service.default_for(conv.client_id, conv.agent, today)
         except Exception as e:  # noqa: BLE001 — frontera: el turno sigue en la conversación actual
             logger.warning(

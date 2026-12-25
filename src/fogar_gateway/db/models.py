@@ -33,7 +33,7 @@ class HomeRecord(SQLModel, table=True):
     """El hogar (M20). `agent`: el que atiende lo común; NULL = la cascada de siempre.
     `notify_client_id` (5.0, #407): el dispositivo de avisos de lo común, cualquier aparato activo
     del hogar; NULL = ninguno. Retirar el aparato lo pone a NULL, salvo si es él quien cierra
-    sesión y puede volver (`retire_client`)."""
+    sesión y puede volver (`retire_client`). `timezone`: nombre IANA; NULL = sin elegir."""
 
     __tablename__ = "homes"
 
@@ -49,6 +49,7 @@ class HomeRecord(SQLModel, table=True):
             name="fk_homes_notify_client_id_clients",
         )],
     )
+    timezone: str | None = Field(default=None)
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 

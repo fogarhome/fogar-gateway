@@ -590,7 +590,7 @@ docker compose up
 > Si `./data` viene de un despliegue anterior como root: `sudo chown -R "$(id -u):$(id -g)" data`.
 > El contenedor no ve la zona horaria del host: la fija `TZ` (por defecto `Europe/Madrid`; otra con
 > `TZ=America/Bogota` en el `.env`). De ella depende el corte del día de las conversaciones
-> (`CONVERSATION_DAY_START_HOUR`, hora local); sin `TZ` sería UTC.
+> (`CONVERSATION_DAY_START_HOUR`) mientras el hogar no tenga su propia zona; sin `TZ` sería UTC.
 > Detalles en `docker-compose.yml`. Para pasar a nativo, ver [Pasar de Docker a nativo](#pasar-de-docker-a-nativo).
 
 ---
@@ -617,7 +617,7 @@ Variables de entorno o, si no, de `<base>/config.env` (instalación nativa). En 
 | `OPENCLAW_BIN` | — | Ruta absoluta del comando de OpenClaw con el que el gateway instala el plugin Fogar (`fogar-gw plugin update`). Vacío = `openclaw` del `PATH` o, si no está (el servicio systemd no suele tenerlo), `node ~/.openclaw/git-install/openclaw-launcher.mjs`. Solo cuenta con OpenClaw en esta máquina (`OPENCLAW_HOST` loopback) |
 | `ADMIN_TOKEN` | — | Token de la máquina (`X-Admin-Token`, puede todo: la CLI y la recuperación); la web ya no lo usa, entra con usuario y contraseña. Vacío lo deshabilita. Al menos 32 caracteres (uno más corto arranca con un aviso, pero `doctor` lo marca como fallo) |
 | `DEFAULT_AGENT` | — | Agente por defecto de la instalación (#245): en la cascada, después del `default_agent` del cliente y antes del de OpenClaw; también el de una conversación nueva. Vacío = el de OpenClaw. Si no está en OpenClaw, avisa al conectar. Es un id de agente de OpenClaw (letras, cifras, `_` y `-`, hasta 64, empezando por letra o cifra), la misma regla que `default_agent` y `allowed_agents` de un cliente. Sin distinguir mayúsculas: se usa en minúsculas, como en OpenClaw (`Main` es `main`); `/home/devices` guarda y devuelve también en minúsculas `default_agent` y `allowed_agents` |
-| `CONVERSATION_DAY_START_HOUR` | `5` | Hora local (0–23) a la que empieza el día de las conversaciones por defecto. En Docker la hora local es la de `TZ` (ver [Docker](#docker-alternativa)) |
+| `CONVERSATION_DAY_START_HOUR` | `5` | Hora (0–23) a la que empieza el día de las conversaciones por defecto, en la zona horaria del hogar (`PATCH /home {"timezone"}`). Sin zona elegida, la hora local del servidor; en Docker es la de `TZ` (ver [Docker](#docker-alternativa)) |
 | `ORCHESTRATOR_RECONNECT_INITIAL_BACKOFF` | `1.0` | Backoff inicial en reconexión del orquestador (s) |
 | `ORCHESTRATOR_RECONNECT_MAX_BACKOFF` | `60.0` | Backoff máximo en reconexión del orquestador (s) (el gateway reintenta sin parar, sin tope de duración) |
 | `SINGLE_PROCESS_LOCK` | `true` | `flock` sobre `gateway.lock` junto a la BD: un segundo proceso (p. ej. `--workers 2`) no arranca. Multi-worker no está soportado |

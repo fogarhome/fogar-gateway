@@ -104,6 +104,7 @@ from fogar_gateway.services.notify_device import (
     shown_choice,
 )
 from fogar_gateway.services.reconnection import describe_error
+from fogar_gateway.services.schedule import is_timezone
 from fogar_gateway.services.scopes import (
     ADMIN,
     ADMIN_ROLES,
@@ -509,12 +510,14 @@ class HomeResponse(BaseModel):
     name: str
     agent: str | None  # el de lo común; null = la cascada de siempre
     notify_client_id: str | None = None  # el dispositivo de avisos; null = ninguno (#407)
+    timezone: str | None = None  # nombre IANA; null = sin elegir
 
 
 def _home_view(session: Session, home: HomeRecord) -> HomeResponse:
     return HomeResponse(
         id=home.id, name=home.name, agent=home.agent,
         notify_client_id=shown_choice(session, home.notify_client_id),
+        timezone=home.timezone,
     )
 
 
@@ -538,6 +541,8 @@ def update_home(
     patch = body.model_dump(exclude_unset=True)
     if patch.get("name", "") is None:
         raise HTTPException(status_code=422, detail="null_not_allowed")
+    if (timezone := patch.get("timezone")) is not None and not is_timezone(timezone):
+        raise HTTPException(status_code=422, detail="invalid_timezone")
     with Session(get_engine()) as session:
         home = session.get(HomeRecord, DEFAULT_HOME_ID)
         if home is None:
