@@ -210,4 +210,6 @@ async def test_a_call_from_the_plugin_sets_it_for_the_owner_of_the_conversation(
             PluginCall("p-1", "reminder_set", args, "k-ana", "main", "r1", "tc-1"))
         assert result.ok is ok
     with Session(db) as s:
-        assert [row.owner_user_id for row in s.exec(select(AutomationRecord))] == ["ana"]
+        row = s.exec(select(AutomationRecord)).one()
+    # Sin turno abierto no se sabe quién hablaba: el creador queda vacío, no se copia del dueño.
+    assert (row.owner_user_id, row.created_by_user_id) == ("ana", None)
