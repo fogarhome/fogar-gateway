@@ -5,10 +5,11 @@ import json
 import logging
 import time
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from fogar_gateway.db.models import ClientRecord, HomeRecord, NoticeRecord
 from fogar_gateway.services import notice_speaker
@@ -137,3 +138,19 @@ def test_a_voice_cut_midway_stays_unseen_and_is_said_again(voice, db_engine, mon
         assert _until_turn_end(ws)[1] and _until_turn_end(ws)[1]
         assert seen_by(db_engine) == CLIENT_ID
     assert len(voice.tts.streams) == 2
+
+
+def test_a_timer_set_here_rings_here_when_its_time_comes(voice, db_engine):
+    automations = voice.client.app.state.automations
+    with voice.client.websocket_connect("/ws/stream") as ws:
+        ws.send_json(_handshake(["audio"]))
+        _ready(ws)
+        voice.client.portal.call(partial(
+            automations.create, {"kind": "timer", "text": TEXT, "in_s": 1}, home_id="home",
+            owner_user_id=None, created_by_user_id=None, client_id=CLIENT_ID, conversation_id=None,
+            request_key="k"))
+        assert _until_turn_end(ws)[1]
+        with Session(db_engine) as s:
+            nid = s.exec(select(NoticeRecord.id)).one()
+        assert seen_by(db_engine, nid) == CLIENT_ID
+    assert [stream.text for stream in voice.tts.streams] == [[TEXT]]
