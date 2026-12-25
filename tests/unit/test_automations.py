@@ -20,6 +20,7 @@ from fogar_gateway.db.models import (
     HomeRecord,
     MembershipRecord,
     NoticeRecord,
+    RoleRecord,
     UserRecord,
 )
 from fogar_gateway.models.schemas import Client, ClientConfig
@@ -533,6 +534,40 @@ async def test_a_timer_falls_back_to_the_notify_device(service, db, hub, clock, 
             setattr(s.get_one(ClientRecord, "ana-mac"), field, value)
         s.commit()
     assert await _ringing(service, hub, clock, TIMER) == {"ana-phone"}
+
+
+@pytest.mark.parametrize("permissions, asked, chosen", [
+    ('[]', {"tv"}, None), ('["chat"]', {"ana-mac"}, "ana-phone")])
+async def test_a_device_whose_role_cannot_read_notices_does_not_ring(
+    service, db, hub, clock, permissions, asked, chosen
+):
+    with Session(db) as s:
+        s.add(RoleRecord(id="r", name="r", permissions=permissions))
+        s.commit()
+        s.get_one(MembershipRecord, ("ana", "home")).role_id = "r"
+        s.commit()
+    # Pedido en su aparato: suena en el del hogar.
+    assert await _ringing(service, hub, clock, TIMER, owner=None) == asked
+    with Session(db) as s:
+        s.get_one(HomeRecord, "home").notify_client_id = "ana-phone"
+        s.commit()
+    # Su aparato es el dispositivo de avisos del hogar.
+    await _create(service, REMINDER, owner=None, client="tv", key="k2")
+    clock.forward(minutes=10)
+    await service.tick()
+    assert {r.ring_client_id for r in await service.unseen(TV) if r.kind == "reminder"} == {chosen}
+
+
+async def test_a_device_without_the_scope_does_not_ring(service, db, hub, clock):
+    with Session(db) as s:
+        for client_id in ("ana-mac", "tv"):
+            s.get_one(ClientRecord, client_id).scopes = "[]"
+        s.commit()
+    assert await _ringing(service, hub, clock, TIMER) == {"ana-phone"}
+    await _create(service, REMINDER, owner=None, client="tv", key="k2")
+    clock.forward(minutes=10)
+    await service.tick()
+    assert [n.ring_client_id for n in await service.unseen(TV)] == [None]
 
 
 async def test_with_notices_off_only_the_timer_asked_there_arrives(service, db, hub, clock):
