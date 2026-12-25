@@ -393,8 +393,7 @@ async def test_a_repeated_one_keeps_its_local_hour_and_only_the_last_miss_warns(
     assert au.iso(row.next_at) == "2027-03-28T07:00:00Z"  # las 9:00, ya en verano
     clock.at = datetime(2027, 4, 20, 12, 0, tzinfo=UTC)  # semanas apagado
     await service.tick()
-    assert [au.iso(n.due_at) for n in await service.unseen(ANA)] == [
-        "2027-03-27T08:00:00Z", "2027-04-20T07:00:00Z"]
+    assert [au.iso(n.due_at) for n in await service.unseen(ANA)] == ["2027-04-20T07:00:00Z"]
     assert au.iso((await service.list_active(ANA))[0].next_at) == "2027-04-21T07:00:00Z"
 
 
@@ -654,6 +653,47 @@ async def test_two_devices_and_seen(service, db, hub, clock):
     assert _events(mac) == _events(phone) == [{"type": "notice_seen", "id": notice.id}]
     [record] = _rows(db, NoticeRecord)
     assert record.seen_by_user_id == "ana" and record.seen_by_client_id in ("ana-mac", "ana-phone")
+
+
+async def test_a_repeated_one_nobody_sees_does_not_pile_up(service, db, hub, clock):
+    await _create(service, {"kind": "reminder", "text": "a", "at": "2026-12-26T09:00:00",
+                            "days": list(au.DAYS)})
+    await _create(service, {"kind": "reminder", "in_s": 60, "text": "otro"}, key="k2")
+    phone = _open(hub, "ana-phone", "ana")
+    for _ in range(14):
+        clock.forward(days=1)
+        await service.tick()
+    series = [n for n in _rows(db, NoticeRecord) if n.text == "a"]
+    last = max(series, key=lambda n: n.due_at)
+    assert len(series) == 14
+    # El de otra automatización sigue ahí; de la repetida, solo el último.
+    unseen = await service.unseen(ANA)
+    assert [n.text for n in unseen] == ["otro", "a"] and unseen[1].id == last.id
+    events = [e for e in _events(phone) if e["type"] != "automations_changed"]
+    assert {e["id"] for e in events if e["type"] == "notice_seen"} == {
+        n.id for n in series} - {last.id}
+    # Cada uno se retira justo antes de anunciar el siguiente.
+    assert [e["type"] for e in events][-4:] == ["notice_seen", "notice"] * 2
+
+
+async def test_one_seen_before_it_is_delivered_is_not_announced(service, hub, clock, monkeypatch):
+    phone, rang = _open(hub, "ana-phone", "ana"), []
+    service.on_ring = rang.append
+    await _create(service)
+    clock.forward(minutes=10)
+    loop, fire = asyncio.get_running_loop(), au._fire
+
+    def seen_at_once(automation_id):
+        fired = fire(automation_id)
+        asyncio.run_coroutine_threadsafe(
+            service.mark_seen(ANA, fired.notice.id, user_id="ana", client_id="ana-mac"), loop
+        ).result(5)
+        return fired
+
+    monkeypatch.setattr(au, "_fire", seen_at_once)
+    await service.tick()
+    assert _kinds(phone) == ["automations_changed", "notice_seen", "automations_changed"]
+    assert rang == []
 
 
 async def _snooze(service, notice, viewer=ANA, *, user="ana", client="ana-phone", key="s1", in_s=300):
