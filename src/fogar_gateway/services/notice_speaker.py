@@ -85,53 +85,69 @@ class NoticeSpeaker:
     async def _run(self, client_id: str, wake: asyncio.Event) -> None:
         """Una sola por aparato: dice lo que toca hasta que no queda nada o se va."""
         wait = RETRY_S
+        failed: set[str] = set()
         try:
             while True:
                 wake.clear()  # antes de leer: lo que llegue desde aquí da otra vuelta
                 try:
-                    done = await self._next(client_id)
+                    done = await self._next(client_id, failed)
                 except Exception as e:  # noqa: BLE001 — frontera: tarea de fondo; se reintenta
                     logger.warning("notices: la voz falló (%s)", describe_error(e))
                     done = False
                 if done:
-                    wait = RETRY_S
                     continue
                 if done is None or self._session(client_id) is None:
                     if wake.is_set():
+                        failed.clear()  # otra sesión: allí aún no se ha intentado
                         continue
                     return
                 try:
                     async with asyncio.timeout(wait):
                         await wake.wait()
+                    wait = RETRY_S  # toca uno nuevo: no hereda la espera de los que fallaban
                 except TimeoutError:
                     wait = min(wait * 2, MAX_RETRY_S)
+                failed.clear()
         finally:
             self._live.pop(client_id, None)
 
-    async def _next(self, client_id: str) -> bool | None:
-        """Dice el primer aviso pendiente: True si queda atendido, False si hay que reintentarlo y
-        None si no hay ninguno."""
+    async def _next(self, client_id: str, failed: set[str]) -> bool | None:
+        """Dice el primer aviso pendiente que no haya fallado en esta vuelta (`failed`): True si
+        se intentó, False si solo queda esperar para reintentar y None si no hay ninguno."""
         pending = await self._automations.to_speak(client_id)
         if not pending:
             return None
+        notice = next((n for n in pending if n.id not in failed), None)
+        if notice is None:
+            return False
         if not await tts_ready(self._tts(), PROBE_S):
             return False
         # Sin await desde aquí hasta `announce`: la sesión elegida no se cierra entre medias.
         session = self._session(client_id)
         if session is None:
             return False
-        notice = pending[0]
         heard: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
 
         def on_done(ok: bool) -> None:
             if not heard.done():  # cancelada al apagar mientras sonaba
                 heard.set_result(ok)
 
-        if not session.announce(spoken_text(notice), on_done=on_done, muted_ok=True):
+        async def still_due() -> bool:
+            try:
+                return notice.id in {n.id for n in await self._automations.to_speak(client_id)}
+            except Exception as e:  # noqa: BLE001 — frontera: sin saberlo no se dice; se reintenta
+                logger.warning("notices: no se pudo comprobar (%s)", describe_error(e))
+                return False
+
+        if not session.announce(
+            spoken_text(notice), on_done=on_done, still_due=still_due, muted_ok=True
+        ):
             return False
         ok = await heard
         logger.info("notices: dicho client_id=%s id=%s heard=%s", client_id, notice.id, ok)
-        return ok and await self._seen(notice, client_id)
+        if not ok or not await self._seen(notice, client_id):
+            failed.add(notice.id)  # que uno que no se puede decir no tape a los demás
+        return True
 
     async def _seen(self, notice: NoticeRow, client_id: str) -> bool:
         owner = notice.owner_user_id

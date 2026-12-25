@@ -40,6 +40,7 @@ class TTSClient:
         self._out: asyncio.Queue[bytes | None] = asyncio.Queue()
         self._buffered = 0
         self._reader: asyncio.Task[None] | None = None
+        self.complete = False  # el servidor dijo `done`
         self._carry = b""  # byte suelto de un frame impar: PCM16 va por pares (E-r6-4)
         self._dead = False  # el socket se cerró al enviar: no se manda ni se avisa más (E-r6-3)
 
@@ -178,6 +179,7 @@ class TTSClient:
                     continue
                 msg_type = data.get("type")
                 if msg_type == "done":
+                    self.complete = True
                     return
                 if msg_type == "error":
                     logger.warning("[%s] TTS error: %s", self.client_id, safe_code(data.get("code")))

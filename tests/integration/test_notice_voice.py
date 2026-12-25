@@ -119,3 +119,21 @@ def test_nothing_that_is_not_for_this_device_or_is_too_late(voice, db_engine):
         assert seen_by(db_engine, "ajeno", wait=0.3) is None
         assert seen_by(db_engine, "caducado", wait=0) is None
     assert voice.tts.streams == []
+
+
+def test_a_voice_cut_midway_stays_unseen_and_is_said_again(voice, db_engine, monkeypatch):
+    due(db_engine)
+    connect = VoiceTts.connect
+
+    async def cut_first(self, *args, **kwargs):
+        stream = await connect(self, *args, **kwargs)
+        stream.complete = len(self.streams) > 1  # el primero da audio, pero se corta
+        return stream
+
+    monkeypatch.setattr(VoiceTts, "connect", cut_first)
+    with voice.client.websocket_connect("/ws/stream") as ws:
+        ws.send_json(_handshake(["audio"]))
+        _ready(ws)
+        assert _until_turn_end(ws)[1] and _until_turn_end(ws)[1]
+        assert seen_by(db_engine) == CLIENT_ID
+    assert len(voice.tts.streams) == 2

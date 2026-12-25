@@ -36,7 +36,7 @@ class Session:
         self.said: list[str] = []
         self.done = None
 
-    def announce(self, text, *, on_done, muted_ok):
+    def announce(self, text, *, on_done, still_due, muted_ok):
         self.said.append(text)
         self.done = on_done
         outcome = self.outcomes.pop(0) if self.outcomes else True
@@ -82,6 +82,17 @@ async def test_what_did_not_sound_is_retried_and_not_seen_until_it_does():
     s.poke("tv")
     await finished(s)
     assert session.said == ["a"] * 3 and len(service.seen) == 1
+
+
+async def test_one_that_cannot_be_said_does_not_hide_the_rest():
+    service = Service(notice("🎂"), notice("pasta"))
+    session = Session(False, True, False, False)
+    s = speaker(service, [session])
+    s.poke("tv")
+    await asyncio.sleep(0.2)
+    assert session.said[:3] == ["🎂", "pasta", "🎂"]
+    assert service.seen[0][0] == "pasta"
+    await s.aclose()
 
 
 async def test_without_a_session_nothing_is_said_until_it_comes_back():

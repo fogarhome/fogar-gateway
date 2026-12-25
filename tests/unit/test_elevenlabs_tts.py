@@ -255,7 +255,7 @@ async def test_unexpected_close_midturn_reopens_once():
         await stream.end()
         chunks = await collect(stream)
         await stream.close()
-        assert chunks
+        assert chunks and not stream.complete  # lo que sonaba al caerse pudo perderse
         assert len(fake.connections) == 2
         assert fake.connections[1]["messages"][0]["text"] == " "  # re-envía el init
         assert fake.connections[1]["messages"][-1] == {"text": ""}
@@ -274,6 +274,7 @@ async def test_second_unexpected_close_does_not_reopen_again():
         await wait_until(lambda: len(fake.connections) == 2)
         await stream.send_text_chunk("tres cuatro ")
         await collect(stream)  # termina sin audio y sin colgarse
+        assert not stream.complete
         await stream.close()
         await asyncio.sleep(0.1)
         assert len(fake.connections) == 2

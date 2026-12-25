@@ -17,6 +17,7 @@ async def test_incremental_text_yields_canonical_audio(tts_harness):
             await stream.send_text_chunk(piece)
         await stream.end()
         chunks = await asyncio.wait_for(_collect(stream), 2)
+        assert stream.complete
     finally:
         await stream.close()
     assert chunks and all(isinstance(c, bytes) and c for c in chunks)
@@ -49,6 +50,7 @@ async def _failed_attempt(provider, client_id):
         await stream.send_text_chunk("hola.")
         await stream.end()
         assert await asyncio.wait_for(_collect(stream), 5) == []
+        assert not stream.complete
         await stream.close()
 
 
