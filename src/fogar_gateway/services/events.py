@@ -593,6 +593,9 @@ class EventHub:
         canales vivos que puede ver). Su configuración, `audio` y `personal_ok`, los de esta
         petición (sin `personal_ok`, no recibe nada de los aparatos personales)."""
         device = self._devices.get(client.id)
+        if device is not None and device.config.allowed_agents != config.allowed_agents:
+            self.close_device(client.id)  # sus adaptadores son de la lista de antes
+            device = None
         if device is None or device.closed:
             device = DeviceEvents(self, client, config, audio=audio, personal_ok=personal_ok)
             self._devices[client.id] = device

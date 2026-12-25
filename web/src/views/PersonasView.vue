@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onMounted, ref, shallowRef } from 'vue'
 import { createUser, deleteUser, getConversationAgents, getHome, listClients, listUsers, updateHome, updateUser } from '@/api/admin'
 import { ApiError } from '@/api/http'
 import type { ClientResponse, Home, UserRole, UserRow } from '@/api/types'
@@ -33,8 +33,10 @@ const MOTIVOS: Record<string, string> = {
   username_taken: 'Ese nombre de usuario ya existe.',
   agents_not_yours: 'Solo puedes dar agentes que tú tengas.',
   own_agents: 'Tus propios agentes los cambia otro administrador o el dueño.',
-  agent_required: 'Tiene los agentes limitados y no tiene ninguno asignado: elígelo en «Agentes».',
+  agent_required: 'Tiene los agentes limitados y no tiene ninguno asignado. Cámbiale el rol con «fogar-gw users edit», que deja elegirlo a la vez.',
   agent_not_allowed: 'El agente que la atiende tiene que ser uno de los que puede usar.',
+  owner_has_all_agents: 'Un dueño los tiene todos: no se le puede limitar.',
+  user_changed: 'Alguien acaba de cambiar a esta persona. Mira cómo ha quedado y prueba otra vez.',
 }
 const motivo = (e: unknown) => (e instanceof ApiError && MOTIVOS[e.message]) || 'Prueba otra vez.'
 
@@ -57,12 +59,12 @@ async function cargarAparatos(): Promise<void> {
   }
 }
 // Los agentes que quien mira puede dar. Sin ellos (OpenClaw caído) no se puede limitar a nadie.
-const agentesMios = shallowRef<string[]>([])
+const agentesMios = shallowRef<string[] | null>(null) // null: aún leyéndolos
 async function cargarAgentes(): Promise<void> {
   try {
     agentesMios.value = (await getConversationAgents()).agents
   } catch {
-    agentesMios.value = []
+    agentesMios.value ??= []
   }
 }
 onMounted(() => {
@@ -109,12 +111,15 @@ async function cambiar(u: UserRow, cambio: Parameters<typeof updateUser>[1], hec
 const editando = ref<string | null>(null)
 const susAgentes = ref<string[] | null | undefined>(null)
 const suAgente = ref<string | null>(null)
+const susPrevios = ref<string[]>([]) // como al abrir: lo que se guarda es siempre lo que se ve
 const agentesError = ref<string | null>(null)
 const SIN_AGENTES = 'Marca al menos un agente.'
 
 function editarAgentes(u: UserRow): void {
   editando.value = editando.value === u.id ? null : u.id
+  if (!agentesMios.value?.length) void cargarAgentes()
   susAgentes.value = u.allowed_agents
+  susPrevios.value = u.allowed_agents ?? []
   suAgente.value = u.agent
   agentesError.value = null
 }
@@ -123,7 +128,18 @@ async function guardarAgentes(u: UserRow): Promise<void> {
   agentesError.value = lista && !lista.length ? SIN_AGENTES : null
   if (agentesError.value) return
   const cambio = lista ? { allowed_agents: lista, agent: suAgente.value } : { allowed_agents: null }
-  if (await cambiar(u, cambio, `Agentes de «${u.display_name}» guardados`)) editando.value = null
+  if (await cambiar(u, cambio, `Agentes de «${u.display_name}» guardados`)) cerrarAgentes(u)
+}
+// Al cerrar, el foco vuelve al botón que lo abrió.
+function cerrarAgentes(u: UserRow): void {
+  editando.value = null
+  void nextTick(() => document.getElementById(`agentes-${u.id}`)?.focus())
+}
+function cambiarRol(u: UserRow, role: UserRole): void {
+  // Un dueño los tenía todos: al dejar de serlo hay que saberlo, no descubrirlo.
+  const hecho =
+    u.role === 'owner' && role !== 'owner' ? 'Rol cambiado. Mira en «Agentes» cuáles puede usar ahora' : 'Rol cambiado'
+  void cambiar(u, { role }, hecho)
 }
 const puedeUsar = (u: UserRow) =>
   u.allowed_agents === null ? 'puede usar todos' : u.allowed_agents.length ? `solo ${u.allowed_agents.join(', ')}` : 'no puede usar ninguno'
@@ -260,7 +276,7 @@ async function crear(): Promise<void> {
                 :value="u.role"
                 :aria-label="`Rol de ${u.display_name}`"
                 :disabled="ocupado === u.id"
-                @change="cambiar(u, { role: ($event.target as HTMLSelectElement).value as UserRole }, 'Rol cambiado')"
+                @change="cambiarRol(u, ($event.target as HTMLSelectElement).value as UserRole)"
               >
                 <option value="member">{{ ROLES.member }}</option>
                 <option value="admin">{{ ROLES.admin }}</option>
@@ -268,7 +284,7 @@ async function crear(): Promise<void> {
               </select>
               <span v-else>{{ ROLES[u.role] }}</span>
             </td>
-            <td role="cell" class="opcional">
+            <td role="cell" class="opcional agente">
               {{ u.effective_agent ?? '?' }}<span v-if="u.agent_shared" class="fg-tenue"> · compartido</span>
               <span class="fg-tenue puede">{{ puedeUsar(u) }}</span>
             </td>
@@ -280,6 +296,7 @@ async function crear(): Promise<void> {
               <template v-if="tocable(u) && u.id !== session.user?.id">
                 <FgBoton
                   v-if="u.role !== 'owner'"
+                  :id="`agentes-${u.id}`"
                   tam="sm"
                   :aria-expanded="editando === u.id"
                   :aria-label="`Agentes de ${u.display_name}`"
@@ -298,14 +315,14 @@ async function crear(): Promise<void> {
               </template>
             </td>
           </tr>
-          <tr v-if="editando === u.id" role="row" class="edicion">
+          <tr v-if="editando === u.id && u.role !== 'owner'" role="row" class="edicion">
             <td role="cell" colspan="5">
               <form :aria-label="`Agentes de ${u.display_name}`" @submit.prevent="guardarAgentes(u)">
                 <AgentesPersona
                   v-model:agentes="susAgentes"
                   v-model:atiende="suAgente"
                   :disponibles="agentesMios"
-                  :previos="u.allowed_agents ?? []"
+                  :previos="susPrevios"
                   :error="agentesError"
                 />
                 <p class="fg-meta">
@@ -313,7 +330,7 @@ async function crear(): Promise<void> {
                 </p>
                 <div class="botones">
                   <FgBoton type="submit" variante="principal" tam="sm" :ocupado="ocupado === u.id">Guardar</FgBoton>
-                  <FgBoton tam="sm" @click="editando = null">Cancelar</FgBoton>
+                  <FgBoton tam="sm" @click="cerrarAgentes(u)">Cancelar</FgBoton>
                 </div>
               </form>
             </td>
@@ -442,7 +459,10 @@ td select {
   .fg-tabla td:not(.accion, .opcional) {
     display: block;
   }
+  /* Qué agentes puede usar se ve también en el móvil. */
+  .fg-tabla td.opcional.agente,
   .fg-tabla tr.edicion > td {
+    display: block;
     grid-column: 1 / -1;
   }
   /* Tres botones no caben en media fila. */

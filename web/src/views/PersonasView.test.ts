@@ -163,6 +163,24 @@ describe('PersonasView: agentes de cada persona', () => {
     expect(admin.updateUser).toHaveBeenCalledWith('u1', { allowed_agents: ['viejo'], agent: 'viejo' })
   })
 
+  it('un cambio de otro con el editor abierto no esconde lo que se va a guardar, y al cerrar vuelve el foco', async () => {
+    const joan = { ...user('u1', 'Joan'), allowed_agents: ['viejo'], agent: 'viejo' }
+    admin.listUsers.mockResolvedValue([joan, user('u2', 'Ana')])
+    admin.updateUser.mockResolvedValue(joan)
+    const { el } = await mount()
+    document.body.append(el)
+    boton(el, 'Agentes').click()
+    await flush()
+    admin.listUsers.mockResolvedValue([{ ...joan, allowed_agents: ['casa'], agent: 'casa' }, user('u2', 'Ana')])
+    ;[...el.querySelectorAll('button')].filter((b) => b.textContent?.trim() === 'Desactivar')[1]!.click()
+    await flush()
+    expect(opcion(el, 'viejo').checked).toBe(true)
+    boton(el, 'Cancelar').click()
+    await flush()
+    expect(document.activeElement?.id).toBe('agentes-u1')
+    el.remove()
+  })
+
   it('sin la lista de agentes no se puede limitar a nadie', async () => {
     admin.getConversationAgents.mockRejectedValue(new Error('caído'))
     const { el } = await alta()

@@ -140,6 +140,9 @@ class DbClient:
             allowed_agents=agents,
             household_agent=household_agent,
         )
+        # El agente fijado al aparato que su persona ya no puede usar no cuenta: le toca el de ella.
+        if membership is not None and agents is not None and config.default_agent not in agents:
+            config.default_agent = None
         return client, config
 
 
@@ -166,8 +169,12 @@ def person_agents(membership: MembershipRecord) -> list[str] | None:
     ValueError si es ilegible."""
     if membership.role == OWNER:
         return None
+    if membership.allowed_agents is None:
+        return None
     parsed = _parse_allowed_agents(membership.allowed_agents)
-    return None if parsed is None else [a.lower() for a in parsed]
+    if parsed is None:  # "" o "null": aquí solo NULL es «todos»
+        raise ValueError("allowed_agents ilegible")
+    return [a.lower() for a in parsed]
 
 
 def _effective_agents(record: ClientRecord, membership: MembershipRecord | None) -> list[str] | None:

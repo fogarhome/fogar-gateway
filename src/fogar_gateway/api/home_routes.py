@@ -44,6 +44,7 @@ import json
 import logging
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any, Literal
@@ -89,7 +90,7 @@ from fogar_gateway.models.admin_schemas import (
     UserUpdate,
 )
 from fogar_gateway.services import device_feed
-from fogar_gateway.services.audit import add_audit, audit, list_events
+from fogar_gateway.services.audit import add_audit, audit, audit_sync, list_events
 from fogar_gateway.services.auth import hash_key, hash_password, new_key
 from fogar_gateway.services.authz import ACTIONS, Actor, Decision, Resource, safe_authorize
 from fogar_gateway.services.authz.registry import HOME_DEVICES_PERSONAL_READ, HOME_USERS_LIST
@@ -154,12 +155,19 @@ def _agents_of(m: MembershipRecord) -> list[str] | None:
         return []
 
 
-def _check_grant(actor: Actor, new: list[str] | None, had: list[str] | None) -> None:
-    """403 si `actor` da agentes que él no tiene; los que la persona ya tenía (`had`) se conservan."""
+def _may_grant(actor: Actor, new: list[str] | None, had: list[str] | None) -> bool:
+    """Nadie da agentes que él no tiene; los que la persona ya tenía (`had`) se conservan."""
     if actor.agents is None or had is None:
-        return
-    if new is None or not set(new) <= actor.agents | set(had):
-        raise HTTPException(status_code=403, detail="agents_not_yours")
+        return True
+    return new is not None and set(new) <= actor.agents | set(had)
+
+
+def _deny_agents(
+    actor: Actor, decision: Decision, reason: Literal["agents_not_yours", "own_agents"], user_id: str | None
+) -> HTTPException:
+    """El 403, apuntado como los de `check`. Sin la escritura tomada: el apunte va por otra conexión."""
+    audit_sync(actor, replace(decision, effect="deny", reason=reason), resource_type="person", resource_id=user_id)
+    return HTTPException(status_code=403, detail=reason)
 
 
 def _check_person_agents(role: str, agent: str | None, allowed: list[str] | None) -> None:
@@ -262,7 +270,8 @@ def create_user(body: UserCreate, actor: Actor = Depends(current_actor)) -> User
         actor, ACTIONS["home.users.create"], Resource("person", None, owner=body.role == OWNER)
     )
     _check_person_agents(body.role, body.agent, body.allowed_agents)
-    _check_grant(actor, body.allowed_agents, [])
+    if not _may_grant(actor, body.allowed_agents, []):
+        raise _deny_agents(actor, decision, "agents_not_yours", None)
     password_hash = hash_password(body.password)
     with Session(get_engine()) as session:
         user = UserRecord(
@@ -302,6 +311,14 @@ def _update(
             actor, ACTIONS["home.users.update"],
             Resource("person", user_id, owner=OWNER in (m.role, patch.get("role"))),
         )
+        # Releída con la escritura tomada (como `update_client`): otro cambio entre medias no se pisa
+        # ni se valida contra una lista vieja. Si acaba de pasar a dueño, ya no vale lo decidido.
+        role_seen = m.role
+        write_lock(session)
+        session.expire_all()
+        user, m = _get(session, user_id)
+        if m.role != role_seen and OWNER in (m.role, role_seen):
+            raise HTTPException(status_code=409, detail="user_changed")
         loses_owner = (patch.get("role", OWNER) != OWNER) or patch.get("is_active") is False
         if loses_owner:
             _keep_an_owner(session, user, m)
@@ -316,9 +333,10 @@ def _update(
         had = _agents_of(m)
         agents_changed = "allowed_agents" in patch and patch["allowed_agents"] != had
         if agents_changed:
-            if actor.user_id == user_id:
-                raise HTTPException(status_code=403, detail="own_agents")
-            _check_grant(actor, patch["allowed_agents"], had)
+            own = actor.user_id == user_id
+            if own or not _may_grant(actor, patch["allowed_agents"], had):
+                session.rollback()
+                raise _deny_agents(actor, decision, "own_agents" if own else "agents_not_yours", user_id)
             delta |= {"was_agents": _agents_text(had), "agents": _agents_text(patch["allowed_agents"])}
         if "is_active" in patch:
             delta["active"] = patch["is_active"]
@@ -329,9 +347,12 @@ def _update(
         if "allowed_agents" in patch:
             _check_person_agents(m.role, m.agent, patch["allowed_agents"])
             agents = patch["allowed_agents"]
-            m.allowed_agents = None if agents is None else json.dumps(agents)
+            if m.role != OWNER:  # la de un dueño no cuenta: se conserva por si deja de serlo
+                m.allowed_agents = None if agents is None else json.dumps(agents)
         elif "agent" in patch or role_changed:
             _check_person_agents(m.role, m.agent, _agents_of(m))
+        if role_changed and _agents_of(m) != had:  # deja de ser dueño: vuelve a valer su lista
+            delta |= {"was_agents": _agents_text(had), "agents": _agents_text(_agents_of(m))}
         session.add(user)
         session.add(m)
         add_audit(session, actor, decision, resource_type="person", resource_id=user_id, detail=delta)

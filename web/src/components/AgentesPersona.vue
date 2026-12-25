@@ -6,15 +6,15 @@ import { computed, useId } from 'vue'
 const agentes = defineModel<string[] | null | undefined>('agentes', { required: true })
 const atiende = defineModel<string | null>('atiende', { required: true })
 const props = defineProps<{
-  /** Los que quien lo rellena puede dar; vacío, no se pudieron leer (OpenClaw sin conectar). */
-  disponibles: string[]
+  /** Los que quien lo rellena puede dar; `null`, aún leyéndolos; vacío, no se pudo (OpenClaw sin conectar). */
+  disponibles: string[] | null
   /** Los que la persona ya tenía: se ven aunque hoy no estén disponibles, para no quitárselos sin querer. */
   previos?: string[]
   error?: string | null
 }>()
 const id = useId()
 
-const lista = computed(() => [...new Set([...props.disponibles, ...(props.previos ?? [])])])
+const lista = computed(() => [...new Set([...(props.disponibles ?? []), ...(props.previos ?? [])])])
 function poner(elegidos: string[]): void {
   agentes.value = elegidos
   // Siempre uno de los marcados: el gateway rechaza lo contrario.
@@ -37,7 +37,7 @@ function marcar(agente: string, si: boolean): void {
         <input type="radio" :name="id" :checked="Array.isArray(agentes)" :disabled="!lista.length" @change="poner(previos ?? [])" />Solo estos
       </label>
     </div>
-    <p v-if="!lista.length" class="fg-meta">No pude leer los agentes de OpenClaw: «Solo estos» no se puede elegir ahora.</p>
+    <p v-if="disponibles && !lista.length" class="fg-meta">No pude leer los agentes de OpenClaw: «Solo estos» no se puede elegir ahora.</p>
     <template v-if="Array.isArray(agentes)">
       <div class="opciones" role="group" aria-label="Agentes">
         <label v-for="a in lista" :key="a" class="opcion">

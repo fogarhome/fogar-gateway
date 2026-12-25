@@ -240,21 +240,26 @@ def foreign_conversations(
     session: Session, viewer: Actor, ids: Collection[str]
 ) -> Callable[[str | None], bool]:
     """¿Es `conversation_id` una conversación privada de otra persona (o una que ya no existe: no se
-    puede probar que no lo fuera)? Para enmascarar sus ids en lo que lee un admin (`/home/audit`,
+    puede probar que no lo fuera), o una común con un agente que quien mira no puede usar? Para enmascarar sus ids en lo que lee un admin (`/home/audit`,
     `/home/tools/calls`): el mismo criterio en los dos sitios. La máquina las ve todas."""
-    owners: dict[str, str | None] = {}
+    seen: set[str] = set()
     if ids and viewer.kind != "system":
         found = session.exec(
-            select(ConversationRecord.id, ConversationRecord.owner_user_id).where(
+            select(ConversationRecord.id, ConversationRecord.owner_user_id, ConversationRecord.agent).where(
                 col(ConversationRecord.id).in_(ids)
             )
         ).all()
-        owners = dict(found)
+        seen = {
+            cid
+            for cid, owner, agent in found
+            if (owner is None and (viewer.agents is None or agent.lower() in viewer.agents))
+            or (owner is not None and owner == viewer.user_id)
+        }
 
     def foreign(conversation_id: str | None) -> bool:
         if conversation_id is None or viewer.kind == "system":
             return False
-        return conversation_id not in owners or owners[conversation_id] not in (None, viewer.user_id)
+        return conversation_id not in seen
 
     return foreign
 

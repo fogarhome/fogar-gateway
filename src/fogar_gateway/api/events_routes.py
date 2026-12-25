@@ -25,7 +25,7 @@ from fogar_gateway.api import tools_routes
 from fogar_gateway.api.deps import Caller, Principal, current_actor, gate, require_scope
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
 from fogar_gateway.core.streaming import ClosingStreamingResponse
-from fogar_gateway.models.schemas import PROTOCOL_VERSION
+from fogar_gateway.models.schemas import PROTOCOL_VERSION, Client, ClientConfig
 from fogar_gateway.services import events as ev
 from fogar_gateway.services.authz import Actor, safe_authorize
 from fogar_gateway.services.authz.registry import HOME_DEVICES_PERSONAL_READ
@@ -53,6 +53,13 @@ def _last_id(value: str | None) -> int | None:
         return int(value.strip())
     except ValueError:
         return -1  # basura: no se puede reanudar (resync)
+
+
+async def _still(key_hash: str, client: Client, config: ClientConfig) -> bool:
+    try:
+        return await db_client.revalidate(key_hash) == (client, config)
+    except (ClientNotFound, ClientInactive, ValueError):  # retirado, o su lista ya no se lee
+        return False
 
 
 @router.get("/events", dependencies=[gate("events.read")])
@@ -101,6 +108,12 @@ async def get_events(
             if resume is not None:
                 head.append(ev.sse({"type": "resync"}, now))
         try:
+            # Un cambio de permisos entre la lectura de arriba y `open` no encontró nada que cortar:
+            # se relee ya registrado (a partir de aquí, el corte sí lo encuentra). Reconecta.
+            if not await _still(principal.device.key_hash, client, config):
+                hub.close_device(client.id)
+                yield head[0]
+                return
             if fresh:
                 # Una racha nueva (no cada reconexión de 25 s): `last_seen_at`, como al abrir
                 # /ws/stream o /ws/ha (#473, opción 3).

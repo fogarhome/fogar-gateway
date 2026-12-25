@@ -203,7 +203,7 @@ def test_a_new_device_of_a_limited_person_is_born_limited(client, admin_headers,
         assert ws.receive_json()["agent"] == "a"
 
 
-@pytest.mark.parametrize("broken", ["{", '"a"', "7"])
+@pytest.mark.parametrize("broken", ["{", '"a"', "7", "", "null"])
 def test_an_unreadable_list_grants_nothing_and_can_be_repaired(
     client, db_engine, admin_headers, world, broken
 ):
@@ -293,3 +293,100 @@ def test_the_change_cuts_the_persons_events_now(client, db_engine, world, monkey
     assert cut == ["ana"]
     assert client.patch(url, json={"allowed_agents": ["a"]}, headers=world.sito).status_code == 200
     assert cut == ["ana"]  # la misma lista no corta nada
+
+
+# --- carreras y huecos de la revisión ---
+
+
+async def _events_open(client_app, who: str):
+    device, config = await db_client.get_session(f"key-{who}")
+    return client_app.state.events.open(device, config)
+
+
+def test_events_reopened_with_another_list_drop_the_old_channels(client, db_engine, world):
+    """Aunque el corte se pierda, al reconectar no queda adjunto a lo que ya no puede ver, y
+    escribir se decide con la lista de ahora, no con la del `/events` abierto."""
+    channel = client.app.state.channel_hub.get_or_create(world.comun)
+    old = client.portal.call(_events_open, client.app, "ana")
+    assert old.adapter_for(channel) is not None
+    _limit_person(db_engine, world.ids["ana"], ["a"])
+    r = CALLS["escribir"](client, "de-ana", world.ana)
+    assert (r.status_code, r.json()["detail"]) == (403, "agent_not_permitted")
+    new = client.portal.call(_events_open, client.app, "ana")
+    assert old.closed and new is not old and new.adapter_for(channel) is None
+    client.portal.call(client.app.state.events.close_device, "ana")
+
+
+def test_a_change_while_events_opens_is_not_missed(client, db_engine, world, monkeypatch):
+    """La lista cambia entre leerla y abrir: el corte aún no encuentra nada; el stream se cierra solo."""
+    hub = client.app.state.events
+    real = hub.open
+
+    def late(*args, **kwargs):
+        _limit_person(db_engine, world.ids["ana"], ["a"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(hub, "open", late)
+    r = client.get("/events", headers=world.ana)
+    assert r.status_code == 200 and r.text == "retry: 1000\n\n"
+    assert hub.device("ana") is None
+
+
+def test_two_changes_at_once_do_not_give_back_a_removed_agent(client, db_engine, world, monkeypatch):
+    from fogar_gateway.api import home_routes
+
+    ana = world.ids["ana"]
+    _limit_person(db_engine, world.ids["admi"], ["a"])
+    _limit_person(db_engine, ana, ["main"])
+    real = home_routes.check
+
+    def check(*args, **kwargs):
+        _limit_person(db_engine, ana, ["b"])  # el dueño se lo quita justo ahora
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(home_routes, "check", check)
+    r = client.patch(f"/home/users/{ana}", json={"allowed_agents": ["main", "a"], "agent": "a"}, headers=world.admi)
+    assert (r.status_code, r.json()["detail"]) == (403, "agents_not_yours")
+    with Session(db_engine) as s:
+        assert json.loads(s.get(MembershipRecord, (ana, "home")).allowed_agents) == ["b"]
+        row = s.exec(select(AuditEventRecord).where(AuditEventRecord.reason == "agents_not_yours")).one()
+    assert (row.effect, row.user_id, row.resource_id) == ("deny", world.ids["admi"], ana)
+
+
+def test_the_list_survives_being_an_owner(client, db_engine, world):
+    url = f"/home/users/{world.ids['ana']}"
+    for body in ({"allowed_agents": ["a"], "agent": "a"}, {"role": "owner"}, {"allowed_agents": None}):
+        assert client.patch(url, json=body, headers=world.sito).status_code == 200
+    r = client.patch(url, json={"role": "member"}, headers=world.sito)
+    assert r.status_code == 200 and r.json()["allowed_agents"] == ["a"]
+    with Session(db_engine) as s:
+        rows = s.exec(select(AuditEventRecord).where(AuditEventRecord.action == "home.users.update")).all()
+    assert json.loads(rows[-1].detail) == {
+        "was_role": "owner", "role": "member", "was_agents": "*", "agents": "a"
+    }
+
+
+def test_a_device_pinned_to_a_lost_agent_uses_the_persons(client, db_engine, world):
+    with Session(db_engine) as s:
+        rec = s.get(ClientRecord, "ana")
+        rec.default_agent = "main"
+        s.add(rec)
+        s.commit()
+    r = client.patch(f"/home/users/{world.ids['ana']}", json={"allowed_agents": ["a"], "agent": "a"}, headers=world.sito)
+    assert r.status_code == 200
+    assert client.post("/conversations", json={}, headers=world.ana).json()["agent"] == "a"
+
+
+def test_the_audit_masks_conversations_of_agents_one_cannot_use(client, db_engine, world):
+    from fogar_gateway.services.audit import foreign_conversations
+    from fogar_gateway.services.authz import Actor
+
+    def foreign(user: str, agents) -> list[bool]:
+        actor = Actor("user", "admin", "home", world.ids[user], user, frozenset(), "http", "t", agents=agents)
+        with Session(db_engine) as s:
+            check = foreign_conversations(s, actor, {"comun", "de-ana", "no-existe"})
+        return [check(c) for c in ("comun", "de-ana", "no-existe", None)]
+
+    assert foreign("admi", None) == [False, True, True, False]
+    assert foreign("admi", frozenset({"a"})) == [True, True, True, False]
+    assert foreign("ana", frozenset({"a"})) == [True, False, True, False]

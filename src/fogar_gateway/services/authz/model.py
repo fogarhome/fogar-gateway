@@ -23,6 +23,8 @@ DenyReason = Literal[
     "confirmation_required",
     "agent_ceiling",
     "policy_error",
+    "agents_not_yours",  # da a una persona agentes que quien lo pide no tiene
+    "own_agents",  # cambia su propia lista de agentes
     "invalid_credential",  # solo la auditoría: una `X-Admin-Token` que no vale
     "rate_limited",  # solo la auditoría: la fila resumen de los deny descartados
     "burned_by_failures",  # audit only: an open pairing code burned by failed attempts at /pair (#340)
