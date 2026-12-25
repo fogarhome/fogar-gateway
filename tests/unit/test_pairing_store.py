@@ -8,7 +8,7 @@ import pytest
 from fogar_gateway.db.models import ClientRecord
 from fogar_gateway.services import pairing
 from fogar_gateway.services.auth import hash_key
-from fogar_gateway.services.pairing import InvalidCode, PairingFull, PairingStore
+from fogar_gateway.services.pairing import InvalidCode, Pairing, PairingFull, PairingStore
 
 
 class Clock:
@@ -30,7 +30,8 @@ def store(clock: Clock) -> PairingStore:
 
 
 def _create(calls: list[dict] | None = None):
-    def create(template: dict, pairing_id: str) -> ClientRecord:
+    def create(item: Pairing) -> ClientRecord:
+        template = item.template
         if calls is not None:
             calls.append(template)
         return ClientRecord(id="c1", name=template.get("name", "tele"), key_hash=hash_key("k" * 43))
@@ -90,8 +91,8 @@ def test_redeem_is_single_use_under_concurrency(store):
     gate = threading.Barrier(2)
     results: list[str] = []
 
-    def slow_create(template: dict, pairing_id: str) -> ClientRecord:
-        calls.append(template)
+    def slow_create(item: Pairing) -> ClientRecord:
+        calls.append(item.template)
         time.sleep(0.05)  # si no hubiera candado, el otro hilo entraría aquí
         return ClientRecord(id="c1", name="tele", key_hash=hash_key("k" * 43))
 
@@ -174,7 +175,7 @@ def test_success_resets_failures(store):
 def test_create_failure_keeps_code_open(store):
     item = store.open({})
 
-    def boom(template: dict, pairing_id: str) -> ClientRecord:
+    def boom(item: Pairing) -> ClientRecord:
         raise RuntimeError("db")
 
     for _ in range(pairing.MAX_FAILED):

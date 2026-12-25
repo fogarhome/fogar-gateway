@@ -53,7 +53,7 @@ async function mount(role: Role = 'owner') {
   await router.push('/')
   const app = createApp(VozView).use(pinia).use(router)
   const session = useSessionStore(pinia)
-  session.signIn('tok', 'dev', { id: 'u', username: 'u', display_name: 'U', role }, false, [], ['manage'])
+  session.signIn('tok', 'dev', { id: 'u', username: 'u', display_name: 'U', role }, false, ['settings'])
   app.mount(el)
   apps.push(app)
   await tick()
@@ -590,10 +590,10 @@ describe('VozView: leaving while a restart is pending', () => {
 })
 
 describe('Ajustes → Voz: route', () => {
-  it('is a section at /ajustes/voice, admin only like the others', async () => {
+  it('is a section at /ajustes/voice, only for who may change settings', async () => {
     const { router } = await import('@/router')
     const route = router.resolve('/ajustes/voice')
     expect(route.name).toBe('ajustes-voice')
-    expect(route.meta.admin).toBe(true)
+    expect(route.meta.permiso).toBe('settings')
   })
 })

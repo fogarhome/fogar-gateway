@@ -24,7 +24,8 @@ const router = useRouter()
 // Lo de admin de la casa lo decide el gateway (`manage` entre los niveles de ESTE aparato, de
 // /auth/me), no el rol de la persona ni un scope suelto: un aparato con menos que su dueño no debe
 // enseñar lo que el gateway le negará.
-const esAdmin = computed(() => session.isAdmin)
+const ajusta = computed(() => session.can('settings') && session.can('house.open'))
+const veActividad = computed(() => session.can('audit'))
 
 const resumen = shallowRef<HaSummary | null>(null)
 const snapshot = shallowRef<HaSnapshot | null>(null)
@@ -128,11 +129,11 @@ async function mandar(entity: HaEntity, order: HaOrder, confirm: boolean): Promi
     const resto = new Set(enVuelo.value)
     resto.delete(id)
     enVuelo.value = resto
-    if (esAdmin.value && session.token) void cargarActividad()
+    if (veActividad.value && session.token) void cargarActividad()
   }
 }
 
-// Solo admins: el ajuste por entidad («Desde Fogar») y el registro («Actividad de la casa»).
+// Según su rol: el ajuste por entidad («Desde Fogar») y el registro («Actividad de la casa»).
 const ajustes = shallowRef<Map<string, HaPolicy>>(new Map())
 const abierta = ref<string | null>(null) // la entidad con su ajuste a la vista
 const guardandoAjuste = ref<string | null>(null)
@@ -242,10 +243,8 @@ onMounted(() => {
     onForbidden: () => (prohibido.value = true),
   })
   void cargarControles()
-  if (esAdmin.value) {
-    void cargarAjustes()
-    void cargarActividad()
-  }
+  if (ajusta.value) void cargarAjustes()
+  if (veActividad.value) void cargarActividad()
 })
 onBeforeUnmount(() => {
   parar?.()
@@ -302,10 +301,10 @@ const hayEntidades = computed(() => plantas.value.length > 0)
               </span>
               <code class="fg-meta id">{{ e.entity_id }}</code>
               <span class="estado" :class="{ tenue: e.state === null || e.state === 'unavailable' || e.state === 'unknown' }">{{ estadoLegible(e) }}</span>
-              <div v-if="controlsFor(e.entity_id, controles).length || (esAdmin && ajustes.has(e.entity_id))" class="mandos">
+              <div v-if="controlsFor(e.entity_id, controles).length || (ajusta && ajustes.has(e.entity_id))" class="mandos">
                 <ControlEntidad :entity="e" :controls="controlsFor(e.entity_id, controles)" :ocupado="enVuelo.has(e.entity_id)" @act="actuar(e, $event)" />
                 <FgBoton
-                  v-if="esAdmin"
+                  v-if="ajusta"
                   class="ajustes-boton"
                   tam="sm"
                   :aria-expanded="abierta === e.entity_id"
@@ -313,7 +312,7 @@ const hayEntidades = computed(() => plantas.value.length > 0)
                   @click="abierta = abierta === e.entity_id ? null : e.entity_id"
                 >Ajustes</FgBoton>
               </div>
-              <div v-if="esAdmin && abierta === e.entity_id" class="ajuste" data-testid="ajuste">
+              <div v-if="ajusta && abierta === e.entity_id" class="ajuste" data-testid="ajuste">
                 <label :for="`ajuste-${e.entity_id}`">Desde Fogar</label>
                 <select :id="`ajuste-${e.entity_id}`" :value="modoDe(e.entity_id)" :disabled="guardandoAjuste !== null" @change="alCambiarAjuste(e.entity_id, $event)">
                   <option value="">Según el catálogo</option>
@@ -322,9 +321,9 @@ const hayEntidades = computed(() => plantas.value.length > 0)
                 </select>
                 <p class="fg-meta">
                   <template v-if="ajustes.get(e.entity_id)?.known === false">Este gateway no reconoce el ajuste guardado: cuenta como «No se toca».</template>
-                  <template v-else-if="modoDe(e.entity_id) === 'all_delicate'">Todo lo que se haga con ella pide confirmación y es solo de admins.</template>
-                  <template v-else-if="modoDe(e.entity_id) === 'blocked'">Nadie la cambia desde Fogar, tampoco un admin. Se sigue viendo.</template>
-                  <template v-else>Lo cotidiano, quien pueda controlar la casa; lo delicado, solo admins y con confirmación.</template>
+                  <template v-else-if="modoDe(e.entity_id) === 'all_delicate'">Todo lo que se haga con ella pide confirmación y poder abrir puertas.</template>
+                  <template v-else-if="modoDe(e.entity_id) === 'blocked'">Nadie la cambia desde Fogar, tampoco un dueño. Se sigue viendo.</template>
+                  <template v-else>Lo cotidiano, quien pueda controlar la casa; lo delicado, quien pueda abrir puertas y con confirmación.</template>
                 </p>
               </div>
             </li>
@@ -337,7 +336,7 @@ const hayEntidades = computed(() => plantas.value.length > 0)
     <p v-else-if="resumen?.status === 'disabled'" class="fg-meta">El interruptor de Fogar está apagado en Home Assistant. La casa vuelve cuando se encienda allí.</p>
     <p v-else-if="!prohibido" class="fg-meta">Aquí aparece la casa en cuanto Home Assistant se sincronice con Fogar.</p>
 
-    <section v-if="esAdmin && huerfanos.length" class="huerfanos" data-testid="ajustes-huerfanos" aria-labelledby="h-huerfanos">
+    <section v-if="ajusta && huerfanos.length" class="huerfanos" data-testid="ajustes-huerfanos" aria-labelledby="h-huerfanos">
       <h2 id="h-huerfanos" class="fg-h2">Ajustes de entidades que ya no están</h2>
       <p class="fg-meta">Home Assistant ya no las tiene. Si vuelven, su ajuste sigue valiendo; si no, quítalo.</p>
       <ul class="entidades">
@@ -349,7 +348,7 @@ const hayEntidades = computed(() => plantas.value.length > 0)
       </ul>
     </section>
 
-    <section v-if="esAdmin && !prohibido" class="actividad" data-testid="actividad" aria-labelledby="h-actividad">
+    <section v-if="veActividad && !prohibido" class="actividad" data-testid="actividad" aria-labelledby="h-actividad">
       <h2 id="h-actividad" class="fg-h2">Actividad de la casa</h2>
       <ul v-if="actividad.length" class="entidades">
         <li v-for="f in actividad" :key="f.id" class="hecho">

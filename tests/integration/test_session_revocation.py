@@ -227,3 +227,37 @@ async def test_taking_an_agent_from_a_person_closes_their_live_session(server, d
         while True:
             await asyncio.wait_for(ws.recv(), timeout=CLOSE_DEADLINE_S)
     assert exc.value.rcvd is not None and exc.value.rcvd.code == 4020
+
+
+async def test_losing_the_house_cuts_a_live_household_conversation(server, db_engine):
+    """Con un rol que ya no controla la casa no se habla en una conversación del hogar: la sesión que
+    ya estaba dentro se cierra con 4011, sin volver a entrar."""
+    from fogar_gateway.db.models import ConversationRecord, MembershipRecord, UserRecord
+
+    with Session(db_engine) as s:
+        s.add(UserRecord(id="ana", username="ana", display_name="Ana", password_hash="h"))
+        s.commit()
+        s.add(MembershipRecord(user_id="ana", home_id="home", role="member"))
+        s.add(ConversationRecord(id="comun", client_id=CLIENT_ID, home_id="home", agent="main",
+                                 session_key="agent:main:fogar-comun", kind="created"))
+        s.commit()
+        device = s.get(ClientRecord, CLIENT_ID)
+        device.user_id = "ana"
+        s.add(device)
+        s.commit()
+    async with _admin(server) as admin:
+        role = await admin.post("/home/roles", json={
+            "name": "Dev", "permissions": ["chat", "house.view", "house.control"]})
+        rid = role.json()["id"]
+        assert (await admin.patch("/home/users/ana", json={"role_id": rid})).status_code == 200
+        ws = await websockets.connect(f"ws://127.0.0.1:{server}/ws/stream")
+        await ws.send(json.dumps({**HANDSHAKE, "conversation": "comun"}))
+        assert json.loads(await asyncio.wait_for(ws.recv(), timeout=5))["type"] == "ready"
+        await asyncio.sleep(INTERVAL_S * 2)  # con el rol entero, la revalidación no la corta
+        r = await admin.patch(f"/home/roles/{rid}", json={"permissions": ["chat"]})
+        assert r.status_code == 200, r.text
+    with pytest.raises(websockets.ConnectionClosed) as exc:
+        while True:
+            await asyncio.wait_for(ws.recv(), timeout=CLOSE_DEADLINE_S)
+    assert exc.value.rcvd is not None
+    assert (exc.value.rcvd.code, exc.value.rcvd.reason) == (4011, "missing scope")

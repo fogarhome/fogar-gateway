@@ -5,13 +5,13 @@ import VocabularioLista from '@/components/VocabularioLista.vue'
 import { useSessionStore } from '@/stores/session'
 
 // «Mi vocabulario»: las palabras y reglas que Fogar usa al transcribir lo que dictas tú. Quien cuida
-// del hogar (`manage`) ve debajo también las del hogar, que usan los aparatos compartidos. Solo se
+// del hogar (`settings`) ve debajo también las del hogar, que usan los aparatos compartidos. Solo se
 // aplican con el transcriptor de Fogar; con ElevenLabs no se envían.
 const session = useSessionStore()
 const casa = ref<string | null>(null)
 
 onMounted(async () => {
-  if (!session.isAdmin) return
+  if (!session.can('settings')) return
   try {
     casa.value = (await getMe()).home?.id ?? null
   } catch {

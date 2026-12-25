@@ -1,0 +1,201 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { createUser, deleteClient, deleteUser, setUserPassword, updateUser } from '@/api/admin'
+import type { ClientResponse, UserInput, UserRow } from '@/api/types'
+import { comoRol, diferencia, enumerar, intentar, puede, rolDe, type Yo } from '@/lib/roles'
+import { useSessionStore } from '@/stores/session'
+import AgentesPersona from './AgentesPersona.vue'
+import BarraGuardar from './BarraGuardar.vue'
+import FgBoton from './FgBoton.vue'
+import FgCampo from './FgCampo.vue'
+import FgConfirmar from './FgConfirmar.vue'
+
+// Una persona (sin `persona`, el alta). Nada se guarda hasta «Guardar», que dice antes qué cambia.
+const props = defineProps<{
+  yo: Yo
+  persona?: UserRow
+  /** Con qué rol se abre, sin guardar: quien llega desde «Pasar a alguien a este rol». */
+  rolInicial?: string
+  agentes: string[] | null
+  aparatos: ClientResponse[] | null
+}>()
+const sucio = defineModel<boolean>('sucio', { required: true })
+const emit = defineEmits<{ guardado: [id: string]; cambiado: []; borrada: []; descartar: []; rol: [id: string] }>()
+const session = useSessionStore()
+
+// Como estaba al abrir: se manda solo lo que cambió quien mira, no lo que cambie otro mientras.
+const antes = props.persona
+const soy = antes?.id === props.yo.id
+const toca = computed(() => !props.persona || soy || props.yo.toca(props.persona))
+const usuario = ref('')
+const clave = ref('')
+const nombre = ref(antes?.display_name ?? '')
+const rol = ref(props.rolInicial ?? (antes ? rolDe(antes) : 'member'))
+const susAgentes = ref<string[] | null | undefined>(antes ? antes.allowed_agents : undefined)
+const suAgente = ref<string | null>(antes?.agent ?? null)
+const ocupado = ref(false)
+
+const cambiaRol = computed(() => !antes || rol.value !== rolDe(antes))
+const roles = computed(() => {
+  const da = !antes || (!soy && props.yo.quita(antes) && props.yo.tiene('roles')) ? props.yo.daRoles() : []
+  const suyo = props.yo.rol(rol.value)
+  return suyo && !da.includes(suyo) ? [suyo, ...da] : da
+})
+// Un dueño los tenía todos: al dejar de serlo se eligen.
+const eraDueno = antes?.role === 'owner'
+watch(rol, (r, viejo) => {
+  if (eraDueno && viejo === 'owner') susAgentes.value = undefined
+  if (eraDueno && r === 'owner') susAgentes.value = null
+})
+if (eraDueno && rol.value !== 'owner') susAgentes.value = undefined
+
+const cambio = computed<UserInput>(() => {
+  const r = props.yo.rol(rol.value)
+  const c: UserInput = {}
+  if (nombre.value.trim() !== (antes?.display_name ?? '')) c.display_name = nombre.value.trim()
+  if (cambiaRol.value && r) Object.assign(c, comoRol(r))
+  if (rol.value !== 'owner' && (!antes || JSON.stringify([susAgentes.value, suAgente.value]) !== JSON.stringify([antes.allowed_agents, antes.agent]))) {
+    c.allowed_agents = susAgentes.value
+    if (susAgentes.value) c.agent = suAgente.value
+  } else if (!antes) c.allowed_agents = null
+  return c
+})
+const falta = computed(() => {
+  const sinAgentes = susAgentes.value === undefined ? 'elegir qué agentes puede usar' : susAgentes.value?.length === 0 ? 'marcar al menos un agente' : ''
+  return enumerar(
+    [
+      !nombre.value.trim() && 'el nombre',
+      !antes && !/^[\w.-]+$/.test(usuario.value.trim()) && 'un usuario con letras sin acentos, cifras, punto o guion',
+      !antes && clave.value.length < 8 && 'una contraseña de 8 caracteres o más',
+      rol.value !== 'owner' && sinAgentes,
+    ].filter((x) => typeof x === 'string' && x !== '') as string[],
+  )
+})
+const hayCambios = computed(() => !antes || Object.keys(cambio.value).length > 0)
+watch(
+  () => (antes ? hayCambios.value : Boolean(nombre.value || usuario.value || clave.value)),
+  (si) => (sucio.value = si),
+  { immediate: true },
+)
+
+const aviso = computed(() => {
+  if (falta.value) return `Falta ${falta.value}.`
+  const r = props.yo.rol(rol.value)
+  if (!antes) return `${nombre.value.trim()} entrará como «${r?.name}». Dile la contraseña en persona.`
+  if (!cambiaRol.value) return 'Cambios sin guardar.'
+  const como = diferencia(props.yo.rol(rolDe(antes))?.permissions ?? [], r?.permissions ?? [], props.yo.datos.permissions)
+  return `${antes.display_name} pasa a «${r?.name}». ${como}`
+})
+
+async function guardar(): Promise<void> {
+  if (falta.value) return
+  let id = antes?.id
+  const mandar = async () => {
+    if (antes) await updateUser(antes.id, cambio.value)
+    else id = (await createUser({ username: usuario.value.trim(), password: clave.value, ...cambio.value })).id
+  }
+  if (await intentar(ocupado, mandar, antes ? 'Guardado' : `${nombre.value.trim()} ya puede entrar`)) emit('guardado', id!)
+}
+
+// Lo que se hace al momento, sin pasar por «Guardar».
+const nuevaClave = ref<string | null>(null)
+async function cambiarClave(): Promise<void> {
+  if (await intentar(ocupado, () => setUserPassword(antes!.id, nuevaClave.value!), 'Contraseña cambiada')) nuevaClave.value = null
+}
+async function activar(si: boolean): Promise<void> {
+  if (await intentar(ocupado, () => updateUser(antes!.id, { is_active: si }), si ? 'Ya puede entrar otra vez' : 'Ya no puede entrar')) emit('cambiado')
+}
+const pide = ref<{ aparato?: ClientResponse } | null>(null)
+async function confirmar(): Promise<void> {
+  const aparato = pide.value?.aparato
+  pide.value = null
+  if (aparato) {
+    if (await intentar(ocupado, () => deleteClient(aparato.id), `«${aparato.name}» quitado`)) emit('cambiado')
+  } else if (await intentar(ocupado, () => deleteUser(antes!.id), `${antes!.display_name} ya no está`)) emit('borrada')
+}
+</script>
+
+<template>
+  <div class="ficha">
+    <div>
+      <h2 class="nombre" tabindex="-1">{{ persona ? persona.display_name : 'Añadir una persona' }}</h2>
+      <p v-if="persona" class="fg-meta">
+        Entra como «{{ persona.username }}»<template v-if="persona.effective_agent"> · la atiende «{{ persona.effective_agent }}»{{ persona.agent_shared ? ', compartido' : '' }}</template><template v-if="!persona.is_active"> · Desactivada, no puede entrar</template>
+      </p>
+    </div>
+
+    <template v-if="!persona">
+      <FgCampo v-model="nombre" etiqueta="Nombre" />
+      <FgCampo v-model="usuario" etiqueta="Usuario para entrar" autocomplete="off" />
+      <FgCampo v-model="clave" etiqueta="Contraseña" type="password" autocomplete="new-password" />
+    </template>
+
+    <section>
+      <h3>Qué puede hacer</h3>
+      <label v-if="roles.length > 1" class="campo">
+        Rol
+        <select v-model="rol" data-testid="rol">
+          <option v-for="r in roles" :key="r.id" :value="r.id">{{ r.name }}</option>
+        </select>
+      </label>
+      <p v-else class="fuerte">{{ yo.rol(rol)?.name ?? 'Un rol que ya no existe' }}</p>
+      <p class="fg-suave">{{ puede(yo.rol(rol), yo.datos.permissions) }}</p>
+      <p v-if="soy" class="fg-meta">Tu propio rol y tus agentes los cambia otra persona.</p>
+      <p v-else-if="!toca" class="fg-meta">Puede más que tú: solo la cambia un dueño o alguien que pueda lo mismo.</p>
+      <div v-if="persona && yo.rol(rol)"><FgBoton tam="sm" @click="emit('rol', rol)">Ver este rol</FgBoton></div>
+    </section>
+
+    <AgentesPersona
+      v-if="rol !== 'owner' && !soy && toca"
+      v-model:agentes="susAgentes"
+      v-model:atiende="suAgente"
+      :disponibles="agentes"
+      :previos="antes?.allowed_agents ?? []"
+    />
+
+    <template v-if="persona && toca">
+      <FgCampo v-model="nombre" etiqueta="Nombre" />
+
+      <section>
+        <h3>Sus aparatos</h3>
+        <p v-if="aparatos === null" class="fg-meta">No pude leer sus aparatos.</p>
+        <ul v-else-if="aparatos.length">
+          <li v-for="a in aparatos" :key="a.id">
+            <span>{{ a.name }}<small v-if="a.id === session.deviceId"> · este navegador</small></span>
+            <FgBoton v-if="yo.tiene('devices') && a.id !== session.deviceId" tam="sm" :disabled="ocupado" :aria-label="`Quitar ${a.name}`" @click="pide = { aparato: a }">Quitar</FgBoton>
+          </li>
+        </ul>
+        <p v-else class="fg-meta">Todavía no ha entrado desde ninguno.</p>
+      </section>
+
+      <section>
+        <h3>Cuenta</h3>
+        <form v-if="nuevaClave !== null" class="clave" @submit.prevent="cambiarClave">
+          <FgCampo v-model="nuevaClave" etiqueta="Contraseña nueva" type="password" autocomplete="new-password" pista="8 caracteres o más. Los aparatos donde ya entró siguen dentro." />
+          <div class="fila">
+            <FgBoton tam="sm" @click="nuevaClave = null">Cancelar</FgBoton>
+            <FgBoton tam="sm" type="submit" :ocupado="ocupado" :disabled="nuevaClave.length < 8">Cambiarla</FgBoton>
+          </div>
+        </form>
+        <div v-else class="fila">
+          <FgBoton tam="sm" @click="nuevaClave = ''">Cambiar contraseña</FgBoton>
+          <template v-if="yo.quita(persona)">
+            <FgBoton tam="sm" :disabled="ocupado" @click="activar(!persona.is_active)">{{ persona.is_active ? 'Desactivar' : 'Activar' }}</FgBoton>
+            <FgBoton tam="sm" :disabled="ocupado" @click="pide = {}">Borrar</FgBoton>
+          </template>
+        </div>
+      </section>
+    </template>
+
+    <BarraGuardar v-if="hayCambios" :aceptar="persona ? 'Guardar' : 'Añadir'" :ocupado="ocupado" :falta="falta !== ''" @guardar="guardar" @descartar="emit('descartar')">{{ aviso }}</BarraGuardar>
+
+    <FgConfirmar v-if="pide?.aparato" :titulo="`¿Quitar «${pide.aparato.name}»?`" aceptar="Quitar" @aceptar="confirmar" @cancelar="pide = null">
+      Deja de poder entrar desde ahí hasta que inicie sesión otra vez.
+    </FgConfirmar>
+    <FgConfirmar v-else-if="pide" :titulo="`¿Borrar a ${antes?.display_name}?`" :aceptar="`Borrar a ${antes?.display_name}`" @aceptar="confirmar" @cancelar="pide = null">
+      Se van su cuenta, sus aparatos y sus conversaciones privadas del gateway (en OpenClaw quedan hasta que limpies su agente). No se puede deshacer.
+    </FgConfirmar>
+  </div>
+</template>
+
+<style scoped src="./ficha.css"></style>

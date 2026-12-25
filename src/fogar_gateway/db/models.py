@@ -67,6 +67,21 @@ class UserRecord(SQLModel, table=True):
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
+class RoleRecord(SQLModel, table=True):
+    """Un rol propio, o uno de serie que alguien ajustó (`builtin`: `admin` o `member`; sin fila, como
+    vino). `permissions`: lista JSON de ids de `services/authz/permissions.py`."""
+
+    __tablename__ = "roles"
+    __table_args__ = (UniqueConstraint("home_id", "builtin", name="uq_roles_home_builtin"),)
+
+    id: str = Field(default_factory=_gen_uuid, primary_key=True)
+    home_id: str = Field(default=DEFAULT_HOME_ID, foreign_key="homes.id", ondelete="CASCADE")
+    builtin: str | None = Field(default=None)
+    name: str
+    permissions: str
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
 class MembershipRecord(SQLModel, table=True):
     """Usuario ↔ hogar con su rol (`owner`, `admin`, `member`) y su agente (NULL = el del
     hogar). `notify_client_id` (5.0, #407): su dispositivo de avisos, solo uno de sus aparatos
@@ -89,6 +104,11 @@ class MembershipRecord(SQLModel, table=True):
         )],
     )
     allowed_agents: str | None = Field(default=None)
+    # Su rol propio; entonces `role` es `member`. Un rol que alguien tiene no se borra.
+    role_id: str | None = Field(
+        default=None,
+        sa_column_args=[ForeignKey("roles.id", ondelete="RESTRICT", name="fk_memberships_role_id_roles")],
+    )
 
 
 class ClientRecord(SQLModel, table=True):

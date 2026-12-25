@@ -194,7 +194,9 @@ async def chat_completions(
             existing = await open_conversation(
                 conversations, caller.actor, ACTIONS["openai.chat.write"], chosen
             )
-        except (ConversationNotFound, HTTPException):
+        except (ConversationNotFound, HTTPException) as e:
+            if isinstance(e, HTTPException) and e.status_code == 403:  # la ve, pero no puede hablar en ella
+                return JSONResponse({"error": e.detail}, status_code=403)
             return JSONResponse({"error": "conversation_not_found"}, status_code=404)
         if requested and requested.strip().lower() != existing.agent.lower():
             return JSONResponse({"error": "conversation_agent_mismatch"}, status_code=409)

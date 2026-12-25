@@ -7,7 +7,7 @@ import FgCampo from '@/components/FgCampo.vue'
 import FondoVivo from '@/components/FondoVivo.vue'
 import LineaViva from '@/components/LineaViva.vue'
 import { deviceName, installationId } from '@/lib/device'
-import { type SessionUser, useSessionStore } from '@/stores/session'
+import { type Permission, type SessionUser, useSessionStore } from '@/stores/session'
 
 // Cada persona entra con su cuenta (4.0). Este navegador pasa a ser uno de sus dispositivos.
 const router = useRouter()
@@ -32,9 +32,7 @@ interface Login {
   token: string
   user: SessionUser
   /** Lo concedido: lo pedido, recortado al rol. */
-  scopes?: string[]
-  /** Los niveles de acceso que esta sesión puede usar: lo que enseña la web (`manage` = lo del hogar). */
-  levels?: string[]
+  permissions?: Permission[]
 }
 
 async function entrar(): Promise<void> {
@@ -61,8 +59,8 @@ async function entrar(): Promise<void> {
       }),
     })
     clave.value = ''
-    session.signIn(r.token, r.client_id, r.user, recordar.value, r.scopes ?? [], r.levels ?? [])
-    await router.replace(session.isAdmin ? '/' : '/conversaciones')
+    session.signIn(r.token, r.client_id, r.user, recordar.value, r.permissions ?? [])
+    await router.replace(session.inicio)
   } catch (e) {
     error.value = (e instanceof ApiError && MENSAJES[e.kind]) || 'Algo ha fallado al entrar. Prueba otra vez.'
   } finally {

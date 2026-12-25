@@ -291,7 +291,8 @@ class ToolCalls:
         """Quien habla en el turno (ADR §2.2), no el aparato que da la herramienta: en una
         conversación del hogar, `unknown` (member); en una privada con un turno abierto por un
         aparato, su dueño con el rol de AHORA y los scopes del aparato que originó el turno. Sin
-        turno (una tarea programada, un push) o si algo falla, `unknown`: nunca más privilegio."""
+        turno (una tarea programada, un push) o si algo falla, `unknown`: nunca más privilegio. Con un
+        rol propio, además, solo lo que ese rol permite, también en una conversación del hogar."""
         home = conversation.home_id if conversation is not None else None
         turn: _Turn | None = None
         try:
@@ -305,9 +306,18 @@ class ToolCalls:
         live = turn is not None and not turn.ended and not other_run
         origin = turn.by_client_id if turn is not None and live else None
         trace = turn.id if turn is not None and live else call.call_label
+        actions: frozenset[str] | None = None
+        if conversation is not None:
+            try:
+                actions = await asyncio.to_thread(
+                    store.speaker_actions, conversation.home_id, conversation.owner_user_id, origin
+                )
+            except Exception as e:  # noqa: BLE001 — frontera con la BD: sin saber su rol, no puede nada
+                logger.warning("tools: rol del turno no disponible: %s", describe_error(e))
+                actions = frozenset()
         unknown = Actor(
             "unknown", MEMBER, home, None, origin, frozenset(), "agent", trace[:128],
-            call.agent_id, call.run_id,
+            call.agent_id, call.run_id, actions=actions,
         )
         if conversation is None or origin is None or conversation.owner_user_id is None:
             return unknown
@@ -323,7 +333,7 @@ class ToolCalls:
         role, scopes = identity
         return Actor(
             "person", role, home, conversation.owner_user_id, origin, scopes, "agent", trace[:128],
-            call.agent_id, call.run_id,
+            call.agent_id, call.run_id, actions=actions,
         )
 
     async def _provider_now(self, provider: Client) -> Client | None:

@@ -7,7 +7,7 @@ import { useClientsStore } from './stores/clients'
 import { useApprovalsStore } from './stores/approvals'
 import { useLiveStore } from './stores/live'
 import { api, ApiError } from './api/http'
-import { type SessionUser, useSessionStore } from './stores/session'
+import { type Permission, type SessionUser, useSessionStore } from './stores/session'
 
 const route = useRoute()
 const router = useRouter()
@@ -20,21 +20,26 @@ const isPublic = computed(() => Boolean(route.meta.public))
 // El nombre de la casa (de /auth/me, con cualquier rol): para saber en cuál estás.
 const nombre = ref<string>()
 
-// El estado vivo y los clientes, solo para quien cuida del hogar (dueño o administrador).
+// El estado vivo y los clientes, solo para quien puede verlos.
 watch(
-  () => session.token && session.isAdmin,
-  (admin) => {
-    if (admin) {
-      live.start(() => void router.replace('/conectar'))
-      void clients.refresh()
-    } else live.halt()
+  () => Boolean(session.token) && (session.can('status') || session.can('settings')),
+  (puede) => {
+    if (puede) live.start(() => void router.replace('/conectar'))
+    else live.halt()
+  },
+  { immediate: true },
+)
+watch(
+  () => Boolean(session.token) && (session.can('devices') || session.can('people')),
+  (puede) => {
+    if (puede) void clients.refresh()
   },
   { immediate: true },
 )
 
-// The approvals inbox (§20), for anyone signed in: what OpenClaw asks in every conversation they see.
+// The approvals inbox (§20), for anyone who can talk: what OpenClaw asks in every conversation they see.
 watch(
-  () => session.token,
+  () => session.can('chat') && session.token,
   (token) => {
     approvals.stop() // another token is another device: start over
     if (token) approvals.start()
@@ -49,12 +54,11 @@ watch(
   async (token) => {
     if (!token) return
     try {
-      const me = await api<{ user: SessionUser; home?: { name: string } | null; scopes?: string[]; levels?: string[] }>('/auth/me')
+      const me = await api<{ user: SessionUser; home?: { name: string } | null; permissions?: Permission[] }>('/auth/me')
       session.setUser(me.user)
-      session.setScopes(me.scopes ?? [])
-      session.setLevels(me.levels ?? [])
+      session.setPermissions(me.permissions ?? [])
       nombre.value = me.home?.name
-      if ((route.meta.admin && !session.isAdmin) || (route.meta.casa && !session.canSeeCasa)) await router.replace('/conversaciones')
+      if (route.meta.permiso && !session.can(route.meta.permiso)) await router.replace(session.inicio)
     } catch (e) {
       if (e instanceof ApiError && e.kind === 'unauthorized') {
         session.signOut()

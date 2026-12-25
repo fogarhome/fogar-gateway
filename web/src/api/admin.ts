@@ -1,3 +1,4 @@
+import type { Permission } from '@/stores/session'
 import { api } from './http'
 import type {
   AccessInfo,
@@ -7,6 +8,8 @@ import type {
   MyDevice,
   UserInput,
   UserRow,
+  RoleRow,
+  Roles,
   ClientResponse,
   ClientWithKey,
   Conversation,
@@ -99,6 +102,15 @@ export const createUser = (body: UserInput) => api<UserRow>('/home/users', { met
 export const updateUser = (id: string, body: UserInput) =>
   api<UserRow>(`/home/users/${enc(id)}`, { method: 'PATCH', body: json(body) })
 export const deleteUser = (id: string) => api<void>(`/home/users/${enc(id)}`, { method: 'DELETE' })
+export const setUserPassword = (id: string, password: string) =>
+  api<void>(`/home/users/${enc(id)}/password`, { method: 'PUT', body: json({ password }) })
+export const listRoles = () => api<Roles>('/home/roles')
+export const createRole = (body: { name: string; permissions: Permission[] }) =>
+  api<RoleRow>('/home/roles', { method: 'POST', body: json(body) })
+export const updateRole = (id: string, body: { name?: string; permissions?: Permission[] }) =>
+  api<RoleRow>(`/home/roles/${enc(id)}`, { method: 'PATCH', body: json(body) })
+/** Borra uno propio; a uno de serie lo deja como venía. */
+export const deleteRole = (id: string) => api<void>(`/home/roles/${enc(id)}`, { method: 'DELETE' })
 export const getHome = () => api<Home>('/home')
 /** `notify_client_id`: el dispositivo de avisos del hogar (`null` lo quita); 422 `invalid_notify_device` si no vale. `timezone`: 422 `invalid_timezone`. */
 export const updateHome = (body: Partial<Pick<Home, 'name' | 'agent' | 'notify_client_id' | 'timezone'>>) =>
