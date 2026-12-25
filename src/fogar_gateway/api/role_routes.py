@@ -166,6 +166,8 @@ def _change(actor: Actor, role_id: str, body: RoleUpdate | None) -> tuple[RoleRe
             raise deny(actor, decision, "own_role", "role", role_id)
         if not new <= held(actor):
             raise deny(actor, decision, "permissions_not_yours", "role", role_id)
+        # Uno de serie que queda como venía deja de estar ajustado.
+        drop = body is None or (builtin and new == default_permissions(role_id))
         seen = {(m.user_id, m.allowed_agents) for m in holders}
 
         write_lock(session)
@@ -176,17 +178,17 @@ def _change(actor: Actor, role_id: str, body: RoleUpdate | None) -> tuple[RoleRe
             raise HTTPException(status_code=409, detail="role_changed")
         if body is None and not builtin and holders:
             raise HTTPException(status_code=409, detail="role_in_use")
-        if body is None:
+        if drop:
             if row is not None:
                 session.delete(row)
         elif row is None:
             row = RoleRecord(builtin=role_id, name=BUILTIN_NAMES[role_id], permissions=json.dumps(_ordered(new)))
-        else:
+        elif body is not None:
             if body.name is not None:
                 _check_name(session, body.name, role_id)
                 row.name = body.name
             row.permissions = json.dumps(_ordered(new))
-        if body is not None and row is not None:
+        if not drop and row is not None:
             session.add(row)
         gone = old if body is None and not builtin else old - new
         delta = {

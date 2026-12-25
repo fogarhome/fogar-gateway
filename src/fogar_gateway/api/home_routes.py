@@ -97,7 +97,7 @@ from fogar_gateway.services import device_feed
 from fogar_gateway.services.audit import add_audit, audit, audit_sync, list_events
 from fogar_gateway.services.auth import hash_key, hash_password, new_key
 from fogar_gateway.services.authz import ACTIONS, Actor, Decision, Resource, safe_authorize
-from fogar_gateway.services.authz.permissions import held, scopes_of
+from fogar_gateway.services.authz.permissions import ALL, MEMBER_DEFAULT, held
 from fogar_gateway.services.authz.registry import HOME_DEVICES_PERSONAL_READ, HOME_USERS_LIST
 from fogar_gateway.services.db_client import effective_agents, effective_scopes, person_agents
 from fogar_gateway.services.notify_device import (
@@ -111,9 +111,12 @@ from fogar_gateway.services.roles import permissions_of
 from fogar_gateway.services.scopes import (
     ADMIN,
     ADMIN_ROLES,
+    CONVERSATIONS_READ,
+    CONVERSATIONS_WRITE,
     DEFAULT_SCOPES,
     HA,
     HA_ONLY,
+    HOME_CONTROL,
     HOME_READ,
     MEMBER,
     OWNER,
@@ -185,14 +188,23 @@ def more_agents(actor: Actor, agents: list[str] | None) -> bool:
     return agents is None or not {a.lower() for a in agents} <= actor.agents
 
 
+# Lo que hace de verdad un aparato del hogar con cada scope, que es más que abrir el canal: habla como
+# un miembro (y el agente toca la casa por él), con `home:read` lee la casa y el estado, y el puente de
+# Home Assistant la mueve entera. Uno que no esté aquí no lo da nadie con un rol propio.
+_SCOPE_GIVES: dict[str, frozenset[str]] = {
+    CONVERSATIONS_READ: frozenset({"chat"}),
+    CONVERSATIONS_WRITE: MEMBER_DEFAULT,
+    HOME_READ: frozenset({"house.view", "status"}),
+    HOME_CONTROL: frozenset({"house.view", "house.control"}),
+    TOOLS_PROVIDE: frozenset(),
+    **dict.fromkeys(HA_ONLY, frozenset({"house.open"})),
+}
+
+
 def more_scopes(actor: Actor, scopes: frozenset[str]) -> bool:
-    """¿Daría un aparato del hogar con `scopes` algo que `actor` no puede? Un aparato así actúa como un
-    miembro, así que quien no puede hablar o tocar la casa lo haría a través de él. El puente de Home
-    Assistant mueve la casa entera: pide poder abrir puertas."""
+    """¿Daría un aparato del hogar con `scopes` algo que `actor` no puede?"""
     mine = held(actor)
-    if scopes & HA_ONLY and "house.open" not in mine:
-        return True
-    return not scopes - HA_ONLY <= scopes_of(mine)
+    return any(not _SCOPE_GIVES.get(s, ALL) <= mine for s in scopes)
 
 
 def beyond(actor: Actor, reach: Reach) -> bool:

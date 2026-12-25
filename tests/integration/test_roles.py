@@ -182,7 +182,7 @@ def test_a_smaller_role_does_not_touch_who_can_more(client, w):
     denied(client.post("/home/users", json=new, headers=w.joan), "permissions_not_yours")
 
 
-@pytest.mark.parametrize("scopes", [["home:control"], ["conversations:write"], None])
+@pytest.mark.parametrize("scopes", [["home:control"], ["home:read"], ["conversations:write"], None])
 def test_a_device_is_not_a_way_around(client, w, db_engine, scopes):
     """Quien solo gestiona aparatos no crea, empareja ni se queda con uno que pueda lo que él no."""
     joan_with(client, w, "devices")
@@ -190,7 +190,7 @@ def test_a_device_is_not_a_way_around(client, w, db_engine, scopes):
     denied(client.post("/home/devices", json=body, headers=w.joan), "permissions_not_yours")
     denied(client.post("/home/pairing", json=body, headers=w.joan), "permissions_not_yours")
     denied(client.post("/home/devices/salon/rotate-key", headers=w.joan), "beyond_you")
-    ok = client.post("/home/devices", json={"name": "y", "scopes": ["home:read"]}, headers=w.joan)
+    ok = client.post("/home/devices", json={"name": "y", "scopes": ["tools:provide"]}, headers=w.joan)
     assert ok.status_code == 201
     if scopes:
         url = f"/home/devices/{ok.json()['id']}"
@@ -265,3 +265,55 @@ def test_the_agent_gets_the_role_of_who_speaks(client, w):
     assert "ha.entity.act" not in store.speaker_actions("home", w.joan_id, None)
     assert store.speaker_actions("home", None, "salon") is None
     assert store.speaker_actions("home", None, "ana") is None
+
+
+def test_talking_is_not_enough_to_get_a_household_device(client, w):
+    """Un aparato del hogar habla como un miembro: el agente toca la casa por él."""
+    joan_with(client, w, "chat", "devices")
+    denied(client.post("/home/devices", json={"name": "x"}, headers=w.joan), "permissions_not_yours")
+    denied(client.post("/home/devices/salon/rotate-key", headers=w.joan), "beyond_you")
+
+
+def test_who_cannot_touch_the_house_reads_but_does_not_talk_in_its_conversations(client, w):
+    """Allí el agente actúa como el hogar, también en una tarea programada o al sumarse a otro turno."""
+    joan_with(client, w, "chat")
+    assert client.get("/conversations/comun/messages", headers=w.joan).status_code == 200
+    denied(client.post("/conversations/comun/messages", json={"text": "x"}, headers=w.joan), "role_not_allowed")
+    r = client.post("/v1/chat/completions", headers={**w.joan, "x-fogar-conversation": "comun"},
+                    json={"messages": [{"role": "user", "content": "x"}]})
+    assert (r.status_code, r.json()) == (403, {"error": "role_not_allowed"})
+    with pytest.raises(WebSocketDisconnect) as e, client.websocket_connect("/ws/stream") as ws:
+        ws.send_json({"protocol": 5, "token": next(iter(w.joan.values())).split()[1], "conversation": "comun",
+                      "input_mode": "text", "output_mode": ["text"]})
+        ws.receive_json()
+    assert e.value.code == 4011
+
+
+@pytest.mark.parametrize("change", ["role", "agents", "inactive", "role edited"])
+def test_a_code_dies_when_its_opener_can_do_less(client, w, db_engine, change):
+    rid = joan_with(client, w, *MEMBER, "status", "devices")
+    codes = [client.post("/home/pairing", json={"name": "x"}, headers=w.joan).json()["code"] for _ in range(2)]
+    assert client.post("/pair", json={"code": codes[0]}).status_code == 201
+    url = f"/home/users/{w.joan_id}"
+    if change == "role":
+        client.patch(url, json={"role_id": None}, headers=w.sito)
+    elif change == "agents":
+        _limit_person(db_engine, w.joan_id, ["a"])
+    elif change == "inactive":
+        client.patch(url, json={"is_active": False}, headers=w.sito)
+    else:
+        client.patch(f"/home/roles/{rid}", json={"permissions": ["chat", "devices"]}, headers=w.sito)
+    assert client.post("/pair", json={"code": codes[1]}).status_code == 400
+
+
+def test_settings_alone_does_not_lift_the_limits_of_the_house(client, w):
+    joan_with(client, w, "house.view", "house.control", "settings")
+    denied(client.delete("/home/ha/policies/light.salon", headers=w.joan), "permissions_not_yours")
+    denied(client.put("/home/ha/policies/light.salon", json={"mode": "blocked"}, headers=w.joan), "permissions_not_yours")
+
+
+def test_a_builtin_role_left_as_it_was_is_not_adjusted(client, w):
+    client.patch("/home/roles/member", json={"permissions": ["chat"]}, headers=w.sito)
+    r = client.patch("/home/roles/member", json={"permissions": MEMBER}, headers=w.sito)
+    assert not r.json()["adjusted"]
+    assert "read" in me(client, w.joan)["levels"]

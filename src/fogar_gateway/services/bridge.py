@@ -12,7 +12,13 @@ from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
 from fogar_gateway.models.close_codes import Close, CloseFrame, send_close
 from fogar_gateway.models.schemas import Client, ClientConfig, Handshake
 from fogar_gateway.services.audit import audit
-from fogar_gateway.services.authz import ACTIONS, channel_decision, device_actor
+from fogar_gateway.services.authz import (
+    ACTIONS,
+    Decision,
+    channel_decision,
+    device_actor,
+    speaks_for_home,
+)
 from fogar_gateway.services.channel import ChannelHub, ConversationChannel
 from fogar_gateway.services.conversations import Conversation, SessionConversation
 from fogar_gateway.services.db_client import db_client
@@ -518,7 +524,10 @@ class FogarBridge:
                     await self._revoke_session()
                     return
                 actor = device_actor(current, "ws", self.tracker.session_id)
-                decision = channel_decision(actor, ACTIONS["conversations.stream"], CONVERSATIONS_WRITE)
+                action = ACTIONS["conversations.stream"]
+                decision = channel_decision(actor, action, CONVERSATIONS_WRITE)
+                if self.conversation.current.owner_user_id is None and not speaks_for_home(actor):
+                    decision = Decision("deny", "insufficient_role", action.level, action.id)
                 if decision.effect != "allow":
                     # #410: le quitaron el permiso (o bajaron el rol a su persona); 4011, no 4200:
                     # la clave sigue valiendo.

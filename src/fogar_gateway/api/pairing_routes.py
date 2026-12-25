@@ -26,6 +26,7 @@ clave van a los logs.
 import logging
 import secrets
 import socket
+from dataclasses import replace
 from functools import partial
 from typing import Any
 
@@ -44,6 +45,8 @@ from fogar_gateway.api.home_routes import (
     create_client_record,
     device_retired,
     device_view,
+    more_agents,
+    more_scopes,
     publish_device,
     retire_client,
     with_creator_agents,
@@ -52,7 +55,7 @@ from fogar_gateway.core.config import settings
 from fogar_gateway.core.logging import fingerprint_key
 from fogar_gateway.core.network import client_ip_for_log, origin_class
 from fogar_gateway.db.database import get_db_session
-from fogar_gateway.db.models import DEFAULT_HOME_ID, ClientRecord
+from fogar_gateway.db.models import DEFAULT_HOME_ID, ClientRecord, MembershipRecord, UserRecord
 from fogar_gateway.models.admin_schemas import ClientCreate, PairingCreate, PairRequest
 from fogar_gateway.services.audit import (
     AuditUnavailable,
@@ -61,8 +64,10 @@ from fogar_gateway.services.audit import (
     audit_sync,
 )
 from fogar_gateway.services.auth import new_key
-from fogar_gateway.services.authz import ACTIONS, Actor, Decision
+from fogar_gateway.services.authz import ACTIONS, Actor, Decision, safe_authorize
+from fogar_gateway.services.db_client import person_agents
 from fogar_gateway.services.pairing import InvalidCode, Pairing, PairingFull, PairingStore
+from fogar_gateway.services.roles import custom_actions
 from fogar_gateway.services.scopes import (
     DEFAULT_SCOPES,
     HA,
@@ -115,6 +120,31 @@ def _retire_previous_ha(session: Session, new: ClientRecord) -> list[str]:
     return [rec.id for rec in old]
 
 
+def _still_gives(
+    session: Session, opener: Actor, scopes: frozenset[str], template: dict[str, Any]
+) -> bool:
+    """¿Podría quien abrió el código abrirlo ahora? Si entre tanto pudo menos, su código no vale."""
+    if opener.kind == "system":
+        return True
+    user = session.get(UserRecord, opener.user_id)
+    m = session.get(MembershipRecord, (opener.user_id, opener.home_id))
+    if user is None or not user.is_active or m is None:
+        return False
+    try:
+        agents = person_agents(m)
+    except ValueError:  # ilegible: no concede ninguno
+        agents = []
+    now = replace(
+        opener, role=m.role, actions=custom_actions(session, m),
+        agents=None if agents is None else frozenset(a.lower() for a in agents),
+    )
+    return (
+        safe_authorize(now, ACTIONS["pairing.open"]).effect == "allow"
+        and not more_scopes(now, scopes)
+        and not more_agents(now, template.get("allowed_agents"))
+    )
+
+
 def _store(request: Request) -> PairingStore:
     store: PairingStore = request.app.state.pairing
     return store
@@ -148,8 +178,9 @@ def pair(
 
     key = new_key()  # se guarda solo su hash: esta es la única vez que existe en claro
 
-    def create(template: dict[str, Any], pairing_id: str) -> ClientRecord:
+    def create(item: Pairing) -> ClientRecord:
         nonlocal granted
+        template, pairing_id = item.template, item.id
         fields = {**offered, **template}  # manda lo que fijó el administrador
         # Lo pedido ∩ lo aprobado en el código (#410); sin pedir, lo aprobado.
         asked = template.get("scopes")
@@ -159,6 +190,8 @@ def pair(
             approved = SCREEN_PAIRING_SCOPES  # una pantalla ofrece herramientas (#480)
         else:
             approved = DEFAULT_SCOPES
+        if item.opened_by is not None and not _still_gives(session, item.opened_by, approved, template):
+            raise InvalidCode
         granted = approved & normalize_scopes(body.scopes) if body.scopes is not None else approved
         fields["scopes"] = to_list(granted)
         fields.setdefault("name", f"{fields.get('client_type') or 'cliente'}-{secrets.token_hex(2)}")
@@ -262,7 +295,7 @@ def open_pairing(
     try:
         # Sin los null: no deben pisar lo que proponga el cliente (ni dejarlo sin nombre).
         template = body.model_dump(exclude_unset=True, exclude_none=True)
-        item = _store(request).open(template)
+        item = _store(request).open(template, actor)
     except PairingFull:
         raise HTTPException(status_code=409, detail="too many open pairing codes") from None
     try:  # un código es la puerta de un aparato nuevo: sin rastro de quién lo abrió, no se abre

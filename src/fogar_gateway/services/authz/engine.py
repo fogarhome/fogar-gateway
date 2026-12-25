@@ -53,6 +53,7 @@ logger = logging.getLogger(__name__)
 
 _ROLES: Final = frozenset(get_args(Role))
 _KINDS: Final = frozenset(get_args(ActorKind))
+_SPEAKS: Final = frozenset({"conversations.write", "conversations.stream", "openai.chat.write"})
 _CHANNELS: Final = frozenset(get_args(Channel))
 # Excepciones de la política por tipo (lo único que se cuenta y se loguea, nunca su texto).
 policy_errors: Counter[str] = Counter()
@@ -98,6 +99,8 @@ def authorize(actor: Actor, action: Action, resource: Resource | None = None) ->
         elif resource.type == "conversation":
             if not system and not _sees_conversation(actor, resource):
                 return decision("deny", "not_visible")
+            if not system and action.id in _SPEAKS and resource.owner_user_id is None and not speaks_for_home(actor):
+                return decision("deny", "insufficient_role")
         elif resource.type != "ha_entity":
             return decision("deny", "policy_error")
         elif resource.override == "blocked":
@@ -136,6 +139,13 @@ def authorize(actor: Actor, action: Action, resource: Resource | None = None) ->
     if level == "manage" or action.read_only:
         return decision("allow")
     return decision("confirm")  # un acto sensible: el mismo llamante repite con `confirm: true`
+
+
+def speaks_for_home(actor: Actor) -> bool:
+    """¿Puede hablar en una conversación del hogar? Allí el agente actúa como un miembro, también
+    cuando ya no se sabe quién lo pidió (una tarea programada) o cuando el mensaje se suma al turno de
+    otro: quien no puede tocar la casa la lee, pero no escribe."""
+    return actor.actions is None or {"ha.home.read", "ha.entity.act"} <= actor.actions
 
 
 def _sees_conversation(actor: Actor, resource: Resource) -> bool:
