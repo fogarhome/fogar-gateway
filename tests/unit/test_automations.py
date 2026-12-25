@@ -476,8 +476,7 @@ async def test_where_it_rings(service, hub, clock, fields, kw, rings):
     assert await _ringing(service, hub, clock, fields, **kw) == rings
 
 
-@pytest.mark.parametrize("change", [
-    {"is_active": False}, {"retired_at": START}, {"push_enabled": False}])
+@pytest.mark.parametrize("change", [{"is_active": False}, {"retired_at": START}])
 async def test_a_timer_falls_back_to_the_notify_device(service, db, hub, clock, change):
     with Session(db) as s:
         for field, value in change.items():
@@ -486,12 +485,20 @@ async def test_a_timer_falls_back_to_the_notify_device(service, db, hub, clock, 
     assert await _ringing(service, hub, clock, TIMER) == {"ana-phone"}
 
 
-async def test_notices_off_means_no_event_but_still_listed(service, hub, clock):
-    quiet = _open(hub, "ana-mac", "ana", push_enabled=False)
-    await _create(service)
+async def test_with_notices_off_only_the_timer_asked_there_arrives(service, db, hub, clock):
+    with Session(db) as s:
+        for client_id in ("ana-mac", "ana-phone"):
+            s.get_one(ClientRecord, client_id).push_enabled = False
+        s.commit()
+    mac = _open(hub, "ana-mac", "ana", push_enabled=False)
+    phone = _open(hub, "ana-phone", "ana", push_enabled=False)  # y es su dispositivo de avisos
+    await _create(service, TIMER, key="t")
+    await _create(service, REMINDER, key="r")
     clock.forward(minutes=10)
     await service.tick()
-    assert "notice" not in _kinds(quiet) and len(await service.unseen(ANA)) == 1
+    [event] = [e for e in _events(mac) if e["type"] == "notice"]
+    assert (event["notice"]["kind"], event["notice"]["ring"]) == ("timer", True)
+    assert "notice" not in _kinds(phone) and len(await service.unseen(ANA)) == 2
 
 
 async def test_late_and_ring_are_of_now(service, clock):

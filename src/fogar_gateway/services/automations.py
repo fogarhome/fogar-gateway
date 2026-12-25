@@ -295,22 +295,20 @@ def _days(record: AutomationRecord) -> tuple[str, ...]:
 
 
 def _ring_device(session: Session, notice: NoticeRecord) -> str | None:
-    """Dónde suena ahora: el aparato donde se pidió si aún vale o, si no, el dispositivo de avisos.
-    Uno con los avisos apagados (`push_enabled`) no vale."""
+    """Dónde suena ahora: el aparato donde se pidió si aún vale (aunque tenga los avisos apagados:
+    lo pidió la persona) o, si no, el dispositivo de avisos si los tiene encendidos."""
     if notice.seen_at is not None or (notice.ring_until is not None and notice.ring_until <= _now()):
         return None
     home, owner, target = notice.home_id, notice.owner_user_id, notice.target_client_id
-    if target is not None and not (
+    if target is not None and (
         home_device_ok(session, home, target)
         if owner is None
         else personal_device_ok(session, owner, home, target)
     ):
-        target = None
-    for client_id in (target, notify_client_for(session, home, owner)):
-        record = session.get(ClientRecord, client_id) if client_id is not None else None
-        if record is not None and record.push_enabled:
-            return record.id
-    return None
+        return target
+    chosen = notify_client_for(session, home, owner)
+    record = session.get(ClientRecord, chosen) if chosen is not None else None
+    return record.id if record is not None and record.push_enabled else None
 
 
 # -- el servicio ------------------------------------------------------------------------
@@ -493,7 +491,7 @@ class Automations:
         if row is not None:
             seen = row
             self._events.publish_seen_by(
-                lambda client: Viewer.of(client).sees(seen),
+                lambda client, _: Viewer.of(client).sees(seen),
                 lambda _: {"type": "notice_seen", "id": seen.id},
             )
         return found
@@ -501,7 +499,7 @@ class Automations:
     def _changed(self, *rows: AutomationRow) -> None:
         self._wake.set()
         self._events.publish_seen_by(
-            lambda client: any(Viewer.of(client).sees(row) for row in rows),
+            lambda client, _: any(Viewer.of(client).sees(row) for row in rows),
             lambda _: {"type": "automations_changed"},
         )
 
@@ -548,9 +546,10 @@ class Automations:
         automation, notice = fired.automation, fired.notice
         if notice is not None:
             self._events.publish_seen_by(
-                lambda client: Viewer.of(client).sees(notice),
+                # Con los avisos apagados solo le llega el que suena en él: el temporizador que pidió.
+                lambda client, config: Viewer.of(client).sees(notice)
+                and (config.push_enabled or notice.ring_client_id == client.id),
                 lambda client_id: {"type": "notice", "notice": view_notice(notice, client_id)},
-                push=True,
             )
         self._changed(automation)
         logger.info("automations: disparada id=%s kind=%s", automation.id, automation.kind)
