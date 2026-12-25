@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from fogar_gateway.models.schemas import Client
 from fogar_gateway.services import notice_speaker as ns
 from fogar_gateway.services.reconnection import ConnectionState
 
@@ -19,7 +20,7 @@ class Service:
         self.pending = list(notices)
         self.seen: list[tuple] = []
 
-    async def to_speak(self, client_id):
+    async def to_speak(self, viewer, client_id):
         return list(self.pending)
 
     async def mark_seen(self, viewer, notice_id, *, user_id, client_id):
@@ -30,6 +31,7 @@ class Service:
 
 class Session:
     claimed, closing, wants_audio = True, False, True
+    client = Client(id="mac", name="mac", key_hash="h", is_active=True, user_id="ana")
 
     def __init__(self, *outcomes):
         self.outcomes = list(outcomes)  # lo que dura cada aviso: True, False o None (sigue sonando)
@@ -73,7 +75,7 @@ async def test_says_them_one_by_one_and_each_counts_as_seen():
     await finished(s)
     assert session.said == ["a", "b"]
     assert service.seen == [
-        ("a", frozenset({"ana"}), "ana", "mac"), ("b", frozenset({None}), None, "mac")]
+        (nid, frozenset({None, "ana"}), "ana", "mac") for nid in ("a", "b")]
 
 
 async def test_what_did_not_sound_is_retried_and_not_seen_until_it_does():
@@ -150,10 +152,10 @@ async def test_a_failing_read_is_retried():
     service, session = Service(notice("a")), Session()
     real, fails = service.to_speak, [RuntimeError("x")]
 
-    async def flaky(client_id):
+    async def flaky(viewer, client_id):
         if fails:
             raise fails.pop()
-        return await real(client_id)
+        return await real(viewer, client_id)
 
     service.to_speak = flaky
     s = speaker(service, [session])
