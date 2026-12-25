@@ -26,6 +26,7 @@ from fogar_gateway.db.models import (
 from fogar_gateway.services.audit import foreign_conversations
 from fogar_gateway.services.authz import Actor
 from fogar_gateway.services.db_client import effective_scopes
+from fogar_gateway.services.roles import custom_actions, custom_permissions
 from fogar_gateway.services.scopes import ADMIN_ROLES, MEMBER, Role
 from fogar_gateway.services.tools.catalog import HOUSEHOLD_FAMILIES, DeviceProfile, GatewayProvider
 
@@ -95,9 +96,23 @@ def turn_identity(
             origin_membership = (
                 s.get(MembershipRecord, (origin.user_id, origin.home_id)) if origin.user_id else None
             )
-            scopes = effective_scopes(origin, origin_membership)
+            scopes = effective_scopes(
+                origin, origin_membership, custom_permissions(s, origin_membership)
+            )
         role: Role = membership.role if membership.role in ADMIN_ROLES else MEMBER
         return role, scopes
+
+
+def speaker_actions(home_id: str, owner_user_id: str | None, origin_client_id: str | None) -> frozenset[str] | None:
+    """Lo que el rol propio (o ajustado) de quien está detrás del turno le permite, para que el agente no
+    haga por él lo que él no puede: el dueño de la conversación o, en una del hogar, la persona del
+    aparato que originó el turno. None = un rol de serie, o nadie: lo de siempre."""
+    with Session(get_engine()) as s:
+        user_id = owner_user_id
+        if user_id is None and origin_client_id is not None:
+            origin = s.get(ClientRecord, origin_client_id)
+            user_id = origin.user_id if origin is not None else None
+        return custom_actions(s, s.get(MembershipRecord, (user_id, home_id))) if user_id else None
 
 
 # --- registro de llamadas ---------------------------------------------------------------

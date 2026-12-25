@@ -11,7 +11,12 @@ import logging
 from typing import Any, Final
 
 from fogar_gateway.services.authz import Actor, Decision, DenyReason, safe_authorize
-from fogar_gateway.services.authz.registry import TOOLS_CALL
+from fogar_gateway.services.authz.registry import (
+    HA_ENTITY_ACT,
+    HA_ENTITY_ACT_DELICATE,
+    HA_HOME_READ,
+    TOOLS_CALL,
+)
 from fogar_gateway.services.conversations import Conversation
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import ADMIN_ROLES, HOME_ADMIN, MEMBER, Role
@@ -22,6 +27,11 @@ logger = logging.getLogger(__name__)
 # {"kind": "household", "role": str} | {"kind": "person", "user_id": str, "profile": str | None, "role": str}
 Audience = dict[str, Any]
 
+# Las herramientas del hogar (la tele, Home Assistant) son la casa: además del nivel, su permiso.
+_HOUSE: Final = {
+    "read": HA_HOME_READ, "operate": HA_ENTITY_ACT,
+    "sensitive": HA_ENTITY_ACT_DELICATE, "manage": HA_ENTITY_ACT_DELICATE,
+}
 _FALLBACK: Final = TOOLS_CALL["manage"]  # el nivel de lo que no se pudo decidir: el más alto
 
 
@@ -50,7 +60,12 @@ def decide(conversation: Conversation | None, provider: Provider, tool: ToolSpec
                 return deny("not_visible")
             if provider.user_id is not None and conversation.owner_user_id != provider.user_id:
                 return deny("not_visible")
-        return safe_authorize(actor, action)
+        decision = safe_authorize(actor, action)
+        if decision.effect != "deny" and (isinstance(provider, GatewayProvider) or provider.user_id is None):
+            house = safe_authorize(actor, _HOUSE[action.level])
+            if house.effect == "deny":
+                return deny(house.reason or "policy_error")
+        return decision
     except Exception as e:  # noqa: BLE001 — frontera de permisos: ante un fallo se deniega
         logger.warning("tool policy failed closed: %s", describe_error(e))
         return deny("policy_error")
@@ -58,8 +73,9 @@ def decide(conversation: Conversation | None, provider: Provider, tool: ToolSpec
 
 def audience_role(actor: Actor) -> Role:
     """El rol efectivo de quien habla, acotado: admin/owner solo si el aparato que originó el turno
-    tiene `home:admin` (lo mismo que exige `authorize`); si no, `member`. Va en la `audience`."""
-    if actor.kind == "person" and actor.role in ADMIN_ROLES and HOME_ADMIN in actor.scopes:
+    tiene `home:admin` (lo mismo que exige `authorize`); si no, `member`, igual que con un rol propio
+    o ajustado. Va en la `audience`."""
+    if actor.kind == "person" and actor.actions is None and actor.role in ADMIN_ROLES and HOME_ADMIN in actor.scopes:
         return actor.role
     return MEMBER
 

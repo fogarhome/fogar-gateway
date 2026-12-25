@@ -38,7 +38,7 @@ from fogar_gateway.services.authz.model import (
     Resource,
 )
 from fogar_gateway.services.authz.principal import Machine, Principal
-from fogar_gateway.services.authz.registry import ACTIONS, HA_ENTITY_ACT_DELICATE
+from fogar_gateway.services.authz.registry import ACTIONS, HA_ENTITY_ACT_DELICATE, NEVER
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import (
     ADMIN_ROLES,
@@ -157,7 +157,10 @@ def usable_levels(actor: Actor) -> list[Level]:
     """Los niveles que `actor` puede usar por HTTP (para `/auth/me`: el panel no calcula «admin»).
     Uno está si no se deniega ninguna de sus acciones (un acto sensible pide confirmar, pero se puede
     hacer): `manage` es «es administrador» para el panel y las apps, y con una acción suelta no lo es."""
-    denied = {a.level for a in ACTIONS.values() if safe_authorize(actor, a).effect == "deny"}
+    denied = {
+        a.level for a in ACTIONS.values()
+        if a.id not in NEVER and safe_authorize(actor, a).effect == "deny"
+    }
     return [level for level in LEVELS if level not in denied]
 
 

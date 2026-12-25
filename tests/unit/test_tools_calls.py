@@ -80,6 +80,7 @@ class Env:
         self.identity_reads: list[tuple] = []
         self.grants: dict[tuple, Actor] = {}  # (sessionKey, toolCallId) → who approved
         monkeypatch.setattr(store, "record_call", lambda **kw: self.records.append(kw))
+        monkeypatch.setattr(store, "speaker_actions", lambda *a: None)  # un rol de serie
         monkeypatch.setattr(
             store, "profile_for", lambda cid, uid: self.profiles.get((cid, uid))
         )
@@ -965,3 +966,21 @@ async def test_a_failing_audit_does_not_change_the_call(monkeypatch):
     res = await env.calls.handle(call())
     assert res.error == "device_offline" and len(env.records) == 1
     assert audit_mod.counters["failed"] == before + 1
+
+
+@pytest.mark.parametrize("sk", [HOUSE_SK, MINE_SK])
+async def test_a_role_without_the_house_does_not_reach_it_through_the_agent(monkeypatch, sk):
+    """El rol propio de quien habla manda también en una conversación del hogar; si no se puede leer,
+    no puede nada."""
+    from fogar_gateway.services.authz.permissions import actions_of
+
+    env = Env(monkeypatch)
+    env.provide(client("tele"), spec())
+    def unreadable(*a):
+        raise RuntimeError
+
+    for actions in (lambda *a: actions_of({"chat"}), lambda *a: actions_of({"chat", "house.view"}), unreadable):
+        monkeypatch.setattr(store, "speaker_actions", actions)
+        assert (await env.calls.handle(call(sk=sk))).error == "not_allowed"
+        actor, decision, _ = env.audits[-1]
+        assert decision.effect == "deny" and actor.actions is not None
