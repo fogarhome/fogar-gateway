@@ -534,6 +534,7 @@ def get_home() -> HomeResponse:
 
 @router.patch("", response_model=HomeResponse)
 def update_home(
+    request: Request,
     body: HomeUpdate,
     decision: Decision = gate("home.update"),
     actor: Actor = Depends(current_actor),
@@ -557,7 +558,10 @@ def update_home(
         add_audit(session, actor, decision, resource_type="home", resource_id=home.id)
         session.commit()
         session.refresh(home)
-        return _home_view(session, home)
+        view = _home_view(session, home)
+    if "timezone" in patch:  # los recordatorios por hora local se recalculan
+        from_thread.run(request.app.state.automations.timezone_changed, view.id)
+    return view
 
 
 @router.get("/audit", dependencies=[gate("audit.read")])

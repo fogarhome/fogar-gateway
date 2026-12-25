@@ -44,6 +44,13 @@ _ALL: Final = (
     Action("approvals.read", "read"),
     Action("approvals.resolve", "operate"),
     Action("approvals.resolve.sensitive", "sensitive"),
+    # Temporizadores, recordatorios y sus avisos: cada uno, los del hogar y los suyos.
+    Action("automations.read", "read"),
+    Action("notices.read", "read"),
+    Action("automations.create", "operate"),
+    Action("automations.cancel", "operate"),
+    Action("notices.seen", "operate"),
+    Action("notices.speech", "operate"),
     Action("conversations.write", "operate"),
     Action("conversations.stream", "operate"),
     # Grupos (`category` de OpenClaw): crear un nombre y mover una conversación que se ve.
