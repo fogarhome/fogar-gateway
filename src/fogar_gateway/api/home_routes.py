@@ -539,9 +539,10 @@ def update_home(
     actor: Actor = Depends(current_actor),
 ) -> HomeResponse:
     patch = body.model_dump(exclude_unset=True)
-    if patch.get("name", "") is None:
+    # Elegida una zona, se cambia por otra pero no se quita: hay repeticiones que dependen de ella.
+    if patch.get("name", "") is None or patch.get("timezone", "") is None:
         raise HTTPException(status_code=422, detail="null_not_allowed")
-    if (timezone := patch.get("timezone")) is not None and not is_timezone(timezone):
+    if "timezone" in patch and not is_timezone(patch["timezone"]):
         raise HTTPException(status_code=422, detail="invalid_timezone")
     with Session(get_engine()) as session:
         home = session.get(HomeRecord, DEFAULT_HOME_ID)

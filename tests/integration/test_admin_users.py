@@ -282,8 +282,8 @@ def test_home_timezone_is_empty_until_chosen_and_validated(http, admin_headers):
         r = patch(bad)
         assert (r.status_code, r.json()["detail"]) == (422, "invalid_timezone"), bad
     assert patch(3).status_code == 422
+    assert patch(None).json()["detail"] == "null_not_allowed"
     assert http.get("/home", headers=admin_headers).json()["timezone"] == "Europe/Madrid"
-    assert patch(None).json()["timezone"] is None
 
 
 @pytest.mark.parametrize("method, path, body", [

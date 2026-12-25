@@ -294,7 +294,7 @@ NotifyClientId = Annotated[str, StringConstraints(strip_whitespace=True, min_len
 class HomeUpdate(BaseModel):
     """`PATCH /home`: `agent: null` vuelve a la cascada de siempre; `notify_client_id`, el
     dispositivo de avisos del hogar (`null` lo quita); `timezone`, su zona horaria (nombre IANA; la
-    comprueba la ruta; `null` la quita)."""
+    comprueba la ruta; no se puede quitar)."""
 
     model_config = ConfigDict(extra="forbid")
 
