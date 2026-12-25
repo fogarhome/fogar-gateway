@@ -88,7 +88,10 @@ class NoticeSpeaker:
         failed: set[str] = set()
         try:
             while True:
-                wake.clear()  # antes de leer: lo que llegue desde aquí da otra vuelta
+                if wake.is_set():  # uno nuevo, o acaba de conectarse: se prueba todo otra vez, ya
+                    wake.clear()
+                    failed.clear()
+                    wait = RETRY_S
                 try:
                     done = await self._next(client_id, failed)
                 except Exception as e:  # noqa: BLE001 — frontera: tarea de fondo; se reintenta
@@ -98,16 +101,16 @@ class NoticeSpeaker:
                     continue
                 if done is None or self._session(client_id) is None:
                     if wake.is_set():
-                        failed.clear()  # otra sesión: allí aún no se ha intentado
                         continue
                     return
                 try:
                     async with asyncio.timeout(wait):
                         await wake.wait()
-                    wait = RETRY_S  # toca uno nuevo: no hereda la espera de los que fallaban
                 except TimeoutError:
+                    # shortcut: uno que nunca se puede decir (un texto sin voz) sigue cada 10 min
+                    # mientras el aparato siga conectado; un tope de intentos si llega a molestar.
                     wait = min(wait * 2, MAX_RETRY_S)
-                failed.clear()
+                    failed.clear()
         finally:
             self._live.pop(client_id, None)
 

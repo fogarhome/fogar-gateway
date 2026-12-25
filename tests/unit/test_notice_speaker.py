@@ -121,6 +121,21 @@ async def test_without_a_session_nothing_is_said_until_it_comes_back():
     assert second.said == ["a"] and len(service.seen) == 1
 
 
+async def test_coming_back_while_the_old_session_dies_retries_at_once(monkeypatch):
+    monkeypatch.setattr(ns, "RETRY_S", 60)
+    service, old, new = Service(notice("a")), Session(None), Session()
+    sessions = [old]
+    s = speaker(service, sessions)
+    s.poke("tv")
+    await asyncio.sleep(0.02)
+    sessions.append(new)
+    s.poke("tv")  # la vieja aún no se sabe muerta
+    old.closing = True
+    old.done(False)
+    await finished(s)
+    assert new.said == ["a"] and len(service.seen) == 1
+
+
 async def test_with_the_voice_off_nothing_is_shown_and_closing_stops_it():
     service, session = Service(notice("a")), Session()
     s = speaker(service, [session], tts_name="off")
