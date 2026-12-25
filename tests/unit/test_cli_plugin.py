@@ -121,6 +121,42 @@ def test_update_failure_exits_1_with_the_reason(use_api):
     assert "SHA256SUMS" in r.output
 
 
+CONSENT = {**OVERVIEW, "job": {"version": "0.3.0", "status": "failed", "reason": "consent_required",
+                               "consent": {"tools": ["ha_act"], "other": ["hooks"]}}}
+ACCEPT = ("POST", f"{PATH}/install", {"version": "0.3.0", "confirm": True, "accept_capabilities": True})
+
+
+def test_update_shows_the_new_capabilities_and_asks(use_api, tty):
+    fake = use_api(SequenceApi([OVERVIEW, CONSENT, _job("done")]))
+    r = run("plugin", "update", input="y\ny\n")
+    assert r.exit_code == 0, r.output
+    assert "ha_act" in r.output and "hooks" in r.output
+    assert ACCEPT in fake.calls and "Plugin 0.3.0 instalado" in r.output
+
+
+def test_update_declining_the_capabilities_installs_nothing(use_api, tty):
+    fake = use_api(SequenceApi([OVERVIEW, CONSENT]))
+    r = run("plugin", "update", input="y\nn\n")
+    assert r.exit_code != 0 and ACCEPT not in fake.calls
+    assert "ha_act" in r.output  # llegó a la segunda pregunta
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_yes_does_not_accept_capabilities(use_api, as_json):
+    """`--yes` confirma la instalación, no unos permisos que nadie ha visto."""
+    fake = use_api(SequenceApi([OVERVIEW, CONSENT]))
+    r = run(*(["--json"] if as_json else []), "plugin", "update", "--yes")
+    assert r.exit_code == 1 and ACCEPT not in fake.calls
+    assert "ha_act" in r.output and (as_json or "--accept-capabilities" in r.output)
+
+
+def test_accept_capabilities_without_asking(use_api):
+    fake = use_api(SequenceApi([OVERVIEW, CONSENT, _job("done")]))
+    r = run("plugin", "update", "--yes", "--accept-capabilities")
+    assert r.exit_code == 0, r.output
+    assert "ha_act" in r.output and ACCEPT in fake.calls
+
+
 def test_update_when_it_cannot_install_shows_the_manual_way(use_api):
     fake = use_api(SequenceApi([{**OVERVIEW, "can_install": False, "reason": "openclaw_not_found"}]))
     r = run("plugin", "update", "--yes")

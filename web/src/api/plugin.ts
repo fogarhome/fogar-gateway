@@ -12,6 +12,7 @@ const TIMEOUT_MS = 15_000
 export const getPlugin = () => api<PluginOverview>(PATH, { timeoutMs: TIMEOUT_MS })
 /** Lo mismo preguntando ya a GitHub (como mucho una vez por minuto; antes, la caché). */
 export const checkPlugin = () => api<PluginOverview>(`${PATH}/check`, { method: 'POST', timeoutMs: TIMEOUT_MS })
-/** Empieza a instalar `version` (202); el progreso llega por `/system/state` (`tools.job`). Solo tras confirmarlo. */
-export const installPlugin = async (version: string) =>
-  (await api<{ job: PluginJob }>(`${PATH}/install`, { method: 'POST', body: JSON.stringify({ version, confirm: true }) })).job
+/** Empieza a instalar `version` (202); el progreso llega por `/system/state` (`tools.job`). Solo tras confirmarlo.
+ *  `aceptar`: acepta los permisos que enseñó un `consent_required` de esa versión. */
+export const installPlugin = async (version: string, aceptar = false) =>
+  (await api<{ job: PluginJob }>(`${PATH}/install`, { method: 'POST', body: JSON.stringify({ version, confirm: true, ...(aceptar && { accept_capabilities: true }) }) })).job

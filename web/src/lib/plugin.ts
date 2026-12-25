@@ -44,6 +44,7 @@ const FALLO: Record<string, string> = {
   download_failed: 'No se pudo descargar de GitHub. Prueba otra vez en un rato.',
   too_large: 'El paquete pesa más de lo permitido. No se ha instalado nada.',
   checksum_mismatch: 'El paquete no coincide con su suma de comprobación. No se ha instalado nada.',
+  consent_required: 'Trae permisos nuevos y hay que aceptarlos. No se ha instalado nada.',
   install_failed: 'OpenClaw no pudo instalarlo. Míralo con «openclaw plugins inspect fogar».',
   install_timeout: 'OpenClaw tardó más de 5 minutos en instalarlo.',
   not_applied:

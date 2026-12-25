@@ -20,8 +20,9 @@ The plugin offers the agent the tools that devices declare and the ones the gate
   served in its own task. A message with `"kind": "check"` (plugin ≥ 0.6.0) is an approval query:
   it goes to `ToolCalls.check` and is answered with `fogar.result` `ok: true` and the decision; no
   `kind` or `"call"` is a normal call; any other kind is answered `unsupported_kind`.
-  `needCatalog` (plugin ≥ 0.3.0, freshly reloaded and without a catalog) schedules another
-  `fogar.catalog`, coalesced like the rest; plugin 0.2.x ignores the key.
+  `needCatalog` (plugin ≥ 0.3.0, freshly reloaded and without a catalog) sends another
+  `fogar.hello` (it may be another version) and with it `fogar.catalog`, coalesced like the rest;
+  plugin 0.2.x ignores the key.
 - `fogar.result` `{"callId", "ok", "result"?, "error"?, "code"?}`: the answer to a call or check.
 
 Sin plugin (OpenClaw contesta `INVALID_REQUEST` al `fogar.hello`) el estado es `missing`: se
@@ -378,13 +379,19 @@ class PluginLink:
                 self._dispatch(raw)
 
     def _on_need_catalog(self) -> None:
-        """El plugin se recargó y está vacío: otro catálogo, salvo si ya se atendió uno hace menos
-        de `NEED_CATALOG_MIN_S` (el siguiente que pida tras la ventana sí se atiende)."""
+        """El plugin se recargó y está vacío: otro hello, que reenvía el catálogo (puede ser otra
+        versión, instalada directamente en OpenClaw), salvo si ya se atendió uno hace menos de
+        `NEED_CATALOG_MIN_S` (el siguiente que pida tras la ventana sí se atiende)."""
         now = self._clock()
         if self._need_catalog_at is not None and now - self._need_catalog_at < NEED_CATALOG_MIN_S:
             return
         self._need_catalog_at = now
-        self.catalog_changed()
+        self._spawn(self._hello_again())
+
+    async def _hello_again(self) -> None:
+        # Las esperas siguen abiertas: cortarlas perdería la llamada que el plugin diera a una.
+        if not await self._hello():
+            self._wake.set()  # el supervisor reintenta, que en esperas no hace hello
 
     # --- las llamadas ----------------------------------------------------------------------
 

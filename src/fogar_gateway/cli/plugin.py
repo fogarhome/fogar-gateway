@@ -24,6 +24,7 @@ FAILED = {
     "download_failed": "no se pudo descargar de GitHub",
     "too_large": "el paquete pesa más de lo permitido",
     "checksum_mismatch": "el paquete no coincide con su SHA256SUMS: no se ha instalado nada",
+    "consent_required": "trae permisos nuevos y hay que aceptarlos; no se ha instalado nada",
     "install_failed": "OpenClaw no pudo instalarlo (mira `openclaw plugins inspect fogar`)",
     "install_timeout": "OpenClaw tardó más de 5 minutos",
     "not_applied": "OpenClaw lo ha guardado pero sigue con la versión anterior: se aplicará al "
@@ -90,6 +91,17 @@ def _job_text(job: dict[str, Any]) -> str:
     return f"La instalación de {version} falló: {FAILED.get(str(job.get('reason')), str(job.get('reason')))}."
 
 
+def _consent_text(job: dict[str, Any]) -> str:
+    consent = job.get("consent")
+    consent = consent if isinstance(consent, dict) else {}
+    lines = [f"El plugin {job.get('version')} pide permisos nuevos para el agente:"]
+    lines += [f"  herramienta {name}" for name in consent.get("tools") or []]
+    lines += [f"  otro: {name}" for name in consent.get("other") or []]
+    if len(lines) == 1:
+        lines.append("  los mismos de antes: OpenClaw pide aceptarlos otra vez")
+    return "\n".join(lines)
+
+
 @click.group()
 def plugin() -> None:
     """El plugin Fogar de OpenClaw: versiones y actualización."""
@@ -109,9 +121,11 @@ def check(ctx: click.Context) -> None:
 
 @plugin.command()
 @click.argument("version", required=False)
-@click.option("--yes", "-y", is_flag=True, help="No preguntar.")
+@click.option("--yes", "-y", is_flag=True, help="No preguntar (no acepta permisos nuevos).")
+@click.option("--accept-capabilities", is_flag=True,
+              help="Aceptar los permisos nuevos que pida el plugin.")
 @click.pass_context
-def update(ctx: click.Context, version: str | None, yes: bool) -> None:
+def update(ctx: click.Context, version: str | None, yes: bool, accept_capabilities: bool) -> None:
     """Instala VERSION (por defecto, la última publicada) y espera a que OpenClaw la cargue."""
     root = ctx.find_root().obj
     root["yes"] = root["yes"] or yes
@@ -138,21 +152,37 @@ def update(ctx: click.Context, version: str | None, yes: bool) -> None:
         raise click.exceptions.Exit(1)
     confirm(ctx, f"¿Instalar el plugin Fogar {version} (ahora {installed or 'no se sabe'})? "
                  "OpenClaw lo recarga y una herramienta en curso puede fallar una vez.")
-    client.request("POST", f"{PATH}/install", {"version": version, "confirm": True})
-    if not out.as_json:
-        out.note(f"Instalando el plugin {version}…")
-    deadline = time.monotonic() + WAIT_S
-    job: Any = None
-    while time.monotonic() < deadline:
-        time.sleep(POLL_S)
-        job = client.request("GET", PATH).get("job")
-        if isinstance(job, dict) and job.get("version") == version and job.get("status") != "installing":
-            break
-    else:
-        raise api.ApiError("La instalación sigue en marcha: mira `fogar-gw plugin check` en un rato.")
+    job = _install(client, out, version, {})
+    if job.get("reason") == "consent_required":
+        if not out.as_json:
+            out.message(_consent_text(job))
+        if not accept_capabilities:
+            if root["yes"] or out.as_json:
+                if out.as_json:
+                    out.json(job)
+                else:
+                    out.note("No se ha instalado nada. Si te parece bien: "
+                             f"fogar-gw plugin update {version} --accept-capabilities")
+                raise click.exceptions.Exit(1)
+            confirm(ctx, "¿Aceptar esos permisos e instalarlo?")
+        job = _install(client, out, version, {"accept_capabilities": True})
     if out.as_json:
         out.json(job)
     else:
         out.message(_job_text(job))
     if job.get("status") != "done":
         raise click.exceptions.Exit(1)
+
+
+def _install(client: api.Api, out: Out, version: str, extra: dict[str, Any]) -> dict[str, Any]:
+    """Empieza la instalación y espera a que acabe; devuelve el trabajo."""
+    client.request("POST", f"{PATH}/install", {"version": version, "confirm": True, **extra})
+    if not out.as_json:
+        out.note(f"Instalando el plugin {version}…")
+    deadline = time.monotonic() + WAIT_S
+    while time.monotonic() < deadline:
+        time.sleep(POLL_S)
+        job = client.request("GET", PATH).get("job")
+        if isinstance(job, dict) and job.get("version") == version and job.get("status") != "installing":
+            return job
+    raise api.ApiError("La instalación sigue en marcha: mira `fogar-gw plugin check` en un rato.")
