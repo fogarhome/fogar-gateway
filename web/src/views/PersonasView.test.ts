@@ -1,66 +1,124 @@
-import { createPinia } from 'pinia'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick } from 'vue'
-import type { ClientResponse, Home, UserRow } from '@/api/types'
-import { useSessionStore } from '@/stores/session'
+import { ApiError } from '@/api/http'
+import type { ClientResponse, Home, RolePermission, RoleRow, UserRole, UserRow } from '@/api/types'
+import { toast } from '@/lib/toasts'
+import { type Permission, useSessionStore } from '@/stores/session'
 import PersonasView from './PersonasView.vue'
 
 vi.mock('@/api/admin', () => ({
   createUser: vi.fn(),
   deleteUser: vi.fn(),
   updateUser: vi.fn(),
+  setUserPassword: vi.fn(),
   listUsers: vi.fn(),
+  listRoles: vi.fn(),
+  createRole: vi.fn(),
+  updateRole: vi.fn(),
+  deleteRole: vi.fn(),
   getHome: vi.fn(),
   updateHome: vi.fn(),
   listClients: vi.fn(),
+  deleteClient: vi.fn(),
   getConversationAgents: vi.fn(),
 }))
 vi.mock('@/lib/toasts', () => ({ toast: vi.fn() }))
 const admin = vi.mocked(await import('@/api/admin'))
 
-const user = (id: string, name: string, is_active = true): UserRow => ({
+const p = (id: Permission, label: string, requires: Permission | null = null): RolePermission => ({ id, label, requires, group: 'Todo', hint: '' })
+const PERMISOS = [
+  p('house.view', 'Ver la casa'),
+  p('house.control', 'Controlar la casa', 'house.view'),
+  p('chat', 'Hablar con Fogar'),
+  p('people', 'Añadir y cambiar personas'),
+  p('roles', 'Crear y asignar roles', 'people'),
+  p('devices', 'Emparejar y quitar aparatos'),
+  p('settings', 'Cambiar ajustes'),
+]
+const TODO = PERMISOS.map((x) => x.id)
+const role = (id: string, name: string, permissions: Permission[], builtin = true): RoleRow => ({ id, name, permissions, builtin, adjusted: false, people: 0 })
+const ROLES = [
+  role('owner', 'Dueño', TODO),
+  role('admin', 'Administrador', TODO),
+  role('member', 'Miembro', ['house.view', 'house.control', 'chat']),
+  role('r1', 'Equipo', ['chat'], false),
+]
+const user = (id: string, name: string, extra: Partial<UserRow> = {}): UserRow => ({
   id,
   username: id,
   display_name: name,
   role: 'member',
+  role_id: null,
   agent: null,
   allowed_agents: null,
-  is_active,
+  is_active: true,
   created_at: '2026-11-20T10:00:00Z',
   effective_agent: 'main',
   agent_shared: false,
+  ...extra,
 })
-const client = (id: string, name: string, extra: Partial<ClientResponse> = {}) =>
-  ({ id, name, is_active: true, user_id: null, ...extra }) as ClientResponse
+const client = (id: string, name: string, extra: Partial<ClientResponse> = {}) => ({ id, name, is_active: true, user_id: null, ...extra }) as ClientResponse
 const home = (notify: string | null): Home => ({ id: 'h', name: 'Casa', agent: null, notify_client_id: notify })
-
-async function mount() {
-  const el = document.createElement('div')
-  const pinia = createPinia()
-  createApp(PersonasView).use(pinia).mount(el)
-  await flush()
-  const select = [...el.querySelectorAll('label')]
-    .find((l) => l.textContent?.includes('Avisos del hogar en…'))
-    ?.querySelector('select') as HTMLSelectElement
-  const soyDueno = async () => {
-    useSessionStore(pinia).user = { id: 'yo', username: 'yo', display_name: 'Yo', role: 'owner' }
-    await flush()
-  }
-  const soyAdmin = async () => {
-    useSessionStore(pinia).user = { id: 'yo', username: 'yo', display_name: 'Yo', role: 'admin' }
-    await flush()
-  }
-  return { el, select, soyDueno, soyAdmin }
-}
 const flush = async () => {
-  for (let i = 0; i < 8; i++) await nextTick()
+  for (let i = 0; i < 12; i++) await nextTick()
 }
+
+let quitar: (() => void) | null = null
+async function mount(rol: UserRole = 'owner', permisos: Permission[] = TODO, gente?: UserRow[]) {
+  if (gente) admin.listUsers.mockResolvedValue([user('yo', 'Yo', { role: rol }), ...gente])
+  const el = document.createElement('div')
+  document.body.append(el)
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  useSessionStore().signIn('tok', 'este', { id: 'yo', username: 'yo', display_name: 'Yo', role: rol }, false, permisos)
+  const app = createApp(PersonasView).use(pinia)
+  app.mount(el)
+  quitar = () => (app.unmount(), el.remove())
+  await flush()
+  return el
+}
+
+const boton = (el: Element, texto: string) =>
+  [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === texto) as HTMLButtonElement
+const pulsar = async (el: Element, texto: string) => {
+  boton(el, texto).click()
+  await flush()
+}
+const abrir = async (el: Element, nombre: string) => {
+  ;([...el.querySelectorAll('.lista button')].find((b) => b.textContent?.trim().startsWith(nombre)) as HTMLButtonElement).click()
+  await flush()
+}
+const campo = (el: Element, etiqueta: string) =>
+  [...el.querySelectorAll('label')].find((l) => l.textContent?.trim().startsWith(etiqueta))?.parentElement?.querySelector('input') as HTMLInputElement
+const escribir = async (input: HTMLInputElement, valor: string) => {
+  input.value = valor
+  input.dispatchEvent(new Event('input'))
+  await flush()
+}
+const opcion = (el: Element, texto: string) =>
+  [...el.querySelectorAll('label.opcion')].find((l) => l.textContent?.trim() === texto)?.querySelector('input') as HTMLInputElement
+const marcar = async (input: HTMLInputElement) => {
+  input.checked = input.type === 'radio' ? true : !input.checked
+  input.dispatchEvent(new Event('change'))
+  await flush()
+}
+const elegir = async (select: HTMLSelectElement, valor: string) => {
+  select.value = valor
+  select.dispatchEvent(new Event('change'))
+  await flush()
+}
+const rolDe = (el: Element) => el.querySelector<HTMLSelectElement>('[data-testid=rol]')!
+const permiso = (el: Element, id: Permission) => el.querySelector<HTMLInputElement>(`[data-permiso="${id}"]`)!
+const titulo = (el: Element) => el.querySelector('.detalle h2')?.textContent
+const guardar = (el: Element) => el.querySelector('.guardar')
 
 beforeEach(() => {
   vi.clearAllMocks()
   admin.getHome.mockResolvedValue(home(null))
   admin.getConversationAgents.mockResolvedValue({ agents: ['casa', 'joan'], default: 'casa' })
-  admin.listUsers.mockResolvedValue([user('u1', 'Ana'), user('u2', 'Luis', false)])
+  admin.listRoles.mockResolvedValue({ permissions: PERMISOS, roles: ROLES })
+  admin.listUsers.mockResolvedValue([user('yo', 'Yo', { role: 'owner' }), user('u1', 'Ana'), user('u2', 'Luis', { is_active: false })])
   admin.listClients.mockResolvedValue([
     client('tv', 'Tele'),
     client('off', 'Altavoz', { is_active: false }),
@@ -70,177 +128,257 @@ beforeEach(() => {
     client('pantalla', 'Pantalla', { output_mode: ['text'] }),
   ])
 })
+afterEach(() => {
+  quitar?.()
+  quitar = null
+})
 
-describe('PersonasView: «Avisos del hogar en…»', () => {
-  it('ofrece los aparatos activos del hogar (sin desactivados ni de personas desactivadas) y avisa si no hay', async () => {
-    admin.getHome.mockResolvedValue(home(null))
-    const { el, select } = await mount()
-    expect([...select.options].map((o) => o.textContent)).toEqual(['Ninguno', 'Tele', 'Móvil · de Ana', 'Pantalla (solo texto, no suena)'])
-    expect(el.textContent).toContain('Elige dónde suenan los avisos')
-  })
+describe('Personas: avisos del hogar', () => {
+  const avisos = (el: Element) =>
+    [...el.querySelectorAll('label')].find((l) => l.textContent?.includes('Avisos del hogar en…'))?.querySelector('select') as HTMLSelectElement
 
-  it('elegir uno lo guarda con PATCH /home', async () => {
-    admin.getHome.mockResolvedValue(home(null))
+  it('ofrece los aparatos activos, avisa si no hay ninguno elegido y guarda al elegir', async () => {
     admin.updateHome.mockResolvedValue(home('tv'))
-    const { el, select } = await mount()
-    select.value = 'tv'
-    select.dispatchEvent(new Event('change'))
-    await flush()
+    const el = await mount()
+    expect([...avisos(el).options].map((o) => o.textContent)).toEqual(['Ninguno', 'Tele', 'Móvil · de Ana', 'Pantalla (solo texto, no suena)'])
+    expect(el.textContent).toContain('Elige dónde suenan los avisos')
+    await elegir(avisos(el), 'tv')
     expect(admin.updateHome).toHaveBeenCalledWith({ notify_client_id: 'tv' })
     expect(el.textContent).not.toContain('Elige dónde suenan los avisos')
   })
 
-  it('si no puede leer los aparatos, Personas sigue y el selector dice por qué', async () => {
-    admin.getHome.mockResolvedValue(home(null))
+  it('si no puede leer los aparatos, Personas sigue; sin permiso de ajustes no se enseñan', async () => {
     admin.listClients.mockRejectedValue(new Error('caído'))
-    const { el, select } = await mount()
-    expect(select).toBeUndefined()
+    const el = await mount()
     expect(el.textContent).toContain('Ana')
     expect(el.textContent).toContain('No pude leer los aparatos del hogar')
-    expect(el.textContent).not.toContain('No pude leer las personas')
-  })
-
-  it('con uno elegido no avisa', async () => {
-    admin.getHome.mockResolvedValue(home('tv'))
-    const { el, select } = await mount()
-    expect(select.value).toBe('tv')
-    expect(el.textContent).not.toContain('Elige dónde suenan los avisos')
+    quitar!()
+    expect((await mount('member', ['people'])).textContent).not.toContain('No pude leer los aparatos del hogar')
   })
 })
 
-const boton = (el: Element, texto: string) =>
-  [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === texto) as HTMLButtonElement
-const opcion = (el: Element, texto: string) =>
-  [...el.querySelectorAll('label.opcion')].find((l) => l.textContent?.trim() === texto)?.querySelector('input') as HTMLInputElement
-const pulsar = async (input: HTMLInputElement) => {
-  input.checked = input.type === 'radio' ? true : !input.checked
-  input.dispatchEvent(new Event('change'))
-  await flush()
-}
-
-describe('PersonasView: agentes de cada persona', () => {
-  async function alta() {
-    const { el } = await mount()
-    boton(el, 'Añadir una persona').click()
-    await flush()
-    const [usuario, , clave] = [...el.querySelectorAll<HTMLInputElement>('.alta .campo input')]
-    for (const [campo, valor] of [[usuario, 'joan'], [clave, 'contraseña larga']] as const) {
-      campo!.value = valor
-      campo!.dispatchEvent(new Event('input'))
-    }
-    const enviar = async () => {
-      el.querySelector('.alta')!.dispatchEvent(new Event('submit'))
-      await flush()
-    }
-    return { el, enviar }
-  }
-
-  it('dar de alta sin elegir agentes no envía nada y dice qué falta', async () => {
-    const { el, enviar } = await alta()
-    await enviar()
-    expect(admin.createUser).not.toHaveBeenCalled()
-    expect(el.textContent).toContain('Elige qué agentes puede usar.')
-    await pulsar(opcion(el, 'Solo estos'))
-    await enviar()
-    expect(admin.createUser).not.toHaveBeenCalled()
-    expect(el.textContent).toContain('Marca al menos un agente.')
+describe('Personas: cada persona', () => {
+  it('están bajo su rol, también quien tiene uno propio', async () => {
+    const el = await mount('owner', TODO, [user('u1', 'Ana'), user('u2', 'Joan', { role_id: 'r1', allowed_agents: ['joan'] })])
+    const grupos = [...el.querySelectorAll('.lista section')].map((s) => s.textContent?.replace(/\s+/g, ' ').trim())
+    expect(grupos[2]).toContain('Miembro')
+    expect(grupos[2]).toContain('Ana')
+    expect(grupos[3]).toMatch(/Equipo.*Joan.*joan/)
+    expect(grupos[1]).toContain('Nadie todavía')
   })
 
-  it('«Solo estos» envía los marcados y quién la atiende; «Todos», null', async () => {
-    admin.createUser.mockResolvedValue(user('u3', 'Joan'))
-    const uno = await alta()
-    await pulsar(opcion(uno.el, 'Solo estos'))
-    await pulsar(opcion(uno.el, 'joan'))
-    await uno.enviar()
-    expect(admin.createUser).toHaveBeenLastCalledWith(expect.objectContaining({ allowed_agents: ['joan'], agent: 'joan' }))
-    const dos = await alta()
-    await pulsar(opcion(dos.el, 'Todos'))
-    await dos.enviar()
-    expect(admin.createUser).toHaveBeenLastCalledWith(expect.objectContaining({ allowed_agents: null }))
-  })
-
-  it('al editar conserva los que ya tenía aunque hoy no estén, y quien la atiende es siempre uno marcado', async () => {
-    admin.listUsers.mockResolvedValue([{ ...user('u1', 'Ana'), allowed_agents: ['viejo', 'casa'], agent: 'casa' }])
+  it('cambiar el rol dice qué gana y qué pierde, y manda solo eso', async () => {
     admin.updateUser.mockResolvedValue(user('u1', 'Ana'))
-    const { el } = await mount()
-    expect(el.textContent).toContain('solo viejo, casa')
-    boton(el, 'Agentes').click()
-    await flush()
+    const el = await mount()
+    await abrir(el, 'Ana')
+    expect(guardar(el)).toBeNull()
+    await elegir(rolDe(el), 'r1')
+    expect(guardar(el)?.textContent).toContain('Ana pasa a «Equipo». Pierde: ver la casa y controlar la casa.')
+    await pulsar(el, 'Guardar')
+    expect(admin.updateUser).toHaveBeenCalledWith('u1', { role: 'member', role_id: 'r1' })
+    quitar!()
+    const otra = await mount('owner', TODO, [user('u1', 'Ana', { role_id: 'r1' })])
+    await abrir(otra, 'Ana')
+    await elegir(rolDe(otra), 'member')
+    await pulsar(otra, 'Guardar')
+    expect(admin.updateUser).toHaveBeenLastCalledWith('u1', { role: 'member', role_id: null })
+  })
+
+  it('un cambio de otro con la ficha abierta no se pisa: se manda solo lo que cambié yo', async () => {
+    admin.updateUser.mockResolvedValue(user('u1', 'Ana'))
+    const el = await mount()
+    await abrir(el, 'Ana')
+    await escribir(campo(el, 'Nombre'), 'Ana María')
+    admin.listUsers.mockResolvedValue([user('yo', 'Yo', { role: 'owner' }), user('u1', 'Ana', { role_id: 'r1', is_active: false })])
+    await pulsar(el, 'Desactivar')
+    expect(admin.updateUser).toHaveBeenLastCalledWith('u1', { is_active: false })
+    await pulsar(el, 'Guardar')
+    expect(admin.updateUser).toHaveBeenLastCalledWith('u1', { display_name: 'Ana María' })
+  })
+
+  it('al editar agentes conserva los que ya tenía aunque hoy no estén, y quien la atiende es uno marcado', async () => {
+    admin.updateUser.mockResolvedValue(user('u1', 'Ana'))
+    const el = await mount('owner', TODO, [user('u1', 'Ana', { allowed_agents: ['viejo', 'casa'], agent: 'casa' })])
+    await abrir(el, 'Ana')
     expect(opcion(el, 'viejo').checked).toBe(true)
-    await pulsar(opcion(el, 'casa'))
-    el.querySelector('.edicion form')!.dispatchEvent(new Event('submit'))
-    await flush()
+    await marcar(opcion(el, 'casa'))
+    await pulsar(el, 'Guardar')
     expect(admin.updateUser).toHaveBeenCalledWith('u1', { allowed_agents: ['viejo'], agent: 'viejo' })
   })
 
-  it('un cambio de otro con el editor abierto no esconde lo que se va a guardar, y al cerrar vuelve el foco', async () => {
-    const joan = { ...user('u1', 'Joan'), allowed_agents: ['viejo'], agent: 'viejo' }
-    admin.listUsers.mockResolvedValue([joan, user('u2', 'Ana')])
-    admin.updateUser.mockResolvedValue(joan)
-    const { el } = await mount()
-    document.body.append(el)
-    boton(el, 'Agentes').click()
-    await flush()
-    admin.listUsers.mockResolvedValue([{ ...joan, allowed_agents: ['casa'], agent: 'casa' }, user('u2', 'Ana')])
-    ;[...el.querySelectorAll('button')].filter((b) => b.textContent?.trim() === 'Desactivar')[1]!.click()
-    await flush()
-    expect(opcion(el, 'viejo').checked).toBe(true)
-    boton(el, 'Cancelar').click()
-    await flush()
-    expect(document.activeElement?.id).toBe('agentes-u1')
-    el.remove()
-  })
-
-  it('un administrador no ve controles de quien puede más, y a otro administrador no lo quita', async () => {
-    admin.listUsers.mockResolvedValue([
-      { ...user('yo', 'Yo'), role: 'admin', allowed_agents: ['casa'] },
-      user('u1', 'Ana'),
-      { ...user('u2', 'Luis'), allowed_agents: ['casa'] },
-      { ...user('u3', 'Joan'), role: 'admin', allowed_agents: ['casa'] },
-    ])
-    const { el, soyAdmin } = await mount()
-    await soyAdmin()
-    const botones = (n: number) => [...el.querySelectorAll('tbody tr')[n]!.querySelectorAll('button')].map((b) => b.textContent?.trim())
-    expect(botones(1)).toEqual([])
-    expect(botones(2)).toEqual(['Agentes', 'Desactivar', 'Borrar'])
-    expect(botones(3)).toEqual(['Agentes'])
-    expect(el.querySelector('#rol-u2')).not.toBeNull()
-    expect(el.querySelector('#rol-u3')).toBeNull()
-  })
-
-  it('bajar a un dueño pide sus agentes y lo guarda todo junto; cancelar no cambia nada', async () => {
-    admin.listUsers.mockResolvedValue([{ ...user('u1', 'Ana'), role: 'owner' }])
+  it('bajar a un dueño pide sus agentes y lo guarda todo junto; descartar no cambia nada', async () => {
     admin.updateUser.mockResolvedValue(user('u1', 'Ana'))
-    const { el, soyDueno } = await mount()
-    await soyDueno()
-    const rol = () => el.querySelector<HTMLSelectElement>('#rol-u1')!
-    const bajar = async () => {
-      rol().value = 'member'
-      rol().dispatchEvent(new Event('change'))
-      await flush()
-    }
-    const guardar = async () => {
-      el.querySelector('.edicion form')!.dispatchEvent(new Event('submit'))
-      await flush()
-    }
-    await bajar()
-    await guardar()
-    expect(el.textContent).toContain('Elige qué agentes puede usar.')
-    boton(el, 'Cancelar').click()
-    await flush()
-    expect(rol().value).toBe('owner')
-    expect(admin.updateUser).not.toHaveBeenCalled()
-    await bajar()
-    await pulsar(opcion(el, 'Solo estos'))
-    await pulsar(opcion(el, 'joan'))
-    await guardar()
-    expect(admin.updateUser).toHaveBeenCalledWith('u1', { role: 'member', allowed_agents: ['joan'], agent: 'joan' })
+    const el = await mount('owner', TODO, [user('u1', 'Ana', { role: 'owner' })])
+    await abrir(el, 'Ana')
+    await elegir(rolDe(el), 'member')
+    expect(guardar(el)?.textContent).toContain('Falta elegir qué agentes puede usar.')
+    expect(boton(el, 'Guardar').disabled).toBe(true)
+    await pulsar(el, 'Descartar')
+    expect(rolDe(el).value).toBe('owner')
+    await elegir(rolDe(el), 'member')
+    await marcar(opcion(el, 'Solo estos'))
+    await marcar(opcion(el, 'joan'))
+    await pulsar(el, 'Guardar')
+    expect(admin.updateUser).toHaveBeenCalledWith('u1', { role: 'member', role_id: null, allowed_agents: ['joan'], agent: 'joan' })
+  })
+
+  it('el alta dice qué falta, obliga a elegir agentes y crea con el rol elegido', async () => {
+    admin.createUser.mockResolvedValue(user('u3', 'Joan'))
+    const el = await mount()
+    await pulsar(el, 'Añadir una persona')
+    expect(boton(el, 'Añadir').disabled).toBe(true)
+    await escribir(campo(el, 'Nombre'), 'Joan')
+    await escribir(campo(el, 'Usuario'), 'joan')
+    await escribir(campo(el, 'Contraseña'), 'contraseña larga')
+    expect(guardar(el)?.textContent).toContain('Falta elegir qué agentes puede usar.')
+    await marcar(opcion(el, 'Todos'))
+    await elegir(rolDe(el), 'r1')
+    expect(guardar(el)?.textContent).toContain('Joan entrará como «Equipo»')
+    await pulsar(el, 'Añadir')
+    expect(admin.createUser).toHaveBeenCalledWith({
+      username: 'joan', display_name: 'Joan', password: 'contraseña larga', role: 'member', role_id: 'r1', allowed_agents: null,
+    })
   })
 
   it('sin la lista de agentes no se puede limitar a nadie', async () => {
     admin.getConversationAgents.mockRejectedValue(new Error('caído'))
-    const { el } = await alta()
+    const el = await mount()
+    await pulsar(el, 'Añadir una persona')
     expect(opcion(el, 'Solo estos').disabled).toBe(true)
     expect(el.textContent).toContain('No pude leer los agentes de OpenClaw')
+  })
+
+  it('contraseña, aparatos y borrar', async () => {
+    const el = await mount()
+    await abrir(el, 'Ana')
+    await pulsar(el, 'Cambiar contraseña')
+    expect(boton(el, 'Cambiarla').disabled).toBe(true)
+    await escribir(campo(el, 'Contraseña nueva'), 'otra contraseña')
+    await pulsar(el, 'Cambiarla')
+    expect(admin.setUserPassword).toHaveBeenCalledWith('u1', 'otra contraseña')
+    await pulsar(el, 'Quitar')
+    expect(admin.deleteClient).not.toHaveBeenCalled()
+    el.querySelector<HTMLButtonElement>('[data-testid=aceptar]')!.click()
+    await flush()
+    expect(admin.deleteClient).toHaveBeenCalledWith('m1')
+    await pulsar(el, 'Borrar')
+    await pulsar(el, 'Borrar a Ana')
+    expect(admin.deleteUser).toHaveBeenCalledWith('u1')
+    expect(titulo(el)).toBe('Yo')
+  })
+
+  it('un administrador no cambia a quien puede más; a otro administrador no lo baja, y a sí mismo tampoco', async () => {
+    admin.listUsers.mockResolvedValue([
+      user('yo', 'Yo', { role: 'admin', allowed_agents: ['casa'] }),
+      user('u1', 'Ana'),
+      user('u2', 'Luis', { allowed_agents: ['casa'] }),
+      user('u3', 'Joan', { role: 'admin', allowed_agents: ['casa'] }),
+    ])
+    const el = await mount('admin')
+    expect(rolDe(el)).toBeNull() // el suyo
+    expect(boton(el, 'Borrar')).toBeUndefined()
+    await abrir(el, 'Ana')
+    expect(el.textContent).toContain('Puede más que tú')
+    expect(boton(el, 'Cambiar contraseña')).toBeUndefined()
+    await abrir(el, 'Luis')
+    expect([...rolDe(el).options].map((o) => o.value)).toEqual(['admin', 'member', 'r1'])
+    await abrir(el, 'Joan')
+    expect(rolDe(el)).toBeNull()
+    expect(boton(el, 'Borrar')).toBeUndefined()
+    expect(boton(el, 'Cambiar contraseña')).toBeDefined()
+  })
+
+  it('quien no puede con roles añade miembros y no los toca', async () => {
+    const el = await mount('member', ['house.view', 'house.control', 'chat', 'people'], [user('u1', 'Ana')])
+    expect(boton(el, 'Crear un rol')).toBeUndefined()
+    await pulsar(el, 'Añadir una persona')
+    expect(rolDe(el)).toBeNull()
+    await abrir(el, 'Miembro')
+    expect(permiso(el, 'chat').disabled).toBe(true)
+    expect(boton(el, 'Hacer una copia')).toBeUndefined()
+  })
+})
+
+describe('Personas: los roles', () => {
+  it('el de dueño no se cambia; los demás dicen a quién afecta', async () => {
+    admin.updateRole.mockResolvedValue(ROLES[2]!)
+    const el = await mount()
+    await abrir(el, 'Dueño')
+    expect(TODO.every((x) => permiso(el, x).disabled)).toBe(true)
+    await abrir(el, 'Miembro')
+    await marcar(permiso(el, 'house.view')) // se lleva el que lo necesita
+    expect(permiso(el, 'house.control').checked).toBe(false)
+    expect(permiso(el, 'house.control').disabled).toBe(true)
+    expect(guardar(el)?.textContent).toContain('Afecta a Ana y Luis. Pierde: ver la casa y controlar la casa.')
+    await pulsar(el, 'Guardar')
+    expect(admin.updateRole).toHaveBeenCalledWith('member', { permissions: ['chat'] })
+  })
+
+  it('crear uno desde una copia', async () => {
+    admin.createRole.mockResolvedValue(role('r2', 'Obra', ['chat', 'people'], false))
+    const el = await mount()
+    await abrir(el, 'Equipo')
+    await pulsar(el, 'Hacer una copia')
+    await escribir(campo(el, 'Nombre del rol'), 'Obra')
+    await marcar(permiso(el, 'people'))
+    await pulsar(el, 'Crear rol')
+    expect(admin.createRole).toHaveBeenCalledWith({ name: 'Obra', permissions: ['chat', 'people'] })
+  })
+
+  it('pasar a alguien a un rol abre su ficha con el rol puesto, sin guardar', async () => {
+    const el = await mount()
+    await abrir(el, 'Equipo')
+    await elegir(el.querySelector('[data-testid=pasar]')!, 'u1')
+    expect(titulo(el)).toBe('Ana')
+    expect(rolDe(el).value).toBe('r1')
+    expect(guardar(el)?.textContent).toContain('Ana pasa a «Equipo»')
+    expect(admin.updateUser).not.toHaveBeenCalled()
+  })
+
+  it('borrar uno propio solo sin gente; a uno de serie ajustado, dejarlo como venía', async () => {
+    admin.listRoles.mockResolvedValue({ permissions: PERMISOS, roles: ROLES.map((r) => (r.id === 'member' ? { ...r, adjusted: true } : r)) })
+    const el = await mount('owner', TODO, [user('u1', 'Ana', { role_id: 'r1' })])
+    await abrir(el, 'Equipo')
+    expect(boton(el, 'Borrar rol').disabled).toBe(true)
+    expect(el.textContent).toContain('pasa antes a Ana a otro rol')
+    await abrir(el, 'Miembro')
+    await pulsar(el, 'Volver a como venía')
+    await pulsar(el, 'Dejarlo como venía')
+    expect(admin.deleteRole).toHaveBeenCalledWith('member')
+  })
+
+  it('no se da lo que no se tiene, y el rol de uno lo cambia otro', async () => {
+    admin.listUsers.mockResolvedValue([user('yo', 'Yo', { role_id: 'r1' })])
+    const el = await mount('member', ['chat', 'people', 'roles'])
+    await abrir(el, 'Equipo')
+    expect(el.textContent).toContain('Es el tuyo: lo cambia otra persona.')
+    expect(permiso(el, 'chat').disabled).toBe(true)
+    await pulsar(el, 'Crear un rol')
+    expect(permiso(el, 'chat').disabled).toBe(false)
+    expect(permiso(el, 'settings').disabled).toBe(true)
+    expect(el.textContent).toContain('Tú no lo tienes')
+  })
+
+  it('cambios sin guardar: pregunta antes de irse', async () => {
+    const pregunta = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const el = await mount()
+    await abrir(el, 'Miembro')
+    await marcar(permiso(el, 'people'))
+    await abrir(el, 'Ana')
+    expect(titulo(el)).toBe('Miembro')
+    pregunta.mockReturnValue(true)
+    await abrir(el, 'Ana')
+    expect(titulo(el)).toBe('Ana')
+    pregunta.mockRestore()
+  })
+
+  it('un error dice por qué y deja lo que había', async () => {
+    admin.updateRole.mockRejectedValue(new ApiError('conflict', 409, 'role_name_taken'))
+    const el = await mount()
+    await abrir(el, 'Equipo')
+    await escribir(campo(el, 'Nombre del rol'), 'Miembro')
+    await pulsar(el, 'Guardar')
+    expect(toast).toHaveBeenCalledWith('bad', 'No he podido hacerlo', 'Ya hay un rol con ese nombre.')
+    expect(campo(el, 'Nombre del rol').value).toBe('Miembro')
   })
 })

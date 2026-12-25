@@ -264,11 +264,32 @@ Username = Annotated[
 Password = Annotated[str, StringConstraints(min_length=8, max_length=1024)]
 
 
+RoleId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+Permissions = Annotated[list[Annotated[str, StringConstraints(max_length=64)]], Field(max_length=100)]
+
+
+class RoleCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: _Name
+    permissions: Permissions
+
+
+class RoleUpdate(BaseModel):
+    """Solo lo que llega cambia. A uno de serie no se le cambia el nombre."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: _Name | None = None
+    permissions: Permissions | None = None
+
+
 class UserCreate(BaseModel):
     username: Username
     display_name: _Name
     password: Password
     role: Role = MEMBER
+    role_id: RoleId | None = None  # un rol propio (`/home/roles`), con `role` `member`
     agent: AgentName | None = None
     # Sin valor por defecto a propósito: quien da de alta elige (null = todos), nunca por descuido.
     allowed_agents: AgentList | None
@@ -281,6 +302,7 @@ class UserUpdate(BaseModel):
 
     display_name: _Name | None = None
     role: Role | None = None
+    role_id: RoleId | None = None  # `null`: deja su rol propio y vuelve a `role`
     agent: AgentName | None = None
     allowed_agents: AgentList | None = None
     is_active: bool | None = None

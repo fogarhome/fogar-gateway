@@ -344,6 +344,7 @@ class _Env:
     def __init__(self, monkeypatch, home: FakeHome) -> None:
         self.grants: dict[str, Actor] = {}
         monkeypatch.setattr(tools_store, "record_call", lambda **kw: None)
+        monkeypatch.setattr(tools_store, "speaker_actions", lambda *a: None)  # un rol de serie
 
         async def no_audit(*a, **kw):
             return None

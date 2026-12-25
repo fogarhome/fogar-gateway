@@ -30,6 +30,19 @@ SHARED_NOTE = ("* comparte agente con otra persona: su memoria es común aunque 
                "sean privadas.")
 
 
+def _role(client: api.Api, ref: str) -> dict[str, Any]:
+    """Lo que se manda para dar un rol: uno de serie o el id de uno propio (por su nombre)."""
+    from fogar_gateway.cli.roles import find
+
+    if ref not in ROLES:
+        role = find(client, ref)
+        if not role["builtin"]:
+            return {"role": MEMBER, "role_id": role["id"]}
+        ref = role["id"]
+    # Quien tiene uno propio ya cuenta como `member`: hay que decir que lo deja.
+    return {"role": ref, "role_id": None} if ref == MEMBER else {"role": ref}
+
+
 def _agents(allow: tuple[str, ...], all_agents: bool) -> list[str] | None:
     if allow and all_agents:
         raise api.ApiError("--allow-agent y --all-agents no van juntos.", 2)
@@ -88,7 +101,7 @@ def list_(ctx: click.Context) -> None:
         out.message("Sin usuarios. Crea el dueño con `fogar-gw users add USERNAME --role owner`.")
         return
     out.table(COLUMNS, [
-        {**r, "role_name": ROLE_NAMES.get(r["role"], r["role"]),
+        {**r, "role_name": r.get("role_name") or ROLE_NAMES.get(r["role"], r["role"]),
          "agent_text": f"{r.get('effective_agent') or '?'}{' *' if r.get('agent_shared') else ''}",
          "allowed_text": _allowed_text(r.get("allowed_agents"))}
         for r in rows
@@ -100,7 +113,8 @@ def list_(ctx: click.Context) -> None:
 @users.command()
 @click.argument("username")
 @click.option("--name", "display_name", help="Nombre visible (por defecto, el de usuario).")
-@click.option("--role", type=click.Choice(ROLES), default=MEMBER, show_default=True)
+@click.option("--role", default=MEMBER, show_default=True, metavar="ROL",
+              help="owner, admin, member o uno tuyo (`fogar-gw roles list`).")
 @click.option("--agent", help="Agente que la atiende (por defecto, el de lo común).")
 @click.option("--allow-agent", "allow", multiple=True, metavar="AGENT",
               help="Solo puede usar este agente (repetible).")
@@ -113,16 +127,19 @@ def add(ctx: click.Context, username: str, display_name: str | None, role: str,
         raise api.ApiError("Di qué agentes puede usar: --allow-agent AGENT (repetible) o "
                            "--all-agents.", 2)
     allowed = _agents(allow, all_agents or (role == OWNER and not allow))
+    client = api.from_context(ctx)
+    given = _role(client, role)
     body: dict[str, Any] = {"username": username, "display_name": display_name or username,
-                            "role": role, "allowed_agents": allowed, "password": _password()}
+                            **{k: v for k, v in given.items() if v is not None},
+                            "allowed_agents": allowed, "password": _password()}
     if agent:
         body["agent"] = agent
-    data = api.from_context(ctx).request("POST", "/home/users", body)
+    data = client.request("POST", "/home/users", body)
     out = _out(ctx)
     if out.as_json:
         out.json(data)
     else:
-        out.message(f"«{data['username']}» dado de alta como {ROLE_NAMES[data['role']]}. "
+        out.message(f"«{data['username']}» dado de alta como {ROLE_NAMES.get(role, role)}. "
                     "Ya puede entrar en el dashboard con su usuario y contraseña.")
 
 
@@ -139,7 +156,7 @@ def _patch(ctx: click.Context, ref: str, body: dict[str, Any], done: str) -> Non
 @users.command()
 @click.argument("ref")
 @click.option("--name", "display_name", help="Nombre visible nuevo.")
-@click.option("--role", type=click.Choice(ROLES))
+@click.option("--role", metavar="ROL", help="owner, admin, member o uno tuyo (`fogar-gw roles list`).")
 @click.option("--agent", help="Agente que la atiende.")
 @click.option("--common-agent", is_flag=True, help="Que la atienda el agente de lo común.")
 @click.option("--allow-agent", "allow", multiple=True, metavar="AGENT",
@@ -155,7 +172,7 @@ def edit(ctx: click.Context, ref: str, display_name: str | None, role: str | Non
     if display_name:
         body["display_name"] = display_name
     if role:
-        body["role"] = role
+        body |= _role(api.from_context(ctx), role)
     if agent:
         body["agent"] = agent
     if common_agent:

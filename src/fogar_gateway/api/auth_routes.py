@@ -70,14 +70,18 @@ from fogar_gateway.services.auth import (
     verify_password,
 )
 from fogar_gateway.services.authz import ACTIONS, Actor, Decision, usable_levels
+from fogar_gateway.services.authz.permissions import actions_of, usable
+from fogar_gateway.services.db_client import effective_scopes
 from fogar_gateway.services.notify_device import (
     INVALID_NOTIFY_DEVICE,
     personal_device_ok,
     shown_choice,
 )
+from fogar_gateway.services.roles import custom_permissions
 from fogar_gateway.services.scopes import (
     DEFAULT_SCOPES,
     MEMBER,
+    OWNER,
     Scope,
     normalize_scopes,
     scope_cap,
@@ -95,6 +99,7 @@ def _user_view(user: UserRecord, membership: MembershipRecord) -> dict[str, Any]
         "username": user.username,
         "display_name": user.display_name,
         "role": membership.role,
+        "role_id": membership.role_id,
     }
 
 
@@ -180,12 +185,16 @@ def login(body: LoginRequest, request: Request) -> dict[str, Any]:
         key = new_key()
         # Lo pedido ∩ el tope del rol (#410); sin pedir, lo mínimo para conversar.
         asked = normalize_scopes(body.scopes) if body.scopes is not None else DEFAULT_SCOPES
-        granted = asked & scope_cap(user.id, membership.role)
+        # Se guarda lo pedido (hasta donde llega una persona) y se recorta por su rol en cada
+        # petición: si mañana puede más, no tiene que volver a entrar.
+        stored = asked & scope_cap(user.id, OWNER)
+        permissions = custom_permissions(session, membership)
 
-        def person(rec: ClientRecord) -> Actor:  # quien inicia sesión, con lo que se le concede
+        def person(rec: ClientRecord) -> Actor:  # quien inicia sesión, con lo que puede ahora
             return Actor(
-                "person", membership.role, rec.home_id, user.id, rec.id, granted, "http",  # type: ignore[arg-type]
-                request_trace_id(request),
+                "person", membership.role, rec.home_id, user.id, rec.id,
+                effective_scopes(rec, membership, permissions), "http", request_trace_id(request),
+                actions=None if permissions is None else actions_of(permissions),
             )
 
         def record(s: Session, rec: ClientRecord) -> None:
@@ -193,7 +202,7 @@ def login(body: LoginRequest, request: Request) -> dict[str, Any]:
             add_audit(
                 s, person(rec), Decision("allow", None, _LOGIN.level, _LOGIN.id),
                 resource_type="device", resource_id=rec.id,
-                detail={"origin": origin_class(request), "scopes_added": ",".join(sorted(granted))},
+                detail={"origin": origin_class(request), "scopes_added": ",".join(sorted(person(rec).scopes))},
             )
 
         known = (
@@ -208,7 +217,7 @@ def login(body: LoginRequest, request: Request) -> dict[str, Any]:
                     name=body.device_name,
                     client_type=body.client_type,
                     client_key=key,
-                    scopes=cast(list[Scope], to_list(granted)),
+                    scopes=cast(list[Scope], to_list(stored)),
                 ),
                 user_id=user.id,
                 capabilities=body.capabilities,
@@ -220,7 +229,7 @@ def login(body: LoginRequest, request: Request) -> dict[str, Any]:
             # y lo que un admin ajustó (agentes, voz, avisos, herramientas) sigue igual.
             device = known
             device.key_hash = hash_key(key)
-            device.scopes = json.dumps(to_list(granted))
+            device.scopes = json.dumps(to_list(stored))
             device.is_active = True
             device.retired_at = None
             if body.capabilities is not None:
@@ -240,17 +249,19 @@ def login(body: LoginRequest, request: Request) -> dict[str, Any]:
         publish_device(  # #473
             request.app, "device_added" if added else "device_updated", device_view(request.app, device)
         )
+        who = person(device)
         return {
             "client_id": device.id,
             "token": key,
-            "scopes": to_list(granted),
-            "levels": list(usable_levels(person(device))),  # lo que la web enseña (como /auth/me)
+            "scopes": to_list(who.scopes),
+            "levels": list(usable_levels(who)),  # lo que la web enseña (como /auth/me)
+            "permissions": usable(who),
             "user": _user_view(user, membership),
             "home": {"id": home.id, "name": home.name} if home else None,
         }
 
 
-def _me(caller: PersonalCaller, levels: list[str]) -> dict[str, Any]:
+def _me(caller: PersonalCaller, actor: Actor) -> dict[str, Any]:
     with Session(get_engine()) as session:
         home = session.get(HomeRecord, caller.device.home_id)
         device = session.get(ClientRecord, caller.device.id)
@@ -264,7 +275,9 @@ def _me(caller: PersonalCaller, levels: list[str]) -> dict[str, Any]:
         "scopes": to_list(caller.device.scopes),  # los efectivos de este aparato (#410)
         # Los niveles de acceso que puede usar (`read` < `operate` < `sensitive` < `manage`): el
         # panel obedece esto en vez de calcular «admin» por el rol.
-        "levels": levels,
+        "levels": list(usable_levels(actor)),
+        # Lo mismo, permiso a permiso: con un rol propio, un nivel solo sale si lo tiene entero.
+        "permissions": usable(actor),
         "notify_client_id": notify,
     }
 
@@ -309,7 +322,7 @@ def me(
     caller: PersonalCaller = Depends(current_caller),
     _: Decision = gate("self.me.read"),
 ) -> dict[str, Any]:
-    return _me(caller, list(usable_levels(actor)))
+    return _me(caller, actor)
 
 
 @router.patch("/me")
@@ -341,7 +354,7 @@ def update_me(
             actor, decision, resource_type="user", resource_id=caller.user.id, outcome="ok",
             target="notify_device",
         )
-    return _me(caller, list(usable_levels(actor)))
+    return _me(caller, actor)
 
 
 @router.get("/devices")

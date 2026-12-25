@@ -634,6 +634,7 @@ class EventHub:
             if (
                 not device.closed
                 and HOME_READ in device.client.scopes
+                and (device.client.actions is None or "home.devices.read" in device.client.actions)
                 and (device.personal_ok or not personal)
             ):
                 device.publish(data)

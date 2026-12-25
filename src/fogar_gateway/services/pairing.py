@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from fogar_gateway.db.models import ClientRecord
+from fogar_gateway.services.authz import Actor
 
 CODE_TTL_S = 600
 MAX_OPEN = 5
@@ -54,6 +55,7 @@ class Pairing:
     client_name: str | None = None
     burned: bool = False  # cancelled by failed attempts at /pair, not by an admin (#340)
     closed_at: float | None = field(default=None, repr=False)
+    opened_by: Actor | None = field(default=None, repr=False)
 
 
 class PairingStore:
@@ -63,7 +65,7 @@ class PairingStore:
         self._items: dict[str, Pairing] = {}
         self._failed = 0
 
-    def open(self, template: dict[str, Any]) -> Pairing:
+    def open(self, template: dict[str, Any], opened_by: Actor | None = None) -> Pairing:
         with self._lock:
             self._sweep()
             open_codes = {p.code for p in self._items.values() if p.state == "open"}
@@ -78,6 +80,7 @@ class PairingStore:
                 template=dict(template),
                 expires_at=datetime.now(UTC) + timedelta(seconds=CODE_TTL_S),
                 deadline=self._clock() + CODE_TTL_S,
+                opened_by=opened_by,
             )
             self._items[item.id] = item
             return item
@@ -102,9 +105,9 @@ class PairingStore:
             return True
 
     def redeem(
-        self, code: str, create: Callable[[dict[str, Any], str], ClientRecord]
+        self, code: str, create: Callable[[Pairing], ClientRecord]
     ) -> ClientRecord:
-        """Canjea `code` llamando a `create(plantilla, id_del_código)` con el candado tomado, así que dos
+        """Canjea `code` llamando a `create(código)` con el candado tomado, así que dos
         canjes del mismo código crean un solo cliente. Si `create` falla, el código sigue
         abierto y no cuenta como fallo: no es culpa de quien lo escribió."""
         # «482 913», «482-913» o «482.913» valen igual que «482913»: copiar o dictar no falla por eso.
@@ -130,7 +133,7 @@ class PairingStore:
                     self._close(item, "cancelled")
                 self._failed = 0
                 raise InvalidCode(burned_ids=tuple(p.id for p in burned))
-            record = create(match.template, match.id)
+            record = create(match)
             match.client_id, match.client_name = record.id, record.name
             self._close(match, "used")
             self._failed = 0  # «5 fallos seguidos»: un canje correcto vuelve a empezar

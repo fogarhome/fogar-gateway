@@ -29,6 +29,7 @@ from typing import Final
 
 from fogar_gateway.db.models import DEFAULT_HOME_ID
 from fogar_gateway.services.authz import Actor
+from fogar_gateway.services.authz.registry import HA_ENTITY_ACT
 from fogar_gateway.services.ha import actions as catalog
 from fogar_gateway.services.ha import control, store
 from fogar_gateway.services.ha.home import HomeAssistantHome
@@ -215,6 +216,8 @@ def _verdict(
     everyday act the policy allows, `approval` for anything sensitive (the agent ceiling: never
     `allow`, whoever speaks; who approves is checked again when it runs), `deny` with the policy's
     reason otherwise (a blocked entity, not exposed, the policy failing)."""
+    if who.actions is not None and HA_ENTITY_ACT.id not in who.actions:
+        return "deny", "missing_scope"  # su rol no toca la casa: no hay nada que aprobar
     decision = safe_decide(
         who, catalog.level_of(spec, entity), control.exposed(entity), override,
         security=security_floor(spec.domain, spec.action, entity.get("device_class")),

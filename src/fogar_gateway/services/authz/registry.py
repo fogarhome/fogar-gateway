@@ -92,6 +92,10 @@ _ALL: Final = (
     Action("home.users.update", "manage"),
     Action("home.users.password.set", "manage"),
     Action("home.users.delete", "manage"),
+    # Roles propios y ajustes de los de serie; asignar uno es `home.roles.assign`.
+    Action("home.roles.read", "manage", read_only=True),
+    Action("home.roles.write", "manage"),
+    Action("home.roles.assign", "manage"),
     Action("home.devices.create", "manage"),
     Action("home.devices.update", "manage"),
     Action("home.devices.delete", "manage"),
@@ -118,6 +122,13 @@ _ALL: Final = (
 )
 ACTIONS: Final[Mapping[str, Action]] = MappingProxyType({a.id: a for a in _ALL})
 
+# Ningún rol propio las da: solo se apuntan en la auditoría, las cierra un scope que una persona no
+# tiene o nadie las usa. Tampoco cuentan para los niveles de `/auth/me`.
+NEVER: Final = frozenset(
+    ["system.admin_token.use", "auth.login", "pairing.redeem", "pairing.burn", "ha.bridge.connect", "announce.say", "tools.call.manage"]
+)
+
+HA_HOME_READ: Final = ACTIONS["ha.home.read"]
 HA_ENTITY_ACT: Final = ACTIONS["ha.entity.act"]
 HA_ENTITY_ACT_DELICATE: Final = ACTIONS["ha.entity.act.delicate"]
 HOME_USERS_LIST: Final = ACTIONS["home.users.list"]

@@ -13,9 +13,11 @@ import { pluginStatus } from '@/lib/tools'
 import { CLOSE_REASON, HANDSHAKE_REJECTED, label, providerLabel, TURN_ERROR } from '@/lib/labels'
 import { toast } from '@/lib/toasts'
 import { useLiveStore } from '@/stores/live'
+import { useSessionStore } from '@/stores/session'
 
 // ¿Fogar responde ahora? El titular lo contesta; el lienzo enseña quién habla con quién.
 const live = useLiveStore()
+const session = useSessionStore()
 type Key = 'orchestrator' | 'stt' | 'tts'
 const KEYS: Key[] = ['orchestrator', 'stt', 'tts']
 
@@ -191,7 +193,7 @@ const totales = computed(() => {
           Hay una versión nueva del plugin Fogar ({{ pluginNuevo }}). <RouterLink to="/ajustes/orquestador" class="enlace">Ver en Ajustes</RouterLink>
         </p>
       </div>
-      <FgBoton v-if="caidoOpenclaw" variante="principal" :ocupado="reconectando" @click="reconectar">Reconectar OpenClaw</FgBoton>
+      <FgBoton v-if="caidoOpenclaw && session.can('settings')" variante="principal" :ocupado="reconectando" @click="reconectar">Reconectar OpenClaw</FgBoton>
       <FgBoton :ocupado="comprobando" @click="comprobar">Comprobar servicios</FgBoton>
     </header>
 

@@ -41,13 +41,14 @@ RETAIN_SHORT_DAYS: Final = 30  # operate/read permitido (el del agente)
 DENY_ROWS_PER_MINUTE: Final = 30
 AUDIT_PRUNE_EVERY_S: Final = 86_400
 # `role`/`was_role`/`active`/`scopes_*`: el delta de una persona o un aparato (nunca nombres);
+# `role_id`/`was_role_id`: el rol propio de una persona; `permissions_*`: el delta de un rol;
 # `agents`/`was_agents`: los ids de los agentes que puede usar una persona (`*` = todos);
 # `pairing_id`: el código de emparejamiento usado; `stt_provider`, `tts_provider`, `stt_fallback`,
 # `stt_address`, `tts_address`: los valores NUEVOS de ajustes de voz que cambia un guardado desde el
 # dashboard (proveedor y `host:puerto`, nunca un secreto).
 DETAIL_KEYS: Final = frozenset({
     "origin", "fp", "suppressed", "role", "was_role", "active", "scopes_added", "scopes_removed",
-    "agents", "was_agents",
+    "agents", "was_agents", "role_id", "was_role_id", "permissions_added", "permissions_removed",
     "pairing_id", "stt_provider", "tts_provider", "stt_fallback", "stt_address", "tts_address",
 })
 SUPPRESSED_ACTION: Final = "audit.deny.suppressed"
@@ -105,7 +106,7 @@ def _detail(detail: Mapping[str, Any] | None) -> str | None:
     if not detail:
         return None
     kept = {
-        k: (v[: _SCOPES_MAX if k.startswith("scopes_") or k in ("agents", "was_agents") else _DETAIL_VALUE_MAX] if isinstance(v, str) else v)
+        k: (v[: _SCOPES_MAX if k.startswith(("scopes_", "permissions_")) or k in ("agents", "was_agents") else _DETAIL_VALUE_MAX] if isinstance(v, str) else v)
         for k, v in detail.items()
         if k in DETAIL_KEYS and isinstance(v, str | int | bool)
     }

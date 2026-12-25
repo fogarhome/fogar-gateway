@@ -84,7 +84,9 @@ async def _open_conversation(
     if requested is not None and requested != NEW:
         try:  # una que no existe y una que no se ve, lo mismo; la segunda queda en la auditoría
             existing = await open_conversation(service, actor, _STREAM, requested)
-        except HTTPException:
+        except HTTPException as e:
+            if e.status_code == 403:  # la ve, pero su rol no le deja hablar en ella
+                raise _Rejected("missing_scope", Close.MISSING_SCOPE, "missing_scope") from None
             raise _Rejected(
                 "conversation_not_found", Close.CONVERSATION_NOT_FOUND, "conversation"
             ) from None

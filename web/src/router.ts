@@ -1,23 +1,30 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { SECCIONES } from './lib/ajustes'
-import { useSessionStore } from './stores/session'
+import { type Permission, useSessionStore } from './stores/session'
+
+declare module 'vue-router' {
+  interface RouteMeta {
+    permiso?: Permission
+    public?: boolean
+  }
+}
 
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/', name: 'estado', component: () => import('./views/EstadoView.vue'), meta: { admin: true } },
-    { path: '/conversaciones', name: 'conversaciones', component: () => import('./views/ConversacionesView.vue') },
-    { path: '/conversaciones/:id', name: 'conversacion', component: () => import('./views/ConversacionView.vue') },
-    { path: '/casa', name: 'casa', component: () => import('./views/CasaView.vue'), meta: { casa: true } },
-    { path: '/sesiones/:id?', name: 'sesiones', component: () => import('./views/SesionesView.vue'), meta: { admin: true } },
-    { path: '/clientes', name: 'clientes', component: () => import('./views/ClientesView.vue'), meta: { admin: true } },
-    { path: '/clientes/:id', name: 'cliente', component: () => import('./views/ClienteView.vue'), meta: { admin: true } },
-    { path: '/personas', name: 'personas', component: () => import('./views/PersonasView.vue'), meta: { admin: true } },
+    { path: '/', name: 'estado', component: () => import('./views/EstadoView.vue'), meta: { permiso: 'status' } },
+    { path: '/conversaciones', name: 'conversaciones', component: () => import('./views/ConversacionesView.vue'), meta: { permiso: 'chat' } },
+    { path: '/conversaciones/:id', name: 'conversacion', component: () => import('./views/ConversacionView.vue'), meta: { permiso: 'chat' } },
+    { path: '/casa', name: 'casa', component: () => import('./views/CasaView.vue'), meta: { permiso: 'house.view' } },
+    { path: '/sesiones/:id?', name: 'sesiones', component: () => import('./views/SesionesView.vue'), meta: { permiso: 'status' } },
+    { path: '/clientes', name: 'clientes', component: () => import('./views/ClientesView.vue'), meta: { permiso: 'devices' } },
+    { path: '/clientes/:id', name: 'cliente', component: () => import('./views/ClienteView.vue'), meta: { permiso: 'devices' } },
+    { path: '/personas', name: 'personas', component: () => import('./views/PersonasView.vue'), meta: { permiso: 'people' } },
     { path: '/dispositivos', name: 'dispositivos', component: () => import('./views/DispositivosView.vue') },
-    // Mi vocabulario: lo de cada persona (sin `meta.admin`, como Mis dispositivos); lo del hogar lo muestra solo a quien cuida de él.
-    { path: '/vocabulario', name: 'vocabulario', component: () => import('./views/VocabularioView.vue') },
-    { path: '/ajustes', name: 'ajustes', component: () => import('./views/AjustesView.vue'), meta: { admin: true } },
-    ...SECCIONES.map((s) => ({ path: `/ajustes/${s.id}`, name: `ajustes-${s.id}`, component: s.vista, meta: { admin: true } })),
+    // Mi vocabulario: lo de cada persona (basta con poder hablar); lo del hogar lo muestra solo a quien cuida de él.
+    { path: '/vocabulario', name: 'vocabulario', component: () => import('./views/VocabularioView.vue'), meta: { permiso: 'chat' } },
+    { path: '/ajustes', name: 'ajustes', component: () => import('./views/AjustesView.vue'), meta: { permiso: 'settings' } },
+    ...SECCIONES.map((s) => ({ path: `/ajustes/${s.id}`, name: `ajustes-${s.id}`, component: s.vista, meta: { permiso: 'settings' as const } })),
     {
       path: '/conectar',
       name: 'conectar',
@@ -28,16 +35,12 @@ export const router = createRouter({
   ],
 })
 
-// Sin sesión no hay nada que enseñar: todo pasa por Conectar. Lo del hogar entero (estado,
-// sesiones, clientes, personas) es de dueños y administradores; un miembro va a Conversaciones.
-// (El gateway es quien manda: esto solo evita enseñar pantallas que darían 403.)
+// Sin sesión no hay nada que enseñar: todo pasa por Conectar. Cada pantalla pide su permiso; sin él se
+// va a la primera que sí. (El gateway es quien manda: esto solo evita enseñar pantallas que darían 403.)
 router.beforeEach((to) => {
   const session = useSessionStore()
-  const inicio = session.isAdmin ? { name: 'estado' } : { name: 'conversaciones' }
   if (!to.meta.public && !session.token) return { name: 'conectar' }
-  if (to.name === 'conectar' && session.token) return inicio
-  if (to.meta.admin && !session.isAdmin) return { name: 'conversaciones' }
-  // La casa (#464): también un miembro cuyo aparato tiene `home:read` o `home:control`.
-  if (to.meta.casa && !session.canSeeCasa) return { name: 'conversaciones' }
+  if (to.name === 'conectar' && session.token) return session.inicio
+  if (to.meta.permiso && !session.can(to.meta.permiso)) return session.inicio
   return true
 })

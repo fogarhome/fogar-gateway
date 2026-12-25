@@ -229,7 +229,7 @@ function emparejado(clientId: string, nombre: string | null) {
       </aside>
     </div>
 
-    <ActividadHerramientas v-if="session.isAdmin" />
+    <ActividadHerramientas v-if="session.can('audit')" />
   </div>
 </template>
 
