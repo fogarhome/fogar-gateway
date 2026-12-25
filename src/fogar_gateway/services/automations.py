@@ -32,12 +32,14 @@ from fogar_gateway.db.models import (
     ClientRecord,
     ConversationRecord,
     HomeRecord,
+    MembershipRecord,
     NoticeRecord,
     UserRecord,
 )
 from fogar_gateway.models.schemas import Client
 from fogar_gateway.services.audit import audit
 from fogar_gateway.services.authz import Actor, Decision
+from fogar_gateway.services.db_client import effective_scopes
 from fogar_gateway.services.events import EventHub
 from fogar_gateway.services.notify_device import (
     home_device_ok,
@@ -45,7 +47,9 @@ from fogar_gateway.services.notify_device import (
     personal_device_ok,
 )
 from fogar_gateway.services.reconnection import describe_error
+from fogar_gateway.services.roles import custom_permissions
 from fogar_gateway.services.schedule import DAYS, load_zone, next_occurrence
+from fogar_gateway.services.scopes import CONVERSATIONS_READ
 from fogar_gateway.services.text import clean_display
 
 logger = logging.getLogger(__name__)
@@ -341,9 +345,17 @@ def _days(record: AutomationRecord) -> tuple[str, ...]:
     return tuple(record.days.split(",")) if record.days else ()
 
 
+def _reads_notices(session: Session, home_id: str, client: ClientRecord) -> bool:
+    """Ese aparato puede pedir `GET /notices`: lo que se le concedió y lo que permite hoy el rol de su
+    persona. Basta el scope: el permiso `chat` da a la vez este y `notices.read`."""
+    m = session.get(MembershipRecord, (client.user_id, home_id)) if client.user_id else None
+    return CONVERSATIONS_READ in effective_scopes(client, m, custom_permissions(session, m))
+
+
 def _ring_device(session: Session, notice: NoticeRecord) -> str | None:
     """Dónde suena ahora: el aparato donde se pidió si aún vale (aunque tenga los avisos apagados:
-    lo pidió la persona) o, si no, el dispositivo de avisos si los tiene encendidos."""
+    lo pidió la persona) o, si no, el dispositivo de avisos si los tiene encendidos.
+    Ninguno de los dos vale si no puede leer avisos."""
     if notice.seen_at is not None or (notice.ring_until is not None and notice.ring_until <= _now()):
         return None
     home, owner, target = notice.home_id, notice.owner_user_id, notice.target_client_id
@@ -351,11 +363,13 @@ def _ring_device(session: Session, notice: NoticeRecord) -> str | None:
         home_device_ok(session, home, target)
         if owner is None
         else personal_device_ok(session, owner, home, target)
-    ):
+    ) and _reads_notices(session, home, session.get_one(ClientRecord, target)):
         return target
     chosen = notify_client_for(session, home, owner)
     record = session.get(ClientRecord, chosen) if chosen is not None else None
-    return record.id if record is not None and record.push_enabled else None
+    if record is None or not record.push_enabled or not _reads_notices(session, home, record):
+        return None
+    return record.id
 
 
 # -- el servicio ------------------------------------------------------------------------
