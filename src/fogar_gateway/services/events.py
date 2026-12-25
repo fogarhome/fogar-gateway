@@ -658,6 +658,19 @@ class EventHub:
             ):
                 device.publish({"type": "conversation_groups"})
 
+    @publishes(ACTIONS["automations.read"], ACTIONS["notices.read"])
+    def publish_seen_by(
+        self,
+        sees: Callable[[Client, ClientConfig], bool],
+        event: Callable[[str], dict],
+    ) -> None:
+        """A timer, reminder or notice event to every device with `/events` that `sees` it (the
+        rule is `services/automations.py`'s); `event(client_id)` builds each device's own.
+        Synchronous, in the event loop."""
+        for device in list(self._devices.values()):
+            if not device.closed and sees(device.client, device.config):
+                device.publish(event(device.client.id))
+
     def tell_person(self, home_id: str, user_id: str, data: dict) -> None:
         """An event for one person: each of their own devices **in that home** with `/events` open
         gets it (with an id and in its buffer, like the others). It carries the person's own data

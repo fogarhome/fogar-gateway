@@ -392,6 +392,77 @@ class VocabularyCandidateRecord(SQLModel, table=True):
     blocked_until: datetime | None = Field(default=None)
 
 
+class AutomationRecord(SQLModel, table=True):
+    """Un temporizador o un recordatorio (`services/automations.py`). `owner_user_id` NULL = del hogar.
+    `text` es dato personal: nunca en logs ni en `audit_events`; se borra con su persona y, ya
+    terminado, a los 30 días. Una espera guarda `duration_s`; una hora, `local_time` (hora del
+    hogar, sin zona) y `days` (`mon,tue`; vacío = una sola vez). `next_at`: cuándo toca o, si ya no
+    está activa, cuándo tocó. `request_key` lleva dentro quién la pide: un reintento no crea dos."""
+
+    __tablename__ = "automations"
+    __table_args__ = (
+        Index("ix_automations_status_next_at", "status", "next_at"),
+        CheckConstraint("kind IN ('timer', 'reminder')", name="ck_automations_kind"),
+        CheckConstraint("status IN ('active', 'ended', 'cancelled')", name="ck_automations_status"),
+    )
+
+    id: str = Field(default_factory=_gen_uuid, primary_key=True)
+    home_id: str = Field(foreign_key="homes.id", ondelete="CASCADE")
+    owner_user_id: str | None = Field(default=None, foreign_key="users.id", ondelete="CASCADE")
+    created_by_user_id: str | None = Field(
+        default=None, foreign_key="users.id", ondelete="SET NULL"
+    )
+    client_id: str | None = Field(default=None, foreign_key="clients.id", ondelete="SET NULL")
+    conversation_id: str | None = Field(
+        default=None, foreign_key="conversations.id", ondelete="SET NULL"
+    )
+    kind: str
+    text: str | None = Field(default=None)
+    duration_s: int | None = Field(default=None)
+    local_time: str | None = Field(default=None)
+    days: str = Field(default="")
+    next_at: datetime
+    status: str = Field(default="active")
+    request_key: str = Field(unique=True)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    ended_at: datetime | None = Field(default=None)
+
+
+class NoticeRecord(SQLModel, table=True):
+    """Un aviso guardado hasta que alguien lo ve. `automation_id` + `due_at` son únicos: el mismo
+    disparo no avisa dos veces. `target_client_id`: el aparato que suena (NULL = el dispositivo de
+    avisos). La misma privacidad y limpieza que `AutomationRecord`."""
+
+    __tablename__ = "notices"
+    __table_args__ = (
+        UniqueConstraint("automation_id", "due_at", name="uq_notices_automation_due"),
+        CheckConstraint("kind IN ('timer', 'reminder')", name="ck_notices_kind"),
+    )
+
+    id: str = Field(default_factory=_gen_uuid, primary_key=True)
+    home_id: str = Field(foreign_key="homes.id", ondelete="CASCADE")
+    owner_user_id: str | None = Field(default=None, foreign_key="users.id", ondelete="CASCADE")
+    conversation_id: str | None = Field(
+        default=None, foreign_key="conversations.id", ondelete="SET NULL"
+    )
+    automation_id: str | None = Field(
+        default=None, foreign_key="automations.id", ondelete="SET NULL"
+    )
+    target_client_id: str | None = Field(
+        default=None, foreign_key="clients.id", ondelete="SET NULL"
+    )
+    kind: str
+    text: str | None = Field(default=None)
+    due_at: datetime
+    ring_until: datetime | None = Field(default=None)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    seen_at: datetime | None = Field(default=None)
+    seen_by_user_id: str | None = Field(default=None, foreign_key="users.id", ondelete="SET NULL")
+    seen_by_client_id: str | None = Field(
+        default=None, foreign_key="clients.id", ondelete="SET NULL"
+    )
+
+
 class GatewayIdentityRecord(SQLModel, table=True):
     """La identidad fija del gateway (#472): `gateway_id`, un UUID que se genera una vez y no
     cambia al reiniciar ni si cambia la IP. Lo publican `/.well-known/fogar-gateway` y el TXT del
