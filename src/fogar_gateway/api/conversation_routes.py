@@ -150,7 +150,8 @@ async def list_conversations(
     principal: Principal = Depends(require_scope(CONVERSATIONS_READ)),
 ) -> list[ConversationResponse]:
     rows = await request.app.state.conversations.list_rows(
-        client_id, visible_to=_visible_to(principal)
+        client_id, visible_to=_visible_to(principal),
+        agents=principal.device.agents if isinstance(principal, Caller) else None,
     )
     cache = request.app.state.conversation_titles
     titles = await cache.get(request.app.state.openclaw) if rows else {}

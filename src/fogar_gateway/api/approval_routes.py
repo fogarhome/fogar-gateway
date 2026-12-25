@@ -120,11 +120,13 @@ async def list_approvals(
     conversation_id: str,
     request: Request,
     actor: Actor = Depends(current_actor),
-    _: Principal = Depends(require_scope(CONVERSATIONS_READ)),
+    principal: Principal = Depends(require_scope(CONVERSATIONS_READ)),
 ) -> list[dict[str, Any]]:
     conversation = await open_conversation(
         request.app.state.conversations, actor, _READ, conversation_id
     )
+    if not _sees(principal, conversation, await _config(principal)):
+        return []  # suya, de un agente que ya no puede usar: la lee, no contesta por él
     return [a.requested() for a in request.app.state.approvals.pending_for(conversation.id)]
 
 
@@ -152,6 +154,7 @@ async def resolve_approval(
     decision = await enforce(actor, action, Resource(
         "conversation", conversation.id,
         home_id=conversation.home_id, owner_user_id=conversation.owner_user_id,
+        agent=conversation.agent.lower(),
     ), not_found="approval_not_found")
     if approval.level == "sensitive":
         # A sensitive act is never done without a trace: the row goes in before answering OpenClaw.

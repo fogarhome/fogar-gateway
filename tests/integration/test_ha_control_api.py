@@ -548,7 +548,7 @@ def test_deleted_person_is_not_shown_as_the_machine(client, ready, member, owner
     # Otro dueño, para poder borrar al que puso el ajuste (siempre queda uno activo).
     r = client.post("/home/users", headers=admin_headers,
                     json={"username": "eva", "display_name": "Eva", "password": "una-clave-larga-1",
-                          "role": "owner"})
+                          "role": "owner", "allowed_agents": None})
     assert r.status_code in (200, 201), r.text
     for name in ("ana", "sito"):
         assert client.delete(f"/home/users/{by_name[name]}", headers=admin_headers).status_code == 204

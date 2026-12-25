@@ -9,8 +9,8 @@ máquina o el aparato personal de un dueño o administrador que lo pidió).
   PATCH  /home                        — los cambia (aviso: cualquier aparato activo del hogar; si
                                         no, 422 `invalid_notify_device`)
   GET    /home/users                  — personas, con el rol y el agente de cada una
-  POST   /home/users                  — alta con contraseña
-  PATCH  /home/users/{id}             — nombre, rol, agente, activo
+  POST   /home/users                  — alta con contraseña y con sus agentes (obligatorio decirlo)
+  PATCH  /home/users/{id}             — nombre, rol, agente, agentes permitidos, activo
   PUT    /home/users/{id}/password    — contraseña nueva (la recuperación de la CLI)
   DELETE /home/users/{id}             — borra a la persona, sus aparatos y sus conversaciones
   GET    /home/devices[/{id}]         — aparatos (sin la clave: su huella `key_fp`), con sus scopes
@@ -32,6 +32,8 @@ Reglas:
 - **Un administrador no toca a un dueño** ni da el rol de dueño (403 `owner_only`): solo un dueño o
   la máquina. Así un administrador no puede quedarse con el hogar. Tampoco sus dispositivos
   personales: ni editarlos, ni retirarlos, ni rotar su clave.
+- **Agentes** (`allowed_agents`): nadie da los que no tiene (403 `agents_not_yours`) ni cambia su
+  propia lista (403 `own_agents`); un dueño los tiene todos.
 - Desactivar o borrar a alguien cierra ya las sesiones vivas de sus aparatos (4200).
 - Borrar se lleva sus conversaciones privadas del gateway (en OpenClaw quedan hasta que se limpie
   su agente) y sus aparatos personales.
@@ -39,6 +41,7 @@ Reglas:
 
 import asyncio
 import json
+import logging
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -90,13 +93,14 @@ from fogar_gateway.services.audit import add_audit, audit, list_events
 from fogar_gateway.services.auth import hash_key, hash_password, new_key
 from fogar_gateway.services.authz import ACTIONS, Actor, Decision, Resource, safe_authorize
 from fogar_gateway.services.authz.registry import HOME_DEVICES_PERSONAL_READ, HOME_USERS_LIST
-from fogar_gateway.services.db_client import effective_scopes
+from fogar_gateway.services.db_client import effective_scopes, person_agents
 from fogar_gateway.services.notify_device import (
     INVALID_NOTIFY_DEVICE,
     clear_notify_device,
     home_device_ok,
     shown_choice,
 )
+from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import (
     DEFAULT_SCOPES,
     HA,
@@ -111,6 +115,8 @@ from fogar_gateway.services.scopes import (
 )
 from fogar_gateway.services.tools import store as tools_store
 from fogar_gateway.services.tools.catalog import HOUSEHOLD_FAMILIES, TOOL_NAME, GatewayProvider
+
+logger = logging.getLogger(__name__)
 
 _ROTATE_KEY_ATTEMPTS = 3
 
@@ -131,16 +137,52 @@ class UserResponse(BaseModel):
     display_name: str
     role: str
     agent: str | None
+    allowed_agents: list[str] | None  # null = todos
     is_active: bool
     created_at: datetime
     effective_agent: str | None = None  # solo en la lista
     agent_shared: bool | None = None  # solo en la lista
 
 
+def _agents_of(m: MembershipRecord) -> list[str] | None:
+    """Los agentes de la persona; una lista ilegible es ninguno, que es lo que concede: así se ve y
+    se puede reparar."""
+    try:
+        return person_agents(m)
+    except ValueError as e:
+        logger.error("Persona %s: agentes ilegibles (%s); ninguno.", m.user_id, describe_error(e))
+        return []
+
+
+def _check_grant(actor: Actor, new: list[str] | None, had: list[str] | None) -> None:
+    """403 si `actor` da agentes que él no tiene; los que la persona ya tenía (`had`) se conservan."""
+    if actor.agents is None or had is None:
+        return
+    if new is None or not set(new) <= actor.agents | set(had):
+        raise HTTPException(status_code=403, detail="agents_not_yours")
+
+
+def _check_person_agents(role: str, agent: str | None, allowed: list[str] | None) -> None:
+    """422 si lo que queda no cuadra: un dueño no tiene límite; con «solo estos», el agente que la
+    atiende es uno de ellos (sin elegirlo le tocaría el de lo común, que quizá no puede usar)."""
+    if allowed is None:
+        return
+    if role == OWNER:
+        raise HTTPException(status_code=422, detail="owner_has_all_agents")
+    if allowed and agent is None:
+        raise HTTPException(status_code=422, detail="agent_required")
+    if agent is not None and agent.lower() not in allowed:
+        raise HTTPException(status_code=422, detail="agent_not_allowed")
+
+
+def _agents_text(agents: list[str] | None) -> str:
+    return "*" if agents is None else ",".join(sorted(agents))
+
+
 def _view(user: UserRecord, m: MembershipRecord) -> UserResponse:
     return UserResponse(
         id=user.id, username=user.username, display_name=user.display_name, role=m.role,
-        agent=m.agent, is_active=user.is_active, created_at=user.created_at,
+        agent=m.agent, allowed_agents=_agents_of(m), is_active=user.is_active, created_at=user.created_at,
     )
 
 
@@ -219,6 +261,8 @@ def create_user(body: UserCreate, actor: Actor = Depends(current_actor)) -> User
     decision = check(
         actor, ACTIONS["home.users.create"], Resource("person", None, owner=body.role == OWNER)
     )
+    _check_person_agents(body.role, body.agent, body.allowed_agents)
+    _check_grant(actor, body.allowed_agents, [])
     password_hash = hash_password(body.password)
     with Session(get_engine()) as session:
         user = UserRecord(
@@ -231,11 +275,12 @@ def create_user(body: UserCreate, actor: Actor = Depends(current_actor)) -> User
             session.rollback()
             raise HTTPException(status_code=409, detail="username_taken") from None
         membership = MembershipRecord(
-            user_id=user.id, home_id=DEFAULT_HOME_ID, role=body.role, agent=body.agent
+            user_id=user.id, home_id=DEFAULT_HOME_ID, role=body.role, agent=body.agent,
+            allowed_agents=None if body.allowed_agents is None else json.dumps(body.allowed_agents),
         )
         session.add(membership)
         add_audit(session, actor, decision, resource_type="person", resource_id=user.id,
-                  detail={"role": body.role})
+                  detail={"role": body.role, "agents": _agents_text(body.allowed_agents)})
         session.commit()
         session.refresh(user)
         session.refresh(membership)
@@ -246,9 +291,10 @@ def _update(
     user_id: str, body: UserUpdate, actor: Actor
 ) -> tuple[UserResponse, list[str], bool]:
     """La vista y los aparatos a cortar: todo lo vivo si se desactiva a la persona; solo `/events`
-    y `/home/ha/stream` (que se rehacen con los permisos de ahora) si cambia su rol."""
+    y `/home/ha/stream` (que se rehacen con los permisos de ahora) si cambia su rol o sus agentes
+    (una sesión abierta con un agente que pierde la cierra su revalidación, 4020)."""
     patch = body.model_dump(exclude_unset=True)
-    if any(v is None for k, v in patch.items() if k != "agent"):
+    if any(v is None for k, v in patch.items() if k not in ("agent", "allowed_agents")):
         raise HTTPException(status_code=422, detail="null_not_allowed")
     with Session(get_engine()) as session:
         user, m = _get(session, user_id)
@@ -267,12 +313,25 @@ def _update(
         delta: dict[str, Any] = {}
         if role_changed:
             delta = {"was_role": m.role, "role": patch["role"]}
+        had = _agents_of(m)
+        agents_changed = "allowed_agents" in patch and patch["allowed_agents"] != had
+        if agents_changed:
+            if actor.user_id == user_id:
+                raise HTTPException(status_code=403, detail="own_agents")
+            _check_grant(actor, patch["allowed_agents"], had)
+            delta |= {"was_agents": _agents_text(had), "agents": _agents_text(patch["allowed_agents"])}
         if "is_active" in patch:
             delta["active"] = patch["is_active"]
         if "role" in patch:
             m.role = patch["role"]
         if "agent" in patch:
             m.agent = patch["agent"]
+        if "allowed_agents" in patch:
+            _check_person_agents(m.role, m.agent, patch["allowed_agents"])
+            agents = patch["allowed_agents"]
+            m.allowed_agents = None if agents is None else json.dumps(agents)
+        elif "agent" in patch or role_changed:
+            _check_person_agents(m.role, m.agent, _agents_of(m))
         session.add(user)
         session.add(m)
         add_audit(session, actor, decision, resource_type="person", resource_id=user_id, detail=delta)
@@ -280,7 +339,7 @@ def _update(
         session.refresh(user)
         session.refresh(m)
         deactivated = patch.get("is_active") is False
-        cut = _device_ids(session, user_id) if deactivated or role_changed else []
+        cut = _device_ids(session, user_id) if deactivated or role_changed or agents_changed else []
         return _view(user, m), cut, deactivated
 
 

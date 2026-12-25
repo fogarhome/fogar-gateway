@@ -644,7 +644,14 @@ class EventHub:
         for device in list(self._devices.values()):
             client = device.client
             if not device.closed and (
-                everyone or any(c.visible_to(client.home_id, client.user_id) for c in conversations)
+                everyone or any(
+                    c.visible_to(client.home_id, client.user_id)
+                    and (
+                        agent_allowed(device.config, c.session_key)
+                        or (client.user_id is not None and c.owner_user_id == client.user_id)
+                    )
+                    for c in conversations
+                )
             ):
                 device.publish({"type": "conversation_groups"})
 

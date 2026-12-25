@@ -204,3 +204,26 @@ async def test_losing_write_closes_the_session_with_4011(server):
             await asyncio.wait_for(ws.recv(), timeout=CLOSE_DEADLINE_S)
     assert exc.value.rcvd is not None
     assert (exc.value.rcvd.code, exc.value.rcvd.reason) == (4011, "missing scope")
+
+
+async def test_taking_an_agent_from_a_person_closes_their_live_session(server, db_engine):
+    """Quitarle un agente a una persona corta la sesión que tiene abierta con él, sin que vuelva a
+    entrar; su aparato no se toca."""
+    from fogar_gateway.db.models import MembershipRecord, UserRecord
+
+    with Session(db_engine) as s:
+        s.add(UserRecord(id="ana", username="ana", display_name="Ana", password_hash="h"))
+        s.commit()
+        s.add(MembershipRecord(user_id="ana", home_id="home", role="member"))
+        device = s.get(ClientRecord, CLIENT_ID)
+        device.user_id = "ana"
+        s.add(device)
+        s.commit()
+    ws = await _open(server)
+    async with _admin(server) as admin:
+        r = await admin.patch("/home/users/ana", json={"allowed_agents": ["a"], "agent": "a"})
+        assert r.status_code == 200, r.text
+    with pytest.raises(websockets.ConnectionClosed) as exc:
+        while True:
+            await asyncio.wait_for(ws.recv(), timeout=CLOSE_DEADLINE_S)
+    assert exc.value.rcvd is not None and exc.value.rcvd.code == 4020

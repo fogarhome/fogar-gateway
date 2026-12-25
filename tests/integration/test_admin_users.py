@@ -21,7 +21,7 @@ def http(mock_services, mock_registry, monkeypatch):
 
 def _create(http, headers, username, role="member", **extra):
     body = {"username": username, "display_name": username.title(), "password": PW, "role": role,
-            **extra}
+            "allowed_agents": None, **extra}
     return http.post("/home/users", json=body, headers=headers)
 
 

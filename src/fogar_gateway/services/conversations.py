@@ -293,13 +293,18 @@ class ConversationService:
             s.commit()
 
     async def list_rows(
-        self, client_id: str | None = None, *, visible_to: tuple[str, str | None] | None = None
+        self,
+        client_id: str | None = None,
+        *,
+        visible_to: tuple[str, str | None] | None = None,
+        agents: frozenset[str] | None = None,
     ) -> list[ConversationRow]:
         """Todas (o las de un cliente), la última en hablarse primero. Sin las del día en
         las que nunca se habló: las crea el handshake de un cliente que conecta y calla.
         `visible_to=(home_id, user_id)` deja solo las que esa persona puede ver; sin él, todas
-        (la máquina: la CLI con `ADMIN_TOKEN`)."""
-        return await asyncio.to_thread(self._list, client_id, None, visible_to)
+        (la máquina: la CLI con `ADMIN_TOKEN`). Con `agents`, solo las de esos agentes y las
+        propias, como `authorize` (`_sees_conversation`)."""
+        return await asyncio.to_thread(self._list, client_id, None, visible_to, agents)
 
     async def row(self, conversation_id: str) -> ConversationRow | None:
         rows = await asyncio.to_thread(self._list, None, conversation_id, None)
@@ -310,6 +315,7 @@ class ConversationService:
         client_id: str | None,
         conversation_id: str | None,
         visible_to: tuple[str, str | None] | None,
+        agents: frozenset[str] | None = None,
     ) -> list[ConversationRow]:
         with Session(self._get_engine()) as s:
             query = select(ConversationRecord, ClientRecord.name).join(
@@ -326,6 +332,13 @@ class ConversationService:
                         col(ConversationRecord.owner_user_id) == user_id,
                     ),
                 )
+                if agents is not None:
+                    allowed = func.lower(ConversationRecord.agent).in_(agents)
+                    # `== None` sería IS NULL: las del hogar no son de un aparato del hogar.
+                    query = query.where(
+                        allowed if user_id is None
+                        else or_(allowed, col(ConversationRecord.owner_user_id) == user_id)
+                    )
             if conversation_id is not None:
                 query = query.where(ConversationRecord.id == conversation_id)
             else:

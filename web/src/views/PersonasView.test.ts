@@ -12,6 +12,7 @@ vi.mock('@/api/admin', () => ({
   getHome: vi.fn(),
   updateHome: vi.fn(),
   listClients: vi.fn(),
+  getConversationAgents: vi.fn(),
 }))
 vi.mock('@/lib/toasts', () => ({ toast: vi.fn() }))
 const admin = vi.mocked(await import('@/api/admin'))
@@ -22,6 +23,7 @@ const user = (id: string, name: string, is_active = true): UserRow => ({
   display_name: name,
   role: 'member',
   agent: null,
+  allowed_agents: null,
   is_active,
   created_at: '2026-11-20T10:00:00Z',
   effective_agent: 'main',
@@ -46,6 +48,8 @@ const flush = async () => {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  admin.getHome.mockResolvedValue(home(null))
+  admin.getConversationAgents.mockResolvedValue({ agents: ['casa', 'joan'], default: 'casa' })
   admin.listUsers.mockResolvedValue([user('u1', 'Ana'), user('u2', 'Luis', false)])
   admin.listClients.mockResolvedValue([
     client('tv', 'Tele'),
@@ -91,5 +95,78 @@ describe('PersonasView: «Avisos del hogar en…»', () => {
     const { el, select } = await mount()
     expect(select.value).toBe('tv')
     expect(el.textContent).not.toContain('Elige dónde suenan los avisos')
+  })
+})
+
+const boton = (el: Element, texto: string) =>
+  [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === texto) as HTMLButtonElement
+const opcion = (el: Element, texto: string) =>
+  [...el.querySelectorAll('label.opcion')].find((l) => l.textContent?.trim() === texto)?.querySelector('input') as HTMLInputElement
+const pulsar = async (input: HTMLInputElement) => {
+  input.checked = input.type === 'radio' ? true : !input.checked
+  input.dispatchEvent(new Event('change'))
+  await flush()
+}
+
+describe('PersonasView: agentes de cada persona', () => {
+  async function alta() {
+    const { el } = await mount()
+    boton(el, 'Añadir una persona').click()
+    await flush()
+    const [usuario, , clave] = [...el.querySelectorAll<HTMLInputElement>('.alta .campo input')]
+    for (const [campo, valor] of [[usuario, 'joan'], [clave, 'contraseña larga']] as const) {
+      campo!.value = valor
+      campo!.dispatchEvent(new Event('input'))
+    }
+    const enviar = async () => {
+      el.querySelector('.alta')!.dispatchEvent(new Event('submit'))
+      await flush()
+    }
+    return { el, enviar }
+  }
+
+  it('dar de alta sin elegir agentes no envía nada y dice qué falta', async () => {
+    const { el, enviar } = await alta()
+    await enviar()
+    expect(admin.createUser).not.toHaveBeenCalled()
+    expect(el.textContent).toContain('Elige qué agentes puede usar.')
+    await pulsar(opcion(el, 'Solo estos'))
+    await enviar()
+    expect(admin.createUser).not.toHaveBeenCalled()
+    expect(el.textContent).toContain('Marca al menos un agente.')
+  })
+
+  it('«Solo estos» envía los marcados y quién la atiende; «Todos», null', async () => {
+    admin.createUser.mockResolvedValue(user('u3', 'Joan'))
+    const uno = await alta()
+    await pulsar(opcion(uno.el, 'Solo estos'))
+    await pulsar(opcion(uno.el, 'joan'))
+    await uno.enviar()
+    expect(admin.createUser).toHaveBeenLastCalledWith(expect.objectContaining({ allowed_agents: ['joan'], agent: 'joan' }))
+    const dos = await alta()
+    await pulsar(opcion(dos.el, 'Todos'))
+    await dos.enviar()
+    expect(admin.createUser).toHaveBeenLastCalledWith(expect.objectContaining({ allowed_agents: null }))
+  })
+
+  it('al editar conserva los que ya tenía aunque hoy no estén, y quien la atiende es siempre uno marcado', async () => {
+    admin.listUsers.mockResolvedValue([{ ...user('u1', 'Ana'), allowed_agents: ['viejo', 'casa'], agent: 'casa' }])
+    admin.updateUser.mockResolvedValue(user('u1', 'Ana'))
+    const { el } = await mount()
+    expect(el.textContent).toContain('solo viejo, casa')
+    boton(el, 'Agentes').click()
+    await flush()
+    expect(opcion(el, 'viejo').checked).toBe(true)
+    await pulsar(opcion(el, 'casa'))
+    el.querySelector('.edicion form')!.dispatchEvent(new Event('submit'))
+    await flush()
+    expect(admin.updateUser).toHaveBeenCalledWith('u1', { allowed_agents: ['viejo'], agent: 'viejo' })
+  })
+
+  it('sin la lista de agentes no se puede limitar a nadie', async () => {
+    admin.getConversationAgents.mockRejectedValue(new Error('caído'))
+    const { el } = await alta()
+    expect(opcion(el, 'Solo estos').disabled).toBe(true)
+    expect(el.textContent).toContain('No pude leer los agentes de OpenClaw')
   })
 })

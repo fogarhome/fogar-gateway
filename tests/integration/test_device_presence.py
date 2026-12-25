@@ -245,7 +245,7 @@ def http(mock_services, mock_registry, monkeypatch, db_engine):
 def test_login_logout_and_deleting_a_person(http, admin_headers):
     pw = "una-contraseña-larga"
     r = http.post("/home/users", json={"username": "ana", "display_name": "Ana", "password": pw,
-                                       "role": "member"}, headers=admin_headers)
+                                       "role": "member", "allowed_agents": None}, headers=admin_headers)
     assert r.status_code == 201, r.text
     user_id = r.json()["id"]
     # A5: lo de un aparato personal lo ve quien puede leer los personales (la dueña con `home:admin`);

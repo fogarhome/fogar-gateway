@@ -639,7 +639,7 @@ def test_migration_vocabulary(tmp_path, monkeypatch):
 
     _point_at(monkeypatch, tmp_path / "vocabulary.db")
     cfg = database._alembic_config()
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f0000d"]
+    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f0000e"]
     command.upgrade(cfg, "50a0e1f0000a")
     engine = database.get_engine()
     new = {"vocabulary_terms", "vocabulary_replacements"}
@@ -720,6 +720,43 @@ def test_migration_adds_installation_id(tmp_path, monkeypatch):
             assert c.execute(text(
                 "SELECT user_id, notify_client_id FROM memberships ORDER BY user_id"
             )).all() == [("ana", None), ("bea", "bea-mac")]
+            assert c.execute(text("PRAGMA foreign_key_check")).all() == []
+        database.run_migrations()  # y vuelve a subir
+    finally:
+        database.dispose_engine()
+
+
+def test_migration_adds_person_agents(tmp_path, monkeypatch):
+    """Una base con gente gana `memberships.allowed_agents` a NULL (todos): nadie pierde nada."""
+    from alembic import command
+    from sqlalchemy import text
+
+    _point_at(monkeypatch, tmp_path / "agents.db")
+    cfg = database._alembic_config()
+    command.upgrade(cfg, "50a0e1f0000d")
+    engine = database.get_engine()
+    rows = "SELECT * FROM memberships ORDER BY user_id"
+    try:
+        with engine.begin() as c:
+            for uid, role, agent in (("ana", "member", "main"), ("sito", "owner", None)):
+                c.execute(text(
+                    "INSERT INTO users (id, username, display_name, password_hash, is_active, "
+                    f"created_at) VALUES ('{uid}', '{uid}', '{uid}', 'h', 1, '2026-12-23')"
+                ))
+                c.execute(text(
+                    "INSERT INTO memberships (user_id, home_id, role, agent) VALUES (:u, 'home', :r, :a)"
+                ), {"u": uid, "r": role, "a": agent})
+            _insert_client(c, "mac", user="ana")
+            c.execute(text("UPDATE memberships SET notify_client_id = 'mac' WHERE user_id = 'ana'"))
+            before = [dict(r) for r in c.execute(text(rows)).mappings()]
+        database.run_migrations()
+        with engine.connect() as c:
+            after = [dict(r) for r in c.execute(text(rows)).mappings()]
+            assert after == [{**r, "allowed_agents": None} for r in before]
+        engine.dispose()
+        command.downgrade(cfg, "50a0e1f0000d")
+        with engine.connect() as c:
+            assert [dict(r) for r in c.execute(text(rows)).mappings()] == before
             assert c.execute(text("PRAGMA foreign_key_check")).all() == []
         database.run_migrations()  # y vuelve a subir
     finally:

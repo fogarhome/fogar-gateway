@@ -20,7 +20,7 @@ from fogar_gateway.db.models import ClientRecord, HomeRecord, MembershipRecord, 
 from fogar_gateway.models.schemas import Client, ClientConfig
 from fogar_gateway.services.auth import hash_key
 from fogar_gateway.services.notify_device import notify_client_for
-from fogar_gateway.services.scopes import normalize_scopes, scope_cap
+from fogar_gateway.services.scopes import OWNER, normalize_scopes, scope_cap
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +123,7 @@ class DbClient:
         if not record.is_active or (record.user_id is not None and (user is None or not user.is_active)):
             raise ClientInactive()
 
+        agents = _effective_agents(record, membership)
         client = Client(
             id=record.id,
             key_hash=record.key_hash,
@@ -131,11 +132,12 @@ class DbClient:
             is_active=record.is_active,
             name=record.name,
             scopes=effective_scopes(record, membership),
+            agents=None if agents is None else frozenset(agents),
         )
         # `include` explícito: ClientConfig es extra="allow" y no debe recibir id/client_key.
         config = ClientConfig(
             **record.model_dump(include=_CONFIG_COLUMNS),
-            allowed_agents=_parse_allowed_agents(record.allowed_agents),
+            allowed_agents=agents,
             household_agent=household_agent,
         )
         return client, config
@@ -157,6 +159,27 @@ def effective_scopes(record: ClientRecord, membership: MembershipRecord | None) 
         return frozenset()
     role = membership.role if membership is not None else None
     return normalize_scopes(str(g) for g in granted) & scope_cap(record.user_id, role, record.client_type)
+
+
+def person_agents(membership: MembershipRecord) -> list[str] | None:
+    """Los agentes de una persona (None = todos). Un dueño, siempre todos: su lista ni se lee. Lanza
+    ValueError si es ilegible."""
+    if membership.role == OWNER:
+        return None
+    parsed = _parse_allowed_agents(membership.allowed_agents)
+    return None if parsed is None else [a.lower() for a in parsed]
+
+
+def _effective_agents(record: ClientRecord, membership: MembershipRecord | None) -> list[str] | None:
+    """Los del aparato ∩ los de su persona, en minúsculas (None = todos): un aparato puede tener
+    menos agentes que ella, nunca más."""
+    device = _parse_allowed_agents(record.allowed_agents)
+    if device is not None:
+        device = [a.lower() for a in device]
+    person = person_agents(membership) if membership is not None else None
+    if device is None or person is None:
+        return person if device is None else device
+    return [a for a in device if a in person]
 
 
 def _household_agent(session: Session, record: ClientRecord) -> str | None:

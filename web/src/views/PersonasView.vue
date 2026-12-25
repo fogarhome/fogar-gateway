@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef } from 'vue'
-import { createUser, deleteUser, getHome, listClients, listUsers, updateHome, updateUser } from '@/api/admin'
+import { createUser, deleteUser, getConversationAgents, getHome, listClients, listUsers, updateHome, updateUser } from '@/api/admin'
 import { ApiError } from '@/api/http'
 import type { ClientResponse, Home, UserRole, UserRow } from '@/api/types'
+import AgentesPersona from '@/components/AgentesPersona.vue'
 import AvisosEn from '@/components/AvisosEn.vue'
 import FgBoton from '@/components/FgBoton.vue'
 import FgCampo from '@/components/FgCampo.vue'
@@ -30,6 +31,10 @@ const MOTIVOS: Record<string, string> = {
   last_owner: 'Es el último dueño: el hogar siempre tiene uno. Haz dueño a otra persona antes.',
   owner_only: 'Eso solo lo puede hacer un dueño.',
   username_taken: 'Ese nombre de usuario ya existe.',
+  agents_not_yours: 'Solo puedes dar agentes que tú tengas.',
+  own_agents: 'Tus propios agentes los cambia otro administrador o el dueño.',
+  agent_required: 'Tiene los agentes limitados y no tiene ninguno asignado: elígelo en «Agentes».',
+  agent_not_allowed: 'El agente que la atiende tiene que ser uno de los que puede usar.',
 }
 const motivo = (e: unknown) => (e instanceof ApiError && MOTIVOS[e.message]) || 'Prueba otra vez.'
 
@@ -51,8 +56,18 @@ async function cargarAparatos(): Promise<void> {
     aparatosError.value = true
   }
 }
+// Los agentes que quien mira puede dar. Sin ellos (OpenClaw caído) no se puede limitar a nadie.
+const agentesMios = shallowRef<string[]>([])
+async function cargarAgentes(): Promise<void> {
+  try {
+    agentesMios.value = (await getConversationAgents()).agents
+  } catch {
+    agentesMios.value = []
+  }
+}
 onMounted(() => {
   void cargar()
+  void cargarAgentes()
   void cargarAparatos()
 })
 
@@ -75,18 +90,43 @@ const compartido = computed(() => items.value.some((u) => u.agent_shared))
 // Un administrador no puede tocar a un dueño: sus controles no se enseñan.
 const tocable = (u: UserRow) => soyDueno.value || u.role !== 'owner'
 
-async function cambiar(u: UserRow, cambio: Parameters<typeof updateUser>[1], hecho: string): Promise<void> {
+async function cambiar(u: UserRow, cambio: Parameters<typeof updateUser>[1], hecho: string): Promise<boolean> {
   ocupado.value = u.id
   try {
     await updateUser(u.id, cambio)
     toast('ok', hecho)
     await cargar()
+    return true
   } catch (e) {
     toast('bad', 'No he podido cambiarlo', motivo(e))
+    return false
   } finally {
     ocupado.value = null
   }
 }
+
+// Los agentes de alguien: se editan bajo su fila. Un dueño los tiene todos.
+const editando = ref<string | null>(null)
+const susAgentes = ref<string[] | null | undefined>(null)
+const suAgente = ref<string | null>(null)
+const agentesError = ref<string | null>(null)
+const SIN_AGENTES = 'Marca al menos un agente.'
+
+function editarAgentes(u: UserRow): void {
+  editando.value = editando.value === u.id ? null : u.id
+  susAgentes.value = u.allowed_agents
+  suAgente.value = u.agent
+  agentesError.value = null
+}
+async function guardarAgentes(u: UserRow): Promise<void> {
+  const lista = susAgentes.value ?? null
+  agentesError.value = lista && !lista.length ? SIN_AGENTES : null
+  if (agentesError.value) return
+  const cambio = lista ? { allowed_agents: lista, agent: suAgente.value } : { allowed_agents: null }
+  if (await cambiar(u, cambio, `Agentes de «${u.display_name}» guardados`)) editando.value = null
+}
+const puedeUsar = (u: UserRow) =>
+  u.allowed_agents === null ? 'puede usar todos' : u.allowed_agents.length ? `solo ${u.allowed_agents.join(', ')}` : 'no puede usar ninguno'
 
 async function borrar(u: UserRow): Promise<void> {
   const texto =
@@ -111,7 +151,10 @@ const usuario = ref('')
 const nombre = ref('')
 const clave = ref('')
 const rol = ref<UserRole>('member')
+const nuevosAgentes = ref<string[] | null | undefined>(undefined)
+const nuevoAgente = ref<string | null>(null)
 const altaError = ref<string | null>(null)
+const altaAgentesError = ref<string | null>(null)
 const creando = ref(false)
 
 async function crear(): Promise<void> {
@@ -120,18 +163,26 @@ async function crear(): Promise<void> {
     altaError.value = 'Pon un usuario y una contraseña de 8 caracteres o más.'
     return
   }
-  creando.value = true
   altaError.value = null
+  const agentes = rol.value === 'owner' ? null : nuevosAgentes.value
+  altaAgentesError.value =
+    agentes === undefined ? 'Elige qué agentes puede usar.' : agentes && !agentes.length ? SIN_AGENTES : null
+  if (agentes === undefined || altaAgentesError.value) return
+  creando.value = true
   try {
     const u = await createUser({
       username: usuario.value.trim(),
       display_name: nombre.value.trim() || usuario.value.trim(),
       password: clave.value,
       role: rol.value,
+      allowed_agents: agentes,
+      ...(agentes ? { agent: nuevoAgente.value } : {}),
     })
     toast('ok', `«${u.display_name}» ya puede entrar`, `Con el usuario «${u.username}» y la contraseña que le has puesto.`)
     usuario.value = nombre.value = clave.value = ''
     rol.value = 'member'
+    nuevosAgentes.value = undefined
+    nuevoAgente.value = null
     nueva.value = false
     await cargar()
   } catch (e) {
@@ -170,6 +221,14 @@ async function crear(): Promise<void> {
           <option v-if="soyDueno" value="owner">Dueño</option>
         </select>
       </label>
+      <AgentesPersona
+        v-if="rol !== 'owner'"
+        v-model:agentes="nuevosAgentes"
+        v-model:atiende="nuevoAgente"
+        class="ancho"
+        :disponibles="agentesMios"
+        :error="altaAgentesError"
+      />
       <div class="botones">
         <FgBoton type="submit" variante="principal" :ocupado="creando">Dar de alta</FgBoton>
         <FgBoton @click="nueva = false">Cancelar</FgBoton>
@@ -190,7 +249,8 @@ async function crear(): Promise<void> {
           </tr>
         </thead>
         <tbody role="rowgroup">
-          <tr role="row" v-for="u in items" :key="u.id">
+          <template v-for="u in items" :key="u.id">
+          <tr role="row">
             <td role="cell">
               {{ u.display_name }} <span class="fg-tenue">· {{ u.username }}</span>
             </td>
@@ -210,6 +270,7 @@ async function crear(): Promise<void> {
             </td>
             <td role="cell" class="opcional">
               {{ u.effective_agent ?? '?' }}<span v-if="u.agent_shared" class="fg-tenue"> · compartido</span>
+              <span class="fg-tenue puede">{{ puedeUsar(u) }}</span>
             </td>
             <td role="cell" class="estado">
               <FgEstado v-if="u.is_active" tono="ok" texto="Activa" callado />
@@ -217,6 +278,15 @@ async function crear(): Promise<void> {
             </td>
             <td role="cell" class="accion">
               <template v-if="tocable(u) && u.id !== session.user?.id">
+                <FgBoton
+                  v-if="u.role !== 'owner'"
+                  tam="sm"
+                  :aria-expanded="editando === u.id"
+                  :aria-label="`Agentes de ${u.display_name}`"
+                  @click="editarAgentes(u)"
+                >
+                  Agentes
+                </FgBoton>
                 <FgBoton
                   tam="sm"
                   :ocupado="ocupado === u.id"
@@ -228,6 +298,27 @@ async function crear(): Promise<void> {
               </template>
             </td>
           </tr>
+          <tr v-if="editando === u.id" role="row" class="edicion">
+            <td role="cell" colspan="5">
+              <form :aria-label="`Agentes de ${u.display_name}`" @submit.prevent="guardarAgentes(u)">
+                <AgentesPersona
+                  v-model:agentes="susAgentes"
+                  v-model:atiende="suAgente"
+                  :disponibles="agentesMios"
+                  :previos="u.allowed_agents ?? []"
+                  :error="agentesError"
+                />
+                <p class="fg-meta">
+                  Con «Solo estos» deja de ver las conversaciones comunes de los demás agentes. Las suyas las sigue leyendo.
+                </p>
+                <div class="botones">
+                  <FgBoton type="submit" variante="principal" tam="sm" :ocupado="ocupado === u.id">Guardar</FgBoton>
+                  <FgBoton tam="sm" @click="editando = null">Cancelar</FgBoton>
+                </div>
+              </form>
+            </td>
+          </tr>
+          </template>
         </tbody>
       </table>
     </div>
@@ -301,6 +392,23 @@ td select {
   align-items: center;
   grid-column: 1 / -1;
 }
+.ancho {
+  grid-column: 1 / -1;
+}
+.puede {
+  display: block;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.edicion form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 4px 0 12px;
+}
+.edicion p {
+  margin: 0;
+}
 .accion {
   display: flex;
   gap: 8px;
@@ -333,6 +441,15 @@ td select {
   }
   .fg-tabla td:not(.accion, .opcional) {
     display: block;
+  }
+  .fg-tabla tr.edicion > td {
+    grid-column: 1 / -1;
+  }
+  /* Tres botones no caben en media fila. */
+  .fg-tabla td.accion {
+    grid-column: 1 / -1;
+    flex-wrap: wrap;
+    justify-content: flex-start;
   }
   /* Sin botones ni nada que ver («Activa» solo se dice), la fila no deja una segunda línea vacía. */
   .fg-tabla td.accion:empty {

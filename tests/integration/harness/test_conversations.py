@@ -550,6 +550,7 @@ async def _login(harness, username: str = "sito") -> dict:
     async with harness.admin() as admin:
         r = await admin.post("/home/users", json={
             "username": username, "display_name": username.title(), "password": "contraseña larga",
+            "allowed_agents": None,
         })
         assert r.status_code in (201, 409), r.text
     async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{harness.port}") as http:

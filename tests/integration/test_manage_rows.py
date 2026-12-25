@@ -54,7 +54,8 @@ PROBES = {
         f"/home/devices/{x['device']}/rotate-key", headers=h),
     "POST /home/pairing": lambda c, h, x: c.post("/home/pairing", json={}, headers=h),
     "POST /home/users": lambda c, h, x: c.post(
-        "/home/users", json={"username": "tercera", "display_name": "T", "password": PASSWORD}, headers=h),
+        "/home/users", headers=h, json={"username": "tercera", "display_name": "T", "password": PASSWORD,
+                                "allowed_agents": None}),
     "POST /system/services/orchestrator/reconnect": lambda c, h, x: c.post(
         "/system/services/orchestrator/reconnect", headers=x["machine"]),
     "PUT /system/config/voice": lambda c, h, x: c.put(

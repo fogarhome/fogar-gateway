@@ -317,13 +317,22 @@ async def test_group_changes_reach_who_may_see_them_coalesced_and_drop_the_cache
     assert await burst({"reason": "patch", "sessionKey": PRIVATE.session_key}) == {
         "ana": [group], "luis": [], "tablet": []
     }
+    # Nor does a device limited to other agents, not even for a household one; its person does for
+    # their own (they still read it).
+    ana.config = tablet.config = ClientConfig(allowed_agents=["otro"])
+    assert await burst({"reason": "patch", "sessionKey": HOME.session_key}) == {
+        "ana": [], "luis": [group], "tablet": []
+    }
+    assert await burst({"reason": "patch", "sessionKey": PRIVATE.session_key}) == {
+        "ana": [group], "luis": [], "tablet": []
+    }
     # Not a Fogar conversation, no key, another reason: nothing, cache kept.
     assert await burst(
         {"reason": "patch", "sessionKey": "agent:main:main"},
         {"reason": "patch"},
         {"reason": "chat.title", "sessionKey": HOME.session_key},
     ) == {"ana": [], "luis": [], "tablet": []}
-    assert forgotten == [True, True]
+    assert forgotten == [True] * 4
     changes.on_sessions_changed({"reason": "groups"})
     changes.close()  # shutdown: the pending event is dropped
     await asyncio.sleep(0.01)

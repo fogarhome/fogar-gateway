@@ -373,7 +373,7 @@ def _owner(ctx: click.Context, out: Out, answers: Any) -> str | None:
         if answers.owner is None:
             out.message("Sin dueño: créalo con `fogar-gw users add USERNAME --role owner`.", MUTED)
             return None
-        body = {**answers.owner.model_dump(), "role": OWNER}
+        body = {**answers.owner.model_dump(), "role": OWNER, "allowed_agents": None}
         return str(client.request("POST", "/home/users", body)["username"])
     import getpass
     import re
@@ -390,6 +390,7 @@ def _owner(ctx: click.Context, out: Out, answers: Any) -> str | None:
         try:
             created = client.request("POST", "/home/users", {
                 "username": username, "display_name": name, "password": password, "role": OWNER,
+                "allowed_agents": None,
             })
         except api.ApiError as e:  # contraseña corta, nombre no válido o ya usado: se repite
             out.warn(e.message)

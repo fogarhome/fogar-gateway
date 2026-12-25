@@ -69,7 +69,9 @@ class UserRecord(SQLModel, table=True):
 class MembershipRecord(SQLModel, table=True):
     """Usuario ↔ hogar con su rol (`owner`, `admin`, `member`) y su agente (NULL = el del
     hogar). `notify_client_id` (5.0, #407): su dispositivo de avisos, solo uno de sus aparatos
-    personales activos (un aviso privado nunca llega a un aparato del hogar); NULL = ninguno."""
+    personales activos (un aviso privado nunca llega a un aparato del hogar); NULL = ninguno.
+    `allowed_agents`: lista JSON de los agentes que puede usar (NULL = todos, `[]` = ninguno), como
+    la de un aparato; valen los que estén en las dos. La de un dueño no cuenta: los tiene todos."""
 
     __tablename__ = "memberships"
 
@@ -85,6 +87,7 @@ class MembershipRecord(SQLModel, table=True):
             "clients.id", ondelete="SET NULL", name="fk_memberships_notify_client_id_clients"
         )],
     )
+    allowed_agents: str | None = Field(default=None)
 
 
 class ClientRecord(SQLModel, table=True):

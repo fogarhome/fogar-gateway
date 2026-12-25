@@ -24,7 +24,7 @@ def people(http, admin_headers):
     ids = {}
     for username, role in (("sito", "owner"), ("ana", "member")):
         body = {"username": username, "display_name": username.title(), "password": PW,
-                "role": role}
+                "role": role, "allowed_agents": None}
         r = http.post("/home/users", json=body, headers=admin_headers)
         assert r.status_code == 201, r.text
         ids[username] = r.json()["id"]

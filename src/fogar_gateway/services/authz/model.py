@@ -46,6 +46,7 @@ class Actor:
     trace_id: str  # el request_id de la petición o del turno
     agent_id: str | None = None
     run_id: str | None = None
+    agents: frozenset[str] | None = None  # los que puede usar (`Client.agents`); None = todos
 
 
 @dataclass(frozen=True)
@@ -72,6 +73,7 @@ class Resource:
     owner: bool | None = None  # person/device: es (o es el aparato de) un dueño, o se le da ese rol
     home_id: str | None = None  # conversation
     owner_user_id: str | None = None  # conversation: su dueño; None = del hogar
+    agent: str | None = None  # conversation: su agente, en minúsculas
 
 
 @dataclass(frozen=True)
