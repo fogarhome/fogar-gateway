@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.24.0](https://github.com/fogarhome/fogar-gateway/compare/v5.23.0...v5.24.0) (2026-12-25)
+
+### Features
+
+* **authz:** nadie toca a quien puede más que él ([#608](https://github.com/fogarhome/fogar-gateway/issues/608)) ([bf2db06](https://github.com/fogarhome/fogar-gateway/commit/bf2db06b92dc0be42835ffa3dd463ac729848aa2)), references [#607](https://github.com/fogarhome/fogar-gateway/issues/607)
+
 ## [5.23.0](https://github.com/fogarhome/fogar-gateway/compare/v5.22.1...v5.23.0) (2026-12-25)
 
 ### Features
