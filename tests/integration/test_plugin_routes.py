@@ -17,7 +17,7 @@ from fogar_gateway.services.plugin_updates import PluginUpdates
 from tests.integration.conftest import ADMIN_TOKEN
 from tests.integration.test_auth import _add_user
 from tests.integration.test_tools_routes import ADMIN_SCOPES, member, owner  # noqa: F401
-from tests.unit.test_plugin_updates import FakeGitHub, FakeRun, no_sleep
+from tests.unit.test_plugin_updates import FakeGitHub, FakeRun, no_sleep, package
 
 MACHINE = {"x-admin-token": ADMIN_TOKEN}
 INSTALL = "/system/orchestrator/plugin/install"
@@ -117,6 +117,20 @@ def test_install_fails_with_checksum_mismatch(client, owner, plugin):
     job = _wait_job(client, owner)
     assert job["status"] == "failed" and job["reason"] == "checksum_mismatch"
     assert plugin.run.argv == []
+
+
+def test_new_capabilities_are_accepted_in_a_second_call_and_audited(client, owner, plugin, db_engine):
+    plugin.run.needs_consent = True
+    plugin.gh.package = package(["ha_act"])
+    body = {"version": "0.3.0", "confirm": True}
+    assert client.post(INSTALL, json=body, headers=owner).status_code == 202
+    job = _wait_job(client, owner)
+    assert job["reason"] == "consent_required" and job["consent"] == {"tools": ["ha_act"], "other": []}
+    r = client.post(INSTALL, json={**body, "accept_capabilities": "true"}, headers=owner)
+    assert r.status_code == 422  # solo el booleano
+    client.post(INSTALL, json={**body, "accept_capabilities": True}, headers=owner)
+    assert _wait_job(client, owner)["status"] == "done"
+    assert [r.target for r in _rows(db_engine)] == ["0.3.0", "0.3.0 accept_capabilities"]
 
 
 def test_install_needs_confirm(client, owner, plugin, db_engine):

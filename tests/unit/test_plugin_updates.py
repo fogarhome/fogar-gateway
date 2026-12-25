@@ -3,6 +3,9 @@ falso (`httpx.MockTransport`) y un subproceso falso: nunca se ejecuta OpenClaw d
 
 import asyncio
 import hashlib
+import io
+import json
+import tarfile
 from pathlib import Path
 
 import httpx
@@ -12,6 +15,20 @@ from fogar_gateway.services import plugin_updates as pu
 from fogar_gateway.services.plugin_updates import PluginUpdateError, PluginUpdates
 
 PACKAGE = b"el paquete del plugin"
+# Lo que escribe OpenClaw 2026.12.18 sin terminal: dice que falta el permiso, no cuál.
+CONSENT_TEXT = ('WARNING - Installing plugin from local npm-pack archive\n'
+                'Plugin "fogar" requires capability consent. The plugin was not updated. Re-run …\n')
+
+
+def package(tools: list[str], **manifest) -> bytes:
+    """Un tgz de npm con el manifiesto del plugin."""
+    raw = json.dumps({"id": "fogar", "contracts": {"tools": tools}, **manifest}).encode()
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz") as tar:
+        info = tarfile.TarInfo("package/openclaw.plugin.json")
+        info.size = len(raw)
+        tar.addfile(info, io.BytesIO(raw))
+    return out.getvalue()
 DL = "https://github.com/fogarhome/fogar-openclaw/releases/download"
 
 
@@ -66,17 +83,21 @@ class FakeGitHub:
 class FakeRun:
     def __init__(self, code: int | None = 0) -> None:
         self.code = code
+        self.output = ""
+        self.needs_consent = False  # OpenClaw pide aceptar las capacidades del paquete
         self.argv: list[list[str]] = []
         self.files: list[bytes] = []
         self.gate: asyncio.Event | None = None
 
-    async def __call__(self, argv: list[str], timeout: float) -> int | None:
+    async def __call__(self, argv: list[str], timeout: float) -> tuple[int | None, str]:
         self.argv.append(argv)
-        path = Path(argv[-2].removeprefix("npm-pack:"))
+        path = Path(argv[3].removeprefix("npm-pack:"))
         self.files.append(path.read_bytes())  # lo que vería OpenClaw
         if self.gate is not None:
             await self.gate.wait()
-        return self.code
+        if self.needs_consent and "--accept-capabilities" not in argv:
+            return 1, CONSENT_TEXT
+        return self.code, self.output
 
 
 class Clock:
@@ -109,7 +130,7 @@ def env(gh):
         lambda: state["installed"], hello,
         transport=httpx.MockTransport(gh.handler),
         command=lambda: (["/usr/bin/openclaw"], None),
-        run=run, clock=clock, sleep=no_sleep,
+        run=run, clock=clock, sleep=no_sleep, tools=lambda: {"tv_state", "ui_show"},
     )
     return updates, run, clock, state
 
@@ -536,7 +557,7 @@ async def test_run_command_does_not_pass_the_gateway_secrets(monkeypatch):
         return Proc()
 
     monkeypatch.setattr(pu.asyncio, "create_subprocess_exec", fake_exec)
-    assert await pu.run_command(["/x/openclaw", "plugins"], 5) == 0
+    assert await pu.run_command(["/x/openclaw", "plugins"], 5) == (0, "")
     env = seen.get("env")
     assert env is not None, "sin env, el subproceso hereda todo el entorno del gateway"
     assert "ADMIN_TOKEN" not in env and "OPENCLAW_TOKEN" not in env
@@ -547,6 +568,66 @@ async def test_run_command_does_not_pass_the_gateway_secrets(monkeypatch):
 
 async def test_run_command_real_subprocess_and_timeout(tmp_path):
     """El ejecutor de verdad con `true`/`sleep` (nunca OpenClaw): código y plazo."""
-    assert await pu.run_command(["true"], 5) == 0
-    assert await pu.run_command(["false"], 5) == 1
-    assert await pu.run_command(["sleep", "10"], 0.1) is None
+    assert await pu.run_command(["true"], 5) == (0, "")
+    assert await pu.run_command(["false"], 5) == (1, "")
+    assert await pu.run_command(["sh", "-c", "echo uno; echo dos >&2; exit 3"], 5) == (3, "uno\ndos\n")
+    assert (await pu.run_command(["sleep", "10"], 0.1))[0] is None
+
+
+# --- las capacidades nuevas ----------------------------------------------------------------
+
+
+async def test_new_capabilities_are_shown_not_accepted(env, gh):
+    """OpenClaw pide aceptar capacidades: el trabajo dice cuáles y no se aceptan solas."""
+    updates, run, _, _ = env
+    run.needs_consent = True
+    gh.package = package(["tv_state", "ha_search", "ha_act"], hooks=["before_tool_call"])
+    await updates.install("0.3.0", ok_audit)
+    job = await finished(updates)
+    assert job["status"] == "failed" and job["reason"] == "consent_required"
+    assert job["consent"] == {"tools": ["ha_act", "ha_search"], "other": ["hooks"]}
+    assert "--accept-capabilities" not in run.argv[0]
+
+
+async def test_accepting_what_was_shown_installs(env, gh):
+    updates, run, _, _ = env
+    run.needs_consent = True
+    gh.package = package(["tv_state", "ha_act"])
+    await updates.install("0.3.0", ok_audit)
+    await finished(updates)
+    await updates.install("0.3.0", ok_audit, accept_capabilities=True)
+    job = await finished(updates)
+    assert job["status"] == "done" and "consent" not in job
+    assert run.argv[1][4:] == ["--force", "--accept-capabilities"]
+
+
+async def test_accepting_what_was_never_shown_shows_it_first(env, gh):
+    """El permiso vale para el paquete que se enseñó: sin enseñarlo, o si cambió, se enseña."""
+    updates, run, _, _ = env
+    run.needs_consent = True
+    gh.package = package(["tv_state", "ha_act"])
+    await updates.install("0.3.0", ok_audit, accept_capabilities=True)
+    assert (await finished(updates))["reason"] == "consent_required"
+    gh.package = package(["tv_state", "ha_act", "shell"])  # otro paquete con la misma versión
+    await updates.install("0.3.0", ok_audit, accept_capabilities=True)
+    job = await finished(updates)
+    assert job["reason"] == "consent_required" and job["consent"]["tools"] == ["ha_act", "shell"]
+    assert all("--accept-capabilities" not in argv for argv in run.argv)
+
+
+async def test_consent_with_an_unreadable_package_cannot_be_accepted(env):
+    updates, run, _, _ = env
+    run.needs_consent = True  # PACKAGE no es un tgz: no hay nada que enseñar
+    for _ in range(2):
+        await updates.install("0.3.0", ok_audit, accept_capabilities=True)
+        job = await finished(updates)
+        assert job["reason"] == "install_failed" and "consent" not in job
+    assert all("--accept-capabilities" not in argv for argv in run.argv)
+
+
+@pytest.mark.parametrize("manifest", [
+    {"contracts": []}, {"contracts": {"tools": "ha_act"}}, {"contracts": {"tools": [{"a": 1}]}},
+])
+def test_package_surface_with_odd_shapes(manifest):
+    surface = pu.package_surface(package([], **manifest), set())
+    assert surface is None or surface["other"] or surface["tools"]  # nunca «nada nuevo» de algo que no se entiende

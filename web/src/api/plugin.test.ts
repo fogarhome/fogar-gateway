@@ -29,6 +29,8 @@ describe('API del plugin Fogar (5.5)', () => {
     expect(fetch.mock.calls[0]![0]).toBe('/system/orchestrator/plugin/install')
     expect(fetch.mock.calls[0]![1]?.method).toBe('POST')
     expect(JSON.parse(String(fetch.mock.calls[0]![1]?.body))).toEqual({ version: '0.3.0', confirm: true })
+    await installPlugin('0.3.0', true).catch(() => {}) // el cuerpo de la respuesta ya se leyó
+    expect(JSON.parse(String(fetch.mock.calls[1]![1]?.body))).toEqual({ version: '0.3.0', confirm: true, accept_capabilities: true })
   })
 
   it('los errores llegan con su código estable', async () => {

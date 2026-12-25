@@ -342,7 +342,10 @@ async def _lifespan_body(app: FastAPI):
     app.state.tools_prune = asyncio.create_task(prune_calls_loop(), name="tools-calls-prune")
     tool_link.start()
     # Las versiones publicadas del plugin y su instalación desde el gateway.
-    plugin_updates = PluginUpdates(lambda: tool_link.state()["version"], tool_link.refresh)
+    plugin_updates = PluginUpdates(
+        lambda: tool_link.state()["version"], tool_link.refresh,
+        tools=lambda: {name for names in tool_link.known().values() for name in names},
+    )
     app.state.plugin_updates = plugin_updates
     app.state.plugin_check = asyncio.create_task(
         plugin_updates.refresh_loop(), name="plugin-releases"
