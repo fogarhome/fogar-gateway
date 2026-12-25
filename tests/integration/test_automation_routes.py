@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 from sqlmodel import Session, select
 
+from fogar_gateway.api.web_routes import API_PREFIXES
 from fogar_gateway.db.models import (
     AuditEventRecord,
     AutomationRecord,
@@ -112,6 +113,10 @@ def test_errors_and_timezone(http, ana, admin_headers):
     listed = http.get("/automations", headers=ana).json()
     assert listed["timezone"] == "Etc/GMT+3"
     assert listed["automations"][0]["next_at"] == tomorrow.strftime("%Y-%m-%dT12:00:00Z")
+
+
+def test_unknown_paths_are_json_not_the_panel():
+    assert {"automations", "notices"} <= API_PREFIXES
 
 
 def test_who_may_call(http, ana, admin_headers, db_engine):

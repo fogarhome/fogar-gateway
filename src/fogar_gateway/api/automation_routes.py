@@ -27,11 +27,11 @@ from fogar_gateway.db.models import HomeRecord
 from fogar_gateway.models.admin_schemas import ConversationIdPath
 from fogar_gateway.services.authz import ACTIONS, Actor
 from fogar_gateway.services.automations import (
-    TIMER_SPEECH,
     AutomationError,
     Automations,
     Viewer,
     iso,
+    spoken_text,
     view_automation,
     view_notice,
 )
@@ -94,7 +94,7 @@ async def list_automations(
 
 
 @router.post(
-    "/automations", status_code=status.HTTP_201_CREATED, dependencies=[gate("automations.create")]
+    "/automations", status_code=status.HTTP_201_CREATED, dependencies=[gate("automations.write")]
 )
 async def create_automation(
     request: Request,
@@ -118,7 +118,7 @@ async def create_automation(
         if not isinstance(chosen, str) or not _ID.fullmatch(chosen):
             raise _error("invalid_automation")
         conversation = await open_conversation(
-            request.app.state.conversations, actor, ACTIONS["automations.create"], chosen
+            request.app.state.conversations, actor, ACTIONS["automations.write"], chosen
         )
         owner = conversation.owner_user_id
     try:
@@ -136,7 +136,7 @@ async def create_automation(
 
 @router.delete(
     "/automations/{automation_id}", status_code=status.HTTP_204_NO_CONTENT,
-    dependencies=[gate("automations.cancel")],
+    dependencies=[gate("automations.write")],
 )
 async def cancel_automation(
     automation_id: ConversationIdPath, request: Request, caller: Caller = Depends(_writer)
@@ -156,7 +156,7 @@ async def list_notices(request: Request, caller: Caller = Depends(_reader)) -> d
 
 @router.post(
     "/notices/{notice_id}/seen", status_code=status.HTTP_204_NO_CONTENT,
-    dependencies=[gate("notices.seen")],
+    dependencies=[gate("notices.write")],
 )
 async def notice_seen(
     notice_id: ConversationIdPath, request: Request, caller: Caller = Depends(_writer)
@@ -168,11 +168,11 @@ async def notice_seen(
         raise _not_found("notice")
 
 
-@router.post("/notices/{notice_id}/speech", dependencies=[gate("notices.speech")])
+@router.post("/notices/{notice_id}/speech", dependencies=[gate("notices.write")])
 async def notice_speech(
     notice_id: ConversationIdPath, request: Request, caller: Caller = Depends(_writer)
 ) -> StreamingResponse:
     row = await _service(request).notice(Viewer.of(caller.device), notice_id)
     if row is None:
         raise _not_found("notice")
-    return await speech_response(request, caller, row.text or TIMER_SPEECH)
+    return await speech_response(request, caller, spoken_text(row))

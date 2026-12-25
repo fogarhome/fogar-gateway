@@ -501,6 +501,42 @@ async def test_with_notices_off_only_the_timer_asked_there_arrives(service, db, 
     assert "notice" not in _kinds(phone) and len(await service.unseen(ANA)) == 2
 
 
+async def test_what_the_gateway_must_say_aloud(service, clock):
+    rung = []
+    service.on_ring = rung.append
+    await _create(service, {"kind": "timer", "in_s": 600}, key="t")
+    await _create(service, {**REMINDER, "text": "pasta"}, key="r")
+    clock.forward(minutes=10)
+    await service.tick()
+    assert sorted(rung) == ["ana-mac", "ana-phone"]
+    [timer], [reminder] = await service.to_speak("ana-mac"), await service.to_speak("ana-phone")
+    assert (au.spoken_text(timer), au.spoken_text(reminder)) == ("Ha terminado el temporizador", "pasta")
+    assert await service.mark_seen(ANA, reminder.id, user_id=None, client_id="ana-phone")
+    clock.forward(minutes=10)  # el temporizador ya no suena
+    assert await service.to_speak("ana-mac") == [] == await service.to_speak("ana-phone")
+
+
+async def test_a_deactivated_person_gets_nothing_delivered(service, db, hub, clock):
+    mac = _open(hub, "ana-mac", "ana")  # aunque su stream siguiera abierto
+    await _create(service)
+    with Session(db) as s:
+        s.get_one(UserRecord, "ana").is_active = False
+        s.commit()
+    clock.forward(minutes=10)
+    await service.tick()
+    assert "notice" not in _kinds(mac)
+    assert len(_rows(db, NoticeRecord)) == 1 and _rows(db, AutomationRecord)[0].status == "ended"
+
+
+async def test_who_created_it_is_kept_apart_from_the_owner(service, db):
+    await service.create(TIMER, home_id="home", owner_user_id=None, created_by_user_id="ana",
+                         client_id="tv", conversation_id=None, request_key="a")
+    await service.create(TIMER, home_id="home", owner_user_id="ana", created_by_user_id=None,
+                         client_id="tv", conversation_id=None, request_key="b")
+    assert {(r.owner_user_id, r.created_by_user_id) for r in _rows(db, AutomationRecord)} == {
+        (None, "ana"), ("ana", None)}
+
+
 async def test_late_and_ring_are_of_now(service, clock):
     await _create(service)
     clock.forward(minutes=10)

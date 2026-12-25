@@ -2024,7 +2024,7 @@ The unseen ones the device sees, oldest first. Call it on start, on every reconn
    "ring_until":"2026-12-25T18:20:00Z","owner":"person","conversation":"c-1"}]}
 ```
 
-- `ring`: whether **this** device must sound. A timer rings on the device where it was asked; even with its notices off; if that one is no longer valid (retired or disabled), on the notice device of its owner (the person's or the household's, §10). A reminder always rings on the notice device. With none chosen, or with its notices off, it rings nowhere and is only shown. The other devices show it in silence.
+- `ring`: whether **this** device must sound. A timer rings on the device where it was asked; even with its notices off; if that one is no longer valid (retired or disabled), on the notice device of its owner (the person's or the household's, §10). A reminder always rings on the notice device. With none chosen, or with its notices off, it rings nowhere and is only shown. The other devices show it in silence. A device with an audio session open on `/ws/stream` is told by the gateway there: it must not sound on its own as well.
 - `ring_until`: a timer rings up to 10 minutes after its time; from then on `ring` is `false`. `null` in a reminder.
 - `late`: more than a minute has passed since its time (the gateway or the device was off). Of a repeated one that was missed several times, only the last one leaves a notice.
 

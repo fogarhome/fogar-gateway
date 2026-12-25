@@ -33,6 +33,7 @@ from fogar_gateway.db.models import (
     ConversationRecord,
     HomeRecord,
     NoticeRecord,
+    UserRecord,
 )
 from fogar_gateway.models.schemas import Client
 from fogar_gateway.services.audit import audit
@@ -59,7 +60,6 @@ MAX_SLEEP_S: Final = 60.0
 RETRY_S: Final = 5.0  # tras un fallo: lo vencido sigue vencido y sin esto no dormiría
 PRUNE_EVERY: Final = timedelta(days=1)
 FIRED_ACTION: Final = "automations.fired"  # en la auditoría: nadie la pide, así que no se registra
-TIMER_SPEECH: Final = "Ha terminado el temporizador"
 
 _LOCAL = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?")
 _FIELDS: Final = frozenset({"kind", "text", "in_s", "at", "days"})
@@ -177,6 +177,11 @@ def view_notice(row: NoticeRow, client_id: str | None) -> dict[str, Any]:
         "owner": _owner(row),
         "conversation": row.conversation_id,
     }
+
+
+def spoken_text(row: NoticeRow) -> str:
+    """Lo que se dice en voz alta."""
+    return row.text or "Ha terminado el temporizador"
 
 
 # -- lo que se pide ---------------------------------------------------------------------
@@ -317,7 +322,7 @@ def _ring_device(session: Session, notice: NoticeRecord) -> str | None:
 @dataclass(frozen=True)
 class _Fired:
     automation: AutomationRow
-    notice: NoticeRow | None  # None: ese disparo ya había avisado
+    notice: NoticeRow | None  # None: ya había avisado, o su persona está desactivada
 
 
 class Automations:
@@ -327,6 +332,8 @@ class Automations:
         self._events = events
         self._wake = asyncio.Event()
         self._pruned_at: datetime | None = None
+        # Síncrono, en el event loop: el aparato donde debe sonar un aviso recién repartido.
+        self.on_ring: Callable[[str], None] | None = None
 
     async def create(
         self,
@@ -458,6 +465,15 @@ class Automations:
 
         return [row for row in await asyncio.to_thread(read) if viewer.sees(row)]
 
+    async def to_speak(self, client_id: str) -> list[NoticeRow]:
+        """Los avisos sin ver que deben sonar ahora en ese aparato, por su hora."""
+
+        def read() -> list[NoticeRow]:
+            with Session(get_engine()) as session:
+                return _notice_rows(session, col(NoticeRecord.seen_at).is_(None))
+
+        return [row for row in await asyncio.to_thread(read) if row.ring_client_id == client_id]
+
     async def notice(self, viewer: Viewer, notice_id: str) -> NoticeRow | None:
         """Un aviso que ve, visto o no."""
 
@@ -563,6 +579,8 @@ class Automations:
             resource_type="automation", resource_id=automation.id,
             conversation_id=automation.conversation_id,
         )
+        if self.on_ring is not None and notice is not None and notice.ring_client_id is not None:
+            self.on_ring(notice.ring_client_id)
 
 
 def _due(now: datetime) -> list[str]:
@@ -611,6 +629,10 @@ def _fire(automation_id: str) -> _Fired | None:
         )
         session.commit()
         notices = _notice_rows(session, NoticeRecord.id == notice_id)
+        if record.owner_user_id is not None:  # de una persona desactivada: guardado, sin repartir
+            owner = session.get(UserRecord, record.owner_user_id)
+            if owner is None or not owner.is_active:
+                notices = []
         return _Fired(
             _automation_rows(session, AutomationRecord.id == automation_id)[0],
             notices[0] if notices else None,
