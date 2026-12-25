@@ -7,6 +7,7 @@ from fogar_gateway.services.authz.engine import (
     device_actor,
     policy_errors,
     safe_authorize,
+    speaks_for_home,
     usable_levels,
 )
 from fogar_gateway.services.authz.model import (
@@ -29,5 +30,5 @@ __all__ = [
     "ACTIONS", "LEVELS", "Action", "Actor", "ActorKind", "Caller", "Channel", "Decision",
     "DenyReason", "Effect", "Level", "Machine", "Override", "PersonalCaller", "Principal",
     "Resource", "actor_from_principal", "authorize", "channel_decision", "device_actor",
-    "policy_errors", "safe_authorize", "usable_levels",
+    "policy_errors", "safe_authorize", "speaks_for_home", "usable_levels",
 ]

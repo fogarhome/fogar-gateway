@@ -36,8 +36,9 @@ export const useEventsStore = defineStore('events', () => {
 
   /** Abre el stream con el token de la sesión (o lo reabre si cambió o se paró: «Reintentar»). */
   function ensure(): void {
-    const current = useSessionStore().token
-    if (!current) return stop()
+    const session = useSessionStore()
+    const current = session.token
+    if (!current || !session.can('chat')) return stop() // /events es de quien puede hablar
     if (stream && token === current && stream.state !== 'stopped') return
     stop()
     token = current

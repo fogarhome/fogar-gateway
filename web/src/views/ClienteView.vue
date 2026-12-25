@@ -69,15 +69,13 @@ async function releerTools(): Promise<void> {
 // owner_only). Sin la lista de personas no se oculta nada y lo dice el 403.
 const session = useSessionStore()
 const personas = shallowRef<UserRow[]>([])
-if (session.isAdmin) {
-  // Owner y admin: los perfiles personales necesitan las personas para el selector.
-  listUsers()
-    .then((u) => (personas.value = u))
-    .catch(() => undefined)
-}
+// Los perfiles personales necesitan las personas para el selector.
+listUsers()
+  .then((u) => (personas.value = u))
+  .catch(() => undefined)
 const dueno = computed(() => {
   const uid = cliente.value?.user_id
-  if (!uid || session.user?.role !== 'admin') return null
+  if (!uid || session.user?.role === 'owner') return null
   return personas.value.find((u) => u.id === uid && u.role === 'owner') ?? null
 })
 const SOLO_DUENO = 'Es un aparato de un dueño: solo lo cambia él.'
@@ -331,16 +329,16 @@ frenarRecarga(() => rotando.value)
           v-if="cliente.tools"
           :tools="cliente.tools"
           :client-id="cliente.id"
-          :admin="session.isAdmin && !dueno"
+          :admin="!dueno"
           @update:tools="ponerTools"
         />
         <!-- Solo un aparato del hogar que ofrece herramientas puede tener una familia del hogar. -->
         <FamiliasAparato
-          v-if="session.isAdmin && !cliente.user_id && cliente.scopes?.includes('tools:provide')"
+          v-if="!cliente.user_id && cliente.scopes?.includes('tools:provide')"
           :client-id="cliente.id"
           @cambiada="releerTools"
         />
-        <PerfilesAparato v-if="session.isAdmin && !dueno" :client-id="cliente.id" :personas="personas" />
+        <PerfilesAparato v-if="!dueno" :client-id="cliente.id" :personas="personas" />
 
         <section v-if="!dueno" aria-labelledby="h-acceso" class="acceso">
           <h2 id="h-acceso" class="fg-h2">Acceso</h2>

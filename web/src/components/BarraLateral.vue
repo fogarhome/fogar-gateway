@@ -23,23 +23,23 @@ const menu = ref(false)
 const abiertas = computed(() => live.state?.sessions.length ?? null)
 const secciones = computed<{ to: string; texto: string; icono: IconoNombre; cuenta: string | null; activa: boolean }[]>(() => {
   const todas = [
-    { to: '/', texto: 'Estado', icono: 'estado' as const, cuenta: null, activa: route.path === '/', admin: true },
+    { to: '/', texto: 'Estado', icono: 'estado' as const, cuenta: null, activa: route.path === '/', permiso: 'status' as const },
     {
       to: '/conversaciones',
       texto: 'Conversaciones',
       icono: 'conversaciones' as const,
       cuenta: null,
       activa: route.path.startsWith('/conversaciones'),
-      admin: false,
+      permiso: 'chat' as const,
     },
-    { to: '/casa', texto: 'Casa', icono: 'casa' as const, cuenta: null, activa: route.path.startsWith('/casa'), admin: true, casa: true },
+    { to: '/casa', texto: 'Casa', icono: 'casa' as const, cuenta: null, activa: route.path.startsWith('/casa'), permiso: 'house.view' as const },
     {
       to: '/sesiones',
       texto: 'Sesiones',
       icono: 'sesiones' as const,
       cuenta: abiertas.value ? `${abiertas.value} ${abiertas.value === 1 ? 'abierta' : 'abiertas'}` : null,
       activa: route.path.startsWith('/sesiones'),
-      admin: true,
+      permiso: 'status' as const,
     },
     {
       to: '/clientes',
@@ -47,16 +47,16 @@ const secciones = computed<{ to: string; texto: string; icono: IconoNombre; cuen
       icono: 'clientes' as const,
       cuenta: clients.loaded ? String(clients.items.length) : null,
       activa: route.path.startsWith('/clientes'),
-      admin: true,
+      permiso: 'devices' as const,
     },
-    { to: '/personas', texto: 'Personas', icono: 'personas' as const, cuenta: null, activa: route.path.startsWith('/personas'), admin: true },
+    { to: '/personas', texto: 'Personas', icono: 'personas' as const, cuenta: null, activa: route.path.startsWith('/personas'), permiso: 'people' as const },
     {
       to: '/dispositivos',
       texto: 'Mis dispositivos',
       icono: 'dispositivos' as const,
       cuenta: null,
       activa: route.path.startsWith('/dispositivos'),
-      admin: false,
+      permiso: null,
     },
     {
       to: '/vocabulario',
@@ -64,19 +64,19 @@ const secciones = computed<{ to: string; texto: string; icono: IconoNombre; cuen
       icono: 'vocabulario' as const,
       cuenta: null,
       activa: route.path.startsWith('/vocabulario'),
-      admin: false,
+      permiso: 'chat' as const,
     },
-    { to: '/ajustes', texto: 'Ajustes', icono: 'ajustes' as const, cuenta: null, activa: route.path.startsWith('/ajustes'), admin: true },
+    { to: '/ajustes', texto: 'Ajustes', icono: 'ajustes' as const, cuenta: null, activa: route.path.startsWith('/ajustes'), permiso: 'settings' as const },
   ]
-  // Un miembro ve lo suyo y lo común: sin el estado, las sesiones, los clientes, las personas ni los ajustes.
-  // La casa (#464), también si su aparato puede verla o controlarla.
-  return todas.filter((s) => session.isAdmin || !s.admin || ('casa' in s && session.canSeeCasa))
+  return todas.filter((s) => s.permiso === null || session.can(s.permiso))
 })
 
-// En el móvil caben cuatro abajo: a quien cuida del hogar, las de siempre; Casa, Personas, Mis
-// dispositivos, Mi vocabulario y Ajustes van al menú de la cabecera.
-const EN_MENU = ['/casa', '/personas', '/dispositivos', '/vocabulario', '/ajustes']
-const inferior = computed(() => (session.isAdmin ? secciones.value.filter((s) => !EN_MENU.includes(s.to)) : secciones.value))
+// En el móvil caben cuatro abajo; si hay más, las que sobran van al menú de la cabecera, empezando por estas.
+const EN_MENU = ['/ajustes', '/vocabulario', '/dispositivos', '/personas', '/casa']
+const inferior = computed(() => {
+  const fuera = EN_MENU.filter((to) => secciones.value.some((s) => s.to === to)).slice(0, Math.max(0, secciones.value.length - 4))
+  return secciones.value.filter((s) => !fuera.includes(s.to))
+})
 const enMenu = computed(() => secciones.value.filter((s) => !inferior.value.includes(s)))
 
 // El nombre del gateway y su versión, en el pie de escritorio y en el menú del móvil.
@@ -100,7 +100,7 @@ async function salir(): Promise<void> {
 
 <template>
   <nav class="barra" aria-label="Secciones">
-    <RouterLink :to="session.isAdmin ? '/' : '/conversaciones'" class="marca" aria-label="Fogar Gateway, inicio">
+    <RouterLink :to="session.inicio" class="marca" aria-label="Fogar Gateway, inicio">
       <FgPalabra class="palabra" />
       <span class="fg-meta">Gateway</span>
     </RouterLink>
@@ -118,7 +118,7 @@ async function salir(): Promise<void> {
   </nav>
 
   <header class="cabecera">
-    <RouterLink :to="session.isAdmin ? '/' : '/conversaciones'" aria-label="Fogar Gateway, inicio"><FgPalabra class="palabra" /></RouterLink>
+    <RouterLink :to="session.inicio" aria-label="Fogar Gateway, inicio"><FgPalabra class="palabra" /></RouterLink>
     <BandejaAprobaciones donde="movil" class="bandeja-movil" />
     <button type="button" class="menu-boton" :aria-expanded="menu" aria-controls="menu-movil" aria-label="Menú" @click="menu = !menu">
       <FgIcono :nombre="menu ? 'cerrar' : 'menu'" />

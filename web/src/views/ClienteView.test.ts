@@ -71,8 +71,6 @@ async function mount(role?: Role) {
   setActivePinia(pinia)
   if (role) {
     useSessionStore().user = { id: 'yo', username: 'yo', display_name: 'Yo', role }
-    // Lo de admin lo da el gateway (`manage` en los niveles de /auth/me): dueño o admin con `home:admin`.
-    useSessionStore().levels = role === 'member' ? ['read', 'operate'] : ['read', 'operate', 'sensitive', 'manage']
   }
   createApp(RouterView).use(pinia).use(router).mount(el)
   await flush()
@@ -258,7 +256,7 @@ describe('ClienteView: acciones que no se repiten ni engañan (G-r6-2..4)', () =
 describe('ClienteView: el aparato personal de un dueño (#441)', () => {
   const persona = (id: string, role: Role): UserRow => ({
     id, username: id, display_name: id === 'u-ana' ? 'Ana' : 'Luis', role, agent: null, allowed_agents: null, is_active: true,
-    created_at: '2026-11-17T10:00:00Z', effective_agent: null, agent_shared: null,
+    created_at: '2026-11-17T10:00:00Z', role_id: null, effective_agent: null, agent_shared: null,
   })
   beforeEach(() => {
     listUsers.mockResolvedValue([persona('u-ana', 'owner'), persona('u-luis', 'member')])
@@ -411,17 +409,9 @@ describe('ClienteView: herramientas para el agente (#480)', () => {
     expect(el.textContent).not.toContain('Herramientas para el agente')
   })
 
-  it('«Perfiles personales» solo se piden a un admin', async () => {
-    const { el } = await mount('member')
-    expect(el.textContent).not.toContain('Perfiles personales')
-    expect(getProfiles).not.toHaveBeenCalled()
-    getProfiles.mockResolvedValue([{ id: 'netflix:sito', label: 'Sito', seen_at: '2026-12-03T10:00:00Z', present: true, user: null }])
-    expect((await mount('admin')).el.textContent).toContain('Perfiles personales')
-  })
-
   it('un dueño ve a las personas en el selector de perfiles, como un admin', async () => {
     listUsers.mockResolvedValue([
-      { id: 'u-luis', username: 'luis', display_name: 'Luis', role: 'member', agent: null, allowed_agents: null, is_active: true, created_at: '2026-11-17T10:00:00Z', effective_agent: null, agent_shared: null },
+      { id: 'u-luis', username: 'luis', display_name: 'Luis', role: 'member', agent: null, allowed_agents: null, is_active: true, created_at: '2026-11-17T10:00:00Z', role_id: null, effective_agent: null, agent_shared: null },
     ])
     getProfiles.mockResolvedValue([{ id: 'netflix:sito', label: 'Sito', seen_at: '2026-12-03T10:00:00Z', present: true, user: null }])
     const { el } = await mount('owner')

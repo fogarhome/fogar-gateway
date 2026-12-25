@@ -38,7 +38,7 @@ from fogar_gateway.services.authz.model import (
     Resource,
 )
 from fogar_gateway.services.authz.principal import Machine, Principal
-from fogar_gateway.services.authz.registry import ACTIONS, HA_ENTITY_ACT_DELICATE
+from fogar_gateway.services.authz.registry import ACTIONS, HA_ENTITY_ACT_DELICATE, NEVER
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import (
     ADMIN_ROLES,
@@ -53,6 +53,7 @@ logger = logging.getLogger(__name__)
 
 _ROLES: Final = frozenset(get_args(Role))
 _KINDS: Final = frozenset(get_args(ActorKind))
+_SPEAKS: Final = frozenset({"conversations.write", "conversations.stream", "openai.chat.write"})
 _CHANNELS: Final = frozenset(get_args(Channel))
 # Excepciones de la política por tipo (lo único que se cuenta y se loguea, nunca su texto).
 policy_errors: Counter[str] = Counter()
@@ -98,6 +99,8 @@ def authorize(actor: Actor, action: Action, resource: Resource | None = None) ->
         elif resource.type == "conversation":
             if not system and not _sees_conversation(actor, resource):
                 return decision("deny", "not_visible")
+            if not system and action.id in _SPEAKS and resource.owner_user_id is None and not speaks_for_home(actor):
+                return decision("deny", "insufficient_role")
         elif resource.type != "ha_entity":
             return decision("deny", "policy_error")
         elif resource.override == "blocked":
@@ -138,6 +141,13 @@ def authorize(actor: Actor, action: Action, resource: Resource | None = None) ->
     return decision("confirm")  # un acto sensible: el mismo llamante repite con `confirm: true`
 
 
+def speaks_for_home(actor: Actor) -> bool:
+    """¿Puede hablar en una conversación del hogar? Allí el agente actúa como un miembro, también
+    cuando ya no se sabe quién lo pidió (una tarea programada) o cuando el mensaje se suma al turno de
+    otro: quien no puede tocar la casa la lee, pero no escribe."""
+    return actor.actions is None or {"ha.home.read", "ha.entity.act"} <= actor.actions
+
+
 def _sees_conversation(actor: Actor, resource: Resource) -> bool:
     """`visible_to`: las del hogar las ve toda persona o aparato de ese hogar; una privada, solo su
     dueño (ni un admin). Con los agentes limitados, además, la de un agente que no puede usar no
@@ -157,7 +167,10 @@ def usable_levels(actor: Actor) -> list[Level]:
     """Los niveles que `actor` puede usar por HTTP (para `/auth/me`: el panel no calcula «admin»).
     Uno está si no se deniega ninguna de sus acciones (un acto sensible pide confirmar, pero se puede
     hacer): `manage` es «es administrador» para el panel y las apps, y con una acción suelta no lo es."""
-    denied = {a.level for a in ACTIONS.values() if safe_authorize(actor, a).effect == "deny"}
+    denied = {
+        a.level for a in ACTIONS.values()
+        if a.id not in NEVER and safe_authorize(actor, a).effect == "deny"
+    }
     return [level for level in LEVELS if level not in denied]
 
 

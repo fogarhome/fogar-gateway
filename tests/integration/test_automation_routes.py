@@ -121,7 +121,7 @@ def test_unknown_paths_are_json_not_the_panel():
 
 def test_who_may_call(http, ana, admin_headers, db_engine):
     calls = [("GET", "/automations"), ("POST", "/automations"), ("DELETE", "/automations/x"),
-             ("GET", "/notices"), ("POST", "/notices/x/seen"), ("POST", "/notices/x/speech")]
+             ("GET", "/notices"), ("POST", "/notices/x/seen"), ("POST", "/notices/x/snooze"), ("POST", "/notices/x/speech")]
     for method, path in calls:
         assert http.request(method, path).status_code == 401
         r = http.request(method, path, headers=admin_headers)
@@ -200,6 +200,23 @@ def test_it_fires_reaches_events_and_is_seen_from_another_device(http, ana, sito
     assert (got["ana"][1]["notice"]["ring"], got["phone"][1]["notice"]["ring"]) == (True, False)
     assert got["ana"][3] == {"type": "notice_seen", "id": notice["id"]}
     assert got["sito"] == got["home"] == []
+
+
+def test_snooze(http, ana, sito):
+    notice = _fire(http, ana, text="pasta")
+    path, body = f"/notices/{notice['id']}/snooze", {"in_s": 600, "request_id": "s"}
+    for auth in (sito, HOME):
+        r = http.post(path, json=body, headers=auth)
+        assert (r.status_code, r.json()) == (404, {"detail": "notice_not_found"})
+    for bad in ({}, {"in_s": 600}, {"request_id": "s"}, {**body, "text": "x"}, {**body, "in_s": 0}, []):
+        r = http.post(path, json=bad, headers=ana)
+        assert (r.status_code, r.json()) == (422, {"detail": "invalid_automation"}), bad
+    r = http.post(path, json=body, headers=ana)
+    assert r.status_code == 201 and (r.json()["text"], r.json()["owner"]) == ("pasta", "person")
+    again = http.post(path, json=body, headers=ana)
+    assert (again.status_code, again.json()) == (200, r.json())
+    r = http.post(path, json={**body, "request_id": "otro"}, headers=ana)
+    assert (r.status_code, r.json()) == (409, {"detail": "notice_seen"})
 
 
 def test_speech_says_the_text_or_that_the_timer_ended(http, ana):

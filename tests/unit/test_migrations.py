@@ -752,7 +752,7 @@ def test_migration_adds_person_agents(tmp_path, monkeypatch):
         database.run_migrations()
         with engine.connect() as c:
             after = [dict(r) for r in c.execute(text(rows)).mappings()]
-            assert after == [{**r, "allowed_agents": None} for r in before]
+            assert after == [{**r, "allowed_agents": None, "role_id": None} for r in before]
         engine.dispose()
         command.downgrade(cfg, "50a0e1f0000d")
         with engine.connect() as c:
@@ -761,6 +761,32 @@ def test_migration_adds_person_agents(tmp_path, monkeypatch):
         database.run_migrations()  # y vuelve a subir
     finally:
         database.dispose_engine()
+
+
+def test_migration_adds_roles(tmp_path, monkeypatch):
+    """Nadie cambia al actualizar; un rol con gente no se borra; al volver atrás, su gente es miembro."""
+    from alembic import command
+    from sqlalchemy import text
+    from sqlalchemy.exc import IntegrityError
+
+    _point_at(monkeypatch, tmp_path / "roles.db")
+    cfg = database._alembic_config()
+    database.run_migrations()
+    engine = database.get_engine()
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO users (id, username, display_name, password_hash, is_active, created_at)"
+                       " VALUES ('u', 'u', 'U', 'x', 1, '2026-12-25')"))
+        c.execute(text("INSERT INTO roles (id, home_id, name, permissions, created_at)"
+                       " VALUES ('r', 'home', 'R', '[]', '2026-12-25')"))
+        c.execute(text("INSERT INTO memberships (user_id, home_id, role, role_id) VALUES ('u', 'home', 'member', 'r')"))
+    with pytest.raises(IntegrityError), engine.begin() as c:
+        c.execute(text("DELETE FROM roles WHERE id = 'r'"))
+    engine.dispose()
+    command.downgrade(cfg, "50a0e1f0000e")
+    with engine.connect() as c:
+        assert c.execute(text("SELECT role FROM memberships WHERE user_id = 'u'")).scalar() == "member"
+        assert "roles" not in inspect(c).get_table_names()
+        assert c.execute(text("PRAGMA foreign_key_check")).all() == []
 
 
 def test_migration_adds_automations(tmp_path, monkeypatch):

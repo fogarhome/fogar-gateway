@@ -1,0 +1,103 @@
+import type { Ref } from 'vue'
+import { ApiError } from '@/api/http'
+import type { RolePermission, RoleRow, Roles, UserRow } from '@/api/types'
+import { toast } from '@/lib/toasts'
+import type { Permission } from '@/stores/session'
+
+// Lo común de Personas y roles. Quien decide es el gateway: aquí solo se evita enseñar lo que daría 403.
+
+export const MOTIVOS: Record<string, string> = {
+  last_owner: 'Es el último dueño: el hogar siempre tiene uno. Haz dueño a otra persona antes.',
+  owner_only: 'Eso solo lo puede hacer un dueño.',
+  username_taken: 'Ese nombre de usuario ya existe.',
+  agents_not_yours: 'Solo puedes dar agentes que tú tengas.',
+  permissions_not_yours: 'Incluye permisos que tú no tienes.',
+  beyond_you: 'Puede algo que tú no: que lo haga un dueño u otro administrador.',
+  role_not_allowed: 'Tu rol no te deja hacer eso.',
+  own_role: 'Tu propio rol lo cambia otra persona.',
+  own_agents: 'Tus propios agentes los cambia otra persona.',
+  agent_required: 'Tiene los agentes limitados y no tiene ninguno asignado. Elígelo en «Agentes que puede usar».',
+  agent_not_allowed: 'El agente que la atiende tiene que ser uno de los que puede usar.',
+  owner_has_all_agents: 'Un dueño los tiene todos: no se le puede limitar.',
+  user_changed: 'Alguien acaba de cambiar a esta persona. Mira cómo ha quedado y prueba otra vez.',
+  device_changed: 'Alguien acaba de cambiar ese aparato. Prueba otra vez.',
+  role_changed: 'Alguien acaba de cambiar ese rol. Mira cómo ha quedado y prueba otra vez.',
+  role_not_found: 'Ese rol ya no existe.',
+  role_name_taken: 'Ya hay un rol con ese nombre.',
+  role_in_use: 'Hay gente con ese rol: pásala antes a otro.',
+  too_many_roles: 'Hay demasiados roles: borra alguno que no uses.',
+}
+const motivo = (e: unknown) => (e instanceof ApiError && MOTIVOS[e.message]) || 'Prueba otra vez.'
+
+/** Hace un cambio y dice cómo ha ido. */
+export async function intentar(ocupado: Ref<boolean>, cambio: () => Promise<unknown>, hecho: string): Promise<boolean> {
+  if (ocupado.value) return false
+  ocupado.value = true
+  try {
+    await cambio()
+    toast('ok', hecho)
+    return true
+  } catch (e) {
+    toast('bad', 'No he podido hacerlo', motivo(e))
+    return false
+  } finally {
+    ocupado.value = false
+  }
+}
+
+export const rolDe = (u: UserRow) => u.role_id ?? u.role
+/** Lo que se manda para dar un rol. */
+export const comoRol = (r: RoleRow) =>
+  r.builtin ? { role: r.id as UserRow['role'], role_id: null } : { role: 'member' as const, role_id: r.id }
+
+export const enumerar = (a: string[]) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} y ${a.at(-1)}`)
+const nombres = (ids: Permission[], todos: RolePermission[]) =>
+  enumerar(todos.filter((p) => ids.includes(p.id)).map((p) => p.label.replace(/^./, (c) => c.toLowerCase())))
+
+export function puede(r: RoleRow | undefined, todos: RolePermission[]): string {
+  if (!r?.permissions.length) return 'Solo puede entrar y ver su cuenta.'
+  return r.permissions.length === todos.length ? 'Puede hacerlo todo.' : `Puede ${nombres(r.permissions, todos)}.`
+}
+
+/** «Gana: … Pierde: …», o nada si queda igual. */
+export function diferencia(antes: Permission[], ahora: Permission[], todos: RolePermission[]): string {
+  const gana = nombres(ahora.filter((p) => !antes.includes(p)), todos)
+  const pierde = nombres(antes.filter((p) => !ahora.includes(p)), todos)
+  return [gana && `Gana: ${gana}.`, pierde && `Pierde: ${pierde}.`].filter(Boolean).join(' ')
+}
+
+/** Da o quita un permiso; al quitarlo se van los que lo necesitan. */
+export function alternar(ids: Permission[], id: Permission, si: boolean, todos: RolePermission[]): Permission[] {
+  let quedan = si ? [...ids, id] : ids.filter((p) => p !== id)
+  for (const p of todos) if (p.requires && !quedan.includes(p.requires)) quedan = quedan.filter((x) => x !== p.id)
+  return todos.filter((p) => quedan.includes(p.id)).map((p) => p.id)
+}
+
+/** Quien mira la pantalla y qué puede tocar. */
+export class Yo {
+  constructor(
+    readonly id: string | undefined,
+    readonly dueno: boolean,
+    readonly permisos: Permission[],
+    readonly agentes: string[] | null,
+    readonly datos: Roles,
+  ) {}
+  tiene = (p: Permission) => this.permisos.includes(p)
+  rol = (id: string) => this.datos.roles.find((r) => r.id === id)
+  private llega = (r: RoleRow | undefined) => this.dueno || Boolean(r?.permissions.every(this.tiene))
+  /** Nadie toca a quien puede más que él; a un dueño, solo otro. */
+  toca = (u: UserRow) =>
+    this.dueno ||
+    (u.role !== 'owner' &&
+      this.llega(this.rol(rolDe(u))) &&
+      (this.agentes === null || Boolean(u.allowed_agents?.every((a) => this.agentes!.includes(a)))))
+  /** A un administrador solo le cambia el rol o lo quita un dueño. */
+  quita = (u: UserRow) => u.id !== this.id && this.toca(u) && (this.dueno || u.role !== 'admin')
+  /** Los roles que puede dar; sin el permiso de roles, solo añade miembros. */
+  daRoles = () =>
+    this.datos.roles.filter((r) =>
+      r.id === 'owner' ? this.dueno : this.llega(r) && (this.tiene('roles') || r.id === 'member'),
+    )
+  editaRol = (r: RoleRow, miRol: string | undefined) =>
+    this.tiene('roles') && r.id !== 'owner' && r.id !== miRol && this.llega(r) && (this.dueno || r.id !== 'admin')
+}

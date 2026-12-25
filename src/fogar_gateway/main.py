@@ -33,6 +33,7 @@ from fogar_gateway.api.openai_routes import router as openai_router
 from fogar_gateway.api.pairing_routes import INSTANCE_ID
 from fogar_gateway.api.pairing_routes import admin_router as pairing_admin_router
 from fogar_gateway.api.pairing_routes import public_router as pairing_public_router
+from fogar_gateway.api.role_routes import router as role_router
 from fogar_gateway.api.routes import router as stream_router
 from fogar_gateway.api.system_routes import router as system_router
 from fogar_gateway.api.tools_routes import prune_calls_loop
@@ -511,7 +512,8 @@ app.include_router(health_router)  # HTTP /healthz, /ready
 app.include_router(auth_router)  # HTTP /auth/* (M20)
 app.include_router(system_router)  # HTTP /system/* (5.0)
 app.include_router(config_router)  # HTTP /system/config/voice, /system/restart (dashboard voice settings)
-app.include_router(home_router)  # HTTP /home, /home/users, /home/devices (5.0)
+app.include_router(home_router)
+app.include_router(role_router)  # HTTP /home, /home/users, /home/devices (5.0)
 app.include_router(announce_router)  # HTTP /home/devices/{id}/say (#471)
 app.include_router(vocabulary_router)  # HTTP /me/vocabulary*, /homes/{id}/vocabulary* (G1)
 app.include_router(ha_home_router)  # HTTP /home/ha (#462, copia de la casa de HA)

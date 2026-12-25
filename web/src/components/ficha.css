@@ -1,0 +1,144 @@
+/* La ficha de una persona o de un rol (Personas y roles). */
+.ficha {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+  min-width: 0;
+  max-width: 720px;
+}
+.ficha > .campo {
+  max-width: 380px;
+}
+.nombre {
+  margin: 0;
+  font: 600 24px/1.2 var(--font-texto);
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+  outline: none;
+}
+section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+h3 {
+  margin: 0;
+  font: 600 15px/1.4 var(--font-texto);
+}
+p {
+  margin: 0;
+}
+.fuerte {
+  font-weight: 550;
+}
+label.campo {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 380px;
+  font-size: 14px;
+  font-weight: 550;
+}
+select {
+  height: 44px;
+  width: 100%;
+  padding: 0 12px;
+  border-radius: var(--radio-nodo);
+  border: 1px solid var(--veta);
+  background: var(--noche);
+  color: var(--hueso);
+  font-size: 15px;
+}
+.fila {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.clave {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 380px;
+}
+ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 48px;
+  border-top: 1px solid var(--veta);
+}
+li:first-child {
+  border-top: 0;
+}
+li span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+small {
+  font-size: 13px;
+  color: var(--hueso-tenue);
+}
+.permiso {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  min-height: 56px;
+  padding: 9px 0;
+  border-top: 1px solid var(--veta);
+  cursor: pointer;
+}
+.permiso:first-child {
+  border-top: 0;
+}
+.permiso.fijo {
+  cursor: default;
+}
+.permiso small {
+  display: block;
+}
+.permiso input {
+  position: relative;
+  flex: none;
+  width: 44px;
+  height: 26px;
+  margin: 0;
+  appearance: none;
+  border-radius: 99px;
+  background: var(--veta);
+  cursor: inherit;
+  transition: background-color var(--t-rapido) ease;
+}
+.permiso input::after {
+  content: '';
+  position: absolute;
+  inset: 3px auto 3px 3px;
+  width: 20px;
+  border-radius: 99px;
+  background: var(--hueso-tenue);
+  transition:
+    transform var(--t-rapido) var(--ease-out),
+    background-color var(--t-rapido) ease;
+}
+.permiso input:checked {
+  background: var(--hueso);
+}
+.permiso input:checked::after {
+  transform: translateX(18px);
+  background: var(--noche);
+}
+.permiso input:disabled {
+  opacity: 0.42;
+}
+@media (prefers-reduced-motion: reduce) {
+  .permiso input,
+  .permiso input::after {
+    transition: none;
+  }
+}

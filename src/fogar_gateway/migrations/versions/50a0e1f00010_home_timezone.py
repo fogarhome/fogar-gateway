@@ -4,7 +4,7 @@ La zona horaria del hogar (nombre IANA). NULL = sin elegir: el día de las conve
 con la hora del servidor.
 
 Revision ID: 50a0e1f00010
-Revises: 50a0e1f0000e
+Revises: 50a0e1f0000f
 Create Date: 2026-12-25
 """
 from typing import Sequence, Union
@@ -14,7 +14,7 @@ import sqlmodel
 from alembic import op
 
 revision: str = '50a0e1f00010'
-down_revision: Union[str, None] = '50a0e1f0000e'
+down_revision: Union[str, None] = '50a0e1f0000f'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.25.0](https://github.com/fogarhome/fogar-gateway/compare/v5.24.0...v5.25.0) (2026-12-25)
+
+### Features
+
+* **roles:** roles propios, y Personas para gestionarlos ([#609](https://github.com/fogarhome/fogar-gateway/issues/609)) ([818bae0](https://github.com/fogarhome/fogar-gateway/commit/818bae080cf7d971144a913c46a03aa7d76456e0)), references [#607](https://github.com/fogarhome/fogar-gateway/issues/607) [#608](https://github.com/fogarhome/fogar-gateway/issues/608) [#610](https://github.com/fogarhome/fogar-gateway/issues/610) [#611](https://github.com/fogarhome/fogar-gateway/issues/611) [#617](https://github.com/fogarhome/fogar-gateway/issues/617) [#389](https://github.com/fogarhome/fogar-gateway/issues/389)
+
 ## [5.24.0](https://github.com/fogarhome/fogar-gateway/compare/v5.23.0...v5.24.0) (2026-12-25)
 
 ### Features
