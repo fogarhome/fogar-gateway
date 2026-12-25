@@ -327,6 +327,9 @@ def _update(
         if "is_active" in patch:
             user.is_active = patch["is_active"]
         role_changed = "role" in patch and patch["role"] != m.role
+        # Un dueño los tenía todos: al dejar de serlo se eligen, como al dar de alta.
+        if role_changed and m.role == OWNER and "allowed_agents" not in patch:
+            raise HTTPException(status_code=422, detail="choose_agents")
         delta: dict[str, Any] = {}
         if role_changed:
             delta = {"was_role": m.role, "role": patch["role"]}
@@ -347,12 +350,9 @@ def _update(
         if "allowed_agents" in patch:
             _check_person_agents(m.role, m.agent, patch["allowed_agents"])
             agents = patch["allowed_agents"]
-            if m.role != OWNER:  # la de un dueño no cuenta: se conserva por si deja de serlo
-                m.allowed_agents = None if agents is None else json.dumps(agents)
+            m.allowed_agents = None if agents is None else json.dumps(agents)
         elif "agent" in patch or role_changed:
             _check_person_agents(m.role, m.agent, _agents_of(m))
-        if role_changed and _agents_of(m) != had:  # deja de ser dueño: vuelve a valer su lista
-            delta |= {"was_agents": _agents_text(had), "agents": _agents_text(_agents_of(m))}
         session.add(user)
         session.add(m)
         add_audit(session, actor, decision, resource_type="person", resource_id=user_id, detail=delta)

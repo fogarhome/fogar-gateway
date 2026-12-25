@@ -353,17 +353,25 @@ def test_two_changes_at_once_do_not_give_back_a_removed_agent(client, db_engine,
     assert (row.effect, row.user_id, row.resource_id) == ("deny", world.ids["admi"], ana)
 
 
-def test_the_list_survives_being_an_owner(client, db_engine, world):
+def test_an_owner_who_stops_being_one_needs_their_agents(client, db_engine, world):
     url = f"/home/users/{world.ids['ana']}"
-    for body in ({"allowed_agents": ["a"], "agent": "a"}, {"role": "owner"}, {"allowed_agents": None}):
+    # Da igual lo que tuviera antes de ser dueña: se elige otra vez.
+    for body in ({"allowed_agents": ["a"], "agent": "a"}, {"role": "owner"}):
         assert client.patch(url, json=body, headers=world.sito).status_code == 200
     r = client.patch(url, json={"role": "member"}, headers=world.sito)
-    assert r.status_code == 200 and r.json()["allowed_agents"] == ["a"]
+    assert (r.status_code, r.json()["detail"]) == (422, "choose_agents")
+    rows = {u["username"]: u for u in client.get("/home/users", headers=world.sito).json()}
+    assert rows["ana"]["role"] == "owner"  # no se ha cambiado nada
+    r = client.patch(url, json={"role": "member", "allowed_agents": ["main"], "agent": "main"}, headers=world.sito)
+    assert r.status_code == 200 and r.json()["allowed_agents"] == ["main"]
     with Session(db_engine) as s:
         rows = s.exec(select(AuditEventRecord).where(AuditEventRecord.action == "home.users.update")).all()
     assert json.loads(rows[-1].detail) == {
-        "was_role": "owner", "role": "member", "was_agents": "*", "agents": "a"
+        "was_role": "owner", "role": "member", "was_agents": "*", "agents": "main"
     }
+    assert client.patch(url, json={"role": "owner"}, headers=world.sito).status_code == 200
+    r = client.patch(url, json={"role": "admin", "allowed_agents": None}, headers=world.sito)  # todos, dicho
+    assert r.status_code == 200 and r.json()["allowed_agents"] is None
 
 
 def test_a_device_pinned_to_a_lost_agent_uses_the_persons(client, db_engine, world):

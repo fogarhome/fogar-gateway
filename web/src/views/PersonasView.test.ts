@@ -2,6 +2,7 @@ import { createPinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick } from 'vue'
 import type { ClientResponse, Home, UserRow } from '@/api/types'
+import { useSessionStore } from '@/stores/session'
 import PersonasView from './PersonasView.vue'
 
 vi.mock('@/api/admin', () => ({
@@ -35,12 +36,17 @@ const home = (notify: string | null): Home => ({ id: 'h', name: 'Casa', agent: n
 
 async function mount() {
   const el = document.createElement('div')
-  createApp(PersonasView).use(createPinia()).mount(el)
+  const pinia = createPinia()
+  createApp(PersonasView).use(pinia).mount(el)
   await flush()
   const select = [...el.querySelectorAll('label')]
     .find((l) => l.textContent?.includes('Avisos del hogar en…'))
     ?.querySelector('select') as HTMLSelectElement
-  return { el, select }
+  const soyDueno = async () => {
+    useSessionStore(pinia).user = { id: 'yo', username: 'yo', display_name: 'Yo', role: 'owner' }
+    await flush()
+  }
+  return { el, select, soyDueno }
 }
 const flush = async () => {
   for (let i = 0; i < 8; i++) await nextTick()
@@ -179,6 +185,35 @@ describe('PersonasView: agentes de cada persona', () => {
     await flush()
     expect(document.activeElement?.id).toBe('agentes-u1')
     el.remove()
+  })
+
+  it('bajar a un dueño pide sus agentes y lo guarda todo junto; cancelar no cambia nada', async () => {
+    admin.listUsers.mockResolvedValue([{ ...user('u1', 'Ana'), role: 'owner' }])
+    admin.updateUser.mockResolvedValue(user('u1', 'Ana'))
+    const { el, soyDueno } = await mount()
+    await soyDueno()
+    const rol = () => el.querySelector<HTMLSelectElement>('#rol-u1')!
+    const bajar = async () => {
+      rol().value = 'member'
+      rol().dispatchEvent(new Event('change'))
+      await flush()
+    }
+    const guardar = async () => {
+      el.querySelector('.edicion form')!.dispatchEvent(new Event('submit'))
+      await flush()
+    }
+    await bajar()
+    await guardar()
+    expect(el.textContent).toContain('Elige qué agentes puede usar.')
+    boton(el, 'Cancelar').click()
+    await flush()
+    expect(rol().value).toBe('owner')
+    expect(admin.updateUser).not.toHaveBeenCalled()
+    await bajar()
+    await pulsar(opcion(el, 'Solo estos'))
+    await pulsar(opcion(el, 'joan'))
+    await guardar()
+    expect(admin.updateUser).toHaveBeenCalledWith('u1', { role: 'member', allowed_agents: ['joan'], agent: 'joan' })
   })
 
   it('sin la lista de agentes no se puede limitar a nadie', async () => {

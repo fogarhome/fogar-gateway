@@ -33,7 +33,7 @@ const MOTIVOS: Record<string, string> = {
   username_taken: 'Ese nombre de usuario ya existe.',
   agents_not_yours: 'Solo puedes dar agentes que tú tengas.',
   own_agents: 'Tus propios agentes los cambia otro administrador o el dueño.',
-  agent_required: 'Tiene los agentes limitados y no tiene ninguno asignado. Cámbiale el rol con «fogar-gw users edit», que deja elegirlo a la vez.',
+  agent_required: 'Tiene los agentes limitados y no tiene ninguno asignado. Elígelo en «Agentes».',
   agent_not_allowed: 'El agente que la atiende tiene que ser uno de los que puede usar.',
   owner_has_all_agents: 'Un dueño los tiene todos: no se le puede limitar.',
   user_changed: 'Alguien acaba de cambiar a esta persona. Mira cómo ha quedado y prueba otra vez.',
@@ -111,12 +111,15 @@ async function cambiar(u: UserRow, cambio: Parameters<typeof updateUser>[1], hec
 const editando = ref<string | null>(null)
 const susAgentes = ref<string[] | null | undefined>(null)
 const suAgente = ref<string | null>(null)
+const rolNuevo = ref<UserRole | null>(null) // un dueño que va a dejar de serlo: se guarda con sus agentes
 const susPrevios = ref<string[]>([]) // como al abrir: lo que se guarda es siempre lo que se ve
 const agentesError = ref<string | null>(null)
 const SIN_AGENTES = 'Marca al menos un agente.'
+const ELIGE = 'Elige qué agentes puede usar.'
 
 function editarAgentes(u: UserRow): void {
   editando.value = editando.value === u.id ? null : u.id
+  rolNuevo.value = null
   if (!agentesMios.value?.length) void cargarAgentes()
   susAgentes.value = u.allowed_agents
   susPrevios.value = u.allowed_agents ?? []
@@ -124,22 +127,34 @@ function editarAgentes(u: UserRow): void {
   agentesError.value = null
 }
 async function guardarAgentes(u: UserRow): Promise<void> {
-  const lista = susAgentes.value ?? null
-  agentesError.value = lista && !lista.length ? SIN_AGENTES : null
-  if (agentesError.value) return
-  const cambio = lista ? { allowed_agents: lista, agent: suAgente.value } : { allowed_agents: null }
+  const lista = susAgentes.value
+  agentesError.value = lista === undefined ? ELIGE : lista && !lista.length ? SIN_AGENTES : null
+  if (lista === undefined || agentesError.value) return
+  const cambio = {
+    ...(rolNuevo.value ? { role: rolNuevo.value } : {}),
+    ...(lista ? { allowed_agents: lista, agent: suAgente.value } : { allowed_agents: null }),
+  }
   if (await cambiar(u, cambio, `Agentes de «${u.display_name}» guardados`)) cerrarAgentes(u)
 }
 // Al cerrar, el foco vuelve al botón que lo abrió.
 function cerrarAgentes(u: UserRow): void {
   editando.value = null
-  void nextTick(() => document.getElementById(`agentes-${u.id}`)?.focus())
+  rolNuevo.value = null
+  void nextTick(() => (document.getElementById(`agentes-${u.id}`) ?? document.getElementById(`rol-${u.id}`))?.focus())
 }
 function cambiarRol(u: UserRow, role: UserRole): void {
-  // Un dueño los tenía todos: al dejar de serlo hay que saberlo, no descubrirlo.
-  const hecho =
-    u.role === 'owner' && role !== 'owner' ? 'Rol cambiado. Mira en «Agentes» cuáles puede usar ahora' : 'Rol cambiado'
-  void cambiar(u, { role }, hecho)
+  if (u.role !== 'owner') {
+    void cambiar(u, { role }, 'Rol cambiado')
+    return
+  }
+  // Un dueño los tenía todos: al dejar de serlo se eligen, y se guarda todo junto.
+  if (role === 'owner') return cerrarAgentes(u)
+  if (rolNuevo.value === null || editando.value !== u.id) {
+    editando.value = null
+    editarAgentes(u)
+    susAgentes.value = undefined
+  }
+  rolNuevo.value = role
 }
 const puedeUsar = (u: UserRow) =>
   u.allowed_agents === null ? 'puede usar todos' : u.allowed_agents.length ? `solo ${u.allowed_agents.join(', ')}` : 'no puede usar ninguno'
@@ -182,7 +197,7 @@ async function crear(): Promise<void> {
   altaError.value = null
   const agentes = rol.value === 'owner' ? null : nuevosAgentes.value
   altaAgentesError.value =
-    agentes === undefined ? 'Elige qué agentes puede usar.' : agentes && !agentes.length ? SIN_AGENTES : null
+    agentes === undefined ? ELIGE : agentes && !agentes.length ? SIN_AGENTES : null
   if (agentes === undefined || altaAgentesError.value) return
   creando.value = true
   try {
@@ -273,7 +288,8 @@ async function crear(): Promise<void> {
             <td role="cell">
               <select
                 v-if="tocable(u) && u.id !== session.user?.id"
-                :value="u.role"
+                :id="`rol-${u.id}`"
+                :value="editando === u.id && rolNuevo ? rolNuevo : u.role"
                 :aria-label="`Rol de ${u.display_name}`"
                 :disabled="ocupado === u.id"
                 @change="cambiarRol(u, ($event.target as HTMLSelectElement).value as UserRole)"
@@ -315,9 +331,12 @@ async function crear(): Promise<void> {
               </template>
             </td>
           </tr>
-          <tr v-if="editando === u.id && u.role !== 'owner'" role="row" class="edicion">
+          <tr v-if="editando === u.id && (u.role !== 'owner' || rolNuevo)" role="row" class="edicion">
             <td role="cell" colspan="5">
               <form :aria-label="`Agentes de ${u.display_name}`" @submit.prevent="guardarAgentes(u)">
+                <p v-if="rolNuevo" role="status">
+                  {{ u.display_name }} dejará el rol de dueño. Elige qué agentes puede usar y guarda.
+                </p>
                 <AgentesPersona
                   v-model:agentes="susAgentes"
                   v-model:atiende="suAgente"
