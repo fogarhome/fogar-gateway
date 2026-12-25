@@ -85,6 +85,7 @@ from fogar_gateway.services.mdns import (
     select_addresses,
     uvicorn_listen,
 )
+from fogar_gateway.services.notice_speaker import NoticeSpeaker
 from fogar_gateway.services.openclaw.client import OpenClawClient
 from fogar_gateway.services.openclaw.dispatcher import FrameDispatcher
 from fogar_gateway.services.openclaw.models import OrchestratorAccess
@@ -92,7 +93,6 @@ from fogar_gateway.services.openclaw.reconnecting import ReconnectingOpenClawCli
 from fogar_gateway.services.openclaw.registry import ClientRegistry, TurnRegistry
 from fogar_gateway.services.pairing import PairingStore
 from fogar_gateway.services.plugin_updates import PluginUpdates
-from fogar_gateway.services.notice_speaker import NoticeSpeaker
 from fogar_gateway.services.presence import DevicePresence
 from fogar_gateway.services.reconnection import (
     ConnectionState,

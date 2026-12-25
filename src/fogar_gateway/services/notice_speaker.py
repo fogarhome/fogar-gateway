@@ -122,9 +122,12 @@ class NoticeSpeaker:
             return False
         notice = pending[0]
         heard: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
-        if not session.announce(
-            spoken_text(notice), on_done=lambda ok: heard.done() or heard.set_result(ok), muted_ok=True
-        ):
+
+        def on_done(ok: bool) -> None:
+            if not heard.done():  # cancelada al apagar mientras sonaba
+                heard.set_result(ok)
+
+        if not session.announce(spoken_text(notice), on_done=on_done, muted_ok=True):
             return False
         ok = await heard
         logger.info("notices: dicho client_id=%s id=%s heard=%s", client_id, notice.id, ok)
