@@ -46,6 +46,8 @@ _STATUS = {
     "in_the_past": status.HTTP_422_UNPROCESSABLE_CONTENT,
     "timezone_not_set": status.HTTP_409_CONFLICT,
     "automations_limit": status.HTTP_409_CONFLICT,
+    "notice_not_found": status.HTTP_404_NOT_FOUND,
+    "notice_seen": status.HTTP_409_CONFLICT,
 }
 
 
@@ -75,6 +77,18 @@ def _not_found(what: str) -> HTTPException:
     return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{what}_not_found")
 
 
+async def _order(request: Request) -> tuple[dict[str, Any], str]:
+    """El cuerpo y su `request_id`, leídos a mano: cualquier fallo es `invalid_automation`."""
+    try:
+        body = await request.json()
+    except (ValueError, RecursionError):
+        body = None
+    request_id = body.pop("request_id", None) if isinstance(body, dict) else None
+    if not isinstance(request_id, str) or not _ID.fullmatch(request_id):
+        raise _error("invalid_automation")
+    return body, request_id
+
+
 def _timezone(caller: Caller = Depends(_reader)) -> str | None:
     with Session(get_engine()) as session:
         home = session.get(HomeRecord, caller.device.home_id)
@@ -102,16 +116,8 @@ async def create_automation(
     caller: Caller = Depends(_writer),
     actor: Actor = Depends(current_actor),
 ) -> dict[str, Any]:
-    """El cuerpo se lee a mano: cualquier fallo suyo es `invalid_automation`."""
-    try:
-        body = await request.json()
-    except (ValueError, RecursionError):
-        body = None
-    if not isinstance(body, dict):
-        raise _error("invalid_automation")
-    request_id, chosen = body.pop("request_id", None), body.pop("conversation", None)
-    if not isinstance(request_id, str) or not _ID.fullmatch(request_id):
-        raise _error("invalid_automation")
+    body, request_id = await _order(request)
+    chosen = body.pop("conversation", None)
     device = caller.device
     owner = device.user_id
     if chosen is not None:
@@ -166,6 +172,30 @@ async def notice_seen(
         Viewer.of(device), notice_id, user_id=device.user_id, client_id=device.id
     ):
         raise _not_found("notice")
+
+
+@router.post(
+    "/notices/{notice_id}/snooze", status_code=status.HTTP_201_CREATED,
+    dependencies=[gate("automations.write")],
+)
+async def snooze_notice(
+    notice_id: ConversationIdPath, request: Request, response: Response,
+    caller: Caller = Depends(_writer),
+) -> dict[str, Any]:
+    body, request_id = await _order(request)
+    if set(body) != {"in_s"}:
+        raise _error("invalid_automation")
+    device = caller.device
+    try:
+        row, created = await _service(request).snooze(
+            Viewer.of(device), notice_id, body["in_s"], user_id=device.user_id, client_id=device.id,
+            request_key=f"snooze:{device.id}:{notice_id}:{request_id}",
+        )
+    except AutomationError as e:
+        raise _error(e.code) from None
+    if not created:
+        response.status_code = status.HTTP_200_OK
+    return view_automation(row, device.id)
 
 
 @router.post("/notices/{notice_id}/speech", dependencies=[gate("notices.write")])

@@ -16,7 +16,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, Final, cast
 from uuid import uuid4
@@ -69,8 +69,8 @@ _now: Callable[[], datetime] = lambda: datetime.now(UTC)  # noqa: E731 — los t
 
 
 class AutomationError(Exception):
-    """No se crea. `code`: `invalid_automation`, `in_the_past`, `timezone_not_set` o
-    `automations_limit`; nunca lo que se mandó."""
+    """No se crea. `code`: `invalid_automation`, `in_the_past`, `timezone_not_set`,
+    `automations_limit` o, al posponer, `notice_not_found` y `notice_seen`; nunca lo que se mandó."""
 
     def __init__(self, code: str) -> None:
         super().__init__(code)
@@ -258,6 +258,35 @@ def _first_at(spec: _Spec, zone: ZoneInfo | None, now: datetime) -> datetime:
     return at
 
 
+def _insert(
+    session: Session, spec: _Spec, *, home_id: str, owner_user_id: str | None,
+    created_by_user_id: str | None, client_id: str | None, conversation_id: str | None,
+    request_key: str,
+) -> AutomationRow:
+    """Mira la hora y el cupo de su dueño, la añade y guarda la transacción entera."""
+    now = _now()
+    home = session.get(HomeRecord, home_id)
+    at = _first_at(spec, load_zone(home.timezone if home else None), now)
+    active = session.exec(
+        select(func.count()).select_from(AutomationRecord).where(
+            AutomationRecord.home_id == home_id,
+            AutomationRecord.owner_user_id == owner_user_id,
+            AutomationRecord.status == "active",
+        )
+    ).one()
+    if active >= MAX_ACTIVE:
+        raise AutomationError("automations_limit")
+    record = AutomationRecord(
+        home_id=home_id, owner_user_id=owner_user_id, created_by_user_id=created_by_user_id,
+        client_id=client_id, conversation_id=conversation_id, kind=spec.kind, text=spec.text,
+        duration_s=spec.in_s, local_time=spec.local.isoformat() if spec.local is not None else None,
+        days=",".join(spec.days), next_at=at, request_key=request_key, created_at=now,
+    )
+    session.add(record)
+    session.commit()
+    return _automation_rows(session, AutomationRecord.id == record.id)[0]
+
+
 # -- lectura ----------------------------------------------------------------------------
 
 
@@ -372,29 +401,12 @@ class Automations:
                 known = _automation_rows(session, AutomationRecord.request_key == request_key)
                 if known:
                     return known[0], False
-                now = _now()
-                home = session.get(HomeRecord, home_id)
-                at = _first_at(spec, load_zone(home.timezone if home else None), now)
-                active = session.exec(
-                    select(func.count()).select_from(AutomationRecord).where(
-                        AutomationRecord.home_id == home_id,
-                        AutomationRecord.owner_user_id == owner_user_id,
-                        AutomationRecord.status == "active",
-                    )
-                ).one()
-                if active >= MAX_ACTIVE:
-                    raise AutomationError("automations_limit")
-                record = AutomationRecord(
+                row = _insert(
+                    session, spec,
                     home_id=home_id, owner_user_id=owner_user_id,
                     created_by_user_id=created_by_user_id, client_id=client_id,
-                    conversation_id=conversation_id, kind=spec.kind, text=spec.text,
-                    duration_s=spec.in_s,
-                    local_time=spec.local.isoformat() if spec.local is not None else None,
-                    days=",".join(spec.days), next_at=at, request_key=request_key, created_at=now,
+                    conversation_id=conversation_id, request_key=request_key,
                 )
-                session.add(record)
-                session.commit()
-                row = _automation_rows(session, AutomationRecord.id == record.id)[0]
             # Desde aquí: si quien llama se corta (el tope de una herramienta), el reloj se entera igual.
             loop.call_soon_threadsafe(self._changed, row)
             return row, True
@@ -493,12 +505,50 @@ class Automations:
 
         found, row = await asyncio.to_thread(write)
         if row is not None:
-            seen = row
-            self._events.publish_seen_by(
-                lambda client, _: Viewer.of(client).sees(seen),
-                lambda _: {"type": "notice_seen", "id": seen.id},
-            )
+            self._seen(row)
         return found
+
+    async def snooze(
+        self, viewer: Viewer, notice_id: str, in_s: Any, *,
+        user_id: str | None, client_id: str | None, request_key: str,
+    ) -> tuple[AutomationRow, bool]:
+        """Marca el aviso como visto y crea otra igual, de una sola vez, para dentro de `in_s`: todo o
+        nada. De quién es no cambia; quien pospone es quien la crea. Como `create` con lo repetido."""
+        timer = _parse({"kind": "timer", "in_s": in_s})
+        loop = asyncio.get_running_loop()
+
+        def write() -> tuple[AutomationRow, bool]:
+            with Session(get_engine()) as session:
+                write_lock(session)
+                # Antes que nada: el reintento encuentra el aviso ya visto.
+                known = _automation_rows(session, AutomationRecord.request_key == request_key)
+                if known and viewer.sees(known[0]):
+                    return known[0], False
+                rows = _notice_rows(session, NoticeRecord.id == notice_id)
+                if not rows or not viewer.sees(rows[0]):
+                    raise AutomationError("notice_not_found")
+                notice = session.get_one(NoticeRecord, notice_id)
+                if notice.seen_at is not None:
+                    raise AutomationError("notice_seen")
+                notice.seen_at = _now()
+                notice.seen_by_user_id, notice.seen_by_client_id = user_id, client_id
+                row = _insert(
+                    session, replace(timer, kind=notice.kind, text=notice.text),
+                    home_id=notice.home_id, owner_user_id=notice.owner_user_id,
+                    created_by_user_id=user_id, client_id=client_id,
+                    conversation_id=notice.conversation_id, request_key=request_key,
+                )
+            loop.call_soon_threadsafe(self._seen, rows[0])
+            loop.call_soon_threadsafe(self._changed, row)
+            return row, True
+
+        return await asyncio.to_thread(write)
+
+    def _seen(self, row: NoticeRow) -> None:
+        self._events.publish_seen_by(
+            lambda client, _: Viewer.of(client).sees(row),
+            lambda _: {"type": "notice_seen", "id": row.id},
+        )
 
     def _changed(self, *rows: AutomationRow) -> None:
         self._wake.set()
