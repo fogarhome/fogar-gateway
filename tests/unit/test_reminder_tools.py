@@ -18,9 +18,17 @@ from fogar_gateway.db.models import (
 from fogar_gateway.services import reminder_tools as rt
 from fogar_gateway.services.authz import Actor
 from fogar_gateway.services.automations import MAX_ACTIVE, TEXT_MAX, Automations
-from fogar_gateway.services.conversations import Conversation
+from fogar_gateway.services.conversations import Conversation, ConversationIndex
 from fogar_gateway.services.events import EventHub
-from fogar_gateway.services.tools.calls import MAX_RESULT_BYTES, ToolFailure, _result_size
+from fogar_gateway.services.tools import calls as calls_mod
+from fogar_gateway.services.tools import store as tools_store
+from fogar_gateway.services.tools.calls import (
+    MAX_RESULT_BYTES,
+    PluginCall,
+    ToolCalls,
+    ToolFailure,
+    _result_size,
+)
 from fogar_gateway.services.tools.catalog import (
     CatalogInvalid,
     GatewayCall,
@@ -28,6 +36,7 @@ from fogar_gateway.services.tools.catalog import (
     parse_catalog,
     validate_args,
 )
+from fogar_gateway.services.tools.plugin_link import PluginLink
 
 ANA = Conversation("c-ana", "ana-mac", "main", "k-ana", "created", None, "home", "ana")
 BEA = Conversation("c-bea", "bea-mac", "main", "k-bea", "created", None, "home", "bea")
@@ -167,3 +176,38 @@ def test_the_family_is_the_gateways_and_its_schemas_take_the_contract():
     assert validate_args(rt.SET.input_schema, ok)
     for bad in ({"owner": "bea"}, {"conversation": "c-bea"}, {"days": ["lunes"]}, {"in_s": 0}):
         assert not validate_args(rt.SET.input_schema, ok | bad)
+
+
+def test_the_family_is_only_offered_to_a_plugin_that_knows_it():
+    catalog = ToolCatalog()
+    rt.register(catalog, None)  # type: ignore[arg-type]
+    link = PluginLink(None, None, catalog, ConversationIndex())  # type: ignore[arg-type]
+    names = {"reminder_set", "reminder_list", "reminder_cancel"}
+    for known, offered in (
+        ({"tv": frozenset({"tv_state"})}, set()),  # un plugin anterior
+        ({"reminders": frozenset(names)}, names),
+    ):
+        link._known = known
+        assert {t["name"] for t in link._catalog_payload()["tools"]} == offered
+
+
+async def test_a_call_from_the_plugin_sets_it_for_the_owner_of_the_conversation(
+    db, service, monkeypatch
+):
+    monkeypatch.setattr(tools_store, "record_call", lambda **kw: None)
+
+    async def no_audit(*a, **kw):
+        return None
+
+    monkeypatch.setattr(calls_mod, "audit", no_audit)
+    catalog = ToolCatalog()
+    rt.register(catalog, service)
+    index = SimpleNamespace(get={"k-ana": ANA}.get)
+    calls = ToolCalls(catalog, SimpleNamespace(device=lambda cid: None), index)
+    timer = {"kind": "timer", "in_s": 600}
+    for args, ok in ((timer, True), (timer, True), (timer | {"owner": "bea"}, False)):
+        result = await calls.handle(
+            PluginCall("p-1", "reminder_set", args, "k-ana", "main", "r1", "tc-1"))
+        assert result.ok is ok
+    with Session(db) as s:
+        assert [row.owner_user_id for row in s.exec(select(AutomationRecord))] == ["ana"]
