@@ -38,6 +38,7 @@ COMMANDS: dict[str, tuple[str, str]] = {
     "restart": ("fogar_gateway.cli.service:restart", "Reinicia el servicio."),
     "token": ("fogar_gateway.cli.token:token", "El token de administración (CLI y recuperación), solo en una terminal."),
     "users": ("fogar_gateway.cli.users:users", "Gestiona las personas del hogar."),
+    "roles": ("fogar_gateway.cli.roles:roles", "Qué puede hacer cada rol; crea los tuyos."),
     "uninstall": ("fogar_gateway.cli.service:uninstall", "Quita el servicio (con --purge, también los datos)."),
     "version": ("fogar_gateway.cli.version:version", "Versión de la CLI y del gateway."),
 }
@@ -45,7 +46,7 @@ COMMANDS: dict[str, tuple[str, str]] = {
 
 SECTIONS: list[tuple[str, list[str]]] = [
     ("Para empezar", ["onboard", "configure"]),
-    ("Día a día", ["status", "pair", "users", "clients", "logs"]),
+    ("Día a día", ["status", "pair", "users", "roles", "clients", "logs"]),
     ("Entrar", ["access"]),
     ("Servicio", ["start", "stop", "restart", "install", "uninstall"]),
     ("Avanzado", ["config", "doctor", "plugin", "token", "migrate", "version", "init"]),

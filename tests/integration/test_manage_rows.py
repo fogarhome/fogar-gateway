@@ -29,6 +29,11 @@ async def _hello() -> str:
 
 # MÉTODO ruta → (cliente, cabeceras de la dueña, contexto) → respuesta. Peticiones válidas que cambian algo.
 PROBES = {
+    "POST /home/roles": lambda c, h, x: c.post(
+        "/home/roles", json={"name": "Otro", "permissions": ["chat"]}, headers=h),
+    "PATCH /home/roles/{role_id}": lambda c, h, x: c.patch(
+        f"/home/roles/{x['role']}", json={"permissions": []}, headers=h),
+    "DELETE /home/roles/{role_id}": lambda c, h, x: c.delete(f"/home/roles/{x['role']}", headers=h),
     "DELETE /home/devices/{client_id}": lambda c, h, x: c.delete(f"/home/devices/{x['device']}", headers=h),
     "DELETE /home/devices/{client_id}/profiles/{profile_id}": lambda c, h, x: c.delete(
         f"/home/devices/{x['device']}/profiles/tv:ana", headers=h),
@@ -132,8 +137,9 @@ def context(client, owner, ready, db_engine, mock_registry, admin_headers, confi
     rule = client.post(
         "/homes/home/vocabulary/replacements", json={"from": "mine", "to": "main"}, headers=owner
     ).json()["id"]
+    role = client.post("/home/roles", json={"name": "Rol", "permissions": ["chat"]}, headers=owner).json()["id"]
     return {
-        "device": device, "pairing": pairing, "machine": admin_headers, "etag": etag,
+        "role": role, "device": device, "pairing": pairing, "machine": admin_headers, "etag": etag,
         "user": _add_user(db_engine, "otra"), "term": term, "rule": rule,
     }
 

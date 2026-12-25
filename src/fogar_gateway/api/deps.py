@@ -200,7 +200,7 @@ async def enforce(
             resource_type=resource.type if resource else None, resource_id=resource.id if resource else None,
         )
     if decision.effect == "deny":
-        raise _wire_error(decision, not_found)
+        raise _wire_error(actor, decision, not_found)
     return decision
 
 
@@ -224,7 +224,10 @@ async def open_conversation(
     return conversation
 
 
-def _wire_error(decision: Decision, not_found: str) -> HTTPException:
+def _wire_error(actor: Actor, decision: Decision, not_found: str) -> HTTPException:
+    if decision.reason == "insufficient_role" and actor.actions is not None:
+        # Un rol propio: volver a entrar con `home:admin` no lo arregla.
+        return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="role_not_allowed")
     if decision.reason in ("missing_scope", "insufficient_role"):
         return missing_scope(HOME_ADMIN)  # lo único que falta a un admin es `home:admin`
     if decision.reason == "owner_required":
@@ -244,7 +247,7 @@ def check(
     decision = safe_authorize(actor, action, resource)
     if decision.effect == "deny":
         audit_sync(actor, decision, resource_type=resource.type, resource_id=resource.id)
-        raise _wire_error(decision, not_found)
+        raise _wire_error(actor, decision, not_found)
     return decision
 
 

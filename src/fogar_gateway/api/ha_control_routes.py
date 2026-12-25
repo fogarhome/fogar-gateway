@@ -42,10 +42,12 @@ from fogar_gateway.api.deps import (
     require_any_scope,
     require_scope,
 )
+from fogar_gateway.api.home_routes import deny
 from fogar_gateway.db.models import DEFAULT_HOME_ID
 from fogar_gateway.services.audit import add_audit
 from fogar_gateway.services.authz import ACTIONS, Actor
 from fogar_gateway.services.authz import Decision as AuthzDecision
+from fogar_gateway.services.authz.permissions import held
 from fogar_gateway.services.ha import actions as catalog
 from fogar_gateway.services.ha import control, store
 from fogar_gateway.services.ha.home import HomeAssistantHome
@@ -253,6 +255,15 @@ async def get_policies(principal: Principal = Depends(current_principal)) -> dic
     return {"policies": [{**row, "known": row["mode"] in _MODES} for row in rows]}
 
 
+async def _may_open_doors(actor: Actor, decision: AuthzDecision, entity_id: str) -> None:
+    """What is delicate or blocked is decided by someone who may do it: otherwise `settings` alone would
+    lift the limits the house puts on them."""
+    if "house.open" not in held(actor):
+        raise await asyncio.to_thread(
+            deny, actor, decision, "permissions_not_yours", "ha_entity", entity_id
+        )
+
+
 @router.put("/policies/{entity_id:path}")
 async def put_policy(
     entity_id: str,
@@ -261,6 +272,7 @@ async def put_policy(
     actor: Actor = Depends(current_actor),
     decision: AuthzDecision = gate("ha.policies.set"),
 ) -> dict:
+    await _may_open_doors(actor, decision, entity_id)
     if not _ENTITY_ID.fullmatch(entity_id):
         raise _error(404, "entity_not_found")
     raw = await request.body()
@@ -288,6 +300,7 @@ async def delete_policy(
     actor: Actor = Depends(current_actor),
     decision: AuthzDecision = gate("ha.policies.delete"),
 ) -> dict:
+    await _may_open_doors(actor, decision, entity_id)
     # It does not look at the copy: the row of an entity that is no longer in HA can be deleted.
     if not _ENTITY_ID.fullmatch(entity_id) or not await asyncio.to_thread(
         store.delete_override, _home_id(principal), entity_id,

@@ -6,7 +6,7 @@ import { ApiError } from '@/api/http'
 import type { HaActionRow, HaControl, HaEntity, HaStreamEvent } from '@/api/types'
 import { clearToasts, toasts } from '@/lib/toasts'
 import { useLiveStore } from '@/stores/live'
-import { useSessionStore } from '@/stores/session'
+import { type Permission, useSessionStore } from '@/stores/session'
 
 let forbid: () => void = () => {}
 let unauth: () => void = () => {}
@@ -54,9 +54,10 @@ const snapshot: HaStreamEvent = {
 }
 
 const apps: { unmount: () => void }[] = []
-// Lo de admin lo manda el gateway (`manage` en los niveles de /auth/me): por defecto, los que tendría con ese rol.
-const NIVELES_ADMIN = ['read', 'operate', 'sensitive', 'manage']
-async function mount(role?: 'owner' | 'admin' | 'member', scopes?: string[], levels?: string[]) {
+// Lo que se enseña lo manda el gateway (los permisos de /auth/me): por defecto, los que tendría con ese rol.
+const CASA: Permission[] = ['house.view', 'house.control', 'chat']
+const TODO: Permission[] = [...CASA, 'house.open', 'settings', 'audit']
+async function mount(role?: 'owner' | 'admin' | 'member', permisos?: Permission[]) {
   const pinia = createPinia()
   const el = document.createElement('div')
   document.body.appendChild(el)
@@ -64,8 +65,7 @@ async function mount(role?: 'owner' | 'admin' | 'member', scopes?: string[], lev
   const app = createApp(CasaView).use(pinia).use(router)
   useSessionStore(pinia).token = 'tok'
   if (role) useSessionStore(pinia).user = { id: 'yo', username: 'yo', display_name: 'Yo', role }
-  useSessionStore(pinia).scopes = scopes ?? (role === 'member' || !role ? ['home:read', 'home:control'] : ['home:read', 'home:control', 'home:admin'])
-  useSessionStore(pinia).levels = levels ?? (role === 'member' || !role ? ['read', 'operate'] : NIVELES_ADMIN)
+  useSessionStore(pinia).permissions = permisos ?? (role === 'member' || !role ? CASA : TODO)
   app.mount(el)
   await nextTick()
   apps.push(app)
@@ -582,18 +582,18 @@ describe('CasaView: ajuste por entidad y actividad, solo para admins (#464)', ()
     expect(getActions).not.toHaveBeenCalled()
   })
 
-  it('lo de admin sigue a los niveles que da el gateway (manage), no al rol de la persona', async () => {
+  it('los ajustes y la actividad siguen a los permisos que da el gateway, no al rol de la persona', async () => {
     getControls.mockResolvedValue({ 'light.salon': ON_OFF })
-    // Dueño, pero este aparato no llega a manage (sin home:admin): no ve ni pide lo de admins.
-    let el = await lista(await mount('owner', ['home:read', 'home:control'], ['read', 'operate']), LUZ)
+    // Dueño, pero este aparato no llega a tanto: ni lo ve ni lo pide.
+    let el = await lista(await mount('owner', CASA), LUZ)
     expect(el.textContent).not.toContain('Actividad de la casa')
     expect(boton(fila(el, 'light.salon'), 'Ajustes')).toBeUndefined()
     expect(getPolicies).not.toHaveBeenCalled()
     expect(getActions).not.toHaveBeenCalled()
-    // Con `manage` en este aparato, lo ve (aunque el rol que guarda la web no se mire).
+    // Con los permisos, lo ve (aunque el rol que guarda la web no se mire).
     apps.splice(0).forEach((a) => a.unmount())
     document.body.innerHTML = ''
-    el = await lista(await mount('member', ['home:read', 'home:admin'], NIVELES_ADMIN), LUZ)
+    el = await lista(await mount('member', TODO), LUZ)
     expect(el.textContent).toContain('Actividad de la casa')
     expect(getActions).toHaveBeenCalled()
   })

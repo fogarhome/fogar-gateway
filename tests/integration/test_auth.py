@@ -73,7 +73,7 @@ def test_login_creates_a_personal_device_and_returns_its_token_once(http, db_eng
     body = r.json()
     assert body["token"].startswith("fgr_")
     assert body["user"] == {"id": users["sito"], "username": "sito", "display_name": "Sito",
-                            "role": "owner"}
+                            "role": "owner", "role_id": None}
     assert body["home"] == {"id": "home", "name": "Mi hogar"}
     with Session(db_engine) as s:
         device = s.get(ClientRecord, body["client_id"])

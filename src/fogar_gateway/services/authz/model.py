@@ -26,6 +26,7 @@ DenyReason = Literal[
     "agents_not_yours",  # da a una persona agentes que quien lo pide no tiene
     "own_agents",  # cambia su propia lista de agentes
     "own_role",  # cambia su propio rol
+    "permissions_not_yours",  # da a un rol, una persona o un aparato algo que quien lo pide no puede
     "beyond_you",  # toca a una persona o un aparato que puede algo que quien lo pide no puede
     "invalid_credential",  # solo la auditoría: una `X-Admin-Token` que no vale
     "rate_limited",  # solo la auditoría: la fila resumen de los deny descartados

@@ -28,7 +28,17 @@ TIMEOUT_S = 5.0
 CODES = {
     "last_owner": "Es el último dueño activo: el hogar siempre tiene uno. Haz dueño a otra "
                   "persona antes.",
-    "beyond_you": "Puede usar agentes que tú no tienes: que lo haga un dueño u otro administrador.",
+    "beyond_you": "Puede algo que tú no: que lo haga un dueño u otro administrador.",
+    "permissions_not_yours": "Incluye permisos que tú no tienes.",
+    "role_not_allowed": "Tu rol no te deja hacer eso.",
+    "role_changed": "Alguien acaba de cambiar ese rol. Míralo y prueba otra vez.",
+    "role_fixed": "El rol de dueño no se cambia.",
+    "role_name_fixed": "A un rol de serie no se le cambia el nombre.",
+    "role_name_taken": "Ya hay un rol con ese nombre.",
+    "role_in_use": "Hay gente con ese rol: pásala antes a otro.",
+    "role_not_found": "Ese rol ya no existe.",
+    "invalid_permissions": "Algún permiso no existe o le falta el que necesita: `fogar-gw roles permissions`.",
+    "too_many_roles": "Hay demasiados roles: borra alguno que no uses.",
     "device_changed": "Alguien acaba de cambiar ese aparato. Míralo y prueba otra vez.",
     "own_role": "Tu propio rol lo cambia otra persona.",
     "owner_only": "Eso solo lo puede hacer un dueño.",

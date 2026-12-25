@@ -1,3 +1,4 @@
+import type { Permission } from '@/stores/session'
 // Espejo de lo que devuelve el gateway. Fuente: src/api/admin_routes.py (_build_state),
 // src/services/stats.py y src/services/bridge.py (snapshot). Si el gateway cambia, cambia aquí.
 
@@ -368,11 +369,39 @@ export interface ConversationAgents {
 
 export type UserRole = 'owner' | 'admin' | 'member'
 
+/** Un permiso que se le puede dar a un rol (`GET /home/roles`). */
+export interface RolePermission {
+  id: Permission
+  group: string
+  label: string
+  hint: string
+  /** Sin ese otro, no sirve. */
+  requires: Permission | null
+}
+
+export interface RoleRow {
+  /** `owner`, `admin` y `member`, los de serie; uno propio, el suyo. */
+  id: string
+  name: string
+  builtin: boolean
+  /** Uno de serie que no está como venía. */
+  adjusted: boolean
+  permissions: Permission[]
+  people: number
+}
+
+export interface Roles {
+  permissions: RolePermission[]
+  roles: RoleRow[]
+}
+
 export interface UserRow {
   id: string
   username: string
   display_name: string
   role: UserRole
+  /** Su rol propio; entonces `role` es `member`. */
+  role_id: string | null
   /** El suyo; `null`, el de lo común. */
   agent: string | null
   /** Los que puede usar; `null`, todos. */
@@ -390,6 +419,7 @@ export interface UserInput {
   display_name?: string
   password?: string
   role?: UserRole
+  role_id?: string | null
   agent?: string | null
   /** Obligatorio al dar de alta: `null` son todos. */
   allowed_agents?: string[] | null
@@ -427,10 +457,8 @@ export interface Me {
   user: { id: string; username: string; display_name: string; role: UserRole }
   home: { id: string; name: string } | null
   device: MyDevice | null
-  /** Los scopes efectivos de este aparato (#410). */
-  scopes?: string[]
-  /** Los niveles de acceso que puedo usar con este aparato: `read` < `operate` < `sensitive` < `manage`. */
-  levels?: string[]
+  /** Los permisos de mi rol que puedo usar con este aparato. */
+  permissions?: Permission[]
   /** Mi dispositivo de avisos (uno de mis aparatos personales); `null`, ninguno. */
   notify_client_id: string | null
 }
