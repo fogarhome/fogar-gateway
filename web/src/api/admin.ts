@@ -112,8 +112,8 @@ export const updateRole = (id: string, body: { name?: string; permissions?: Perm
 /** Borra uno propio; a uno de serie lo deja como venía. */
 export const deleteRole = (id: string) => api<void>(`/home/roles/${enc(id)}`, { method: 'DELETE' })
 export const getHome = () => api<Home>('/home')
-/** `notify_client_id`: el dispositivo de avisos del hogar (`null` lo quita); 422 `invalid_notify_device` si no vale. */
-export const updateHome = (body: Partial<Pick<Home, 'name' | 'agent' | 'notify_client_id'>>) =>
+/** `notify_client_id`: el dispositivo de avisos del hogar (`null` lo quita); 422 `invalid_notify_device` si no vale. `timezone`: 422 `invalid_timezone`. */
+export const updateHome = (body: Partial<Pick<Home, 'name' | 'agent' | 'notify_client_id' | 'timezone'>>) =>
   api<Home>('/home', { method: 'PATCH', body: json(body) })
 
 // Lo mío (cualquiera): quién soy, mis dispositivos con sesión y dónde suenan mis avisos.

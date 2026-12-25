@@ -185,6 +185,10 @@ A household device or the machine has no person: every `/me/vocabulary` route an
 | `/events` | GET | SSE del aparato (`conversations:read`): `ready`, luego todo lo de sus conversaciones visibles y sus avisos, con `id` y reanudación por `Last-Event-ID` (o `resync`). Ver [`docs/client-protocol.md` §16](docs/client-protocol.md#16-chat-por-http-events-y-mensajes-50) |
 | `/links/preview?url=` | GET | Con `conversations:read`: la tarjeta de un enlace del chat. Hoy solo PR e issues de repos **públicos** de GitHub (`https://github.com/<owner>/<repo>/(pull\|issues)/<n>`), sin token y en caché 5 min: `200 {kind: "pr"\|"issue", repo, number, title, state: "open"\|"draft"\|"merged"\|"closed"}`. `204` = sin tarjeta (otro dominio o forma, sin salir a la red; repo privado, límite de GitHub o error); el cliente pinta el enlace normal |
 | `/conversations/{id}/messages/{message_id}/speech` | POST | Voz de una respuesta ya terminada (`conversations:write`): PCM16 24 kHz en streaming; `503 tts_unavailable` sin TTS (5.0) |
+| `/automations` | GET, POST | Temporizadores y recordatorios activos que ve el aparato (los del hogar y los de su persona), con `conversations:read`; crear, con `conversations:write`: `{"request_id", "kind": "timer"\|"reminder", "text"?, "in_s"?, "at"?, "days"?, "conversation"?}`. Los guarda y los dispara el propio gateway, sin OpenClaw. Ver [`docs/client-protocol.md` §21](docs/client-protocol.md#21-timers-reminders-and-notices) |
+| `/automations/{id}` | DELETE | Cancela (`204`; `404 automation_not_found` si no existe, no la ve o ya terminó) |
+| `/notices` | GET | Los avisos sin ver, con `ring` (si debe sonar en este aparato) y `late` |
+| `/notices/{id}/seen`, `/notices/{id}/snooze`, `/notices/{id}/speech` | POST | Marcarlo visto para todos (`204`); posponerlo (`{"in_s", "request_id"}` → `201` con la automatización nueva; `409 notice_seen` si ya se atendió); su voz en streaming (`503 tts_unavailable` sin TTS) |
 | `/speech/dictation` | WS | Dictado (`conversations:write`): `{"protocol": 5, "token"}`, audio PCM float32 16 kHz y `{"type":"end"}` → `transcription_partial`/`transcription`; no inicia turnos. Con `speak: true` en un mensaje, la voz de su respuesta llega por `/events` (y la de los avisos con `/events?audio=1`). Ver [`docs/client-protocol.md` §16](docs/client-protocol.md#voz-sin-el-websocket-de-conversación-50) |
 | `/home/users` | GET | Personas del hogar: `id`, `username`, `display_name`, `role`, `agent` (el suyo; `null`, el de lo común), `allowed_agents` (los que puede usar; `null`, todos), `is_active`, `created_at`, `effective_agent` y `agent_shared` |
 | `/home/users` | POST | Alta: `{"username", "display_name", "password" (8+), "allowed_agents", "role"?, "agent"?}`. `allowed_agents` es obligatorio: una lista o `null` (todos); sin él, `422`. `409 username_taken` |
@@ -605,7 +609,7 @@ docker compose up
 > Si `./data` viene de un despliegue anterior como root: `sudo chown -R "$(id -u):$(id -g)" data`.
 > El contenedor no ve la zona horaria del host: la fija `TZ` (por defecto `Europe/Madrid`; otra con
 > `TZ=America/Bogota` en el `.env`). De ella depende el corte del día de las conversaciones
-> (`CONVERSATION_DAY_START_HOUR`, hora local); sin `TZ` sería UTC.
+> (`CONVERSATION_DAY_START_HOUR`) mientras el hogar no tenga su propia zona; sin `TZ` sería UTC.
 > Detalles en `docker-compose.yml`. Para pasar a nativo, ver [Pasar de Docker a nativo](#pasar-de-docker-a-nativo).
 
 ---
@@ -632,7 +636,7 @@ Variables de entorno o, si no, de `<base>/config.env` (instalación nativa). En 
 | `OPENCLAW_BIN` | — | Ruta absoluta del comando de OpenClaw con el que el gateway instala el plugin Fogar (`fogar-gw plugin update`). Vacío = `openclaw` del `PATH` o, si no está (el servicio systemd no suele tenerlo), `node ~/.openclaw/git-install/openclaw-launcher.mjs`. Solo cuenta con OpenClaw en esta máquina (`OPENCLAW_HOST` loopback) |
 | `ADMIN_TOKEN` | — | Token de la máquina (`X-Admin-Token`, puede todo: la CLI y la recuperación); la web ya no lo usa, entra con usuario y contraseña. Vacío lo deshabilita. Al menos 32 caracteres (uno más corto arranca con un aviso, pero `doctor` lo marca como fallo) |
 | `DEFAULT_AGENT` | — | Agente por defecto de la instalación (#245): en la cascada, después del `default_agent` del cliente y antes del de OpenClaw; también el de una conversación nueva. Vacío = el de OpenClaw. Si no está en OpenClaw, avisa al conectar. Es un id de agente de OpenClaw (letras, cifras, `_` y `-`, hasta 64, empezando por letra o cifra), la misma regla que `default_agent` y `allowed_agents` de un cliente. Sin distinguir mayúsculas: se usa en minúsculas, como en OpenClaw (`Main` es `main`); `/home/devices` guarda y devuelve también en minúsculas `default_agent` y `allowed_agents` |
-| `CONVERSATION_DAY_START_HOUR` | `5` | Hora local (0–23) a la que empieza el día de las conversaciones por defecto. En Docker la hora local es la de `TZ` (ver [Docker](#docker-alternativa)) |
+| `CONVERSATION_DAY_START_HOUR` | `5` | Hora (0–23) a la que empieza el día de las conversaciones por defecto, en la zona horaria del hogar (`PATCH /home {"timezone"}`). Sin zona elegida, la hora local del servidor; en Docker es la de `TZ` (ver [Docker](#docker-alternativa)) |
 | `ORCHESTRATOR_RECONNECT_INITIAL_BACKOFF` | `1.0` | Backoff inicial en reconexión del orquestador (s) |
 | `ORCHESTRATOR_RECONNECT_MAX_BACKOFF` | `60.0` | Backoff máximo en reconexión del orquestador (s) (el gateway reintenta sin parar, sin tope de duración) |
 | `SINGLE_PROCESS_LOCK` | `true` | `flock` sobre `gateway.lock` junto a la BD: un segundo proceso (p. ej. `--workers 2`) no arranca. Multi-worker no está soportado |

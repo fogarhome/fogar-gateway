@@ -605,6 +605,11 @@ async def message_speech(
     )
     if message is None or message["role"] != "assistant":
         raise HTTPException(status_code=404, detail="message_not_found")
+    return await speech_response(request, caller, message["text"])
+
+
+async def speech_response(request: Request, caller: Caller, text: str) -> StreamingResponse:
+    """`text` dicho con la voz del aparato, en streaming; 503 `tts_unavailable` sin TTS."""
     config = await _caller_config(caller)
     provider = request.app.state.speech.tts
     # Todo el TTS (de pago) acotado por PUSH_TTS_DRAIN_TIMEOUT_S sin progreso, como el de un aviso.
@@ -618,7 +623,7 @@ async def message_speech(
             timeout=limit,
         )
         if stream is not None:
-            await asyncio.wait_for(stream.send_text_chunk(message["text"]), timeout=limit)
+            await asyncio.wait_for(stream.send_text_chunk(text), timeout=limit)
             await asyncio.wait_for(stream.end(), timeout=limit)
     except Exception as e:  # noqa: BLE001 — frontera: un TTS caído es 503 con código estable
         logger.warning(f"Voz bajo demanda: TTS no disponible ({describe_error(e)})")

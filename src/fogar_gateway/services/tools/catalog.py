@@ -47,7 +47,7 @@ HOUSEHOLD_FAMILIES: Final = frozenset({"tv"})
 # Families the gateway serves itself: a device never declares them, so it can never serve (or
 # shadow) a gateway tool. `ha` is static so it holds even before or without registration; every
 # family of `register_gateway_tool` is added to it (`ToolCatalog.reserved_families`).
-RESERVED_FAMILIES: Final = frozenset({"ha"})
+RESERVED_FAMILIES: Final = frozenset({"ha", "reminders"})
 
 # El suelo de nivel de cada herramienta conocida (ADR 2026-12-04 §2.6): el aparato no decide su
 # propio nivel, el efectivo es `max(declarado, suelo)`. Una herramienta nueva de la tele se añade

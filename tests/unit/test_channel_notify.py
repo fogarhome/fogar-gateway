@@ -23,6 +23,7 @@ from fogar_gateway.services.conversations import (
     SessionConversation,
 )
 from fogar_gateway.services.openclaw.registry import ClientRegistry, TurnRegistry
+from fogar_gateway.services.outbound import ClientGone
 from tests.fakes.bridge import blocking, keyed_conversation, sent, tokens, wait_until
 
 HOME = keyed_conversation("home-conv", id="conv-home")  # a home conversation (no owner)
@@ -964,3 +965,44 @@ async def test_closing_session_ends_the_announcement_closed(session, hub):
     assert turns(ws)[-1] == ("turn_end", "t-1", "closed", None)
     assert speaker.turns.announce("otro") is False  # cerrándose: nada
     assert_pairs(ws)
+
+
+async def test_a_notice_no_longer_due_is_dropped_and_frees_what_waits(session, hub):
+    provider, _ = _tts()
+    speaker, ws = session("speaker", HOME, output_mode=("text", "audio"), tts=provider)
+    started, heard = asyncio.Event(), []
+    hub.orchestrator.stream_response = blocking(started)
+    await speaker.turns.start_user_turn("hola")
+    await asyncio.wait_for(started.wait(), 2)
+
+    async def gone():  # visto en otro aparato mientras esperaba
+        return False
+
+    assert speaker.turns.announce("aviso", on_done=heard.append, still_due=gone) is True
+    assert speaker.turns.announcements_pending() == 0  # no gasta hueco de /say
+    assert speaker.turns.announce("otro") is True
+    await speaker.turns.cancel("cancelled")
+    await settle(speaker)
+    assert heard == [False]
+    assert texts(ws)[-1] == "otro" and "aviso" not in texts(ws)
+    assert_pairs(ws)
+
+
+async def test_a_notice_is_heard_only_once_its_audio_left_the_socket(session):
+    provider, stream = _tts()
+    speaker, _ = session("speaker", HOME, output_mode=("audio",), tts=provider)
+    heard = []
+    stream.complete = True
+    speaker.turns.announce("uno", on_done=heard.append)
+    await settle(speaker)
+    assert heard == [True]
+
+    async def fail():
+        raise ClientGone("se fue")
+
+    speaker.turns._sender.flush = fail
+    speaker.turns.announce("dos", on_done=heard.append)
+    async with asyncio.timeout(2):
+        while len(heard) < 2:  # `settle` usa el mismo flush
+            await asyncio.sleep(0.01)
+    assert heard == [True, False]

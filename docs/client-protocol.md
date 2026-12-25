@@ -65,6 +65,7 @@ Reglas para que el protocolo crezca sin romper a nadie:
 18. [Aparatos: quién está conectado y hablar por ellos](#18-aparatos-quién-está-conectado-y-hablar-por-ellos-471-473)
 19. [Herramientas para el agente](#19-herramientas-para-el-agente-480)
 20. [Approvals in the chat](#20-approvals-in-the-chat)
+21. [Timers, reminders and notices](#21-timers-reminders-and-notices)
 
 ---
 
@@ -1192,7 +1193,7 @@ No requiere ningún cambio de cliente si ya reconectas tras un cierre inesperado
 
 Las reglas son las mismas para todos los clientes; el gateway no mira el tipo de cliente. Que tu cliente use una conversación del día o elija las suyas es una decisión de diseño de tu cliente:
 
-- **Sin `conversation` en el handshake**, la sesión cae en la **conversación del día**: una por cliente, agente y día. El día empieza a las `CONVERSATION_DAY_START_HOUR` (5:00 por defecto, hora local del gateway). Se evalúa **al empezar cada turno tuyo**: una sesión que sigue abierta al pasar el corte (una tele con el socket abierto días) pasa a la conversación del día nuevo en su primer turno después, y lo verás en `turn_start.conversation`. `ready.conversation` es la del momento de conectar. Un push no cambia la conversación de la sesión.
+- **Sin `conversation` en el handshake**, la sesión cae en la **conversación del día**: una por cliente, agente y día. El día empieza a las `CONVERSATION_DAY_START_HOUR` (5:00 por defecto) en la zona horaria del hogar (`timezone` en `GET /home`) o, si no la ha elegido, a la hora local del gateway. Se evalúa **al empezar cada turno tuyo**: una sesión que sigue abierta al pasar el corte (una tele con el socket abierto días) pasa a la conversación del día nuevo en su primer turno después, y lo verás en `turn_start.conversation`. `ready.conversation` es la del momento de conectar. Un push no cambia la conversación de la sesión.
 - **Con `"conversation": "new"`**, el gateway crea una conversación nueva para tu cliente (solo si la sesión llega a `ready`: un handshake que acaba en 1011 no deja una conversación vacía); **con el `id` de una de tus conversaciones** (el que te dio `ready.conversation.id`), la retomas: OpenClaw sigue el hilo. Una sesión que eligió conversación **no cambia nunca de día** por sí sola. Solo puedes pedir conversaciones de tu propio cliente: cualquier otro id cierra con 4100 (`conversation not found`). Una conversación fija su agente (§1).
 - **Varias sesiones en una conversación (5.0).** Una conversación puede estar abierta en varias sesiones a la vez (la misma del día en dos aparatos, el mismo id en dos pestañas, una reconexión antes de que caiga el socket viejo): ninguna cierra a otra (el 4102 se retiró, §9). Cada turno de la conversación, lo envíe quien lo envíe, llega a cada sesión con su propio `turn_start`/`turn_end` (su `turn_id`, su `turn_seq`); el audio, solo a la sesión que lo envió (el de un push, al dispositivo de avisos, §10). Una sesión que entra con un turno en marcha recibe su `turn_start` y el texto acumulado en un `token` (§5). Una sesión que se va no corta el turno para las demás. Un `cancel` («Parar») desde cualquiera de las sesiones para el turno de la conversación para todas (todas reciben su `turn_end` `cancelled`). La voz no corta nada (5.0, §7): ni una parcial ni una final cortan el turno, ni el de esa sesión ni el de otra, ni un push; un cliente de voz que oye la tele no le corta su turno. Un `send` durante un turno no lo corta: espera en la cola de OpenClaw y todas las sesiones ven su `message` `pending` (§4, §5); con `interrupt` corta el turno en curso (todas reciben su `turn_end` `interrupted`); `withdraw` quita un pendiente, sea de quien sea. Una sesión que entra recibe también los mensajes pendientes. Solo te adjuntas a conversaciones que puedes ver (abajo).
 - **Push:** su texto llega a todas las sesiones que tienen abierta su conversación (cada una con su par); su audio, solo al dispositivo de avisos de la conversación (el de su dueña si es privada, el del hogar si es común). Si nadie la tiene abierta (o si suena en él), el texto llega también a la sesión del dispositivo de avisos, como un push de otra conversación, en cola detrás de su turno abierto (§10). Sin dispositivo de avisos, no suena en ningún sitio; sin nadie a quien llegar, se descarta.
@@ -1304,6 +1305,7 @@ data: {"type":"turn_start","turn_id":"9f3c…","conversation":"c1","origin":"use
 - **Cortar la conexión no para ningún turno** (§14). Para parar, `POST /conversations/{id}/cancel`.
 - **`vocabulary_learned`**: lo que el gateway acaba de aprender del vocabulario de **tu persona**, solo a sus aparatos con `/events` (§16, «Learning»): `{"type":"vocabulary_learned","learned":[{"kind":"term","id":7,"term":"main"},{"kind":"rule","id":9,"from":"mina","to":"main"}],"retired":["r12"]}`. Con id y en el búfer, como los demás.
 - **`conversation_groups`**: `{"type":"conversation_groups"}`, los grupos de conversaciones cambiaron (§14, «Grupos de conversaciones»). Con id y en el búfer.
+- **`notice`, `notice_seen`, `automations_changed`**: temporizadores, recordatorios y sus avisos guardados (§21). Con id y en el búfer; tras un `resync`, `GET /notices` y `GET /automations`.
 - **Eventos de aparatos** (`device_added`, `device_updated`, `device_removed`, `device_connected`, `device_disconnected`): solo si el aparato tiene `home:read`; ver §18.
 - Los avisos siguen las reglas de §10 (`push_enabled`, agentes permitidos, privadas solo a su dueña). Un `/events` abierto recibe el texto del aviso, pero no cuenta como «alguien lo ve»: el dispositivo de avisos lo sigue recibiendo igual.
 
@@ -1699,6 +1701,8 @@ POST /home/devices/c3f1…/say
 - `device_offline` y `device_no_audio` no se reintentan solos: el aparato tiene que conectarse (los eventos `device_connected` lo avisan).
 - El texto nunca va a los logs del gateway (solo su longitud); `gateway_stats.announcements` cuenta los resultados por código.
 
+**Los avisos guardados (§21)** llegan igual a la sesión del aparato donde deben sonar: un turno `origin: "push"` con `conversation: null`, uno detrás de otro, al tocar y al volver a conectar. Un temporizador pedido en ese aparato suena aunque tenga los avisos apagados. Cuentan como vistos cuando su audio termina, o si el cliente los para con `cancel`; si no llegaron a sonar enteros, el gateway los repite. El cliente no tiene que marcar nada.
+
 ---
 
 ## 19. Herramientas para el agente (#480)
@@ -1950,3 +1954,112 @@ Needs `conversations:write`. Strict body: `{"decision": "approve" | "deny"}`. Th
 Each applied answer is recorded in the audit log (`approvals.resolve` or `approvals.resolve.sensitive`, with its outcome). Neither the command nor the title go to the logs.
 
 **Limits:** at most 8 pending per conversation and 64 in the gateway (the rest are only visible in OpenClaw). No push: an approval only reaches a device that has the chat or `/events` open (or asks `GET /approvals`).
+
+---
+
+## 21. Timers, reminders and notices
+
+The gateway keeps timers and reminders itself, with no agent involved: they survive a restart and fire on time with OpenClaw down. When one is due it leaves a **notice**, kept until somebody marks it as seen.
+
+Reading needs `conversations:read`; creating, cancelling, marking as seen and the voice need `conversations:write`. Only a device may call (the machine gets `403 device_required`).
+
+**Who sees them.** Each one belongs to a person (`owner: "person"`) or to the household (`owner: "home"`). A personal device sees its person's and the household's; a household device only the household's. One created in a household conversation is also hidden from whoever may not use that conversation's agent. Nobody else sees a person's, not even an admin: for them it is the same `404` as one that does not exist.
+
+**Older gateways.** One without this section answers `/automations` with `404`, or, when it serves the web panel, with `200` and an HTML page. Treat both (any answer that is not JSON) as "not available".
+
+Every instant is UTC with whole seconds (`2026-12-26T08:00:00Z`). `now` is the gateway's clock: count down from it, not from the device's.
+
+### `GET /automations`
+
+The active ones the device sees, the next one first.
+
+```json
+{"now":"2026-12-25T18:00:00Z","timezone":"Europe/Madrid","automations":[
+  {"id":"5b1c…","kind":"timer","text":"pasta","next_at":"2026-12-25T18:10:00Z","duration_s":600,
+   "local_time":null,"days":[],"owner":"person","conversation":"c-1",
+   "device":{"id":"d-1","name":"Mac","self":true},"created_at":"2026-12-25T18:00:00Z"},
+  {"id":"77ab…","kind":"reminder","text":"sacar la basura","next_at":"2026-12-28T08:00:00Z","duration_s":null,
+   "local_time":"2026-12-26T09:00:00","days":["mon","thu"],"owner":"home","conversation":null,
+   "device":null,"created_at":"2026-12-25T18:00:00Z"}]}
+```
+
+- `timezone`: the household's (`PATCH /home`), or `null` if nobody chose one.
+- `text`: `null` in a timer that has none.
+- `duration_s`: what was asked with `in_s`; `null` if it was asked with `at`. `local_time`: the household's local time asked with `at`; `null` with `in_s`.
+- `device`: where it was asked, or `null` if it is unknown or no longer there.
+
+### `POST /automations`
+
+```json
+{"request_id":"6f0e…","kind":"reminder","text":"sacar la basura","at":"2026-12-26T09:00:00","days":["mon","thu"],"conversation":"c-1"}
+```
+
+| Field | |
+|---|---|
+| `request_id` | Required: 1–128 visible ASCII characters, new for each order. Repeating it from the same device returns the one already created (`200`), so a retry never creates two |
+| `kind` | `timer` or `reminder` |
+| `text` | Up to 500 characters. Required in a reminder, optional in a timer |
+| `in_s` | Whole seconds from now, from 1 up to a year. The only way for a timer |
+| `at` | Only in a reminder, instead of `in_s`: the household's local time, with no offset (`2026-12-26T09:00:00`), up to a year ahead |
+| `days` | Only with `at`: `mon`…`sun`, repeats at that time on those days, from that date on |
+| `conversation` | Optional. Decides whose it is: the conversation's owner, or the household. Without it, the device's person (or the household) |
+
+`201` (or `200` if repeated) with the automation. Errors, always `{"detail": "<code>"}`:
+
+| Response | When |
+|---|---|
+| `422 invalid_automation` | Malformed body: a missing, unknown or invalid field |
+| `422 in_the_past` | `at` has already passed (with no `days`) |
+| `409 timezone_not_set` | `at` in a household with no time zone. Timers and `in_s` do not need one |
+| `409 automations_limit` | 100 active ones already for that person, or for the household |
+| `404 Conversation not found` | `conversation` does not exist or the device cannot see it |
+
+Local time is kept as such: "at 9:00" stays at 9:00 through a clock change or a new time zone. A time skipped by the clock change goes to the first valid moment; a repeated one, to the first.
+
+### `DELETE /automations/{id}`
+
+Cancels it: `204`, also if it was already cancelled. `404 automation_not_found` if it does not exist, is not visible, or has already ended. Cancelling and firing at the same time ends in one of the two, never both.
+
+### `GET /notices`
+
+The unseen ones the device sees, oldest first. Call it on start, on every reconnection and after a `resync`.
+
+```json
+{"now":"2026-12-25T18:10:01Z","notices":[
+  {"id":"a90d…","kind":"timer","text":"pasta","due_at":"2026-12-25T18:10:00Z","late":false,"ring":true,
+   "ring_until":"2026-12-25T18:20:00Z","owner":"person","conversation":"c-1"}]}
+```
+
+- `ring`: whether it is **this** device's turn to sound: through its audio session on `/ws/stream` if it has one open and the voice is available (`ready.live_capabilities.tts`, then `status`): the gateway says the notice there and the device must not sound on its own as well. Otherwise, voice down or off included, on its own; if the voice comes back meanwhile, it goes quiet while a push with `conversation: null` speaks on `/ws/stream` and for good on `notice_seen`; a `status` alone is not enough, the gateway may take minutes to retry. Once someone attends it, it sends `POST /notices/{id}/seen`, or the gateway will say it again. A timer rings on the device where it was asked; even with its notices off; if that one is no longer valid (retired, disabled, or not allowed to read notices), on the notice device of its owner (the person's or the household's, §10). A reminder always rings on the notice device. With none chosen, with its notices off, or when it cannot see that notice or may not read any, it rings nowhere and is only shown. The other devices show it in silence.
+- `ring_until`: a timer rings up to 10 minutes after its time; from then on `ring` is `false`. `null` in a reminder.
+- `late`: more than a minute has passed since its time (the gateway or the device was off). Of a repeated one that was missed several times, only the last one leaves a notice. And when it fires again, its earlier notices nobody saw become seen (`notice_seen`): there is never more than one unseen notice per automation.
+
+### `POST /notices/{id}/seen`
+
+`204`, also if it was already seen. For everyone who sees it: the others receive `notice_seen` and must stop sounding. `404 notice_not_found` if it does not exist or is not visible: hide it.
+
+### `POST /notices/{id}/snooze`
+
+`{"in_s":600,"request_id":"…"}`: marks it as seen and creates one just like it, once, `in_s` seconds from now. Both or neither. It keeps its `kind`, text, conversation and owner (a household notice stays the household's); the device that snoozes becomes its `device`. A repeating reminder keeps its own schedule.
+
+`201` with the automation, or `200` with the same one if `request_id` is repeated for that notice. `404 notice_not_found`; `409 notice_seen` if somebody already dealt with it or a newer one replaced it (hide it, it is not an error for the person); `422 invalid_automation` and `409 automations_limit` as in `POST /automations`. The others receive `notice_seen` and `automations_changed`.
+
+A notice the gateway says through an audio session counts as seen when its voice ends or a `cancel` stops it: from then on it answers `409`. If another device marks it as seen while the voice is speaking, the voice finishes the notice; only a `cancel` or a `send` with `interrupt` cuts it (the latter does not count as seen). To snooze it, send this first and the `cancel` after.
+
+### `POST /notices/{id}/speech`
+
+The voice of the notice, as the one of a message (§16): streaming PCM16 at 24 kHz. A timer with no text says «Ha terminado el temporizador». `503 tts_unavailable` with no TTS: the device plays its own sound.
+
+### Events (`/events`)
+
+| Event | When |
+|---|---|
+| `{"type":"notice","notice":{…}}` | One has just fired: the notice as in `GET /notices`, with the `ring` of this device. A device with its notices off (`push_enabled: false`) only gets the timer that was asked on it; the rest it can still list |
+| `{"type":"notice_seen","id":"a90d…"}` | Somebody marked it as seen, or a newer notice of the same automation replaced it: hide it and stop sounding. It may name a notice this device never received: ignore it |
+| `{"type":"automations_changed"}` | The list changed (created, cancelled, fired or a new time zone): ask for `GET /automations` again |
+
+A notice may arrive both by `/events` and in `GET /notices`: tell them apart by `id`.
+
+**At most 200 unseen notices** per person, and as many for the household: past that, the oldest goes.
+
+**Kept for 30 days** once seen, cancelled or ended (a notice never seen, 30 days after it was left). Deleting a person deletes theirs. The text never reaches a log or the audit.

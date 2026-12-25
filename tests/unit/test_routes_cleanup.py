@@ -75,6 +75,7 @@ def _make_app_state(orchestrator_ping_result=True):
     return SimpleNamespace(
         openclaw=orchestrator,
         speech=SimpleNamespace(tts=AsyncMock(), stt=AsyncMock()),
+        notice_speaker=SimpleNamespace(poke=lambda client_id: None),
         client_registry=ClientRegistry(),
         turn_registry=TurnRegistry(),
         channel_hub=ChannelHub(orchestrator=orchestrator),

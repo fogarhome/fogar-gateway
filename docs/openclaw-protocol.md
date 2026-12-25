@@ -1907,6 +1907,24 @@ Assistant copy, on offer only while it is `ready` (`HomeAssistantHome.on_ready_c
   reaches the model or an approval.
 The handler receives both (`GatewayCall.actor` = the speaker, `GatewayCall.approver`).
 
+**The `reminders` family (`services/reminder_tools.py`, 2026-12-25).** Three gateway tools over the
+same service as `/automations`, always on offer to a plugin whose `fogar.hello` knows them:
+
+| Tool | Level | Arguments | Result |
+|---|---|---|---|
+| `reminder_set` | `operate` | those of `POST /automations` without `conversation` and `request_id`: `kind` (`timer`, `reminder`), `text?`, `in_s?` or `at?` (the home's local time, no zone), `days?` | `{id, kind, text, at, days, now, timezone}`; `at` and `now` in the home's local time, or in UTC with `timezone: null` while the home has no zone |
+| `reminder_list` | `read` | none | `{now, timezone, reminders: [{id, kind, text, at, days}]}`, next first; each text cut to 80 characters |
+| `reminder_cancel` | `operate` | `id` | `{ok: true}` |
+
+- A failure is `device_error` with `code` `invalid_automation`, `in_the_past`, `timezone_not_set`,
+  `automations_limit` or, for a cancel, `not_found` (missing or not visible, the same).
+- The owner is the conversation's, never an argument. A person's private conversation only sees
+  that person's; a household one, only the home's, and of those only the ones asked for in a
+  conversation of the same agent or in none.
+- A timer rings on the device that opened the turn; asked through Home Assistant (`/v1`), on the
+  notice device. The same `runId`, `toolCallId` and arguments in the same conversation create one;
+  without either id, each call creates another.
+
 **Audiences.** `audiences` lists the Fogar conversations (the gateway's `ConversationIndex`) with
 activity in the last **7 days**, most recent first, at most **200** (a daily default conversation
 adds one key per day, so the map is bounded on purpose). A `sessionKey` that is not in it gets no

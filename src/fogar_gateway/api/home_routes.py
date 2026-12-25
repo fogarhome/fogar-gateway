@@ -99,6 +99,7 @@ from fogar_gateway.services.auth import hash_key, hash_password, new_key
 from fogar_gateway.services.authz import ACTIONS, Actor, Decision, Resource, safe_authorize
 from fogar_gateway.services.authz.permissions import ALL, MEMBER_DEFAULT, held
 from fogar_gateway.services.authz.registry import HOME_DEVICES_PERSONAL_READ, HOME_USERS_LIST
+from fogar_gateway.services.automations import move_to_timezone
 from fogar_gateway.services.db_client import effective_agents, effective_scopes, person_agents
 from fogar_gateway.services.notify_device import (
     INVALID_NOTIFY_DEVICE,
@@ -108,6 +109,7 @@ from fogar_gateway.services.notify_device import (
 )
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.roles import permissions_of
+from fogar_gateway.services.schedule import is_timezone
 from fogar_gateway.services.scopes import (
     ADMIN,
     ADMIN_ROLES,
@@ -615,12 +617,14 @@ class HomeResponse(BaseModel):
     name: str
     agent: str | None  # el de lo común; null = la cascada de siempre
     notify_client_id: str | None = None  # el dispositivo de avisos; null = ninguno (#407)
+    timezone: str | None = None  # nombre IANA; null = sin elegir
 
 
 def _home_view(session: Session, home: HomeRecord) -> HomeResponse:
     return HomeResponse(
         id=home.id, name=home.name, agent=home.agent,
         notify_client_id=shown_choice(session, home.notify_client_id),
+        timezone=home.timezone,
     )
 
 
@@ -637,14 +641,19 @@ def get_home() -> HomeResponse:
 
 @router.patch("", response_model=HomeResponse)
 def update_home(
+    request: Request,
     body: HomeUpdate,
     decision: Decision = gate("home.update"),
     actor: Actor = Depends(current_actor),
 ) -> HomeResponse:
     patch = body.model_dump(exclude_unset=True)
-    if patch.get("name", "") is None:
+    # Elegida una zona, se cambia por otra pero no se quita: hay repeticiones que dependen de ella.
+    if patch.get("name", "") is None or patch.get("timezone", "") is None:
         raise HTTPException(status_code=422, detail="null_not_allowed")
+    if "timezone" in patch and not is_timezone(patch["timezone"]):
+        raise HTTPException(status_code=422, detail="invalid_timezone")
     with Session(get_engine()) as session:
+        write_lock(session)  # ningún recordatorio se crea con la zona de antes entre medias
         home = session.get(HomeRecord, DEFAULT_HOME_ID)
         if home is None:
             raise HTTPException(status_code=404, detail="Home not found")
@@ -654,10 +663,15 @@ def update_home(
         for field, value in patch.items():
             setattr(home, field, value)
         session.add(home)
+        if "timezone" in patch:
+            move_to_timezone(session, home)
         add_audit(session, actor, decision, resource_type="home", resource_id=home.id)
         session.commit()
         session.refresh(home)
-        return _home_view(session, home)
+        view = _home_view(session, home)
+    if "timezone" in patch:
+        from_thread.run(request.app.state.automations.timezone_changed, view.id)
+    return view
 
 
 @router.get("/audit", dependencies=[gate("audit.read")])

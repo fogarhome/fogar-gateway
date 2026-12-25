@@ -116,7 +116,8 @@ def test_admin_sets_home_notify_device(http, people, db_engine, admin_headers):
 
     r = http.patch("/home", json={"notify_client_id": tv}, headers=admin_headers)
     assert r.status_code == 200, r.text
-    assert r.json() == {"id": "home", "name": "Mi hogar", "agent": None, "notify_client_id": tv}
+    assert r.json() == {"id": "home", "name": "Mi hogar", "agent": None, "notify_client_id": tv,
+                        "timezone": None}
     assert http.get("/home", headers=owner_auth).json()["notify_client_id"] == tv
     # Cualquier aparato activo del hogar, también el móvil de alguien (un aviso común).
     r = http.patch("/home", json={"notify_client_id": anas}, headers=owner_auth)

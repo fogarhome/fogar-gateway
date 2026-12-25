@@ -32,6 +32,8 @@ _HOUSE: Final = {
     "read": HA_HOME_READ, "operate": HA_ENTITY_ACT,
     "sensitive": HA_ENTITY_ACT_DELICATE, "manage": HA_ENTITY_ACT_DELICATE,
 }
+# Lo del gateway que no es la casa: su módulo pide sus propias acciones (`reminder_tools._require`).
+_NOT_HOUSE: Final = frozenset({"reminders"})
 _FALLBACK: Final = TOOLS_CALL["manage"]  # el nivel de lo que no se pudo decidir: el más alto
 
 
@@ -61,7 +63,11 @@ def decide(conversation: Conversation | None, provider: Provider, tool: ToolSpec
             if provider.user_id is not None and conversation.owner_user_id != provider.user_id:
                 return deny("not_visible")
         decision = safe_authorize(actor, action)
-        if decision.effect != "deny" and (isinstance(provider, GatewayProvider) or provider.user_id is None):
+        is_house = (
+            provider.family not in _NOT_HOUSE if isinstance(provider, GatewayProvider)
+            else provider.user_id is None
+        )
+        if decision.effect != "deny" and is_house:
             house = safe_authorize(actor, _HOUSE[action.level])
             if house.effect == "deny":
                 return deny(house.reason or "policy_error")

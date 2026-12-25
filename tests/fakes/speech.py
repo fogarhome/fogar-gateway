@@ -21,6 +21,7 @@ class FakeTtsStream:
         self.text = []
         self.ended = False
         self.closed = False
+        self.complete = True
 
     async def send_text_chunk(self, text):
         self.text.append(text)

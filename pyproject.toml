@@ -21,6 +21,9 @@ dependencies = [
     "zeroconf>=0.148",
     "ifaddr>=0.2",
     "jsonschema>=4.23.0",
+    # Zonas horarias: un Linux mínimo no trae /usr/share/zoneinfo, o le faltan los nombres antiguos
+    # que aún dan los navegadores (Debian los separa en tzdata-legacy). zoneinfo recurre a él solo.
+    "tzdata>=2025.2",
 ]
 
 [project.scripts]
