@@ -36,6 +36,7 @@ async def test_dead_speaker_warns_once_and_keeps_the_audio_that_arrived(caplog):
         c = await _client(server)
         chunks = await asyncio.wait_for(_collect(c), 2)
         assert b"".join(chunks) == b"\x01\x00" * 4 + b"\x02\x00" * 4
+        assert not c.complete  # hubo audio, pero cortado a medias
         with caplog.at_level(logging.WARNING):
             for _ in range(50):
                 await c.send_text_chunk("hola")  # no relanza

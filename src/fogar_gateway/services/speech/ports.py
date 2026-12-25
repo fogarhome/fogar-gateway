@@ -106,6 +106,9 @@ class SpeechToTextProvider(Protocol):
 class TtsStream(Protocol):
     """Uno por turno."""
 
+    @property
+    def complete(self) -> bool: ...  # el proveedor dio la síntesis por terminada, sin cortarla
+
     async def send_text_chunk(self, text: str) -> None: ...
     async def end(self) -> None: ...
     def get_audio_stream(self) -> AsyncIterator[bytes]: ...  # PCM16 LE 24 kHz mono

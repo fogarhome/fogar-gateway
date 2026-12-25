@@ -333,6 +333,8 @@ async def gateway_websocket(websocket: WebSocket):
             bridge.note_close_reason("client_disconnect" if isinstance(e, ClientGone) else "error")
             return
 
+        app_state.notice_speaker.poke(client.id)  # lo que le toca decir desde que se fue
+
         # 4. LANZAR LOOPS CONCURRENTES
         try:
             await bridge.run()

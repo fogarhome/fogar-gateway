@@ -144,6 +144,11 @@ class ElevenLabsTtsStream:
         self._enqueue({"text": "", "flush": True})
         self._enqueue({"text": ""})
 
+    @property
+    def complete(self) -> bool:
+        # Reabierto: lo que sonaba al caerse pudo perderse.
+        return self._final and not self._reopened
+
     async def get_audio_stream(self) -> AsyncIterator[bytes]:
         while True:
             item = await self._out.get()

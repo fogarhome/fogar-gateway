@@ -1701,6 +1701,8 @@ POST /home/devices/c3f1…/say
 - `device_offline` y `device_no_audio` no se reintentan solos: el aparato tiene que conectarse (los eventos `device_connected` lo avisan).
 - El texto nunca va a los logs del gateway (solo su longitud); `gateway_stats.announcements` cuenta los resultados por código.
 
+**Los avisos guardados (§21)** llegan igual a la sesión del aparato donde deben sonar: un turno `origin: "push"` con `conversation: null`, uno detrás de otro, al tocar y al volver a conectar. Un temporizador pedido en ese aparato suena aunque tenga los avisos apagados. Cuentan como vistos cuando su audio termina, o si el cliente los para con `cancel`; si no llegaron a sonar enteros, el gateway los repite. El cliente no tiene que marcar nada.
+
 ---
 
 ## 19. Herramientas para el agente (#480)
@@ -2026,7 +2028,7 @@ The unseen ones the device sees, oldest first. Call it on start, on every reconn
    "ring_until":"2026-12-25T18:20:00Z","owner":"person","conversation":"c-1"}]}
 ```
 
-- `ring`: whether **this** device must sound. A timer rings on the device where it was asked; even with its notices off; if that one is no longer valid (retired or disabled), on the notice device of its owner (the person's or the household's, §10). A reminder always rings on the notice device. With none chosen, with its notices off, or when it cannot see that notice, it rings nowhere and is only shown. The other devices show it in silence. A device with an audio session open on `/ws/stream` is told by the gateway there: it must not sound on its own as well.
+- `ring`: whether it is **this** device's turn to sound: through its audio session on `/ws/stream` if it has one open and the voice is available (`ready.live_capabilities.tts`, then `status`): the gateway says the notice there and the device must not sound on its own as well. Otherwise, voice down or off included, on its own. A timer rings on the device where it was asked; even with its notices off; if that one is no longer valid (retired or disabled), on the notice device of its owner (the person's or the household's, §10). A reminder always rings on the notice device. With none chosen, with its notices off, or when it cannot see that notice, it rings nowhere and is only shown. The other devices show it in silence.
 - `ring_until`: a timer rings up to 10 minutes after its time; from then on `ring` is `false`. `null` in a reminder.
 - `late`: more than a minute has passed since its time (the gateway or the device was off). Of a repeated one that was missed several times, only the last one leaves a notice.
 

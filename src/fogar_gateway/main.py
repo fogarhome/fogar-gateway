@@ -86,6 +86,7 @@ from fogar_gateway.services.mdns import (
     select_addresses,
     uvicorn_listen,
 )
+from fogar_gateway.services.notice_speaker import NoticeSpeaker
 from fogar_gateway.services.openclaw.client import OpenClawClient
 from fogar_gateway.services.openclaw.dispatcher import FrameDispatcher
 from fogar_gateway.services.openclaw.models import OrchestratorAccess
@@ -278,6 +279,12 @@ async def _lifespan_body(app: FastAPI):
     app.state.automations_clock = asyncio.create_task(
         app.state.automations.run(), name="automations-clock"
     )
+    # Su voz en los aparatos con sesión de audio: al tocar un aviso y al volver el aparato.
+    app.state.notice_speaker = NoticeSpeaker(
+        app.state.automations, lambda: app.state.speech.tts,
+        lambda client_id: [b.turns for b in client_registry.for_client(client_id)],
+    )
+    app.state.automations.on_ring = app.state.notice_speaker.poke
     app.state.presence = presence
     # Cada conexión o desconexión de un aparato, por /events a quien puede leer /home/devices.
     presence.on_change = lambda client_id, connected, since: events.publish_home(
@@ -393,6 +400,7 @@ async def _lifespan_body(app: FastAPI):
             await td.step(app.state.conversation_titles.aclose(), "títulos de conversaciones")
             await td.step(app.state.ha_home.aclose(), "copia de la casa de Home Assistant")
             await td.cancel(app.state.automations_clock, "reloj de recordatorios")
+            await td.step(app.state.notice_speaker.aclose(), "voz de los avisos")
             await td.cancel(app.state.ha_actions_prune, "poda del registro de la casa")
             await td.cancel(app.state.tools_prune, "poda del registro de herramientas")
             await td.cancel(app.state.audit_prune, "poda de la auditoría")
