@@ -25,6 +25,8 @@ DenyReason = Literal[
     "policy_error",
     "agents_not_yours",  # da a una persona agentes que quien lo pide no tiene
     "own_agents",  # cambia su propia lista de agentes
+    "own_role",  # cambia su propio rol
+    "beyond_you",  # toca a una persona o un aparato que puede algo que quien lo pide no puede
     "invalid_credential",  # solo la auditoría: una `X-Admin-Token` que no vale
     "rate_limited",  # solo la auditoría: la fila resumen de los deny descartados
     "burned_by_failures",  # audit only: an open pairing code burned by failed attempts at /pair (#340)
@@ -75,6 +77,7 @@ class Resource:
     # de `sensitive`, diga lo que diga el catálogo (ADR §2.4, suelo no rebajable).
     security_floor: bool = False
     owner: bool | None = None  # person/device: es (o es el aparato de) un dueño, o se le da ese rol
+    beyond: bool = False  # person/device: puede algo que quien actúa no puede
     home_id: str | None = None  # conversation
     owner_user_id: str | None = None  # conversation: su dueño; None = del hogar
     agent: str | None = None  # conversation: su agente, en minúsculas

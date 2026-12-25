@@ -46,7 +46,11 @@ async function mount() {
     useSessionStore(pinia).user = { id: 'yo', username: 'yo', display_name: 'Yo', role: 'owner' }
     await flush()
   }
-  return { el, select, soyDueno }
+  const soyAdmin = async () => {
+    useSessionStore(pinia).user = { id: 'yo', username: 'yo', display_name: 'Yo', role: 'admin' }
+    await flush()
+  }
+  return { el, select, soyDueno, soyAdmin }
 }
 const flush = async () => {
   for (let i = 0; i < 8; i++) await nextTick()
@@ -185,6 +189,23 @@ describe('PersonasView: agentes de cada persona', () => {
     await flush()
     expect(document.activeElement?.id).toBe('agentes-u1')
     el.remove()
+  })
+
+  it('un administrador no ve controles de quien puede más, y a otro administrador no lo quita', async () => {
+    admin.listUsers.mockResolvedValue([
+      { ...user('yo', 'Yo'), role: 'admin', allowed_agents: ['casa'] },
+      user('u1', 'Ana'),
+      { ...user('u2', 'Luis'), allowed_agents: ['casa'] },
+      { ...user('u3', 'Joan'), role: 'admin', allowed_agents: ['casa'] },
+    ])
+    const { el, soyAdmin } = await mount()
+    await soyAdmin()
+    const botones = (n: number) => [...el.querySelectorAll('tbody tr')[n]!.querySelectorAll('button')].map((b) => b.textContent?.trim())
+    expect(botones(1)).toEqual([])
+    expect(botones(2)).toEqual(['Agentes', 'Desactivar', 'Borrar'])
+    expect(botones(3)).toEqual(['Agentes'])
+    expect(el.querySelector('#rol-u2')).not.toBeNull()
+    expect(el.querySelector('#rol-u3')).toBeNull()
   })
 
   it('bajar a un dueño pide sus agentes y lo guarda todo junto; cancelar no cambia nada', async () => {

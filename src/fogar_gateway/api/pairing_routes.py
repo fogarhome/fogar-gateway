@@ -40,17 +40,19 @@ from fogar_gateway.api.deps import PUBLIC, current_actor, gate, request_trace_id
 from fogar_gateway.api.home_routes import (
     _check_agent_consistency,
     check_household_scopes,
+    check_replaces_ha,
     create_client_record,
     device_retired,
     device_view,
     publish_device,
     retire_client,
+    with_creator_agents,
 )
 from fogar_gateway.core.config import settings
 from fogar_gateway.core.logging import fingerprint_key
 from fogar_gateway.core.network import client_ip_for_log, origin_class
 from fogar_gateway.db.database import get_db_session
-from fogar_gateway.db.models import ClientRecord
+from fogar_gateway.db.models import DEFAULT_HOME_ID, ClientRecord
 from fogar_gateway.models.admin_schemas import ClientCreate, PairingCreate, PairRequest
 from fogar_gateway.services.audit import (
     AuditUnavailable,
@@ -87,23 +89,27 @@ def gateway_name() -> str:
     return settings.GATEWAY_NAME or socket.gethostname()
 
 
-def _retire_previous_ha(session: Session, new: ClientRecord) -> list[str]:
-    """Emparejar un `ha` sustituye al anterior (solo hay un puente vivo, y /ws/ha rechaza con 4201
-    a otro aparato): retira los `ha` del hogar anteriores a `new`, como `DELETE /home/devices/{id}`.
-    Solo los puentes de verdad (con `homeassistant:bridge` guardado): un `ha` sin él es, p. ej., el
-    token del agente de conversación de HA (`/v1`, 5.1) y no estorba al puente.
-    Devuelve sus ids; quien llama corta sus sesiones (`device_retired`) en el event loop."""
-    old = session.exec(
+def _ha_bridges(session: Session, home_id: str) -> list[ClientRecord]:
+    """Los puentes de Home Assistant del hogar sin retirar. Solo los de verdad (con
+    `homeassistant:bridge` guardado): un `ha` sin él es, p. ej., el token del agente de conversación de
+    HA (`/v1`, 5.1) y no estorba al puente."""
+    return list(session.exec(
         select(ClientRecord).where(
-            ClientRecord.home_id == new.home_id,
+            ClientRecord.home_id == home_id,
             ClientRecord.client_type == HA,
             ClientRecord.user_id.is_(None),  # type: ignore[union-attr]
             ClientRecord.retired_at.is_(None),  # type: ignore[union-attr]
-            ClientRecord.id != new.id,
             # Los scopes se guardan como lista JSON: el nombre entre comillas es exacto.
             ClientRecord.scopes.contains(f'"{HA_BRIDGE}"'),  # type: ignore[attr-defined]
         )
-    ).all()
+    ).all())
+
+
+def _retire_previous_ha(session: Session, new: ClientRecord) -> list[str]:
+    """Emparejar un `ha` sustituye al anterior (solo hay un puente vivo, y /ws/ha rechaza con 4201
+    a otro aparato): retira los `ha` del hogar anteriores a `new`, como `DELETE /home/devices/{id}`.
+    Devuelve sus ids; quien llama corta sus sesiones (`device_retired`) en el event loop."""
+    old = [rec for rec in _ha_bridges(session, new.home_id) if rec.id != new.id]
     for rec in old:
         retire_client(session, rec)
     return [rec.id for rec in old]
@@ -243,11 +249,16 @@ def open_pairing(
     request: Request,
     decision: Decision = gate("pairing.open"),
     actor: Actor = Depends(current_actor),
+    session: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     # Se valida aquí y no al canjear: un error tiene que salir en la CLI, no en la tele.
+    body = with_creator_agents(actor, decision, body, "pairing")
     _check_agent_consistency(body.default_agent, body.allowed_agents)
     if body.scopes is not None:
         check_household_scopes(normalize_scopes(body.scopes), body.client_type)
+        if body.client_type == HA and HA_BRIDGE in normalize_scopes(body.scopes):
+            home_id = actor.home_id or DEFAULT_HOME_ID
+            check_replaces_ha(session, actor, [rec.id for rec in _ha_bridges(session, home_id)])
     try:
         # Sin los null: no deben pisar lo que proponga el cliente (ni dejarlo sin nombre).
         template = body.model_dump(exclude_unset=True, exclude_none=True)

@@ -32,6 +32,8 @@ const MOTIVOS: Record<string, string> = {
   owner_only: 'Eso solo lo puede hacer un dueño.',
   username_taken: 'Ese nombre de usuario ya existe.',
   agents_not_yours: 'Solo puedes dar agentes que tú tengas.',
+  beyond_you: 'Puede usar agentes que tú no tienes en este aparato: que lo haga un dueño u otro administrador.',
+  own_role: 'Tu propio rol lo cambia otra persona.',
   own_agents: 'Tus propios agentes los cambia otro administrador o el dueño.',
   agent_required: 'Tiene los agentes limitados y no tiene ninguno asignado. Elígelo en «Agentes».',
   agent_not_allowed: 'El agente que la atiende tiene que ser uno de los que puede usar.',
@@ -89,8 +91,13 @@ async function guardarAvisos(id: string | null): Promise<void> {
 }
 
 const compartido = computed(() => items.value.some((u) => u.agent_shared))
-// Un administrador no puede tocar a un dueño: sus controles no se enseñan.
-const tocable = (u: UserRow) => soyDueno.value || u.role !== 'owner'
+// Un administrador no puede tocar a un dueño ni a quien usa agentes que él no: sus controles no se enseñan.
+const misAgentes = computed(() => items.value.find((u) => u.id === session.user?.id)?.allowed_agents ?? null)
+const puedeMas = (u: UserRow) =>
+  misAgentes.value !== null && (u.allowed_agents === null || u.allowed_agents.some((a) => !misAgentes.value!.includes(a)))
+const tocable = (u: UserRow) => soyDueno.value || (u.role !== 'owner' && !puedeMas(u))
+// A un administrador solo lo quita un dueño.
+const quitable = (u: UserRow) => soyDueno.value || u.role !== 'admin'
 
 async function cambiar(u: UserRow, cambio: Parameters<typeof updateUser>[1], hecho: string): Promise<boolean> {
   ocupado.value = u.id
@@ -287,7 +294,7 @@ async function crear(): Promise<void> {
             </td>
             <td role="cell">
               <select
-                v-if="tocable(u) && u.id !== session.user?.id"
+                v-if="tocable(u) && quitable(u) && u.id !== session.user?.id"
                 :id="`rol-${u.id}`"
                 :value="editando === u.id && rolNuevo ? rolNuevo : u.role"
                 :aria-label="`Rol de ${u.display_name}`"
@@ -321,13 +328,14 @@ async function crear(): Promise<void> {
                   Agentes
                 </FgBoton>
                 <FgBoton
+                  v-if="quitable(u) || !u.is_active"
                   tam="sm"
                   :ocupado="ocupado === u.id"
                   @click="cambiar(u, { is_active: !u.is_active }, u.is_active ? 'Desactivada: sus dispositivos se han desconectado' : 'Activada')"
                 >
                   {{ u.is_active ? 'Desactivar' : 'Activar' }}
                 </FgBoton>
-                <FgBoton tam="sm" :disabled="ocupado === u.id" @click="borrar(u)">Borrar</FgBoton>
+                <FgBoton v-if="quitable(u)" tam="sm" :disabled="ocupado === u.id" @click="borrar(u)">Borrar</FgBoton>
               </template>
             </td>
           </tr>

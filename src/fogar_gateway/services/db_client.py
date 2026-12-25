@@ -123,7 +123,7 @@ class DbClient:
         if not record.is_active or (record.user_id is not None and (user is None or not user.is_active)):
             raise ClientInactive()
 
-        agents = _effective_agents(record, membership)
+        agents = effective_agents(record, membership)
         client = Client(
             id=record.id,
             key_hash=record.key_hash,
@@ -177,7 +177,7 @@ def person_agents(membership: MembershipRecord) -> list[str] | None:
     return [a.lower() for a in parsed]
 
 
-def _effective_agents(record: ClientRecord, membership: MembershipRecord | None) -> list[str] | None:
+def effective_agents(record: ClientRecord, membership: MembershipRecord | None) -> list[str] | None:
     """Los del aparato ∩ los de su persona, en minúsculas (None = todos): un aparato puede tener
     menos agentes que ella, nunca más."""
     device = _parse_allowed_agents(record.allowed_agents)

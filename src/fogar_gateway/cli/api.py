@@ -28,6 +28,9 @@ TIMEOUT_S = 5.0
 CODES = {
     "last_owner": "Es el último dueño activo: el hogar siempre tiene uno. Haz dueño a otra "
                   "persona antes.",
+    "beyond_you": "Puede usar agentes que tú no tienes: que lo haga un dueño u otro administrador.",
+    "device_changed": "Alguien acaba de cambiar ese aparato. Míralo y prueba otra vez.",
+    "own_role": "Tu propio rol lo cambia otra persona.",
     "owner_only": "Eso solo lo puede hacer un dueño.",
     "username_taken": "Ese nombre de usuario ya existe.",
     "agent_required": "Con agentes limitados, di también cuál la atiende (--agent).",

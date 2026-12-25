@@ -81,7 +81,13 @@ const dueno = computed(() => {
   return personas.value.find((u) => u.id === uid && u.role === 'owner') ?? null
 })
 const SOLO_DUENO = 'Es un aparato de un dueño: solo lo cambia él.'
-const esSoloDueno = (e: unknown) => e instanceof ApiError && e.message === 'owner_only'
+const NO_PUEDES: Record<string, string> = {
+  owner_only: SOLO_DUENO,
+  beyond_you: 'Da acceso a agentes que tú no tienes: que lo cambie un dueño u otro administrador.',
+  device_changed: 'Alguien acaba de cambiar este aparato. Mira cómo ha quedado y prueba otra vez.',
+  agents_not_yours: 'Solo puedes dar agentes que tú tengas.',
+}
+const noPuedes = (e: unknown) => (e instanceof ApiError ? NO_PUEDES[e.message] : undefined)
 
 const conectado = computed(() => (live.state?.sessions ?? []).some((s) => s.client_id === id.value))
 const meta = computed(() => {
@@ -116,11 +122,10 @@ async function guardar(): Promise<void> {
     void clients.refresh()
     toast('ok', 'Cambios guardados', conectado.value ? 'La sesión abierta los toma al reconectarse.' : undefined)
   } catch (e) {
-    guardarError.value = esSoloDueno(e)
-      ? SOLO_DUENO
-      : e instanceof ApiError && (e.kind === 'invalid' || e.kind === 'conflict')
+    guardarError.value = noPuedes(e) ??
+      (e instanceof ApiError && (e.kind === 'invalid' || e.kind === 'conflict')
         ? `El gateway no lo acepta: ${e.message}`
-        : 'No he podido guardar. Prueba otra vez.'
+        : 'No he podido guardar. Prueba otra vez.')
   } finally {
     guardando.value = false
   }
@@ -164,7 +169,7 @@ async function rotar(): Promise<void> {
     void clients.refresh()
   } catch (e) {
     if (e instanceof ApiError && e.kind !== 'network') {
-      toast('bad', 'No he podido rotar la clave', esSoloDueno(e) ? SOLO_DUENO : 'La clave de antes sigue valiendo.')
+      toast('bad', 'No he podido rotar la clave', noPuedes(e) ?? 'La clave de antes sigue valiendo.')
     } else {
       // G-r6-3: sin respuesta, el gateway pudo rotarla: la huella releída lo dice.
       toast('bad', 'No sé si se rotó la clave', 'Lo compruebo con la huella.')
@@ -204,7 +209,7 @@ async function cambiarActivo(): Promise<void> {
     void clients.refresh()
     toast('ok', cliente.value.is_active ? 'Activado' : 'Desactivado', cliente.value.is_active ? 'Ya puede volver a entrar.' : 'Sus sesiones se cierran en menos de 10 s.')
   } catch (e) {
-    toast('bad', 'No he podido cambiarlo', esSoloDueno(e) ? SOLO_DUENO : 'Prueba otra vez.')
+    toast('bad', 'No he podido cambiarlo', noPuedes(e) ?? 'Prueba otra vez.')
   } finally {
     trabajando.value = false
   }
@@ -218,7 +223,7 @@ async function borrar(): Promise<void> {
   } catch (e) {
     // G-r7-4: 404 es que ya no existe (p. ej. un borrado anterior que se quedó sin respuesta)
     if (!(e instanceof ApiError && e.kind === 'not-found')) {
-      toast('bad', 'No he podido borrarlo', esSoloDueno(e) ? SOLO_DUENO : 'Prueba otra vez.')
+      toast('bad', 'No he podido borrarlo', noPuedes(e) ?? 'Prueba otra vez.')
       trabajando.value = false
       return
     }
