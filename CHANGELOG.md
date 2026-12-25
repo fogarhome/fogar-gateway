@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.23.0](https://github.com/fogarhome/fogar-gateway/compare/v5.22.1...v5.23.0) (2026-12-25)
+
+### Features
+
+* **authz:** qué agentes puede usar cada persona ([#606](https://github.com/fogarhome/fogar-gateway/issues/606)) ([0d893d0](https://github.com/fogarhome/fogar-gateway/commit/0d893d09a084d9862be7c474472b8985c49d37cf))
+
 ## [5.22.1](https://github.com/fogarhome/fogar-gateway/compare/v5.22.0...v5.22.1) (2026-12-24)
 
 ### Bug Fixes
