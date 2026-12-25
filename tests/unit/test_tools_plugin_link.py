@@ -187,6 +187,36 @@ async def test_need_catalog_resends_it_once_per_burst(env):
         await link.aclose()
 
 
+async def test_need_catalog_says_hello_again(env):
+    """El plugin que pide catálogo es otra instancia: puede ser otra versión, instalada
+    directamente en OpenClaw. Sin otro hello, sus familias nuevas no se ofrecían nunca."""
+    orch, _, _, _, _, link = env
+    link.start()
+    try:
+        await until(lambda: orch.open_polls == 2 and len(orch.catalogs) == 1)
+        orch.hello = {**HELLO, "version": "1.1.0"}
+        orch.polls.put_nowait({"call": None, "needCatalog": True})
+        await until(lambda: link.state()["version"] == "1.1.0" and len(orch.catalogs) == 2)
+        await until(lambda: orch.open_polls == 2)  # las esperas siguen: ninguna llamada se pierde
+    finally:
+        await link.aclose()
+
+
+async def test_need_catalog_with_a_failed_hello_recovers(env):
+    orch, _, _, _, gate, link = env
+    link.start()
+    try:
+        await until(lambda: orch.open_polls == 2 and len(orch.catalogs) == 1)
+        orch.hello = OrchestratorRequestError("orchestrator_error")
+        orch.polls.put_nowait({"call": None, "needCatalog": True})
+        await until(lambda: link.state()["status"] == link_mod.ERROR and orch.open_polls == 0)
+        orch.hello = {**HELLO, "version": "1.1.0"}
+        link.on_reconnected()
+        await until(lambda: link.state()["version"] == "1.1.0" and orch.open_polls == 2)
+    finally:
+        await link.aclose()
+
+
 async def test_need_catalog_in_a_loop_is_at_most_one_send_per_window(env):
     """Un plugin que contesta `needCatalog` en el acto, una y otra vez, no provoca más de un
     envío por ventana de `NEED_CATALOG_MIN_S`."""

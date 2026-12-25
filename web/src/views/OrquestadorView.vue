@@ -113,15 +113,19 @@ function cerrarHacia(destino: HTMLElement | null): void {
 function cerrarDialogo(): void {
   cerrarHacia(antesDelDialogo)
 }
-async function aceptar(): Promise<void> {
-  const version = pendiente.value
+// Lo que pide el plugin nuevo: se enseña y solo este botón lo acepta.
+const permisos = computed(() => (job.value?.reason === 'consent_required' ? (job.value.consent ?? null) : null))
+function aceptar(): Promise<void> {
+  return instalar(pendiente.value)
+}
+async function instalar(version: string | null, permisosVistos = false): Promise<void> {
   // El botón «Instalar X» se desactiva y, al acabar, desaparece: el foco va al progreso.
   cerrarHacia(progreso.value)
   if (!version || instalando.value) return
   instalando.value = true
   error.value = null
   try {
-    trabajo.value = await installPlugin(version)
+    trabajo.value = await installPlugin(version, permisosVistos)
   } catch (e) {
     error.value = pluginError(e)
   } finally {
@@ -205,6 +209,18 @@ onBeforeUnmount(() => document.removeEventListener('keydown', alTeclear))
           <FgEstado v-else :tono="tonoJob" :texto="jobText(job)" />
         </template>
       </p>
+
+      <div v-if="job && permisos" class="manual" data-testid="permisos">
+        <p>El plugin {{ job.version }} pide permisos nuevos para el agente:</p>
+        <ul class="permisos">
+          <li v-for="t in permisos.tools" :key="t">Herramienta <code>{{ t }}</code></li>
+          <li v-for="o in permisos.other" :key="o">Otro: <code>{{ o }}</code></li>
+          <li v-if="!permisos.tools.length && !permisos.other.length">Los mismos de antes: OpenClaw pide aceptarlos otra vez.</li>
+        </ul>
+        <FgBoton class="aceptar-permisos" tam="sm" :disabled="!puedeInstalar" data-testid="aceptar-permisos" @click="instalar(job.version, true)"
+          >Aceptar e instalar {{ job.version }}</FgBoton
+        >
+      </div>
 
       <template v-if="datos">
         <ul v-if="versiones.length" class="versiones">
@@ -329,6 +345,13 @@ dd {
 }
 .manual p {
   margin: 0;
+}
+.permisos {
+  margin: 0;
+  padding-left: 20px;
+}
+.aceptar-permisos {
+  align-self: flex-start;
 }
 .comando {
   display: flex;

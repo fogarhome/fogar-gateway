@@ -204,6 +204,7 @@ class PluginInstall(BaseModel):
     model_config = ConfigDict(extra="forbid")
     version: str
     confirm: StrictBool = False
+    accept_capabilities: StrictBool = False  # las que enseñó un `consent_required`
 
 
 @router.get("/orchestrator/plugin", dependencies=[_PLUGIN_READ])
@@ -231,11 +232,14 @@ async def install_plugin(
 
     async def audit() -> None:
         await audit_required(
-            actor, decision, resource_type="orchestrator_plugin", target=body.version
+            actor, decision, resource_type="orchestrator_plugin",
+            target=body.version + (" accept_capabilities" if body.accept_capabilities else ""),
         )
 
     try:
-        job = await request.app.state.plugin_updates.install(body.version, audit)
+        job = await request.app.state.plugin_updates.install(
+            body.version, audit, accept_capabilities=body.accept_capabilities
+        )
     except PluginUpdateError as e:
         raise HTTPException(_PLUGIN_ERRORS[e.code], detail={"code": e.code}) from None
     return {"job": job}

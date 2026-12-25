@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.25.1](https://github.com/fogarhome/fogar-gateway/compare/v5.25.0...v5.25.1) (2026-12-25)
+
+### Bug Fixes
+
+* **plugin:** el actualizador enseña los permisos nuevos y Fogar nota el plugin cambiado ([#629](https://github.com/fogarhome/fogar-gateway/issues/629)) ([07d09b3](https://github.com/fogarhome/fogar-gateway/commit/07d09b353e420471f63e52efc5bdaa3a9f41c827))
+
 ## [5.25.0](https://github.com/fogarhome/fogar-gateway/compare/v5.24.0...v5.25.0) (2026-12-25)
 
 ### Features

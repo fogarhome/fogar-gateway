@@ -199,6 +199,8 @@ export interface PluginJob {
   status: 'installing' | 'done' | 'failed'
   /** Solo con `failed`: `download_failed`, `too_large`, `checksum_mismatch`, `install_failed`… */
   reason?: string
+  /** Con `consent_required`: lo que declara el paquete y no tiene el plugin instalado. */
+  consent?: { tools: string[]; other: string[] }
   started_at: string
   finished_at?: string
 }

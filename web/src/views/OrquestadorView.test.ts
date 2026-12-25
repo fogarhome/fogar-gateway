@@ -103,7 +103,7 @@ describe('OrquestadorView: instalar', () => {
 
     click(el.querySelector('[data-testid="aceptar"]'))
     await tick()
-    expect(installPlugin).toHaveBeenCalledWith('0.3.0')
+    expect(installPlugin).toHaveBeenCalledWith('0.3.0', false)
     expect(el.querySelector('[role="alertdialog"]')).toBeNull()
     expect(texto(el, 'progreso')).toContain('Instalando el plugin 0.3.0')
     // El botón de origen se desactiva y luego desaparece: el foco no se pierde en <body>.
@@ -162,6 +162,21 @@ describe('OrquestadorView: instalar', () => {
     live.state = estado({ version: '0.3.0', status: 'failed', reason: 'not_applied', started_at: 'a', finished_at: 'b' })
     await tick()
     expect(texto(el, 'progreso')).toContain('Se aplicará al reiniciar OpenClaw')
+  })
+
+  it('los permisos nuevos se enseñan y solo su botón los acepta', async () => {
+    const { el, live } = await mount()
+    expect(el.querySelector('[data-testid="permisos"]')).toBeNull()
+    live.state = estado({ version: '0.3.0', status: 'failed', reason: 'consent_required', consent: { tools: ['ha_act'], other: ['hooks'] }, started_at: 'a', finished_at: 'b' })
+    await tick()
+    expect(texto(el, 'permisos')).toContain('ha_act')
+    expect(texto(el, 'permisos')).toContain('hooks')
+    expect(installPlugin).not.toHaveBeenCalled()
+    installPlugin.mockResolvedValue({ version: '0.3.0', status: 'installing', started_at: 'c' })
+    click(el.querySelector('[data-testid="aceptar-permisos"]'))
+    await tick()
+    expect(installPlugin).toHaveBeenCalledExactlyOnceWith('0.3.0', true)
+    expect(el.querySelector('[data-testid="permisos"]')).toBeNull()
   })
 })
 

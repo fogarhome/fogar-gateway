@@ -20,13 +20,20 @@ versión pedida, `not_applied` si no llega.
 `SHA256SUMS` garantiza la integridad de la descarga, no su autenticidad: viene de la misma release,
 así que quien pueda publicar releases en `fogarhome/fogar-openclaw` controla lo que se instala.
 
+OpenClaw pide aceptar las capacidades nuevas de un paquete (`CONSENT_MARK` en su salida, sin decir
+cuáles): el trabajo acaba en `consent_required` con lo que declara el manifiesto del paquete y no
+tiene el plugin instalado (`package_surface`). Solo otro `install` con `accept_capabilities` añade
+`--accept-capabilities`, y solo si es el mismo paquete (sha256) que se enseñó.
+
 Solo se instala con OpenClaw en esta máquina (`OPENCLAW_HOST` loopback) y su comando a mano
 (`OPENCLAW_BIN`, `openclaw` del PATH o el launcher de la instalación local). De la salida del
-comando no se guarda nada: el código de salida y un motivo estable.
+comando no se guarda nada: el código de salida y un motivo estable (`CONSENT_MARK` se busca en ella
+y se tira).
 """
 
 import asyncio
 import hashlib
+import io
 import ipaddress
 import json
 import logging
@@ -34,9 +41,11 @@ import os
 import re
 import shutil
 import signal
+import tarfile
 import tempfile
 import time
-from collections.abc import Awaitable, Callable
+import zlib
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -75,6 +84,17 @@ CHILD_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "USER", "TMPDIR", "XDG_RUNTIME_DI
 
 VERSION = re.compile(r"\d{1,6}\.\d{1,6}\.\d{1,6}", re.ASCII)
 _SHA256 = re.compile(r"[0-9a-f]{64}", re.ASCII)
+
+CONSENT_MARK = "requires capability consent"  # OpenClaw 2026.12.18, al negarse sin terminal
+ACCEPT_FLAG = "--accept-capabilities"
+MAX_OUTPUT = 64 * 1024
+MAX_MANIFEST = 256 * 1024
+_TOOL = re.compile(r"[A-Za-z0-9_.-]{1,64}", re.ASCII)
+# Las claves del manifiesto que no dan ninguna capacidad (`contracts` se mira por dentro).
+_PLAIN_KEYS = frozenset({
+    "id", "name", "description", "version", "configSchema", "activation", "reload", "skills",
+    "contracts",
+})
 
 INSTALLING = "installing"
 DONE = "done"
@@ -172,6 +192,35 @@ def expected_sha256(sums: bytes, name: str) -> str | None:
     return None
 
 
+def package_surface(package: bytes, installed: Collection[str]) -> dict[str, list[str]] | None:
+    """Lo que declara el paquete y no tiene el plugin instalado: `tools` (nombres) y `other` (las
+    demás claves del manifiesto con algo dentro, o lo que no se entiende). None si no se puede leer."""
+    try:
+        with tarfile.open(fileobj=io.BytesIO(package), mode="r:gz") as tar:
+            member = tar.extractfile("package/openclaw.plugin.json")
+            manifest = json.loads(member.read(MAX_MANIFEST)) if member else None
+    except (tarfile.TarError, zlib.error, OSError, EOFError, KeyError, ValueError):
+        return None
+    if not isinstance(manifest, dict):
+        return None
+    contracts = manifest.get("contracts", {})
+    other = {k for k, v in manifest.items() if v and k not in _PLAIN_KEYS}
+    tools: list[Any] = []
+    if isinstance(contracts, dict):
+        other |= {f"contracts.{k}" for k, v in contracts.items() if v and k != "tools"}
+        declared = contracts.get("tools", [])
+        tools = declared if isinstance(declared, list) else [declared]
+    else:
+        other.add("contracts")
+    names = {t for t in tools if isinstance(t, str) and _TOOL.fullmatch(t)}
+    if len(names) < len(tools):
+        other.add("contracts.tools")  # repetidas o con una forma rara: que se vea
+    return {
+        "tools": sorted(names - set(installed)),
+        "other": sorted(k if _TOOL.fullmatch(k) else "?" for k in other),
+    }
+
+
 def _loopback(host: str) -> bool:
     host = host.strip().strip("[]").lower()
     if host == "localhost":
@@ -206,27 +255,33 @@ def settings_command() -> tuple[list[str] | None, str | None]:
     return openclaw_command(settings.OPENCLAW_HOST, settings.OPENCLAW_BIN)
 
 
-async def run_command(argv: list[str], timeout: float) -> int | None:
-    """El código de salida, o None si pasó el plazo (se mata su grupo). Sin shell y sin guardar
-    la salida: OpenClaw puede escribir rutas y datos de la máquina. Del entorno, solo `CHILD_ENV`."""
-    proc = await asyncio.create_subprocess_exec(
-        *argv,
-        env={k: v for k in CHILD_ENV if (v := os.environ.get(k)) is not None},
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.DEVNULL,
-        stderr=asyncio.subprocess.DEVNULL,
-        start_new_session=True,  # el launcher lanza otro node: el plazo mata a los dos
-    )
-    try:
-        return await asyncio.wait_for(proc.wait(), timeout)
-    except TimeoutError:
-        return None
-    finally:
-        if proc.returncode is None:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                logger.debug("plugin: el grupo de OpenClaw ya había acabado")
+async def run_command(argv: list[str], timeout: float) -> tuple[int | None, str]:
+    """El código de salida, o None si pasó el plazo (se mata su grupo), y el final de lo que
+    escribió: solo para buscar `CONSENT_MARK`, nunca a un log ni a la API (puede traer rutas y datos
+    de la máquina). Sin shell. Del entorno, solo `CHILD_ENV`."""
+    # Un fichero anónimo y no una tubería: un nieto que la heredase dejaría la lectura esperando.
+    with tempfile.TemporaryFile() as out:
+        proc = await asyncio.create_subprocess_exec(
+            *argv,
+            env={k: v for k in CHILD_ENV if (v := os.environ.get(k)) is not None},
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=out,
+            stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True,  # el launcher lanza otro node: el plazo mata a los dos
+        )
+        code: int | None = None
+        try:
+            code = await asyncio.wait_for(proc.wait(), timeout)
+        except TimeoutError:
+            logger.debug("plugin: OpenClaw pasó el plazo")
+        finally:
+            if proc.returncode is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    logger.debug("plugin: el grupo de OpenClaw ya había acabado")
+        out.seek(max(0, out.seek(0, os.SEEK_END) - MAX_OUTPUT))
+        return code, out.read().decode("utf-8", "replace")
 
 
 class PluginUpdates:
@@ -237,7 +292,8 @@ class PluginUpdates:
         *,
         transport: httpx.AsyncBaseTransport | None = None,
         command: Callable[[], tuple[list[str] | None, str | None]] = settings_command,
-        run: Callable[[list[str], float], Awaitable[int | None]] = run_command,
+        run: Callable[[list[str], float], Awaitable[tuple[int | None, str]]] = run_command,
+        tools: Callable[[], Collection[str]] = tuple,
         clock: Callable[[], float] = time.monotonic,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -247,6 +303,7 @@ class PluginUpdates:
         self._transport = transport
         self._command = command
         self._run = run
+        self._tools = tools  # las herramientas que conoce el plugin instalado
         self._clock = clock
         self._now = now
         self._sleep = sleep
@@ -257,6 +314,7 @@ class PluginUpdates:
         self._attempted_at: float | None = None
         self._forced_at: float | None = None
         self._warning: str | None = None
+        self._shown: str | None = None  # sha256 del paquete cuyas capacidades se enseñaron
         self._job: dict[str, Any] | None = None
         self._task: asyncio.Task[None] | None = None
 
@@ -363,9 +421,13 @@ class PluginUpdates:
 
     # --- instalar --------------------------------------------------------------------------
 
-    async def install(self, version: object, audit: Callable[[], Awaitable[None]]) -> dict[str, Any]:
+    async def install(
+        self, version: object, audit: Callable[[], Awaitable[None]], *,
+        accept_capabilities: bool = False,
+    ) -> dict[str, Any]:
         """Empieza a instalar `version` (de la lista oficial) en segundo plano y devuelve el
         trabajo. `audit` se espera justo antes de empezar: si falla, no se instala nada.
+        `accept_capabilities`: acepta las que enseñó un `consent_required` de este mismo paquete.
         `PluginUpdateError`: `cannot_install`, `install_in_progress`, `unknown_version`."""
         argv, _ = self._command()
         if argv is None:
@@ -387,14 +449,16 @@ class PluginUpdates:
         except BaseException:
             self._job = previous
             raise
-        self._task = asyncio.create_task(self._run_job(release, argv), name="plugin-install")
+        self._task = asyncio.create_task(
+            self._run_job(release, argv, accept_capabilities), name="plugin-install"
+        )
         return dict(self._job)
 
-    async def _run_job(self, release: Release, argv: list[str]) -> None:
+    async def _run_job(self, release: Release, argv: list[str], accept: bool) -> None:
         started = self._clock()
         logger.info("plugin: instalando %s", release.version)
         try:
-            reason = await self._install(release, argv)
+            reason = await self._install(release, argv, accept)
         except Exception as e:  # noqa: BLE001 — frontera: el trabajo acaba con su motivo
             logger.error("plugin: la instalación falló (%s)", describe_error(e))
             reason = "internal_error"
@@ -411,7 +475,7 @@ class PluginUpdates:
             self._clock() - started,
         )
 
-    async def _install(self, release: Release, argv: list[str]) -> str | None:
+    async def _install(self, release: Release, argv: list[str], accept: bool) -> str | None:
         name = package_name(release.version)
         try:
             async with asyncio.timeout(DOWNLOAD_TIMEOUT_S):
@@ -425,13 +489,15 @@ class PluginUpdates:
         expected = expected_sha256(sums, name)
         if expected is None or hashlib.sha256(package).hexdigest() != expected:
             return "checksum_mismatch"  # nada toca el disco sin comprobar
+        flags = [ACCEPT_FLAG] if accept and expected == self._shown else []
         folder = Path(tempfile.mkdtemp(prefix="fogar-plugin-"))
         try:
             path = folder / name
             path.write_bytes(package)
             try:
-                code = await self._run(
-                    [*argv, "plugins", "install", f"npm-pack:{path}", "--force"], INSTALL_TIMEOUT_S
+                code, output = await self._run(
+                    [*argv, "plugins", "install", f"npm-pack:{path}", "--force", *flags],
+                    INSTALL_TIMEOUT_S,
                 )
             except OSError as e:
                 logger.warning("plugin: no se pudo lanzar OpenClaw (%s)", describe_error(e))
@@ -440,6 +506,12 @@ class PluginUpdates:
             shutil.rmtree(folder, ignore_errors=True)
         if code is None:
             return "install_timeout"
+        if code != 0 and not flags and CONSENT_MARK in output:
+            surface = await asyncio.to_thread(package_surface, package, self._tools())
+            if surface is not None and self._job is not None:
+                self._shown = expected
+                self._job = {**self._job, "consent": surface}
+                return "consent_required"
         if code != 0:
             logger.warning("plugin: `openclaw plugins install` salió con %d", code)
             return "install_failed"
