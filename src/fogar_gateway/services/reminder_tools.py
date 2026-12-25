@@ -21,6 +21,7 @@ from sqlmodel import Session
 
 from fogar_gateway.db.database import get_engine
 from fogar_gateway.db.models import ClientRecord, HomeRecord
+from fogar_gateway.services.authz import ACTIONS, safe_authorize
 from fogar_gateway.services.automations import (
     TEXT_MAX,
     AutomationError,
@@ -30,7 +31,7 @@ from fogar_gateway.services.automations import (
 )
 from fogar_gateway.services.schedule import DAYS, load_zone
 from fogar_gateway.services.text import clean_display
-from fogar_gateway.services.tools.calls import ToolFailure, _args_digest
+from fogar_gateway.services.tools.calls import NOT_ALLOWED, ToolFailure, _args_digest
 from fogar_gateway.services.tools.catalog import GatewayCall, ToolCatalog, ToolSpec
 
 FAMILY: Final = "reminders"
@@ -136,7 +137,14 @@ def _request_key(call: GatewayCall) -> str:
     return f"tool:{call.conversation.id}:{unique}"
 
 
+def _require(call: GatewayCall, action: str) -> None:
+    """The same action the HTTP route asks for: being allowed to call tools is not enough."""
+    if safe_authorize(call.actor, ACTIONS[action]).effect != "allow":
+        raise ToolFailure(NOT_ALLOWED)
+
+
 async def set_reminder(automations: Automations, call: GatewayCall) -> dict[str, Any]:
+    _require(call, "automations.write")
     conversation, actor = call.conversation, call.actor
     try:
         row, _ = await automations.create(
@@ -155,12 +163,14 @@ async def set_reminder(automations: Automations, call: GatewayCall) -> dict[str,
 
 
 async def list_reminders(automations: Automations, call: GatewayCall) -> dict[str, Any]:
+    _require(call, "automations.read")
     rows = await automations.list_active(_viewer(call))
     zone = await asyncio.to_thread(_zone, call.conversation.home_id)
     return {**_clock(zone), "reminders": [_item(row, zone) for row in rows]}
 
 
 async def cancel_reminder(automations: Automations, call: GatewayCall) -> dict[str, Any]:
+    _require(call, "automations.write")
     if not await automations.cancel(_viewer(call), call.args["id"]):
         raise ToolFailure("not_found")
     return {"ok": True}

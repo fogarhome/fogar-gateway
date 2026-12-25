@@ -1,6 +1,7 @@
 """`services/reminder_tools.py`: la familia `reminders` del agente sobre el servicio y una BD de
 verdad. Solo texto sintético."""
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ from fogar_gateway.db.models import (
 )
 from fogar_gateway.services import reminder_tools as rt
 from fogar_gateway.services.authz import Actor
+from fogar_gateway.services.authz.permissions import actions_of
 from fogar_gateway.services.automations import MAX_ACTIVE, TEXT_MAX, Automations
 from fogar_gateway.services.conversations import Conversation, ConversationIndex
 from fogar_gateway.services.events import EventHub
@@ -37,6 +39,7 @@ from fogar_gateway.services.tools.catalog import (
     validate_args,
 )
 from fogar_gateway.services.tools.plugin_link import PluginLink
+from fogar_gateway.services.tools.policy import decide
 
 ANA = Conversation("c-ana", "ana-mac", "main", "k-ana", "created", None, "home", "ana")
 BEA = Conversation("c-bea", "bea-mac", "main", "k-bea", "created", None, "home", "bea")
@@ -213,3 +216,38 @@ async def test_a_call_from_the_plugin_sets_it_for_the_owner_of_the_conversation(
         row = s.exec(select(AutomationRecord)).one()
     # Sin turno abierto no se sabe quién hablaba: el creador queda vacío, no se copia del dueño.
     assert (row.owner_user_id, row.created_by_user_id) == ("ana", None)
+
+
+async def test_a_custom_role_needs_the_automations_actions(service):
+    """`actions` es la lista de un rol propio; `None`, un rol de serie: por nivel, y puede."""
+    timer = {"kind": "timer", "in_s": 600}
+
+    def as_role(args: dict, actions: set[str] | None):
+        made = call(args)
+        allowed = None if actions is None else frozenset(actions)
+        return replace(made, actor=replace(made.actor, actions=allowed))
+
+    tools = {"tools.call.read", "tools.call.operate"}
+    row = await rt.set_reminder(service, as_role(timer, None))
+    reads = tools | {"automations.read"}
+    assert len((await rt.list_reminders(service, as_role({}, reads)))["reminders"]) == 1
+    for handler, args, actions in (
+        (rt.set_reminder, timer, reads),
+        (rt.cancel_reminder, {"id": row["id"]}, reads),
+        (rt.list_reminders, {}, tools),
+    ):
+        with pytest.raises(ToolFailure, match="not_allowed"):
+            await handler(service, as_role(args, actions))
+    assert await rt.cancel_reminder(service, as_role({"id": row["id"]}, {"automations.write"}))
+
+
+def test_a_role_with_only_the_chat_may_use_them_and_one_with_only_the_house_may_not():
+    catalog = ToolCatalog()
+    rt.register(catalog, None)  # type: ignore[arg-type]
+    for permissions, effect in (({"chat"}, "allow"), ({"house.view", "house.control"}, "deny")):
+        actor = replace(call({}).actor, actions=actions_of(permissions))
+        for name in ("reminder_set", "reminder_list", "reminder_cancel"):
+            provider, tool, _ = catalog.provider_of(name, 0.0)
+            assert decide(ANA, provider, tool, actor).effect == effect
+        house = replace(provider, family="ha")  # la casa sigue pidiendo su permiso
+        assert decide(ANA, house, tool, actor).effect == "deny"
