@@ -2032,7 +2032,13 @@ The unseen ones the device sees, oldest first. Call it on start, on every reconn
 
 ### `POST /notices/{id}/seen`
 
-`204`, also if it was already seen. For everyone who sees it: the others receive `notice_seen` and must stop sounding. `404 notice_not_found` if it does not exist or is not visible.
+`204`, also if it was already seen. For everyone who sees it: the others receive `notice_seen` and must stop sounding. `404 notice_not_found` if it does not exist or is not visible: hide it.
+
+### `POST /notices/{id}/snooze`
+
+`{"in_s":600,"request_id":"…"}`: marks it as seen and creates one just like it, once, `in_s` seconds from now. Both or neither. It keeps its `kind`, text, conversation and owner (a household notice stays the household's); the device that snoozes becomes its `device`. A repeating reminder keeps its own schedule.
+
+`201` with the automation, or `200` with the same one if `request_id` is repeated for that notice. `404 notice_not_found`; `409 notice_seen` if somebody already dealt with it (hide it, it is not an error for the person); `422 invalid_automation` and `409 automations_limit` as in `POST /automations`. The others receive `notice_seen` and `automations_changed`.
 
 ### `POST /notices/{id}/speech`
 

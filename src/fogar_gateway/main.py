@@ -60,7 +60,7 @@ from fogar_gateway.db.database import (
     run_migrations,
 )
 from fogar_gateway.models.schemas import PROTOCOL_VERSION
-from fogar_gateway.services import device_feed
+from fogar_gateway.services import device_feed, reminder_tools
 from fogar_gateway.services.approvals import Approvals
 from fogar_gateway.services.audit import AuditUnavailable, prune_audit_loop
 from fogar_gateway.services.auth import LoginLimiter
@@ -328,6 +328,7 @@ async def _lifespan_body(app: FastAPI):
     tool_link = PluginLink(openclaw, tool_calls, tool_catalog, conversations.index)
     # The agent's Home Assistant tools (`ha`), served by the gateway while the copy is ready.
     ha_agent_tools.register(tool_catalog, app.state.ha_home)
+    reminder_tools.register(tool_catalog, app.state.automations)
 
     def _tools_changed() -> None:
         tool_calls.catalog_changed()
