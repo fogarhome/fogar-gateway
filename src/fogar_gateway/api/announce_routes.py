@@ -37,7 +37,7 @@ from fogar_gateway.db.database import get_engine
 from fogar_gateway.db.models import DEFAULT_HOME_ID, ClientRecord
 from fogar_gateway.services.audit import audit
 from fogar_gateway.services.authz import Actor, Decision
-from fogar_gateway.services.reconnection import ConnectionState, describe_error
+from fogar_gateway.services.notice_speaker import tts_ready
 from fogar_gateway.services.scopes import HOME_ANNOUNCE
 from fogar_gateway.services.stats import AnnounceOutcome, gateway_stats
 from fogar_gateway.services.turns import MAX_PENDING_ANNOUNCEMENTS
@@ -97,24 +97,6 @@ def _push_enabled(device_id: str) -> bool:
         return rec is not None and rec.push_enabled
 
 
-async def _tts_ready(request: Request) -> bool:
-    """El TTS del gateway puede hablar ahora: ni apagado (`TTS_PROVIDER=off`) ni caído.
-
-    Fuera de `CONNECTED` se sondea (`probe`, acotado a `PROBE_S`) en vez de rechazar sin más: los
-    proveedores solo salen de `RECONNECTING` al volver a conectar, y en una casa sin otro uso de
-    la voz un aviso rechazado por el estado no lo sacaría nunca. Un fallo de la sonda es 503."""
-    tts = request.app.state.speech.tts
-    if tts.name == "off":
-        return False
-    if tts.state == ConnectionState.CONNECTED:
-        return True
-    try:
-        return bool(await asyncio.wait_for(tts.probe(), timeout=PROBE_S))
-    except Exception as e:  # noqa: BLE001 — frontera: una sonda que falla es «TTS no disponible»
-        logger.info(f"say: sonda del TTS fallida ({describe_error(e)})")
-        return False
-
-
 def _session_for(request: Request, device_id: str) -> Any:
     """La sesión de `/ws/stream` del aparato que lo dice: la más reciente con `audio`. Lanza
     `device_offline` sin ninguna (ni otra conexión viva) y `device_no_audio` si está conectado pero
@@ -155,7 +137,7 @@ async def say(
             raise _Refused(403, "device_not_allowed")
         if not await asyncio.to_thread(_push_enabled, device_id):
             raise _Refused(409, "push_disabled")
-        if not await _tts_ready(request):
+        if not await tts_ready(request.app.state.speech.tts, PROBE_S):
             raise _Refused(503, "tts_unavailable")
         bridge = _session_for(request, device_id)
         # Sin await desde `_session_for`: la sesión elegida no se ha cerrado entre medias.

@@ -141,6 +141,8 @@ class Turn:
     parked: bool = False
     # Sin tope propio: lo acota TURN_TIMEOUT_S del turno por el que espera (sin progreso, se cierra).
     held: list[tuple] = field(default_factory=list, repr=False)
+    heard: bool = False  # su voz sonó entera, o lo cortaron a propósito mientras se mostraba
+    on_done: Callable[[bool], None] | None = None  # `announce`: una vez, al terminar, con `heard`
 
     @property
     def halted(self) -> bool:
@@ -205,6 +207,7 @@ class TurnTts:
         self._shut = False
         self._released = False
         self.dropped = False
+        self.complete = False  # todo su audio, y alguno hubo, salió hacia el cliente
         self.stats = _TtsStats()
 
     @property
@@ -261,6 +264,7 @@ class TurnTts:
                     )
                     return
                 self._progress_at = time.monotonic()  # cada frame con ritmo es progreso
+        self.complete = not first
         await self._tracker.record("tts_done", **self._meta())
 
     async def feed(self, text: str) -> None:
@@ -542,11 +546,11 @@ class TurnController:
             return True
         return parts[1].lower() in {a.lower() for a in allowed}
 
-    def on_turn_start(self, turn: ChannelTurn) -> None:
+    def on_turn_start(self, turn: ChannelTurn, *, muted_ok: bool = False) -> None:
         if self._closing or not self._claimed:
             return  # nada antes de `ready` (ni par: no hubo turn_start)
         if turn.origin == "push":
-            if not self._config.push_enabled:
+            if not self._config.push_enabled and not muted_ok:
                 return  # el push entero se descarta para esta sesión
             channel = self._channel
             key = turn.session_key or (channel.session_key if channel is not None else None)
@@ -634,7 +638,13 @@ class TurnController:
             1 for t in self._live if t.origin == "push" and t.conversation_id is None and not t.ended
         )
 
-    def announce(self, text: str) -> bool:
+    def announce(
+        self,
+        text: str,
+        *,
+        on_done: Callable[[bool], None] | None = None,
+        muted_ok: bool = False,
+    ) -> bool:
         """Dice `text` por esta sesión sin pasar por el agente (#471, `POST /home/devices/{id}/say`).
 
         Es un push que no es de ninguna conversación ni de ningún canal: `turn_start` con
@@ -649,10 +659,16 @@ class TurnController:
         False (y nada sale) si la sesión no puede sonarlo: cerrándose, antes de `ready`, sin
         `audio` en su `output_mode`, con los avisos apagados (`push_enabled`) o con
         `MAX_PENDING_ANNOUNCEMENTS` avisos ya en cola (la ruta responde 429 `busy`). La ruta lo
-        mira antes para responder con su error estable."""
+        mira antes para responder con su error estable.
+
+        Si devuelve True, `on_done` (síncrono, sin lanzar) se llama una sola vez al terminar en
+        esta sesión, por el camino que sea: True si su voz sonó entera o lo cortó un `cancel` del
+        cliente mientras se mostraba; False si no (TTS caído, cliente ido, un `send` con
+        `interrupt`, el cierre). `muted_ok`: también con los avisos apagados (un temporizador
+        pedido en este aparato)."""
         if self._closing or not self._claimed or not self._wants_audio:
             return False
-        if not self._config.push_enabled:
+        if not self._config.push_enabled and not muted_ok:
             return False
         if self.announcements_pending() >= MAX_PENDING_ANNOUNCEMENTS:
             return False
@@ -663,9 +679,11 @@ class TurnController:
             by_client_id=None,
             _audio=weakref.ref(self),
         )
-        self.on_turn_start(turn)
-        if turn.id not in self._by_channel:
+        self.on_turn_start(turn, muted_ok=muted_ok)
+        local = self._by_channel.get(turn.id)
+        if local is None:
             return False  # descartado (no debería: ya se miró todo arriba)
+        local.on_done = on_done
         self.on_event(turn, ChannelToken(text))
         turn.ended = True
         turn.end_reason = "done"
@@ -1231,6 +1249,7 @@ class TurnController:
         try:
             if _drains(turn, reason):
                 await self._finish_tts(turn)
+                turn.heard = turn.tts is not None and turn.tts.complete and not self.client_gone
             elif turn.pending is not None and turn.pending.tts is not None:
                 await turn.pending.tts.end()  # el servidor TTS sabe que no hay más
         except Exception:
@@ -1405,6 +1424,9 @@ class TurnController:
             guest_of = self._channels.get(source.session_key)
             if guest_of is not None:
                 guest_of.drop_guest(self)
+        on_done, turn.on_done = turn.on_done, None
+        if on_done is not None:
+            on_done(turn.heard)
 
     async def _end(self, turn: Turn, reason: EndReason, *, release: bool = True) -> bool:
         """El único que envía un turn_end: exactamente uno por turno, quien llegue primero.
@@ -1417,6 +1439,7 @@ class TurnController:
         if turn.ended:
             return False
         opened = turn.opened
+        turn.heard = turn.heard or (opened and reason == "cancelled")
         self._forget(turn)
         turn.end_reason = reason
         self.last_ended = turn

@@ -1,0 +1,136 @@
+"""`services/notice_speaker.py`: qué se dice, cuándo cuenta como visto y cuándo se reintenta, con un
+servicio y una sesión falsos. La sesión de verdad está en `tests/integration/test_notice_voice.py`."""
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from fogar_gateway.services import notice_speaker as ns
+from fogar_gateway.services.reconnection import ConnectionState
+
+
+def notice(nid: str, owner: str | None = None):
+    return SimpleNamespace(id=nid, home_id="home", owner_user_id=owner, text=nid, kind="reminder")
+
+
+class Service:
+    def __init__(self, *notices):
+        self.pending = list(notices)
+        self.seen: list[tuple] = []
+
+    async def to_speak(self, client_id):
+        return list(self.pending)
+
+    async def mark_seen(self, viewer, notice_id, *, user_id, client_id):
+        self.seen.append((notice_id, viewer.owners, user_id, client_id))
+        self.pending = [n for n in self.pending if n.id != notice_id]
+        return True
+
+
+class Session:
+    claimed, closing, wants_audio = True, False, True
+
+    def __init__(self, *outcomes):
+        self.outcomes = list(outcomes)  # lo que dura cada aviso: True, False o None (sigue sonando)
+        self.said: list[str] = []
+        self.done = None
+
+    def announce(self, text, *, on_done, muted_ok):
+        self.said.append(text)
+        self.done = on_done
+        outcome = self.outcomes.pop(0) if self.outcomes else True
+        if outcome is not None:
+            asyncio.get_running_loop().call_soon(on_done, outcome)
+        return True
+
+
+@pytest.fixture(autouse=True)
+def quick(monkeypatch):
+    monkeypatch.setattr(ns, "RETRY_S", 0.01)
+    monkeypatch.setattr(ns, "spoken_text", lambda n: n.text)
+
+
+def speaker(service, sessions, tts_name="fake"):
+    tts = SimpleNamespace(name=tts_name, state=ConnectionState.CONNECTED)
+    return ns.NoticeSpeaker(service, lambda: tts, lambda client_id: sessions)
+
+
+async def finished(s):
+    async with asyncio.timeout(5):
+        while s._live:
+            await asyncio.sleep(0.005)
+
+
+async def test_says_them_one_by_one_and_each_counts_as_seen():
+    service, session = Service(notice("a", "ana"), notice("b")), Session(None)
+    s = speaker(service, [session])
+    s.poke("mac")
+    s.poke("mac")  # a la vez: no lo dice dos veces
+    await asyncio.sleep(0.05)
+    assert session.said == ["a"] and service.seen == []  # suena: aún no está visto ni sale el otro
+    session.done(True)
+    await finished(s)
+    assert session.said == ["a", "b"]
+    assert service.seen == [
+        ("a", frozenset({"ana"}), "ana", "mac"), ("b", frozenset({None}), None, "mac")]
+
+
+async def test_what_did_not_sound_is_retried_and_not_seen_until_it_does():
+    service, session = Service(notice("a")), Session(False, False, True)
+    s = speaker(service, [session])
+    s.poke("tv")
+    await finished(s)
+    assert session.said == ["a"] * 3 and len(service.seen) == 1
+
+
+async def test_without_a_session_nothing_is_said_until_it_comes_back():
+    service, sessions = Service(notice("a")), []
+    s = speaker(service, sessions)
+    s.poke("tv")
+    assert not s._live
+    for silent in ("closing", "claimed", "wants_audio"):
+        bad = Session()
+        setattr(bad, silent, silent == "closing")
+        sessions[:] = [bad]
+        s.poke("tv")
+        assert not s._live and bad.said == []
+    # Se va a mitad: la tarea termina y al volver se dice en la sesión nueva.
+    first = Session(None)
+    sessions[:] = [first]
+    s.poke("tv")
+    await asyncio.sleep(0.02)
+    first.closing = True
+    first.done(False)
+    await finished(s)
+    assert service.seen == []
+    sessions[:] = [first, second := Session()]
+    s.poke("tv")
+    await finished(s)
+    assert second.said == ["a"] and len(service.seen) == 1
+
+
+async def test_with_the_voice_off_nothing_is_shown_and_closing_stops_it():
+    service, session = Service(notice("a")), Session()
+    s = speaker(service, [session], tts_name="off")
+    s.poke("tv")
+    await asyncio.sleep(0.05)
+    assert s._live and session.said == [] and service.seen == []
+    await s.aclose()
+    assert not s._live
+
+
+async def test_a_failing_read_is_retried():
+    service, session = Service(notice("a")), Session()
+    real, fails = service.to_speak, [RuntimeError("x")]
+
+    async def flaky(client_id):
+        if fails:
+            raise fails.pop()
+        return await real(client_id)
+
+    service.to_speak = flaky
+    s = speaker(service, [session])
+    s.poke("tv")
+    await finished(s)
+    assert session.said == ["a"] and len(service.seen) == 1

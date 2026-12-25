@@ -1,0 +1,137 @@
+"""La voz de los avisos guardados en los aparatos con sesión de audio en `/ws/stream`.
+
+Un aviso que debe sonar en un aparato (`Automations.to_speak`, que ya decide cuál: uno privado, solo
+en uno de su persona) se dice por su sesión con `TurnController.announce`, de uno en uno, y cuenta
+como visto cuando ha terminado de sonar o lo cortan a propósito (`cancel`). Si no se pudo decir, se
+reintenta: al volver el aparato (`poke` tras su `ready`) y, si sigue conectado, con una espera que
+crece. Entre intento e intento se vuelve a leer qué toca, así que lo visto en otro aparato, lo
+caducado o lo que ya no puede sonar ahí no se dice.
+
+El texto es dato personal: nunca en un log.
+"""
+
+import asyncio
+import logging
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Final
+
+from fogar_gateway.services.automations import Automations, NoticeRow, Viewer, spoken_text
+from fogar_gateway.services.reconnection import ConnectionState, describe_error
+from fogar_gateway.services.speech.ports import TextToSpeechProvider
+from fogar_gateway.services.teardown import Teardown
+
+if TYPE_CHECKING:
+    from fogar_gateway.services.turns import TurnController
+
+logger = logging.getLogger(__name__)
+
+PROBE_S: Final = 5.0
+RETRY_S: Final = 30.0
+MAX_RETRY_S: Final = 600.0
+
+
+async def tts_ready(tts: TextToSpeechProvider, probe_s: float) -> bool:
+    """El TTS del gateway puede hablar ahora: ni apagado (`TTS_PROVIDER=off`) ni caído.
+
+    Fuera de `CONNECTED` se sondea (`probe`, acotado) en vez de rechazar sin más: los proveedores
+    solo salen de `RECONNECTING` al volver a conectar, y en una casa sin otro uso de la voz un aviso
+    rechazado por el estado no lo sacaría nunca."""
+    if tts.name == "off":
+        return False
+    if tts.state == ConnectionState.CONNECTED:
+        return True
+    try:
+        return bool(await asyncio.wait_for(tts.probe(), timeout=probe_s))
+    except Exception as e:  # noqa: BLE001 — frontera: una sonda que falla es «TTS no disponible»
+        logger.info(f"tts: sonda fallida ({describe_error(e)})")
+        return False
+
+
+class NoticeSpeaker:
+    def __init__(
+        self,
+        automations: Automations,
+        tts: Callable[[], TextToSpeechProvider],
+        sessions_of: Callable[[str], "Sequence[TurnController]"],
+    ) -> None:
+        self._automations = automations
+        self._tts = tts
+        self._sessions_of = sessions_of  # las de /ws/stream de un aparato, la última al final
+        self._live: dict[str, tuple[asyncio.Task[None], asyncio.Event]] = {}
+
+    def poke(self, client_id: str) -> None:
+        """Puede haber algo que decir en ese aparato: le toca un aviso, o acaba de conectarse."""
+        live = self._live.get(client_id)
+        if live is not None:
+            live[1].set()
+            return
+        if self._session(client_id) is None:
+            return
+        wake = asyncio.Event()
+        task = asyncio.create_task(self._run(client_id, wake), name="notice-speaker")
+        self._live[client_id] = (task, wake)
+
+    async def aclose(self) -> None:
+        async with Teardown("voz de los avisos") as td:
+            for task, _ in list(self._live.values()):
+                await td.cancel(task, "aviso en voz")
+
+    def _session(self, client_id: str) -> "TurnController | None":
+        for turns in reversed(self._sessions_of(client_id)):
+            if turns.claimed and not turns.closing and turns.wants_audio:
+                return turns
+        return None
+
+    async def _run(self, client_id: str, wake: asyncio.Event) -> None:
+        """Una sola por aparato: dice lo que toca hasta que no queda nada o se va."""
+        wait = RETRY_S
+        try:
+            while True:
+                wake.clear()  # antes de leer: lo que llegue desde aquí da otra vuelta
+                try:
+                    done = await self._next(client_id)
+                except Exception as e:  # noqa: BLE001 — frontera: tarea de fondo; se reintenta
+                    logger.warning("notices: la voz falló (%s)", describe_error(e))
+                    done = False
+                if done:
+                    wait = RETRY_S
+                    continue
+                if done is None or self._session(client_id) is None:
+                    if wake.is_set():
+                        continue
+                    return
+                try:
+                    async with asyncio.timeout(wait):
+                        await wake.wait()
+                except TimeoutError:
+                    wait = min(wait * 2, MAX_RETRY_S)
+        finally:
+            self._live.pop(client_id, None)
+
+    async def _next(self, client_id: str) -> bool | None:
+        """Dice el primer aviso pendiente: True si queda atendido, False si hay que reintentarlo y
+        None si no hay ninguno."""
+        pending = await self._automations.to_speak(client_id)
+        if not pending:
+            return None
+        if not await tts_ready(self._tts(), PROBE_S):
+            return False
+        # Sin await desde aquí hasta `announce`: la sesión elegida no se cierra entre medias.
+        session = self._session(client_id)
+        if session is None:
+            return False
+        notice = pending[0]
+        heard: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        if not session.announce(
+            spoken_text(notice), on_done=lambda ok: heard.done() or heard.set_result(ok), muted_ok=True
+        ):
+            return False
+        ok = await heard
+        logger.info("notices: dicho client_id=%s id=%s heard=%s", client_id, notice.id, ok)
+        return ok and await self._seen(notice, client_id)
+
+    async def _seen(self, notice: NoticeRow, client_id: str) -> bool:
+        owner = notice.owner_user_id
+        return await self._automations.mark_seen(
+            Viewer(notice.home_id, frozenset({owner})), notice.id, user_id=owner, client_id=client_id
+        )
