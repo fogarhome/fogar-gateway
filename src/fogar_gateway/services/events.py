@@ -545,6 +545,12 @@ class DeviceEvents:
             except asyncio.QueueFull:
                 listener.queue.get_nowait()
 
+    def end_streams(self) -> None:
+        """Ends its open streams now, as their own `STREAM_MAX_S` end would: the device, its
+        channels and its buffer stay."""
+        for listener in list(self._listeners):
+            self._wake(listener)
+
     def close(self) -> None:
         """Se desuscribe de todo y corta sus streams (revocado, caducado o apagado)."""
         if self.closed:
@@ -691,6 +697,12 @@ class EventHub:
     def close_all(self) -> None:
         for client_id in list(self._devices):
             self.close_device(client_id)
+
+    def end_streams(self) -> None:
+        """The server is stopping (`core/server_exit`): every open stream ends now, and uvicorn
+        does not wait `STREAM_MAX_S` for it. `close_all` comes later, in the lifespan."""
+        for device in list(self._devices.values()):
+            device.end_streams()
 
 GROUPS_COALESCE_S = 0.5
 
