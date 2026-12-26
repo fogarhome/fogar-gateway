@@ -30,9 +30,13 @@ Stdlib: the eight scopes (`conversations:read/write`, `home:read/control/admin`,
 
 Which agents a person may use (`memberships.allowed_agents`, JSON, NULL = all, an owner always all) ∩ the device's: computed in `_lookup` into `ClientConfig.allowed_agents` and `Client.agents` (→ `Actor.agents`). Reading counts too: `authz/engine._sees_conversation` (every open by id) and `ConversationService._list` hide a common conversation of another agent; one's own stays readable, never continued. `home_routes` keeps the rules of who may grant what
 
+## `services/personal_agents.py`
+
+An agent of one single person (`personal_agents`: `agent_id` PK, `user_id`, `state` `pending`/`ready`; Entrega 2, 2026-12-26). `db_client._lookup` calls `foreign_and_waiting`: everyone else (an owner, a household device) gets it in `ClientConfig.denied_agents` and out of their list; a person with one reserved and none `ready` gets `[]`, so a half-done signup never falls to the household's agent. No row = the lists decide, as before. Deleting the person leaves `user_id` NULL (SET NULL): it is nobody's, never everybody's. `Actor.agents` stays `None` for who has all: not using it is not «can do less» (`beyond_you`), and the conversation filters built on it need no change because `reserve` refuses an id already in use (`AgentTaken`), so no common conversation has a personal agent. `reserve` runs in the transaction that creates the person; it does not look at OpenClaw. Nothing calls it yet (steps 2 and 3). `home_routes._not_someone_elses` answers 422 `agent_is_personal` when someone tries to give it to another person, the home, a device or a pairing code
+
 ## `core/agent_policy.py`
 
-`resolve_agent()`: handshake/`model` → client `default_agent` → `household_agent` (M20: the user's `memberships.agent` for a personal device, else the home's `homes.agent`; filled by `db_client`) → `DEFAULT_AGENT` (#245) → OpenClaw default → `"main"`, then `allowed_agents` and roster checks
+`resolve_agent()`: handshake/`model` → client `default_agent` → `household_agent` (M20: the user's `memberships.agent` for a personal device, else the home's `homes.agent`; filled by `db_client`) → `DEFAULT_AGENT` (#245) → OpenClaw default → `"main"`, then `agent_permitted()` (`allowed_agents`, and never another person's own agent, `denied_agents`, wherever in the cascade it came from) and roster checks. `agent_permitted`/`key_permitted` are the ONE check, also for `/events`, `TurnController`, the session revalidation, `/conversations/agents` and `/v1/models`: never test `allowed_agents` by hand, `None` does not mean every agent
 
 ## `services/db_client.py`
 

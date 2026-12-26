@@ -2127,8 +2127,29 @@ session it has no answer, so it would say nothing of a new agent.
 
 **Not checked:** the third-party `clawd` CLI backend in a sandbox, and a sandbox with network.
 
+## Creating an agent already closed (2026-12-26, server 2026.12.18)
+
+**Run** against a throwaway OpenClaw with `claude-cli` and a scripted model. The gateway does none of this yet.
+
+- `config.get` answers in full to a client with `operator.write`/`admin`; with `operator.read` alone (what
+  `openclaw gateway call` asks for) `sessions`, `agentToAgent`, `elevated` and `sandbox` are missing.
+- `agents.create` rejects `tools`, so the agent is born open. One `config.patch {raw, baseHash}` with
+  `agents.entries.<id>` creates it closed, in about 5 s and without a restart.
+- `config.patch` **merges** into an agent that already exists: check that the id is free first. A stale
+  `baseHash` is `INVALID_REQUEST`. Shortening a list needs its exact path in `replacePaths`.
+- `UNAVAILABLE` may mean saved but not applied: read again. Limit: 30 writes per 60 s.
+- The default workspace falls inside the default agent's folder: give one explicitly.
+- `sessions.create` + `tools.effective {agentId, sessionKey}` checks an agent without sending a message. It
+  listed 61 tools where the model was offered 68: good to confirm an absence, not as the exact list.
+- Denying terminal and files left it with web search and fetch only; every forced call failed, native
+  Claude tools included.
+- **Not checked:** the `clawd` backend, the Fogar tools in such an agent, memory with an index, and an
+  OpenClaw on another machine.
+
 ## Change log of this file
 
+- **2026-12-26**: "Creating an agent already closed": `config.patch`, `agents.create` and
+  `tools.effective`, tried on 2026.12.18.
 - **2026-12-26**: "Where an agent runs its commands": `config.get`, sandboxes with `claude-cli` tried on
   2026.12.18, and how the gateway reads them.
 - **2026-12-25**: "Isolation between agents, and between people": what one agent reaches of another

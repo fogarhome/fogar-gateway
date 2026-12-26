@@ -18,6 +18,7 @@ export const MOTIVOS: Record<string, string> = {
   own_agents: 'Tus propios agentes los cambia otra persona.',
   agent_required: 'Tiene los agentes limitados y no tiene ninguno asignado. Elígelo en «Agentes que puede usar».',
   agent_not_allowed: 'El agente que la atiende tiene que ser uno de los que puede usar.',
+  agent_is_personal: 'Ese agente es de otra persona: no se puede dar a nadie más.',
   owner_has_all_agents: 'Un dueño los tiene todos: no se le puede limitar.',
   user_changed: 'Alguien acaba de cambiar a esta persona. Mira cómo ha quedado y prueba otra vez.',
   device_changed: 'Alguien acaba de cambiar ese aparato. Prueba otra vez.',

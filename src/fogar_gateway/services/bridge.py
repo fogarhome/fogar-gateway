@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi import WebSocket, WebSocketDisconnect
 
+from fogar_gateway.core.agent_policy import agent_permitted
 from fogar_gateway.core.config import settings
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
 from fogar_gateway.models.close_codes import Close, CloseFrame, send_close
@@ -538,9 +539,10 @@ class FogarBridge:
                     )
                     await asyncio.wait({task})
                     return
-                agent = self.conversation.current.agent.lower()
+                agent = self.conversation.current.agent
                 allowed = self.turns.allowed_agents = config.allowed_agents
-                if allowed is not None and agent not in {a.lower() for a in allowed}:
+                denied = self.turns.denied_agents = config.denied_agents
+                if not agent_permitted(agent, allowed, denied):
                     # C-r6-1: como en el handshake, 4020 y no 4200: la clave sigue valiendo.
                     logger.warning(f"[{self.client_id}] El agente ya no está permitido; se cierra.")
                     task = self._start_policy_close(

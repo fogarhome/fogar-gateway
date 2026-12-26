@@ -57,6 +57,7 @@ from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from fogar_gateway.core.agent_policy import key_permitted
 from fogar_gateway.core.config import settings
 from fogar_gateway.models.schemas import Client, ClientConfig, Handshake
 from fogar_gateway.services.channel import (
@@ -469,6 +470,7 @@ class TurnController:
         self._config = config
         # C-r7-1: el `allowed_agents` vigente; la revalidación del bridge lo refresca.
         self.allowed_agents = config.allowed_agents
+        self.denied_agents = config.denied_agents
         self._wants_text = "text" in handshake.output_mode
         self._wants_audio = "audio" in handshake.output_mode
         self.handles_notices = "notices" in (handshake.capabilities or ())  # §21 of the protocol
@@ -547,11 +549,7 @@ class TurnController:
         return self._closing
 
     def agent_allowed(self, session_key: str) -> bool:
-        allowed = self.allowed_agents
-        parts = session_key.split(":")
-        if allowed is None or len(parts) < 3 or parts[0] != "agent":
-            return True
-        return parts[1].lower() in {a.lower() for a in allowed}
+        return key_permitted(session_key, self.allowed_agents, self.denied_agents)
 
     def on_turn_start(self, turn: ChannelTurn, *, muted_ok: bool = False) -> None:
         if self._closing or not self._claimed:

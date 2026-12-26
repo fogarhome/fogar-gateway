@@ -111,6 +111,21 @@ class MembershipRecord(SQLModel, table=True):
     )
 
 
+class PersonalAgentRecord(SQLModel, table=True):
+    """Un agente de una sola persona (`services/personal_agents.py`): nadie más lo usa, tampoco con
+    «todos» ni desde un aparato del hogar. Sin fila, el agente es de quien digan las listas.
+    `user_id` NULL = su persona se borró: el agente guarda lo suyo, así que no pasa a nadie."""
+
+    __tablename__ = "personal_agents"
+    __table_args__ = (CheckConstraint("state IN ('pending', 'ready')", name="ck_personal_agents_state"),)
+
+    agent_id: str = Field(primary_key=True)  # en minúsculas, como OpenClaw
+    user_id: str | None = Field(default=None, foreign_key="users.id", index=True, ondelete="SET NULL")
+    # `pending`: reservado, aún sin comprobar en OpenClaw. Mientras no tenga otro listo, su persona no habla.
+    state: str = Field(default="pending")
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
 class ClientRecord(SQLModel, table=True):
     """Un dispositivo. `user_id` NULL = del hogar (emparejado); con valor = personal (un inicio
     de sesión de ese usuario). Retirar no borra (`retired_at`): sus conversaciones conservan

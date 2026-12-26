@@ -48,6 +48,9 @@ class ClientConfig(BaseModel):
     # M20: el agente que el hogar asigna a quien habla por este dispositivo: el de su usuario si
     # es personal, el de lo común si es del hogar (`memberships.agent` / `homes.agent`).
     household_agent: Annotated[str, StringConstraints(to_lower=True)] | None = None
+    # Los agentes propios de otras personas (`services/personal_agents.py`): ninguno vale, tampoco
+    # con `allowed_agents` a None (todos).
+    denied_agents: frozenset[str] = frozenset()
 
     model_config = ConfigDict(extra="allow")
 

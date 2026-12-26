@@ -46,6 +46,7 @@ CODES = {
     "agent_required": "Con agentes limitados, di también cuál la atiende (--agent).",
     "choose_agents": "Deja de ser dueño: di qué agentes puede usar (--allow-agent AGENT o --all-agents).",
     "agent_not_allowed": "El agente que la atiende tiene que ser uno de los que puede usar.",
+    "agent_is_personal": "Ese agente es de otra persona: no se puede dar a nadie más.",
     "owner_has_all_agents": "Un dueño tiene todos los agentes: no se le pueden limitar.",
     "user_required": "Hace falta una persona con sesión, no la máquina.",
     "audit_unavailable": "El gateway no puede apuntarlo en la auditoría, así que no lo hace.",

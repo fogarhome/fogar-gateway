@@ -30,6 +30,7 @@ from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from fogar_gateway.core.agent_policy import key_permitted
 from fogar_gateway.core.config import settings
 from fogar_gateway.models.schemas import Client, ClientConfig
 from fogar_gateway.services.authz import ACTIONS
@@ -123,12 +124,8 @@ def turn_payload(turn: ChannelTurn, client_id: str) -> dict:
 
 
 def agent_allowed(config: ClientConfig, session_key: str) -> bool:
-    """Como `TurnController.agent_allowed`: el agente de la clave está en `allowed_agents`."""
-    allowed = config.allowed_agents
-    parts = session_key.split(":")
-    if allowed is None or len(parts) < 3 or parts[0] != "agent":
-        return True
-    return parts[1].lower() in {a.lower() for a in allowed}
+    """Como `TurnController.agent_allowed`: el aparato puede usar el agente de la clave."""
+    return key_permitted(session_key, config.allowed_agents, config.denied_agents)
 
 
 def push_shown(config: ClientConfig, session_key: str) -> bool:
@@ -593,7 +590,10 @@ class EventHub:
         canales vivos que puede ver). Su configuración, `audio` y `personal_ok`, los de esta
         petición (sin `personal_ok`, no recibe nada de los aparatos personales)."""
         device = self._devices.get(client.id)
-        if device is not None and device.config.allowed_agents != config.allowed_agents:
+        if device is not None and (
+            (device.config.allowed_agents, device.config.denied_agents)
+            != (config.allowed_agents, config.denied_agents)
+        ):
             self.close_device(client.id)  # sus adaptadores son de la lista de antes
             device = None
         if device is None or device.closed:

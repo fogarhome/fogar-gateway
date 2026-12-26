@@ -7,6 +7,7 @@ FastAPI, no WebSocket. Translation of AgentPolicyError into wire formats
 """
 
 import re
+from collections.abc import Collection
 from typing import TYPE_CHECKING, Literal, Optional
 
 from fogar_gateway.core.config import settings
@@ -42,7 +43,7 @@ class AgentPolicyError(Exception):
     OpenClaw global roster.
 
     Attributes:
-        kind: "not_permitted" — agent not in client_config.allowed_agents
+        kind: "not_permitted" — agent not in client_config.allowed_agents, or someone else's own
               "not_available" — agent not in gateway_info.agents
         agent_name: the offending agent, or None if no name is meaningful.
     """
@@ -51,6 +52,20 @@ class AgentPolicyError(Exception):
         super().__init__(message)
         self.kind = kind
         self.agent_name = agent_name
+
+
+def agent_permitted(agent: str, allowed: Collection[str] | None, denied: Collection[str]) -> bool:
+    """Si un aparato puede usar `agent`: está en su lista (None = todos) y no es de otra persona."""
+    agent = agent.lower()
+    return agent not in denied and (allowed is None or agent in {a.lower() for a in allowed})
+
+
+def key_permitted(session_key: str, allowed: Collection[str] | None, denied: Collection[str]) -> bool:
+    """Lo mismo con el agente de una `sessionKey`; una que no es de un agente no se limita."""
+    parts = session_key.split(":")
+    if len(parts) < 3 or parts[0] != "agent":
+        return True
+    return agent_permitted(parts[1], allowed, denied)
 
 
 def resolve_agent(
@@ -73,7 +88,8 @@ def resolve_agent(
       a. If client_config is not None and client_config.allowed_agents is
          not None (i.e. an explicit list, including []): the effective
          agent must be in the list. Otherwise AgentPolicyError("not_permitted", ...).
-         Note: allowed_agents=None means "no restriction" — this check is skipped.
+         Note: allowed_agents=None means "no restriction". Another person's own agent
+         (client_config.denied_agents) is never permitted, wherever in the cascade it came from.
       b. If the agent was explicitly requested (i.e. `requested is not None`)
          AND gateway_info is not None: the effective agent must be in
          gateway_info.agents. Otherwise AgentPolicyError("not_available", ...).
@@ -108,11 +124,9 @@ def resolve_agent(
         effective = "main"
     effective = effective.lower()
 
-    # 2a. Allowlist check (only when an explicit list is configured).
-    if (
-        client_config is not None
-        and client_config.allowed_agents is not None
-        and effective not in client_config.allowed_agents
+    # 2a. Allowlist and other people's own agents.
+    if client_config is not None and not agent_permitted(
+        effective, client_config.allowed_agents, client_config.denied_agents
     ):
         raise AgentPolicyError(
             "not_permitted",
