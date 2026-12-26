@@ -378,6 +378,35 @@ async def test_with_openclaw_down_it_waits_until_the_next_time(service, orders, 
         await _until(db, "failed", "done")
 
 
+async def test_the_clock_first_still_gives_the_next_time_its_run(service, orders, agent, db, clock):  # noqa: F811
+    await _order(service, in_s=None, every_h=1)
+    for _ in range(3):  # OpenClaw caído y nadie barriendo: el reloj va primero
+        await _due(service, clock, hours=1)
+    assert _runs(db) == [("failed", "not_started")] * 2 + [("pending", None)]
+    assert [n.outcome for n in await service.unseen(ANA)] == ["failed"]
+    async with running(orders):
+        await _until(db, "failed", "failed", "done")
+
+
+async def test_one_whose_end_could_not_be_saved_does_not_block_the_order(
+    service, orders, agent, db, clock, monkeypatch  # noqa: F811
+):
+    real, broken = od._end, [2]
+
+    def flaky(*args):
+        if broken[0]:
+            broken[0] -= 1
+            raise OSError
+        return real(*args)
+
+    monkeypatch.setattr(od, "_end", flaky)
+    await _order(service, in_s=None, every_h=1)
+    async with running(orders):
+        await _due(service, clock, hours=1)
+        await _until(db, "unconfirmed")
+    assert len(agent.sent) == 1
+
+
 async def test_after_being_off_only_the_last_one_runs(service, orders, agent, db, clock):  # noqa: F811
     await _order(service, in_s=None, every_h=2)
     await _due(service, clock, hours=7)
@@ -394,6 +423,9 @@ async def test_the_daily_cap_is_of_the_person_and_is_said(service, orders, db, c
         await _due(service, clock, hours=1)
         await _until(db, "done", "done")
         await _due(service, clock, hours=1)
+        [said] = await service.unseen(ANA)
+        await _due(service, clock, hours=1)  # una vez al día, no cada hora
+        assert [n.id for n in await service.unseen(ANA)] == [said.id]
     assert len(_runs(db)) == 2
     assert [n.outcome for n in await service.unseen(ANA)] == ["limit"]
     with pytest.raises(au.AutomationError, match="runs_limit"):

@@ -3,7 +3,7 @@
 `automations` admite `order` y `paused`; `automation_runs` guarda cada ejecución; `notices`, cómo acabó.
 Lo que ya hay no cambia. Bajar borra los encargos y sus avisos: la versión de antes no los conoce.
 
-Revision ID: 50a0e1f00013
+Revision ID: 50a0e1f00014
 Revises: 50a0e1f00012
 Create Date: 2026-12-26
 """
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from alembic import op
 from sqlmodel.sql.sqltypes import AutoString, UTCDateTime
 
-revision: str = '50a0e1f00013'
+revision: str = '50a0e1f00014'
 down_revision: Union[str, None] = '50a0e1f00012'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None

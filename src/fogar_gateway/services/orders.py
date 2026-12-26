@@ -64,7 +64,7 @@ POLL_S: Final = 15.0  # lo pendiente que no pudo lanzarse (OpenClaw caído) y la
 SPOKEN_MAX: Final = 2000
 NO_NEWS: Final = "Sin novedades."
 # Con estos no se sabe si OpenClaw llegó a hacerlo.
-_UNSURE: Final = frozenset({"orchestrator_disconnected", "turn_timeout", "internal_error"})
+_UNSURE: Final = frozenset({"orchestrator_disconnected", "turn_timeout", "turn_absorbed", "internal_error"})
 
 
 class _Approvals(Protocol):
@@ -211,13 +211,9 @@ class Orders:
     # -- la tarea ---------------------------------------------------------------------------
 
     async def run(self) -> None:
-        recovered = False
         while True:
             self._wake.clear()
             try:
-                if not recovered:
-                    await self._recover()
-                    recovered = True
                 await self._sweep()
             except Exception as e:  # noqa: BLE001 — frontera: tarea de fondo; se reintenta
                 logger.warning("orders: vuelta fallida (%s)", describe_error(e))
@@ -233,12 +229,12 @@ class Orders:
             for _, task in list(self._live.values()):
                 await td.cancel(task, "encargo en marcha")
 
-    async def _recover(self) -> None:
-        for run_id in await asyncio.to_thread(_ids, "running"):
-            await self._end(run_id, "unconfirmed", "restarted")
-
     async def _sweep(self) -> None:
         now = store._now()
+        # Empezada y sin nadie que la lleve: la dejó un reinicio, o no se pudo guardar cómo acabó.
+        for run_id in await asyncio.to_thread(_ids, "running"):
+            if run_id not in self._live:
+                await self._end(run_id, "unconfirmed", "interrupted")
         for status, error in (("pending", "not_started"), ("waiting", "permission_timeout")):
             for run_id in await asyncio.to_thread(_ids, status, now):
                 if run_id not in self._live:
@@ -317,11 +313,15 @@ class Orders:
         answer = _Answer()
         busy = self._automations.busy_chats
         busy.add(chat.id)
-        # Sin await entre coger el canal y usarlo: podría soltarse por no tener a nadie.
-        task = asyncio.create_task(self._hub.get_or_create(chat).send_exclusive(
-            prompt(job), by_client_id=client.id, by_name=client.name or "", sink=answer,
-            on_accepted=lambda: note_turn_safely(self._conversations, chat.id),
-        ), name="order-turn")
+
+        async def send() -> ExclusiveOutcome:
+            # Sin await entre coger el canal y usarlo: podría soltarse por no tener a nadie.
+            return await self._hub.get_or_create(chat).send_exclusive(
+                prompt(job), by_client_id=client.id, by_name=client.name or "", sink=answer,
+                on_accepted=lambda: note_turn_safely(self._conversations, chat.id),
+            )
+
+        task = asyncio.create_task(send(), name="order-turn")
         try:
             stopped = await self._watch(task, chat.id, wait=job.options["permission"] == "wait")
         finally:

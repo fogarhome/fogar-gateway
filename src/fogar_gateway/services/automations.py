@@ -1054,31 +1054,51 @@ def _store_notice(
     )
 
 
-def runs_today(session: Session, record: AutomationRecord, now: datetime) -> int:
-    """Las ejecuciones de su persona desde la medianoche del hogar (UTC si no tiene zona)."""
-    home = session.get(HomeRecord, record.home_id)
+def _today(session: Session, home_id: str, now: datetime) -> datetime:
+    """La medianoche del hogar (UTC si no tiene zona)."""
+    home = session.get(HomeRecord, home_id)
     zone = load_zone(home.timezone if home else None) or UTC
-    start = now.astimezone(zone).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
+    return now.astimezone(zone).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
+
+
+def runs_today(session: Session, record: AutomationRecord, now: datetime) -> int:
+    """Las ejecuciones de hoy de su persona; las que no llegaron a empezar no cuentan."""
     return session.exec(
         select(func.count()).select_from(AutomationRunRecord)
         .join(AutomationRecord, col(AutomationRecord.id) == AutomationRunRecord.automation_id)
         .where(
             AutomationRecord.owner_user_id == record.owner_user_id,
-            AutomationRunRecord.created_at >= start,
+            AutomationRunRecord.created_at >= _today(session, record.home_id, now),
+            func.coalesce(AutomationRunRecord.error, "") != "not_started",
         )
     ).one()
 
 
 def _fire_order(session: Session, record: AutomationRecord, due: datetime, deadline: datetime) -> _Fired:
-    """Deja una ejecución pendiente. Con otra sin acabar, esta vez no toca; sin cupo hoy, avisa."""
-    now = _now()
+    """Deja una ejecución pendiente. Con otra sin acabar, esta vez no toca; sin cupo hoy, avisa una vez."""
+    now, stale = _now(), live_run(session, record.id)
+    if stale is not None and stale.status == "pending" and stale.deadline_at <= now:
+        # No pudo lanzarse en todo su turno (OpenClaw caído): deja sitio a esta.
+        stale.status, stale.error, stale.ended_at = "failed", "not_started", now
+        session.flush()
+    else:
+        stale = None
     if live_run(session, record.id) is None:
         if runs_today(session, record, now) >= MAX_RUNS_DAY:
-            return order_notice(session, record, "limit", None)
+            said = session.exec(select(NoticeRecord.id).where(
+                NoticeRecord.automation_id == record.id, NoticeRecord.outcome == "limit",
+                NoticeRecord.created_at >= _today(session, record.home_id, now),
+            )).first()
+            if said is None:
+                return order_notice(session, record, "limit", None)
+            session.commit()
+            return changed(session, record.id)
         session.add(AutomationRunRecord(
             automation_id=record.id, client_id=record.client_id, due_at=due, deadline_at=deadline,
             created_at=now,
         ))
+    if stale is not None:
+        return order_notice(session, record, "failed", stale)
     session.commit()
     return changed(session, record.id)
 

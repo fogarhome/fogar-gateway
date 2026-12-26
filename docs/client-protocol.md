@@ -2059,9 +2059,9 @@ An order in `GET /automations` has these fields too. It is also listed while `pa
 
 - `chat`: the conversation of its last run; `null` before the first.
 - `pause_reason`: `person`, or why it can no longer run: `device_gone` (the device it was asked from was removed or its person deactivated), `not_allowed` or `agent_not_allowed`. The person's permissions are read again before every run. `{"paused":false}` from another device of theirs moves it to that device.
-- `run`: the last one, or `null`. `status`: `pending` (its time came, it has not started), `running`, `waiting` (for a permission), `done`, `failed` or `unconfirmed` (it was cut short and it is not known how much was done: it is **never** repeated by itself). `error` is a code; show a general text for one you do not know: `not_started`, `too_long`, `stopped`, `permission_timeout`, `dismissed`, `cancelled`, `paused`, `restarted`, the pause reasons and those of §9.
+- `run`: the last one, or `null`. `status`: `pending` (its time came, it has not started), `running`, `waiting` (for a permission), `done`, `failed` or `unconfirmed` (it was cut short and it is not known how much was done: it is **never** repeated by itself). `error` is a code; show a general text for one you do not know: `not_started`, `too_long`, `stopped`, `permission_timeout`, `dismissed`, `cancelled`, `paused`, `interrupted`, the pause reasons and those of §9.
 
-**Limits**, for everyone and not configurable: 10 orders per person counting the paused ones (`409 orders_limit`), 24 runs a day per person, 15 minutes per run without counting the time a permission is pending. A run whose turn comes while the previous one has not ended is skipped. With OpenClaw down it waits until the next time (a one-off one, a day). After the gateway was off only the last missed one runs.
+**Limits**, for everyone and not configurable: 10 orders per person counting the paused ones (`409 orders_limit`), 24 runs a day per person, 15 minutes per run without counting the time a permission is pending, and as always no more than 2 minutes without any progress from the agent (it ends `unconfirmed`). A run whose turn comes while the previous one has not ended is skipped. With OpenClaw down it waits until the next time (a one-off one, a day). After the gateway was off only the last missed one runs.
 
 | Request | |
 |---|---|
@@ -2091,7 +2091,7 @@ The unseen ones the device sees, oldest first. Call it on start, on every reconn
 - `ring_until`: a timer rings up to 10 minutes after its time; from then on `ring` is `false`. `null` in a reminder.
 - `late`: more than a minute has passed since its time (the gateway or the device was off). Of a repeated one that was missed several times, only the last one leaves a notice. And when it fires again, its earlier notices nobody saw become seen (`notice_seen`): there is never more than one unseen notice per automation.
 
-- **Of an order**, `kind` is `order`, `text` is its name and there are two more fields: `card` (`auto` or `sticky`, above) and `outcome`: `done`, `failed`, `unconfirmed`, `waiting` (it needs a permission: offer `continue`), `paused` (it can no longer run) or `limit` (no runs left today). `conversation` is the chat with the result. Said aloud by the gateway, it stops ringing but stays unseen.
+- **Of an order**, `kind` is `order`, `text` is its name and there are two more fields: `card` (`auto` or `sticky`, above) and `outcome`: `done`, `failed`, `unconfirmed`, `waiting` (it needs a permission: offer `continue`), `paused` (it can no longer run) or `limit` (no runs left today; said once a day per order). `conversation` is the chat with the result. Said aloud by the gateway, it stops ringing but stays unseen.
 
 ### `POST /notices/{id}/seen`
 
