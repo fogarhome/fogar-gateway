@@ -246,6 +246,11 @@ class PluginLink:
             self._push_task = asyncio.create_task(self._push_loop(), name="tools-catalog-push")
             self._push_task.add_done_callback(_log_task_failure)
 
+    async def catalog_sent(self) -> None:
+        """Vuelve cuando no queda un catálogo por mandar (o a los `REQUEST_TIMEOUT_S`)."""
+        if self._push_task is not None:
+            await asyncio.wait({self._push_task}, timeout=REQUEST_TIMEOUT_S)
+
     # --- el supervisor ---------------------------------------------------------------------
 
     async def _run(self) -> None:
