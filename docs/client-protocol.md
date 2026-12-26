@@ -294,7 +294,7 @@ El **primer mensaje** que envíes DEBE ser el handshake. Es el único mensaje si
 |-------|------|-----------|-------------|
 | `token` | string | ✓ | Clave del dispositivo: la de un dispositivo **emparejado** (`/pair`, del hogar) o el token de uno **con sesión** (`/auth/login`, personal; 4.0). La web entra igual: ya no hay `admin_token` |
 | `protocol` | int | ✓ | Versión del protocolo que implementa el cliente: `5`. Sin él, o con otra versión, el gateway cierra con 4003 |
-| `capabilities` | string[] | — | Lo que sabe hacer el aparato (`screen`, `mic`, `speaker`…; minúsculas, cifras, `_` y `-`, hasta 32 de hasta 32 caracteres). El gateway las guarda y las enseña; aún no decide nada con ellas. Sin el campo se conservan las que tenía |
+| `capabilities` | string[] | — | Lo que sabe hacer el aparato (`screen`, `mic`, `speaker`…; minúsculas, cifras, `_` y `-`, hasta 32 de hasta 32 caracteres). El gateway las guarda y las enseña. Solo `notices` cambia algo, y solo en esta conexión: el aparato dice él mismo los avisos guardados (§21). Sin el campo se conservan las que tenía |
 | `input_mode` | `"audio"` \| `"text"` | ✓ | Cómo enviará datos este cliente |
 | `output_mode` | array | ✓ | Qué quiere recibir: `"text"` (mensajes `token`), `"audio"` (frames TTS), `"status"` (mensajes `turn_progress`, §5, y `pipeline_event`, §15). Los `status` de servicios, `error`, `transcription*` y el control de turnos llegan siempre |
 | `agent` | string | — | Agente OpenClaw a usar; omitir (o vacío) para usar el agente por defecto (ver "Selección de agente" abajo). Un id de OpenClaw: letra o cifra y luego letras, cifras, `_` o `-`, hasta 64; otro valor (con `:`, espacios…) es 4000. Sin distinguir mayúsculas: el gateway lo pasa a minúsculas, como OpenClaw (`"Main"` es `main`, y así llega en `ready.agent`) |
@@ -1706,7 +1706,7 @@ POST /home/devices/c3f1…/say
 - `device_offline` y `device_no_audio` no se reintentan solos: el aparato tiene que conectarse (los eventos `device_connected` lo avisan).
 - El texto nunca va a los logs del gateway (solo su longitud); `gateway_stats.announcements` cuenta los resultados por código.
 
-**Los avisos guardados (§21)** llegan igual a la sesión del aparato donde deben sonar: un turno `origin: "push"` con `conversation: null`, uno detrás de otro, al tocar y al volver a conectar. Un temporizador pedido en ese aparato suena aunque tenga los avisos apagados. Cuentan como vistos cuando su audio termina, o si el cliente los para con `cancel`; si no llegaron a sonar enteros, el gateway los repite. El cliente no tiene que marcar nada.
+**Los avisos guardados (§21)** llegan igual a la sesión del aparato donde deben sonar: un turno `origin: "push"` con `conversation: null`, uno detrás de otro, al tocar y al volver a conectar. Un temporizador pedido en ese aparato suena aunque tenga los avisos apagados. Cuentan como vistos cuando su audio termina, o si el cliente los para con `cancel`; si no llegaron a sonar enteros, el gateway los repite. El cliente no tiene que marcar nada. Salvo en una conexión que declaró `notices`: por ella no se dicen ni se marcan, lo hace el aparato (§21).
 
 ---
 
@@ -2031,11 +2031,13 @@ The unseen ones the device sees, oldest first. Call it on start, on every reconn
 
 ```json
 {"now":"2026-12-25T18:10:01Z","notices":[
-  {"id":"a90d…","kind":"timer","text":"pasta","due_at":"2026-12-25T18:10:00Z","late":false,"ring":true,
+  {"id":"a90d…","automation_id":"5b1c…","kind":"timer","text":"pasta","due_at":"2026-12-25T18:10:00Z","late":false,"ring":true,
    "ring_until":"2026-12-25T18:20:00Z","owner":"person","conversation":"c-1"}]}
 ```
 
+- `automation_id`: the timer or reminder it comes from, as in `GET /automations`; `null` if it is no longer kept. A timer leaves that list when it fires: this tells the one that ended from the one that was cancelled. Older gateways do not send it.
 - `ring`: whether it is **this** device's turn to sound: through its audio session on `/ws/stream` if it has one open and the voice is available (`ready.live_capabilities.tts`, then `status`): the gateway says the notice there and the device must not sound on its own as well. Otherwise, voice down or off included, on its own; if the voice comes back meanwhile, it goes quiet while a push with `conversation: null` speaks on `/ws/stream` and for good on `notice_seen`; a `status` alone is not enough, the gateway may take minutes to retry. Once someone attends it, it sends `POST /notices/{id}/seen`, or the gateway will say it again. A timer rings on the device where it was asked; even with its notices off; if that one is no longer valid (retired, disabled, or not allowed to read notices), on the notice device of its owner (the person's or the household's, §10). A reminder always rings on the notice device. With none chosen, with its notices off, or when it cannot see that notice or may not read any, it rings nowhere and is only shown. The other devices show it in silence.
+- **A device that handles its notices** declares `notices` in the `capabilities` of the handshake (§1). On that connection the gateway neither says a notice nor marks it as seen: when `ring` is `true` the device shows it, asks for its voice with `POST /notices/{id}/speech` and sends `seen` only when somebody attends it. It counts per connection: with another audio session open without `notices`, the gateway speaks there. An older gateway ignores it and still speaks. Pushes from the agent and `/say` (§10, §18) do not change.
 - `ring_until`: a timer rings up to 10 minutes after its time; from then on `ring` is `false`. `null` in a reminder.
 - `late`: more than a minute has passed since its time (the gateway or the device was off). Of a repeated one that was missed several times, only the last one leaves a notice. And when it fires again, its earlier notices nobody saw become seen (`notice_seen`): there is never more than one unseen notice per automation.
 

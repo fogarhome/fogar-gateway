@@ -147,6 +147,7 @@ class NoticeRow:
     due_at: datetime
     ring_until: datetime | None
     ring_client_id: str | None  # el aparato que debe sonar ahora
+    automation_id: str | None  # de cuál viene; None si ya no existe
 
 
 def iso(value: datetime) -> str:
@@ -180,6 +181,7 @@ def view_notice(row: NoticeRow, client_id: str | None) -> dict[str, Any]:
     """El `Notice` del contrato, para el aparato `client_id` y para ahora."""
     return {
         "id": row.id,
+        "automation_id": row.automation_id,
         "kind": row.kind,
         "text": row.text,
         "due_at": iso(row.due_at),
@@ -336,6 +338,7 @@ def _notice_rows(session: Session, *where: Any) -> list[NoticeRow]:
         NoticeRow(
             n.id, n.home_id, n.owner_user_id, n.conversation_id, agent.lower() if agent else None,
             n.kind, n.text, n.due_at, n.ring_until, _ring_device(session, n),
+            n.automation_id,
         )
         for n, agent in found
     ]

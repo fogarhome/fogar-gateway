@@ -471,6 +471,7 @@ class TurnController:
         self.allowed_agents = config.allowed_agents
         self._wants_text = "text" in handshake.output_mode
         self._wants_audio = "audio" in handshake.output_mode
+        self.handles_notices = "notices" in (handshake.capabilities or ())  # §21 of the protocol
         # `turn_progress` (#254) va con los mensajes de diagnóstico del turno: `status`.
         self._wants_progress = "status" in handshake.output_mode
         self._tts = tts

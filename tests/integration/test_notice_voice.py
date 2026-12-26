@@ -154,3 +154,22 @@ def test_a_timer_set_here_rings_here_when_its_time_comes(voice, db_engine):
             nid = s.exec(select(NoticeRecord.id)).one()
         assert seen_by(db_engine, nid) == CLIENT_ID
     assert [stream.text for stream in voice.tts.streams] == [[TEXT]]
+
+
+def test_a_device_that_handles_its_notices_says_and_marks_them_itself(voice, db_engine):
+    due(db_engine)
+    with voice.client.websocket_connect("/ws/stream") as ws:
+        ws.send_json({**_handshake(["audio"]), "capabilities": ["speaker", "notices"]})
+        _ready(ws)
+        due(db_engine, "n2")
+        voice.client.portal.call(voice.client.app.state.automations.on_ring, CLIENT_ID)
+        assert seen_by(db_engine, wait=0.3) is None and seen_by(db_engine, "n2", wait=0) is None
+        assert voice.tts.streams == []
+        listed = voice.client.get("/notices", headers={"Authorization": f"Bearer {VALID_KEY}"})
+        assert [(n["id"], n["ring"]) for n in listed.json()["notices"]] == [
+            ("n1", True), ("n2", True)]
+    with voice.client.websocket_connect("/ws/stream") as ws:  # it counts per connection
+        ws.send_json({**_handshake(["audio"]), "capabilities": ["speaker"]})
+        _ready(ws)
+        assert _until_turn_end(ws)[1]
+        assert seen_by(db_engine) == CLIENT_ID
