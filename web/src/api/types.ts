@@ -421,6 +421,33 @@ export interface UserRow {
   effective_agent: string | null
   /** Lo comparte con otra persona: su memoria es común aunque las conversaciones sean privadas. */
   agent_shared: boolean | null
+  /** El que Fogar creó para esta persona, sin terminal; un gateway anterior no lo manda. */
+  own_agent?: OwnAgent | null
+}
+
+export interface OwnAgent {
+  id: string
+  state: 'pending' | 'ready'
+  /** Por qué está parado; `null`, en ello (o listo). */
+  reason: string | null
+  model: string | null
+}
+
+export interface AgentModels {
+  default: string | null
+  models: string[]
+}
+
+/** Un ajuste de todo OpenClaw: como está (`null`, sin poner) y como lo propone Fogar. */
+export interface IsolationSetting {
+  key: string
+  current: unknown
+  proposed: unknown
+}
+export interface Isolation {
+  settings: IsolationSetting[]
+  /** OpenClaw ya usa lo que tiene guardado. */
+  applied: boolean
 }
 
 export interface UserInput {
@@ -430,8 +457,9 @@ export interface UserInput {
   role?: UserRole
   role_id?: string | null
   agent?: string | null
-  /** Obligatorio al dar de alta: `null` son todos. */
+  /** Al dar de alta, esto (`null` son todos) o `own_agent`. */
   allowed_agents?: string[] | null
+  own_agent?: { id?: string; model?: string | null }
   is_active?: boolean
 }
 

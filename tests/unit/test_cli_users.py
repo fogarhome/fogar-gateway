@@ -51,10 +51,19 @@ def test_add_makes_you_choose_the_agents(use_api, no_tty):
     r = run("users", "add", "ana", input="contraseña larga\n")
     assert r.exit_code == 2 and "--all-agents" in r.output and fake.calls == []
     both = run("users", "add", "ana", "--all-agents", "--allow-agent", "a", input="contraseña larga\n")
+    assert run("users", "add", "ana", "--own-agent", "--all-agents").exit_code == 2
     assert both.exit_code == 2 and fake.calls == []
     for extra in (["--all-agents"], ["--role", "owner"]):  # un dueño los tiene todos
         assert run("users", "add", "ana", *extra, input="contraseña larga\n").exit_code == 0
         assert fake.calls[-1][2]["allowed_agents"] is None
+
+
+def test_add_with_an_agent_of_their_own(use_api, no_tty):
+    fake = use_api(FakeApi({("POST", "/home/users"): ANA}))
+    for extra, own in (([], {}), (["--agent", "casa-ana"], {"id": "casa-ana"})):
+        assert run("users", "add", "ana", "--own-agent", *extra, input="contraseña larga\n").exit_code == 0
+        body = fake.calls[-1][2]
+        assert body["own_agent"] == own and not {"agent", "allowed_agents"} & set(body)
 
 
 def test_edit_the_agents(use_api):

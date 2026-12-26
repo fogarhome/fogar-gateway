@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 IGNORED_EVENTS = frozenset({
     "tick", "heartbeat", "health", "presence", "shutdown", "update.available",
     "node.presence", "node.hostStats", "node.runnerInventory.changed",
-    "cron", "cron.inventory.changed", "plugins.changed", "skills.changed", "config.changed",
+    "cron", "cron.inventory.changed", "plugins.changed", "skills.changed",
     "voicewake.changed", "chat.metadata.changed",
     "session.operation", "session.observer", "session.narration", "session.approval",
     "socket.drain",
@@ -123,6 +123,8 @@ class FrameDispatcher:
         self.on_approval: Callable[[str, dict], None] | None = None
         # `sessions.changed` (5.19): the conversation groups to /events (`services/events.py`).
         self.on_sessions_changed: Callable[[dict], None] | None = None
+        # `config.changed`: someone may have opened a person's own agent (`services/agent_setup.py`).
+        self.on_config_changed: Callable[[], None] | None = None
 
     async def dispatch(self, frame: dict) -> None:
         ftype = frame.get("type")
@@ -188,6 +190,9 @@ class FrameDispatcher:
         elif event == "sessions.changed":
             if self.on_sessions_changed is not None:
                 self.on_sessions_changed(payload)
+        elif event == "config.changed":
+            if self.on_config_changed is not None:
+                self.on_config_changed()
         elif event in IGNORED_EVENTS:
             logger.debug("OpenClaw event %r ignored", event)
         else:

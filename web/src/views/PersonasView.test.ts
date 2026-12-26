@@ -23,6 +23,8 @@ vi.mock('@/api/admin', () => ({
   deleteClient: vi.fn(),
   getConversationAgents: vi.fn(),
   getAgentsExecution: vi.fn(),
+  getAgentModels: vi.fn(),
+  retryAgent: vi.fn(),
 }))
 vi.mock('@/lib/toasts', () => ({ toast: vi.fn() }))
 const admin = vi.mocked(await import('@/api/admin'))
@@ -119,6 +121,7 @@ beforeEach(() => {
   admin.getHome.mockResolvedValue(home(null))
   admin.getConversationAgents.mockResolvedValue({ agents: ['casa', 'joan'], default: 'casa' })
   admin.getAgentsExecution.mockResolvedValue([])
+  admin.getAgentModels.mockResolvedValue({ default: 'uno', models: ['uno', 'dos'] })
   admin.listRoles.mockResolvedValue({ permissions: PERMISOS, roles: ROLES })
   admin.listUsers.mockResolvedValue([user('yo', 'Yo', { role: 'owner' }), user('u1', 'Ana'), user('u2', 'Luis', { is_active: false })])
   admin.listClients.mockResolvedValue([
@@ -242,6 +245,7 @@ describe('Personas: cada persona', () => {
     await escribir(campo(el, 'Nombre'), 'Joan')
     await escribir(campo(el, 'Usuario'), 'joan')
     await escribir(campo(el, 'Contraseña'), 'contraseña larga')
+    await marcar(opcion(el, 'Elegir entre los que hay'))
     expect(guardar(el)?.textContent).toContain('Falta elegir qué agentes puede usar.')
     await marcar(opcion(el, 'Todos'))
     await elegir(rolDe(el), 'r1')
@@ -256,6 +260,7 @@ describe('Personas: cada persona', () => {
     admin.getConversationAgents.mockRejectedValue(new Error('caído'))
     const el = await mount()
     await pulsar(el, 'Añadir una persona')
+    await marcar(opcion(el, 'Elegir entre los que hay'))
     expect(opcion(el, 'Solo estos').disabled).toBe(true)
     expect(el.textContent).toContain('No pude leer los agentes de OpenClaw')
   })
@@ -392,5 +397,59 @@ describe('Personas: los roles', () => {
     await pulsar(el, 'Guardar')
     expect(toast).toHaveBeenCalledWith('bad', 'No he podido hacerlo', 'Ya hay un rol con ese nombre.')
     expect(campo(el, 'Nombre del rol').value).toBe('Miembro')
+  })
+})
+
+describe('Personas: el agente propio', () => {
+  const con = (state: 'pending' | 'ready', reason: string | null = null) =>
+    user('u1', 'Joan', { agent: 'joan', allowed_agents: ['joan'], own_agent: { id: 'joan', state, reason, model: null } })
+  const suyo = (el: Element) => el.querySelector('[data-testid=agente-propio]')!
+
+  it('es lo que se ofrece al dar de alta; si el nombre ya existe, pide otro', async () => {
+    admin.createUser.mockRejectedValueOnce(new ApiError('conflict', 409, 'agent_name_taken'))
+    const el = await mount()
+    await pulsar(el, 'Añadir una persona')
+    await escribir(campo(el, 'Nombre'), 'Joan')
+    await escribir(campo(el, 'Usuario'), 'joan')
+    await escribir(campo(el, 'Contraseña'), 'contraseña larga')
+    await elegir(el.querySelector('[data-testid=modelo]')!, 'dos')
+    expect(campo(el, 'Nombre de su agente')).toBeUndefined()
+    await pulsar(el, 'Añadir')
+    const alta = { username: 'joan', password: 'contraseña larga', display_name: 'Joan', role: 'member', role_id: null }
+    expect(admin.createUser).toHaveBeenLastCalledWith({ ...alta, own_agent: { model: 'dos' } })
+    expect(guardar(el)?.textContent).toContain('Falta otro nombre para su agente.')
+    admin.createUser.mockResolvedValue(con('pending'))
+    await escribir(campo(el, 'Nombre de su agente'), 'casa-joan')
+    await pulsar(el, 'Añadir')
+    expect(admin.createUser).toHaveBeenLastCalledWith({ ...alta, own_agent: { id: 'casa-joan', model: 'dos' } })
+  })
+
+  it('mientras se prepara, se mira solo hasta que está listo', async () => {
+    vi.useFakeTimers()
+    try {
+      const el = await mount('owner', TODO, [con('pending')])
+      await abrir(el, 'Joan')
+      expect(suyo(el).textContent).toContain('Preparando…')
+      expect(el.textContent).not.toContain('Agentes que puede usar')
+      admin.listUsers.mockResolvedValue([con('ready')])
+      await vi.advanceTimersByTimeAsync(2000)
+      await flush()
+      expect(suyo(el).textContent).toContain('Listo')
+      const veces = admin.listUsers.mock.calls.length
+      await vi.advanceTimersByTimeAsync(6000)
+      expect(admin.listUsers.mock.calls.length).toBe(veces)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('si alguien lo abrió lo dice, y solo se cierra al pedirlo', async () => {
+    admin.retryAgent.mockResolvedValue(con('pending'))
+    const el = await mount('owner', TODO, [con('pending', 'agent_changed')])
+    expect(el.querySelector('.lista')?.textContent).toContain('Su agente necesita atención')
+    await abrir(el, 'Joan')
+    expect(suyo(el).textContent).toContain('Alguien lo ha abierto en OpenClaw')
+    await pulsar(el, 'Volver a cerrarlo')
+    expect(admin.retryAgent).toHaveBeenCalledWith('u1')
   })
 })

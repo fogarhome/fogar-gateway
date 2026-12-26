@@ -88,6 +88,9 @@ _ALL: Final = (
     # El plugin Fogar de OpenClaw: ver sus versiones (y «comprobar ahora») e instalar una oficial.
     Action("system.orchestrator.plugin.read", "manage", read_only=True),
     Action("system.orchestrator.plugin.install", "manage"),
+    # Los tres ajustes de todo OpenClaw que separan a los agentes entre sí.
+    Action("system.orchestrator.isolation.read", "manage", read_only=True),
+    Action("system.orchestrator.isolation.set", "manage"),
     Action("home.update", "manage"),
     # Renombrar o borrar un grupo reescribe todas sus sesiones en OpenClaw, también las
     # privadas de otros y las que no son de Fogar: solo admin/owner con `home:admin`.
@@ -96,6 +99,9 @@ _ALL: Final = (
     Action("home.users.create", "manage"),
     Action("home.users.update", "manage"),
     Action("home.users.password.set", "manage"),
+    # El agente propio de una persona: con qué modelos puede ir y volver a intentarlo (o a cerrarlo).
+    Action("home.users.agent.models", "manage", read_only=True),
+    Action("home.users.agent.retry", "manage"),
     Action("home.users.delete", "manage"),
     # Roles propios y ajustes de los de serie; asignar uno es `home.roles.assign`.
     Action("home.roles.read", "manage", read_only=True),

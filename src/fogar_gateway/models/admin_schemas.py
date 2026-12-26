@@ -291,6 +291,16 @@ class RoleUpdate(BaseModel):
     permissions: Permissions | None = None
 
 
+class OwnAgent(BaseModel):
+    """Un agente propio, cerrado, que crea Fogar en OpenClaw. `id` null = el nombre de usuario; `model`
+    null = el que OpenClaw tenga por defecto al crearlo."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: AgentName | None = None
+    model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)] | None = None
+
+
 class UserCreate(BaseModel):
     username: Username
     display_name: _Name
@@ -298,8 +308,18 @@ class UserCreate(BaseModel):
     role: Role = MEMBER
     role_id: RoleId | None = None  # un rol propio (`/home/roles`), con `role` `member`
     agent: AgentName | None = None
-    # Sin valor por defecto a propósito: quien da de alta elige (null = todos), nunca por descuido.
-    allowed_agents: AgentList | None
+    # Quien da de alta elige siempre, nunca por descuido: esto (null = todos) o `own_agent`.
+    allowed_agents: AgentList | None = None
+    own_agent: OwnAgent | None = None
+
+    @model_validator(mode="after")
+    def _choose_one(self) -> "UserCreate":
+        chosen = self.model_fields_set & {"agent", "allowed_agents"}
+        if self.own_agent is None and "allowed_agents" not in chosen:
+            raise ValueError("choose allowed_agents or own_agent")
+        if self.own_agent is not None and chosen:
+            raise ValueError("own_agent goes alone")
+        return self
 
 
 class UserUpdate(BaseModel):
