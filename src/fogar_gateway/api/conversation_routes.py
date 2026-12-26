@@ -57,7 +57,7 @@ from fogar_gateway.api.deps import (
     open_conversation,
     require_scope,
 )
-from fogar_gateway.core.agent_policy import AgentPolicyError, resolve_agent
+from fogar_gateway.core.agent_policy import AgentPolicyError, agent_permitted, resolve_agent
 from fogar_gateway.core.config import settings
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
 from fogar_gateway.core.streaming import ClosingStreamingResponse
@@ -305,7 +305,8 @@ async def get_conversation_agents(
     info = request.app.state.openclaw.gateway_info
     allowed = config.allowed_agents if config is not None else None
     if info is not None:
-        agents = [a for a in info.agents if allowed is None or a in allowed]
+        denied = config.denied_agents if config is not None else ()
+        agents = [a for a in info.agents if agent_permitted(a, allowed, denied)]
     else:
         agents = list(allowed or [])
     try:

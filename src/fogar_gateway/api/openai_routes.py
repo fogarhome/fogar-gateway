@@ -20,6 +20,7 @@ from fogar_gateway.core.agent_policy import (
     MODEL_ALIAS,
     AgentPolicyError,
     agent_from_model,
+    agent_permitted,
     resolve_agent,
 )
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
@@ -139,9 +140,11 @@ async def list_models(
     models = [{"id": MODEL_ALIAS, "object": "model", "created": 0, "owned_by": "fogar-gateway"}]
     orchestrator = getattr(request.app.state, "openclaw", None)
     gateway_info = getattr(orchestrator, "gateway_info", None)
-    allowed = caller.config.allowed_agents
+    config = caller.config
     for agent_id in gateway_info.agents if gateway_info is not None else ():
-        if agent_id == MODEL_ALIAS or (allowed is not None and agent_id not in allowed):
+        if agent_id == MODEL_ALIAS or not agent_permitted(
+            agent_id, config.allowed_agents, config.denied_agents
+        ):
             continue
         models.append({"id": agent_id, "object": "model", "created": 0, "owned_by": "openclaw"})
     return JSONResponse({"object": "list", "data": models})

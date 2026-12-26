@@ -107,6 +107,7 @@ from fogar_gateway.services.notify_device import (
     home_device_ok,
     shown_choice,
 )
+from fogar_gateway.services.personal_agents import foreign_and_waiting
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.roles import permissions_of
 from fogar_gateway.services.schedule import is_timezone
@@ -256,11 +257,14 @@ def with_creator_agents[C: ClientCreate](
     if actor.agents is not None and "allowed_agents" not in body.model_fields_set:
         with Session(get_engine()) as session:
             m = session.get(MembershipRecord, (actor.user_id, actor.home_id))
-        update: dict[str, Any] = {"allowed_agents": sorted(actor.agents)}
-        if body.default_agent is None and actor.agents:
+            mine = actor.agents - foreign_and_waiting(session, None)[0]  # el suyo propio no se hereda
+        update: dict[str, Any] = {"allowed_agents": sorted(mine)}
+        if body.default_agent is None and mine:
             own = (m.agent or "").lower() if m is not None else ""
-            update["default_agent"] = own if own in actor.agents else min(actor.agents)
+            update["default_agent"] = own if own in mine else min(mine)
         body = body.model_copy(update=update)
+    with Session(get_engine()) as session:
+        _not_someone_elses(session, None, body.default_agent, *(body.allowed_agents or ()))
     check_device_agents(actor, decision, body.allowed_agents, resource_type)
     default = SCREEN_PAIRING_SCOPES if body.client_type == SCREEN else DEFAULT_SCOPES
     check_device_scopes(
@@ -280,6 +284,13 @@ def _check_person_agents(role: str, agent: str | None, allowed: list[str] | None
         raise HTTPException(status_code=422, detail="agent_required")
     if agent is not None and agent.lower() not in allowed:
         raise HTTPException(status_code=422, detail="agent_not_allowed")
+
+
+def _not_someone_elses(session: Session, user_id: str | None, *agents: str | None) -> None:
+    """422 si alguno es el agente propio de otra persona (`user_id` None = lo pide algo del hogar)."""
+    foreign, _ = foreign_and_waiting(session, user_id)
+    if any(a is not None and a.lower() in foreign for a in agents):
+        raise HTTPException(status_code=422, detail="agent_is_personal")
 
 
 def _agents_text(agents: list[str] | None) -> str:
@@ -397,6 +408,7 @@ def create_user(body: UserCreate, actor: Actor = Depends(current_actor)) -> User
     with Session(get_engine()) as session:
         write_lock(session)
         _same_role(session, body.role, body.role_id, given)
+        _not_someone_elses(session, None, body.agent, *(body.allowed_agents or ()))
         user = UserRecord(
             username=body.username, display_name=body.display_name, password_hash=password_hash
         )
@@ -484,6 +496,7 @@ def _update(
         _lock_person(session, user_id, seen)
         if given is not None:
             _same_role(session, role, role_id, given)
+        _not_someone_elses(session, user_id, patch.get("agent"), *(patch.get("allowed_agents") or ()))
         loses_owner = role != OWNER or patch.get("is_active") is False
         if loses_owner:
             _keep_an_owner(session, user, m)
@@ -657,6 +670,7 @@ def update_home(
         home = session.get(HomeRecord, DEFAULT_HOME_ID)
         if home is None:
             raise HTTPException(status_code=404, detail="Home not found")
+        _not_someone_elses(session, None, patch.get("agent"))
         notify = patch.get("notify_client_id")
         if notify is not None and not home_device_ok(session, home.id, notify):
             raise HTTPException(status_code=422, detail=INVALID_NOTIFY_DEVICE)
@@ -1116,6 +1130,7 @@ def update_client(
     # Solo si el PATCH toca alguno de los dos campos: una fila antigua inconsistente
     # que se edita por otros campos no debe fallar (solo se valida la entrada, #122).
     if "default_agent" in patch or "allowed_agents" in patch:
+        _not_someone_elses(session, rec.user_id, patch.get("default_agent"), *(patch.get("allowed_agents") or ()))
         _check_agent_consistency(
             patch.get("default_agent", rec.default_agent),
             patch["allowed_agents"]

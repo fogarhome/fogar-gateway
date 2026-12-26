@@ -84,6 +84,7 @@ const NO_PUEDES: Record<string, string> = {
   beyond_you: 'Da acceso a agentes que tú no tienes: que lo cambie un dueño u otro administrador.',
   device_changed: 'Alguien acaba de cambiar este aparato. Mira cómo ha quedado y prueba otra vez.',
   agents_not_yours: 'Solo puedes dar agentes que tú tengas.',
+  agent_is_personal: 'Ese agente es de otra persona: no se puede dar a nadie más.',
 }
 const noPuedes = (e: unknown) => (e instanceof ApiError ? NO_PUEDES[e.message] : undefined)
 

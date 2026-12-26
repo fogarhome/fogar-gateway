@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 
 from sqlmodel import Session, col, select, update
 
+from fogar_gateway.core.agent_policy import agent_permitted
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
 from fogar_gateway.db.database import get_engine
 from fogar_gateway.db.models import ClientRecord, HomeRecord, MembershipRecord, UserRecord
@@ -21,6 +22,7 @@ from fogar_gateway.models.schemas import Client, ClientConfig
 from fogar_gateway.services.auth import hash_key
 from fogar_gateway.services.authz.permissions import actions_of, scopes_of
 from fogar_gateway.services.notify_device import notify_client_for
+from fogar_gateway.services.personal_agents import foreign_and_waiting
 from fogar_gateway.services.roles import custom_permissions
 from fogar_gateway.services.scopes import OWNER, normalize_scopes, scope_cap
 
@@ -119,6 +121,7 @@ class DbClient:
             )
             household_agent = _household_agent(session, record) if record is not None else None
             permissions = custom_permissions(session, membership)
+            denied, waiting = foreign_and_waiting(session, record.user_id if record else None)
 
         # Sin argumentos: el mensaje de la excepción no lleva ni el hash.
         if record is None:
@@ -127,6 +130,8 @@ class DbClient:
             raise ClientInactive()
 
         agents = effective_agents(record, membership)
+        if agents is not None:
+            agents = [a for a in agents if a not in denied]
         client = Client(
             id=record.id,
             key_hash=record.key_hash,
@@ -138,19 +143,26 @@ class DbClient:
             agents=None if agents is None else frozenset(agents),
             actions=None if permissions is None else actions_of(permissions),
         )
+        if waiting:  # su agente aún no está listo: no habla con ninguno, ni el del hogar (también un
+            agents = []  # dueño). `Client.agents` no cambia: sigue administrando lo que administraba.
         # `include` explícito: ClientConfig es extra="allow" y no debe recibir id/client_key.
         config = ClientConfig(
             **record.model_dump(include=_CONFIG_COLUMNS),
             allowed_agents=agents,
             household_agent=household_agent,
+            denied_agents=denied,
         )
         # El agente fijado al aparato que su persona ya no puede usar no cuenta: le toca el de ella.
-        if membership is not None and agents is not None and config.default_agent not in agents:
+        if (
+            membership is not None
+            and config.default_agent is not None
+            and not agent_permitted(config.default_agent, agents, denied)
+        ):
             config.default_agent = None
         return client, config
 
 
-_CONFIG_COLUMNS = set(ClientConfig.model_fields) - {"allowed_agents", "household_agent"}
+_CONFIG_COLUMNS = set(ClientConfig.model_fields) - {"allowed_agents", "household_agent", "denied_agents"}
 
 
 def effective_scopes(
