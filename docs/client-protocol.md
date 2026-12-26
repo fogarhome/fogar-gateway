@@ -1706,7 +1706,7 @@ POST /home/devices/c3f1…/say
 - `device_offline` y `device_no_audio` no se reintentan solos: el aparato tiene que conectarse (los eventos `device_connected` lo avisan).
 - El texto nunca va a los logs del gateway (solo su longitud); `gateway_stats.announcements` cuenta los resultados por código.
 
-**Los avisos guardados (§21)** llegan igual a la sesión del aparato donde deben sonar: un turno `origin: "push"` con `conversation: null`, uno detrás de otro, al tocar y al volver a conectar. Un temporizador pedido en ese aparato suena aunque tenga los avisos apagados. Cuentan como vistos cuando su audio termina, o si el cliente los para con `cancel`; si no llegaron a sonar enteros, el gateway los repite. El cliente no tiene que marcar nada.
+**Los avisos guardados (§21)** llegan igual a la sesión del aparato donde deben sonar: un turno `origin: "push"` con `conversation: null`, uno detrás de otro, al tocar y al volver a conectar. Un temporizador pedido en ese aparato suena aunque tenga los avisos apagados. Cuentan como vistos cuando su audio termina, o si el cliente los para con `cancel`; si no llegaron a sonar enteros, el gateway los repite. El cliente no tiene que marcar nada. Salvo en una conexión que declaró `notices`: por ella no se dicen ni se marcan, lo hace el aparato (§21).
 
 ---
 

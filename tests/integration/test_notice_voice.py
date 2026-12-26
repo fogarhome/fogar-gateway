@@ -169,7 +169,7 @@ def test_a_device_that_handles_its_notices_says_and_marks_them_itself(voice, db_
         assert [(n["id"], n["ring"]) for n in listed.json()["notices"]] == [
             ("n1", True), ("n2", True)]
     with voice.client.websocket_connect("/ws/stream") as ws:  # it counts per connection
-        ws.send_json(_handshake(["audio"]))
+        ws.send_json({**_handshake(["audio"]), "capabilities": ["speaker"]})
         _ready(ws)
         assert _until_turn_end(ws)[1]
         assert seen_by(db_engine) == CLIENT_ID
