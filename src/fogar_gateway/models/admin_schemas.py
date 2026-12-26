@@ -239,6 +239,11 @@ class PairingCreate(ClientCreate):
     client_key: None = None  # type: ignore[assignment]
 
 
+# Aleatorio y opaco, creado y guardado por la instalación: con él, volver a entrar o a emparejarse
+# reutiliza su aparato. No es una credencial, pero tampoco se enseña ni se apunta en ningún sitio.
+InstallationId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{32,128}$")]
+
+
 class PairRequest(BaseModel):
     """Lo que envía el cliente a `POST /pair`. La persona solo teclea `code`; el resto lo pone el
     cliente y solo se usa si la plantilla del administrador no lo fija."""
@@ -250,6 +255,8 @@ class PairRequest(BaseModel):
     # Los que pide (#410); se concede lo pedido ∩ lo que aprobó el administrador en el código.
     # Sin la lista, lo aprobado.
     scopes: Scopes | None = None
+    # Como en el login: con él, volver a emparejar el mismo aparato reutiliza su ficha.
+    installation_id: InstallationId | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -357,11 +364,7 @@ class LoginRequest(BaseModel):
     # Los que pide este aparato (#410); se concede lo pedido ∩ el tope del rol de la persona.
     # Sin la lista, `conversations:write`.
     scopes: Scopes | None = None
-    # Aleatorio y opaco, creado y guardado por la instalación: con él, volver a entrar reutiliza su
-    # aparato. No es una credencial, pero tampoco se enseña ni se apunta en ningún sitio.
-    installation_id: Annotated[
-        str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{32,128}$")
-    ] | None = None
+    installation_id: InstallationId | None = None
 
 
 # ---------------------------------------------------------------------------

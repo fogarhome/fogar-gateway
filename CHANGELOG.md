@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.27.0](https://github.com/fogarhome/fogar-gateway/compare/v5.26.0...v5.27.0) (2026-12-26)
+
+### Features
+
+* un aparato conserva su identidad al volver a emparejarse ([#631](https://github.com/fogarhome/fogar-gateway/issues/631)) ([e42f2e2](https://github.com/fogarhome/fogar-gateway/commit/e42f2e2426775b5404c6370a748f2a66f73fd760))
+
 ## [5.26.0](https://github.com/fogarhome/fogar-gateway/compare/v5.25.1...v5.26.0) (2026-12-25)
 
 ### Features
