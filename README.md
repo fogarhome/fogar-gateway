@@ -487,6 +487,22 @@ El gateway se conecta a OpenClaw como `gateway-client`/`backend` pidiendo `opera
 - **Herramientas de los aparatos (#480):** para que el agente use las de la tele, instala a mano el plugin `fogar` en OpenClaw desde [fogarhome/fogar-openclaw](https://github.com/fogarhome/fogar-openclaw) (sigue sus instrucciones; necesita el `gatewayDeviceId` del gateway) y dale `tools:provide` a la tele; `fogar-gw status` dice «plugin Fogar v… (tv)», o «plugin no instalado». Con él instalado, las versiones nuevas se ven en `status`/`doctor` («hay plugin X.Y.Z») y se instalan con `fogar-gw plugin update` (con OpenClaw en esta máquina; si no, el comando dice cómo hacerlo allí). Protocolo: [`docs/client-protocol.md` §19](docs/client-protocol.md#19-herramientas-para-el-agente-480) y [`docs/openclaw-protocol.md`](docs/openclaw-protocol.md).
 - **Por Tailscale (lo recomendado para otra máquina):** si OpenClaw se publica en la tailnet con su `tailscale serve` (`gateway.tailscale.mode: serve`), sigue escuchando solo en loopback y se llega con TLS: `OPENCLAW_HOST=<máquina>.<tailnet>.ts.net`, `OPENCLAW_PORT=443` y `OPENCLAW_TLS=true`. No abras el puerto 18789 a la red ni lo pongas detrás de otro proxy inverso: con cabeceras de proxy y sin `gateway.trustedProxies`, OpenClaw responde 403.
 
+##### Antes de que entre una segunda persona
+
+Fogar decide qué agentes usa cada persona y qué conversaciones ve, pero **lo que un agente puede leer de otras conversaciones lo decide OpenClaw**, y de fábrica puede leerlas y escribir en ellas, también las de otros agentes. Con más de una persona, ponlo así en OpenClaw (se aplica sin reiniciar):
+
+```bash
+openclaw config set tools.sessions.visibility self
+openclaw config set tools.agentToAgent.enabled false
+openclaw config set tools.elevated.enabled false
+```
+
+- **Con `agent` no basta si dos personas comparten un agente:** desde la conversación de una se leen las de la otra.
+- **Nada de esto frena a un agente con terminal o con acceso a los archivos:** lee las conversaciones del disco. Quítaselo (`agents.entries.<id>.tools.deny: ["group:runtime", "group:fs"]`) o enciérralo en una caja.
+- La memoria de un agente compartido es común: lo que recuerda de una persona lo puede contar a otra.
+
+Qué se probó y con qué resultado: [`docs/openclaw-protocol.md`](docs/openclaw-protocol.md#isolation-between-agents-and-between-people-2026-12-25-server-20261218-issue-611).
+
 > **El gateway nunca crea una BD por su cuenta.** Si no la encuentra en `<base>/data/gateway.db`
 > (o en la `DATABASE_URL` configurada), se para y explica qué hacer: así no arranca vacío, sin
 > clientes, por haberse equivocado de directorio. La crea `fogar-gw init` (o `fogar-gw migrate`,
