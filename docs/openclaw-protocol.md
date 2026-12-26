@@ -2068,8 +2068,37 @@ it with `sessions.patch {key, autoLabel}` and drops the title cache. Failures ar
 only: the message text never reaches a log. **Not checked live:** that the gateway's token may call
 both methods and that `autoLabel` reaches `displayName` in `sessions.list` of a `fogar-*` row.
 
+## Isolation between agents, and between people (2026-12-25, server 2026.12.18, issue #611)
+
+**Run** against a real, throwaway OpenClaw 2026.12.18 with a scripted model that forces each tool
+call: agents `ana`, `bea` and `comun` (shared, one conversation per person), one secret per
+conversation. "Reached" = the secret, the other session's row or the message got through.
+
+| Path | Defaults | `visibility: agent` | `visibility: self`, `agentToAgent` off | The same, denying `group:runtime` and `group:fs` |
+|---|---|---|---|---|
+| Another agent: `sessions_list`, `_history`, `_search`, `session_status` | reached | closed | closed | closed |
+| Another agent: `sessions_send` (by key or by `agentId`) | reached | closed | closed | closed |
+| Another agent: `sessions_spawn` with its `agentId` | closed | closed | closed | closed |
+| **Shared agent**, another person's conversation: list, history, search, status, send | reached | **reached** | closed | closed |
+| `exec` on OpenClaw's state directory | reached | reached | **reached** | closed (not offered) |
+| `read` of another agent's workspace | not run | not run | **reached** | closed (not offered) |
+
+- `tools.sessions.visibility` is gateway-wide: it cannot be set per agent. `self` also stops an agent
+  from reading its other conversations with the same person.
+- An empty `tools.agentToAgent.allow` means everyone, not nobody (official docs): use
+  `enabled: false`.
+- The session settings do not bind a tool that reads the disk. An agent with a terminal or file
+  access needs a sandbox, or none of those tools.
+- **How the gateway uses it:** it does not. It neither reads nor sets these settings; the README
+  tells the admin to.
+- **Not checked:** the `claude-cli` runtime (the run used OpenClaw's own), a sandboxed agent,
+  `memory_search` with a working index (it returned nothing in every configuration) and the
+  `openclaw` tool, still offered in the last column.
+
 ## Change log of this file
 
+- **2026-12-25**: "Isolation between agents, and between people": what one agent reaches of another
+  with each `tools.sessions.visibility`, tested on 2026.12.18.
 - **2026-12-22**: "Conversation titles": `sessions.title.prepare`, `sessions.patch` `autoLabel` and how
   the gateway uses them.
 - **2026-12-21**: "Session groups": `category`, `sessions.groups.*` and how the gateway uses them.
