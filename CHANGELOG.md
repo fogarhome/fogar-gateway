@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.30.0](https://github.com/fogarhome/fogar-gateway/compare/v5.29.0...v5.30.0) (2026-12-26)
+
+### Features
+
+* un agente propio es de una sola persona ([#635](https://github.com/fogarhome/fogar-gateway/issues/635)) ([bfb193f](https://github.com/fogarhome/fogar-gateway/commit/bfb193f7994f65f50e32c0ea9a4ce9e09d72d960))
+
 ## [5.29.0](https://github.com/fogarhome/fogar-gateway/compare/v5.28.0...v5.29.0) (2026-12-26)
 
 ### Features
