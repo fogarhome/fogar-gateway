@@ -213,6 +213,13 @@ export interface PluginRelease {
   notes: string
 }
 
+/** `GET /system/orchestrator/agents`: lo más expuesto que permite la configuración de OpenClaw. */
+export interface AgentExecution {
+  agent: string
+  terminal: 'none' | 'sandbox' | 'server' | 'node'
+  files: 'none' | 'sandbox' | 'server'
+}
+
 /** `GET /system/orchestrator/plugin` (5.5). */
 export interface PluginOverview {
   installed: string | null

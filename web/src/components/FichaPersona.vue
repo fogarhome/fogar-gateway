@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { createUser, deleteClient, deleteUser, setUserPassword, updateUser } from '@/api/admin'
-import type { ClientResponse, UserInput, UserRow } from '@/api/types'
+import type { AgentExecution, ClientResponse, UserInput, UserRow } from '@/api/types'
+import { dondeEjecuta } from '@/lib/ejecucion'
 import { comoRol, diferencia, enumerar, intentar, puede, rolDe, type Yo } from '@/lib/roles'
 import { useSessionStore } from '@/stores/session'
 import AgentesPersona from './AgentesPersona.vue'
@@ -17,6 +18,8 @@ const props = defineProps<{
   /** Con qué rol se abre, sin guardar: quien llega desde «Pasar a alguien a este rol». */
   rolInicial?: string
   agentes: string[] | null
+  /** Dónde ejecuta el agente que la atiende; sin él, no se sabe. */
+  ejecucion?: AgentExecution
   aparatos: ClientResponse[] | null
 }>()
 const sucio = defineModel<boolean>('sucio', { required: true })
@@ -122,6 +125,7 @@ async function confirmar(): Promise<void> {
       <p v-if="persona" class="fg-meta">
         Entra como «{{ persona.username }}»<template v-if="persona.effective_agent"> · la atiende «{{ persona.effective_agent }}»{{ persona.agent_shared ? ', compartido' : '' }}</template><template v-if="!persona.is_active"> · Desactivada, no puede entrar</template>
       </p>
+      <p v-if="ejecucion" class="fg-meta" data-testid="ejecucion">Dónde ejecuta «{{ ejecucion.agent }}»: {{ dondeEjecuta(ejecucion).toLowerCase() }}</p>
     </div>
 
     <template v-if="!persona">

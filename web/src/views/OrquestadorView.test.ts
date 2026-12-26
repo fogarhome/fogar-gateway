@@ -7,6 +7,8 @@ import type { GatewayState, PluginJob, PluginOverview } from '@/api/types'
 import { useLiveStore } from '@/stores/live'
 
 vi.mock('@/api/plugin', () => ({ getPlugin: vi.fn(), checkPlugin: vi.fn(), installPlugin: vi.fn() }))
+vi.mock('@/api/admin', () => ({ getAgentsExecution: vi.fn() }))
+const getAgentsExecution = vi.mocked((await import('@/api/admin')).getAgentsExecution)
 const api = await import('@/api/plugin')
 const getPlugin = vi.mocked(api.getPlugin)
 const checkPlugin = vi.mocked(api.checkPlugin)
@@ -61,6 +63,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   delete (window as { __pwned?: boolean }).__pwned
   getPlugin.mockResolvedValue(vista())
+  getAgentsExecution.mockResolvedValue([])
 })
 
 describe('OrquestadorView: versiones', () => {
@@ -219,5 +222,27 @@ describe('OrquestadorView: errores con texto fijo', () => {
     getPlugin.mockRejectedValue(new ApiError('forbidden', 403, 'missing_scope'))
     const { el } = await mount()
     expect(texto(el, 'error')).toBe('Este aparato no tiene permiso para gestionar el plugin.')
+  })
+})
+
+describe('OrquestadorView: dónde ejecuta cada agente', () => {
+  it('lo dice de cada uno', async () => {
+    getAgentsExecution.mockResolvedValue([
+      { agent: 'dev', terminal: 'server', files: 'server' },
+      { agent: 'tele', terminal: 'none', files: 'none' },
+    ])
+    const { el } = await mount()
+    expect(texto(el, 'agentes')).toBe('devEn el servidor, sin cajateleSin terminal')
+  })
+
+  it('si OpenClaw no contesta, lo dice, deja reintentar y el plugin sigue', async () => {
+    getAgentsExecution.mockRejectedValueOnce(new Error('caído'))
+    const { el } = await mount()
+    expect(el.textContent).toContain('No pude leerlo de OpenClaw.')
+    expect(texto(el, 'instalada')).toBe('0.2.0')
+    getAgentsExecution.mockResolvedValue([{ agent: 'dev', terminal: 'sandbox', files: 'sandbox' }])
+    click([...el.querySelectorAll('button')].find((b) => b.textContent?.includes('Reintentar')))
+    await tick()
+    expect(texto(el, 'agentes')).toBe('devEn una caja')
   })
 })

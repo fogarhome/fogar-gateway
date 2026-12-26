@@ -2,6 +2,7 @@ import type { Permission } from '@/stores/session'
 import { api } from './http'
 import type {
   AccessInfo,
+  AgentExecution,
   ClientInput,
   Home,
   Me,
@@ -66,6 +67,8 @@ export const listConversations = () => api<Conversation[]>('/conversations')
 export const getConversationMessages = (id: string, limit = 200) =>
   api<ConversationMessages>(`/conversations/${enc(id)}/messages?limit=${limit}`, { timeoutMs: 20_000 })
 export const getConversationAgents = () => api<ConversationAgents>('/conversations/agents')
+/** Dónde ejecuta comandos y abre archivos cada agente de OpenClaw. */
+export const getAgentsExecution = async () => (await api<{ agents: AgentExecution[] }>('/system/orchestrator/agents')).agents
 export const getConversationLive = (id: string) => api<ConversationLive>(`/conversations/${enc(id)}`)
 /** El `202` puede tardar hasta TURN_TIMEOUT_S (120 s) si /v1 ocupa la conversación: rendirse antes duplica al reenviar. */
 export const postMessage = (id: string, text: string, interrupt = false) =>

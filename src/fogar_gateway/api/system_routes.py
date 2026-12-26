@@ -11,6 +11,7 @@ acceso. Leer exige `home:read`; reconectar OpenClaw, `home:admin`.
   GET    /system/sessions[/{id}]     — sesiones en memoria
   GET    /system/services/orchestrator | transcriber | tts — estado de cada servicio
   POST   /system/services/orchestrator/reconnect (202)
+  GET    /system/orchestrator/agents  — dónde ejecuta comandos y abre archivos cada agente
   GET    /system/orchestrator/plugin  — el plugin Fogar: instalada, publicadas, si se puede instalar
   POST   /system/orchestrator/plugin/check — lo mismo consultando GitHub ya (1/min)
   POST   /system/orchestrator/plugin/install (202) — instala una versión oficial en segundo plano
@@ -36,6 +37,9 @@ from fogar_gateway.core.streaming import ClosingStreamingResponse
 from fogar_gateway.services.audit import audit_required
 from fogar_gateway.services.authz import Actor, Decision
 from fogar_gateway.services.authz.registry import SYSTEM_ACCESS_READ, SYSTEM_SESSIONS_READ
+from fogar_gateway.services.openclaw.client import OrchestratorRequestError
+from fogar_gateway.services.openclaw.execution import execution
+from fogar_gateway.services.openclaw.failures import ORCHESTRATOR_ERROR
 from fogar_gateway.services.openclaw.models import OrchestratorAccess, access_texts
 from fogar_gateway.services.plugin_updates import PluginUpdateError
 from fogar_gateway.services.reconnection import ConnectionState, ServiceStatus
@@ -189,6 +193,22 @@ async def post_orchestrator_reconnect(
         return {"accepted": False}
     await audit_required(actor, decision, resource_type="orchestrator")
     return {"accepted": openclaw.trigger_reconnect()}
+
+
+@router.get("/orchestrator/agents", dependencies=[_SERVICES_READ])
+async def get_agents_execution(request: Request) -> dict:
+    """Dónde ejecuta comandos y abre archivos cada agente, según la configuración de OpenClaw. De
+    ella solo sale esto."""
+    openclaw = request.app.state.openclaw
+    try:
+        config = (await openclaw.request("config.get", {})).get("config")
+        info = openclaw.gateway_info
+        return {"agents": execution(config, info.agents if info is not None else ())}
+    except OrchestratorRequestError as e:
+        code = str(e)  # estable
+        raise HTTPException(502 if code == ORCHESTRATOR_ERROR else 503, code) from None
+    except ValueError:
+        raise HTTPException(502, ORCHESTRATOR_ERROR) from None
 
 
 # ---------------------------------------------------------------------------

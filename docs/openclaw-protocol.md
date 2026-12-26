@@ -2095,8 +2095,42 @@ conversation. "Reached" = the secret, the other session's row or the message got
   `memory_search` with a working index (it returned nothing in every configuration) and the
   `openclaw` tool, still offered in the last column.
 
+## Where an agent runs its commands: `config.get` and sandboxes (2026-12-26, server 2026.12.18)
+
+`config.get {}` (`operator.read`) answers `{config, hash, …}` with the secrets redacted. The gateway
+reads it for `GET /system/orchestrator/agents` and returns only two places per agent
+(`services/openclaw/execution.py`); the configuration never reaches a log or a client. It writes
+nothing: no `config.patch`.
+
+**Run** with a throwaway OpenClaw, `claude-cli` and rootless Podman 4.9.3, `sandbox: {mode: "all",
+backend: "podman", network: "none"}`:
+
+- `exec` and `read` run in the container. The host's files are out of reach, also through a symlink;
+  `elevated`, `host: "gateway"` and the network are refused, and Claude's own shell is not offered.
+- **In a sandbox `exec` is denied by default** (`exec denied: host=sandbox security=deny`) until
+  `tools.exec.security` (or `mode`) allows it.
+- Without a working Podman the whole turn fails (`sandbox_provisioning`); nothing falls back to the host.
+- `config.patch` puts an agent in a sandbox, or takes its terminal away, from the next message on,
+  without a restart. New limits do **not** reach a container already running, and
+  `openclaw sandbox recreate` needs the Gateway stopped.
+
+**How the gateway reads it.** It names the most exposed place the configuration allows: `sandbox.mode`
+other than `all` counts as no sandbox (`non-main` leaves the main session out), and so does one with
+extra host folders (`docker.binds`); `tools.exec.host:
+"gateway"` or a usable `tools.elevated.allowFrom` take the terminal back to the server, and an unknown
+profile counts as full. `tools.byProvider` and per-session overrides are not read. Two tools
+are left out on purpose: `terminal`, which cannot open a terminal, only use one an operator opened for
+that session and under the `exec` policy; and `ls`, which lists names without opening files.
+
+`tools.effective` agreed for the five green-house agents that had a session. It is not used: without a
+session it has no answer, so it would say nothing of a new agent.
+
+**Not checked:** the third-party `clawd` CLI backend in a sandbox, and a sandbox with network.
+
 ## Change log of this file
 
+- **2026-12-26**: "Where an agent runs its commands": `config.get`, sandboxes with `claude-cli` tried on
+  2026.12.18, and how the gateway reads them.
 - **2026-12-25**: "Isolation between agents, and between people": what one agent reaches of another
   with each `tools.sessions.visibility`, tested on 2026.12.18.
 - **2026-12-22**: "Conversation titles": `sessions.title.prepare`, `sessions.patch` `autoLabel` and how
