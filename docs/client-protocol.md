@@ -1962,7 +1962,7 @@ Each applied answer is recorded in the audit log (`approvals.resolve` or `approv
 
 ---
 
-## 21. Timers, reminders and notices
+## 21. Timers, reminders, orders and notices
 
 The gateway keeps timers and reminders itself, with no agent involved: they survive a restart and fire on time with OpenClaw down. When one is due it leaves a **notice**, kept until somebody marks it as seen.
 
@@ -1971,6 +1971,8 @@ Reading needs `conversations:read`; creating, cancelling, marking as seen and th
 **Who sees them.** Each one belongs to a person (`owner: "person"`) or to the household (`owner: "home"`). A personal device sees its person's and the household's; a household device only the household's. One created in a household conversation is also hidden from whoever may not use that conversation's agent. Nobody else sees a person's, not even an admin: for them it is the same `404` as one that does not exist.
 
 **Older gateways.** One without this section answers `/automations` with `404`, or, when it serves the web panel, with `200` and an HTML page. Treat both (any answer that is not JSON) as "not available".
+
+**A `kind` you do not know** (in `/automations`, `/notices` or a `notice` event): skip that item, never the list. Orders arrived after timers and reminders.
 
 Every instant is UTC with whole seconds (`2026-12-26T08:00:00Z`). `now` is the gateway's clock: count down from it, not from the device's.
 
@@ -2021,9 +2023,57 @@ The active ones the device sees, the next one first.
 
 Local time is kept as such: "at 9:00" stays at 9:00 through a clock change or a new time zone. A time skipped by the clock change goes to the first valid moment; a repeated one, to the first.
 
+### Scheduled orders (`kind: "order"`)
+
+Something the agent does by itself later, once or regularly, in the name of the person who asked. Only a person's, never the household's, and only from a device of theirs: anything else is `422 private_only`. The result stays in the order's own chat, and a notice says how it ended.
+
+```json
+{"request_id":"91ce…","kind":"order","name":"Correo","text":"Mira el correo y dime si hay algo urgente",
+ "at":"2026-12-27T08:00:00","days":["mon","tue","wed","thu","fri"],"options":{"notify":"news","voice":"short"}}
+```
+
+| Field | |
+|---|---|
+| `name` | Required, up to 80 characters: what is shown and said |
+| `text` | Required, up to 2000 characters: what the agent has to do |
+| `in_s`, `at`, `days` | As in a reminder |
+| `every_h` | Every so many hours, 1 to 168, from now or from `at`; not with `in_s` or `days`. Elapsed time: a clock change does not move it |
+| `options` | Optional, a closed list; what is left out takes its default |
+| `conversation` or `agent` | Optional: which agent does it. Without either, the device's usual one. `422 agent_not_available` or `agent_not_permitted` |
+
+| Option | Default | Otherwise |
+|---|---|---|
+| `notify` | `always` | `news`: no notice when the agent has nothing new to tell |
+| `voice` | `none`: the notice does not sound | `short`: says it is done. `full`: reads the result. It rings on the person's notice device |
+| `card` | `auto`: the device puts the card away by itself; the notice stays unseen in the list | `sticky`: it stays until dismissed |
+| `permission` | `wait`: if a step needs approval and nobody answers, it stops and waits for the person | `skip`: the agent goes on without that step and says so |
+| `chat` | `same`: always the same chat | `new`: one for each run |
+
+An order in `GET /automations` has these fields too. It is also listed while `paused`, and a one-off one while its run has not ended:
+
+```json
+{"kind":"order","name":"Correo","every_h":null,"options":{"notify":"news","voice":"short","card":"auto","permission":"wait","chat":"same"},
+ "chat":"c-9","status":"active","pause_reason":null,
+ "run":{"id":"r-1","status":"done","error":null,"due_at":"2026-12-28T07:00:00Z","ended_at":"2026-12-28T07:00:41Z"}}
+```
+
+- `chat`: the conversation of its last run; `null` before the first.
+- `pause_reason`: `person`, or why it can no longer run: `device_gone` (the device it was asked from was removed or its person deactivated), `not_allowed` or `agent_not_allowed`. The person's permissions are read again before every run. `{"paused":false}` from another device of theirs moves it to that device.
+- `run`: the last one, or `null`. `status`: `pending` (its time came, it has not started), `running`, `waiting` (for a permission), `done`, `failed` or `unconfirmed` (it was cut short and it is not known how much was done: it is **never** repeated by itself). `error` is a code; show a general text for one you do not know: `not_started`, `too_long`, `stopped`, `permission_timeout`, `dismissed`, `cancelled`, `paused`, `restarted`, the pause reasons and those of §9.
+
+**Limits**, for everyone and not configurable: 10 orders per person counting the paused ones (`409 orders_limit`), 24 runs a day per person, 15 minutes per run without counting the time a permission is pending. A run whose turn comes while the previous one has not ended is skipped. With OpenClaw down it waits until the next time (a one-off one, a day). After the gateway was off only the last missed one runs.
+
+| Request | |
+|---|---|
+| `PATCH /automations/{id}` | Only what changes: `name`, `text`, `options` (those not named stay), the time (`in_s`, `at`, `days`, `every_h`: replaced as a whole) and `paused`. `200` with the order. `422 in_the_past` when resuming a one-off one whose time has gone, with no new time |
+| `POST /automations/{id}/run` | Runs it now, apart from its schedule. `200`; `409 order_running` or `runs_limit` |
+| `POST /automations/{id}/continue` | Goes on with one that is `waiting`: the agent carries on in the same chat and asks for the permission again, so it must be answered then. `200`; `409 order_not_waiting`. After 24 hours waiting it ends `failed` |
+
+All three: `404 automation_not_found` for one that is not an order, does not exist or is not visible. From then on the order runs in the name of the device that called.
+
 ### `DELETE /automations/{id}`
 
-Cancels it: `204`, also if it was already cancelled. `404 automation_not_found` if it does not exist, is not visible, or has already ended. Cancelling and firing at the same time ends in one of the two, never both.
+Cancels it, and cuts the run of an order that is going on: `204`, also if it was already cancelled. `404 automation_not_found` if it does not exist, is not visible, or has already ended. Cancelling and firing at the same time ends in one of the two, never both.
 
 ### `GET /notices`
 
@@ -2041,13 +2091,15 @@ The unseen ones the device sees, oldest first. Call it on start, on every reconn
 - `ring_until`: a timer rings up to 10 minutes after its time; from then on `ring` is `false`. `null` in a reminder.
 - `late`: more than a minute has passed since its time (the gateway or the device was off). Of a repeated one that was missed several times, only the last one leaves a notice. And when it fires again, its earlier notices nobody saw become seen (`notice_seen`): there is never more than one unseen notice per automation.
 
+- **Of an order**, `kind` is `order`, `text` is its name and there are two more fields: `card` (`auto` or `sticky`, above) and `outcome`: `done`, `failed`, `unconfirmed`, `waiting` (it needs a permission: offer `continue`), `paused` (it can no longer run) or `limit` (no runs left today). `conversation` is the chat with the result. Said aloud by the gateway, it stops ringing but stays unseen.
+
 ### `POST /notices/{id}/seen`
 
-`204`, also if it was already seen. For everyone who sees it: the others receive `notice_seen` and must stop sounding. `404 notice_not_found` if it does not exist or is not visible: hide it.
+`204`, also if it was already seen. Marking a `waiting` one as seen gives that run up. For everyone who sees it: the others receive `notice_seen` and must stop sounding. `404 notice_not_found` if it does not exist or is not visible: hide it.
 
 ### `POST /notices/{id}/snooze`
 
-`{"in_s":600,"request_id":"…"}`: marks it as seen and creates one just like it, once, `in_s` seconds from now. Both or neither. It keeps its `kind`, text, conversation and owner (a household notice stays the household's); the device that snoozes becomes its `device`. A repeating reminder keeps its own schedule.
+`{"in_s":600,"request_id":"…"}`: marks it as seen and creates one just like it, once, `in_s` seconds from now. Both or neither. It keeps its `kind` (an order's comes back as a reminder: nothing runs again), text, conversation and owner (a household notice stays the household's); the device that snoozes becomes its `device`. A repeating reminder keeps its own schedule.
 
 `201` with the automation, or `200` with the same one if `request_id` is repeated for that notice. `404 notice_not_found`; `409 notice_seen` if somebody already dealt with it or a newer one replaced it (hide it, it is not an error for the person); `422 invalid_automation` and `409 automations_limit` as in `POST /automations`. The others receive `notice_seen` and `automations_changed`.
 

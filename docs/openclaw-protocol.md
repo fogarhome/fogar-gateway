@@ -1747,7 +1747,7 @@ above: "not covered", not "agrees".
 | What | 2026.11.7 docs | Here / the code | Status |
 |---|---|---|---|
 | Session titles | `sessions.list` rows carry *stored* titles: generated from the first message by the agent's **utility model** (never the primary model; `sessions.title.prepare` returns `null` without one), set at `sessions.create` (`displayName`, `label`, `titleSource`), or repaired by `openclaw doctor --fix`. No `includeDerivedTitles`/`derivedTitle` in the docs. | `list_openclaw_sessions` sends `includeDerivedTitles: true` and `session_title` reads `derivedTitle` → `displayName` → `label` («Reading sessions», 2026.10.5). The journal on mi-servidor shows no rejected `sessions.list` (2026-11-30). | To check live in #451 |
-| Connect `caps` | Without `chat-queue-status`, a queued input gets "a transient textual acknowledgment". | The C3 probes connected with `caps: ["chat-queue-status"]`; `frames.connect_backend` sends no `caps`. | To check live: can that text reach a turn? |
+| Connect `caps` | Without `chat-queue-status`, a queued input gets "a transient textual acknowledgment". | The C3 probes connected with `caps: ["chat-queue-status"]`; `frames.connect_backend` sends only `approvals` (below). | To check live: can that text reach a turn? |
 | Restart resume | Only queued inputs in the graceful-shutdown marker resume; rows left by a crash stay inert. | «Live check of 5.0» saw the re-listing after `systemctl restart` (graceful). After a crash, `reconcile_pending` fails them after `RECOVERY_WINDOW_S`. | Consistent; crash case not observed |
 | `chat.send` | `queueMode` per request: `steer`, `followup`, `collect`, `interrupt`; `sessions.steer` is a deprecated alias. New: `timeoutMs`, `expectedLeafEntryId`, `messageSeq` in the ack. Same key again → `{runId, status: "in_flight" \| "ok"}`; same key, different request → `INVALID_REQUEST` `details.reason: "chat-request-conflict"`. | Sends `sessionKey`, `message`, `idempotencyKey`; no caller passes `queueMode` (`followup` worked on its first live try, 2026-11-25). Never retries with the same key. | Docs only |
 | `chat.abort` | Optional `sessionId` fence next to `runId`; `sessions.abort` gains `clearQueued`. | Sends `{sessionKey, runId}`. | Docs only (`sessionId` would guard a stale abort after a reset) |
@@ -1912,18 +1912,30 @@ same service as `/automations`, always on offer to a plugin whose `fogar.hello` 
 
 | Tool | Level | Arguments | Result |
 |---|---|---|---|
-| `reminder_set` | `operate` | those of `POST /automations` without `conversation` and `request_id`: `kind` (`timer`, `reminder`), `text?`, `in_s?` or `at?` (the home's local time, no zone), `days?` | `{id, kind, text, at, days, now, timezone}`; `at` and `now` in the home's local time, or in UTC with `timezone: null` while the home has no zone |
+| `reminder_set` | `operate` | those of `POST /automations` without `conversation` and `request_id`: `kind` (`timer`, `reminder`, `order`), `text?`, `in_s?` or `at?` (the home's local time, no zone), `days?`; of an order, also `name`, `every_h?`, `options?` and, to change one, `id` with only what changes and `paused?` | `{id, kind, text, at, days, now, timezone}`; `at` and `now` in the home's local time, or in UTC with `timezone: null` while the home has no zone |
 | `reminder_list` | `read` | none | `{now, timezone, reminders: [{id, kind, text, at, days}]}`, next first; each text cut to 80 characters |
 | `reminder_cancel` | `operate` | `id` | `{ok: true}` |
 
 - A failure is `device_error` with `code` `invalid_automation`, `in_the_past`, `timezone_not_set`,
-  `automations_limit` or, for a cancel, `not_found` (missing or not visible, the same).
+  `automations_limit`, those of an order (`docs/client-protocol.md` §21) or, for a cancel, `not_found`
+  (missing or not visible, the same).
+- An order's item adds `name`, `every_h`, `options` (all of them, so the agent can say what it chose),
+  `status` and `last_run`. While an order runs, `reminder_set` and `reminder_cancel` in its chat fail
+  with `not_during_an_order`.
 - The owner is the conversation's, never an argument. A person's private conversation only sees
   that person's; a household one, only the home's, and of those only the ones asked for in a
   conversation of the same agent or in none.
 - A timer rings on the device that opened the turn; asked through Home Assistant (`/v1`), on the
   notice device. The same `runId`, `toolCallId` and arguments in the same conversation create one;
   without either id, each call creates another.
+
+**Approvals need `caps: ["approvals"]` (checked live, 2026.12.18, 2026-12-26).** OpenClaw hands
+`plugin.approval.requested` and `exec.approval.requested` only to clients that declare that capability in
+`connect` (or to Control UI). With none connected the call is blocked at once, «Plugin approval
+unavailable (no approval route)», and nobody is asked: `frames.connect_backend` declares it. Two more
+facts the scheduled orders rely on: `chat.abort` with an approval pending resolves it as `deny` and the
+tool never runs, and the next message in that session works and asks again; an approval that is not
+granted does **not** stop the agent, which goes on with the rest.
 
 **Audiences.** `audiences` lists the Fogar conversations (the gateway's `ConversationIndex`) with
 activity in the last **7 days**, most recent first, at most **200** (a daily default conversation

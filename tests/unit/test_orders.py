@@ -220,13 +220,14 @@ async def test_it_runs_as_its_person_and_leaves_the_notice(service, orders, agen
     async with running(orders):
         await _due(service, clock, hours=1)
         await _until(db, "done")
+        await wait_until(lambda: "notice" in _kinds(mac), timeout=3)  # se reparte tras guardarlo
     chat, client, text = agent.sent[0]
     assert client == "ana-mac" and SECRET in text and orders.link.offered == 1
     [notice] = await service.unseen(ANA)
     view = au.view_notice(notice, "ana-mac")
     assert (view["kind"], view["text"], view["outcome"], view["card"]) == ("order", "Correo", "done", "auto")
     assert view["conversation"] == chat and view["ring"] is False and view["automation_id"] == row.id
-    assert "notice" in _kinds(mac) and _kinds(tv) == [] and _kinds(bea) == []
+    assert _kinds(tv) == [] and _kinds(bea) == []
     [listed] = await service.list_active(ANA)
     assert listed.chat_id == chat and listed.run.status == "done" and listed.next_at == clock() + timedelta(hours=1)
 
