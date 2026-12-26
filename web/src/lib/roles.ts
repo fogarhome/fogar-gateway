@@ -20,6 +20,7 @@ export const MOTIVOS: Record<string, string> = {
   agent_not_allowed: 'El agente que la atiende tiene que ser uno de los que puede usar.',
   agent_is_personal: 'Ese agente es de otra persona: no se puede dar a nadie más.',
   agent_name_taken: 'Ya hay un agente con ese nombre en OpenClaw. Ponle otro nombre al suyo.',
+  model_not_found: 'OpenClaw ya no usa ese modelo. Elige otro.',
   own_agent_only: 'Tiene un agente propio sin terminal: no puede usar además otros.',
   owner_has_all_agents: 'Un dueño los tiene todos: no se le puede limitar.',
   user_changed: 'Alguien acaba de cambiar a esta persona. Mira cómo ha quedado y prueba otra vez.',
@@ -93,7 +94,7 @@ export class Yo {
     this.dueno ||
     (u.role !== 'owner' &&
       this.llega(this.rol(rolDe(u))) &&
-      (this.agentes === null || Boolean(u.allowed_agents?.every((a) => this.agentes!.includes(a)))))
+      (this.agentes === null || Boolean(u.allowed_agents?.every((a) => a === u.own_agent?.id || this.agentes!.includes(a)))))
   /** A un administrador solo le cambia el rol o lo quita un dueño. */
   quita = (u: UserRow) => u.id !== this.id && this.toca(u) && (this.dueno || u.role !== 'admin')
   /** Los roles que puede dar; sin el permiso de roles, solo añade miembros. */

@@ -94,7 +94,7 @@ from fogar_gateway.models.admin_schemas import (
     UserUpdate,
 )
 from fogar_gateway.services import device_feed
-from fogar_gateway.services.agent_setup import AGENT_CHANGED, NameTaken
+from fogar_gateway.services.agent_setup import AgentSetup, NameTaken, UnknownModel
 from fogar_gateway.services.audit import add_audit, audit, audit_sync, list_events
 from fogar_gateway.services.auth import hash_key, hash_password, new_key
 from fogar_gateway.services.authz import ACTIONS, Actor, Decision, Resource, safe_authorize
@@ -111,12 +111,12 @@ from fogar_gateway.services.notify_device import (
 from fogar_gateway.services.openclaw.client import OrchestratorRequestError
 from fogar_gateway.services.openclaw.failures import ORCHESTRATOR_ERROR
 from fogar_gateway.services.personal_agents import (
-    NAME_TAKEN,
     PENDING,
     AgentTaken,
     foreign_and_waiting,
     id_for,
     of_person,
+    only_a_name,
     reserve,
 )
 from fogar_gateway.services.reconnection import describe_error
@@ -440,15 +440,17 @@ async def create_user(
     agent_id = (body.own_agent.id or id_for(body.username)).lower()
     setup = request.app.state.agent_setup
     try:
-        await setup.check_free(agent_id)
+        free = await setup.check_new(agent_id, body.own_agent.model)
     except NameTaken:
         raise HTTPException(status_code=409, detail="agent_name_taken") from None
-    view = await asyncio.to_thread(_create, body, actor, agent_id)
+    except UnknownModel:
+        raise HTTPException(status_code=422, detail="model_not_found") from None
+    view = await asyncio.to_thread(_create, body, actor, agent_id, free)
     setup.poke()
     return view
 
 
-def _create(body: UserCreate, actor: Actor, own: str | None = None) -> UserResponse:
+def _create(body: UserCreate, actor: Actor, own: str | None = None, free: bool = False) -> UserResponse:
     # Dar el rol de dueño: solo un dueño o la máquina (`owner_required`, 403 `owner_only`).
     decision = check(
         actor, ACTIONS["home.users.create"], Resource("person", None, owner=body.role == OWNER)
@@ -476,7 +478,7 @@ def _create(body: UserCreate, actor: Actor, own: str | None = None) -> UserRespo
             raise HTTPException(status_code=409, detail="username_taken") from None
         if own is not None:
             try:
-                reserve(session, own, user.id, body.own_agent.model if body.own_agent else None)
+                reserve(session, own, user.id, body.own_agent.model if body.own_agent else None, free=free)
             except AgentTaken:
                 session.rollback()
                 raise HTTPException(status_code=409, detail="agent_name_taken") from None
@@ -666,9 +668,7 @@ def _delete(user_id: str, actor: Actor) -> tuple[list[str], list[str]]:
         # Su agente propio sigue reservado, de nadie, mientras exista en OpenClaw; si no llegó a
         # crearse (o resultó ser ajeno), se suelta el nombre.
         own = of_person(session, user_id)
-        if own is not None and own.state == PENDING and (
-            own.write_started_at is None or own.reason == NAME_TAKEN
-        ):
+        if own is not None and only_a_name(own):
             session.delete(own)
         # ON DELETE CASCADE: sus conversaciones privadas, su pertenencia y sus dispositivos.
         session.delete(user)
@@ -704,7 +704,7 @@ async def get_agent_models(request: Request) -> dict[str, Any]:
         raise HTTPException(502 if code == ORCHESTRATOR_ERROR else 503, code) from None
 
 
-def _retry_agent(user_id: str, actor: Actor) -> tuple[UserResponse, str | None]:
+def _retry_agent(user_id: str, actor: Actor, setup: AgentSetup) -> UserResponse:
     with Session(get_engine()) as session:
         user, m = _get(session, user_id)
         seen = _reach_of(session, m)
@@ -718,11 +718,12 @@ def _retry_agent(user_id: str, actor: Actor) -> tuple[UserResponse, str | None]:
             raise HTTPException(status_code=404, detail="no_own_agent")
         was = own.reason
         if own.state == PENDING:
+            setup.close(own.agent_id)
             own.reason = None
             session.add(own)
         add_audit(session, actor, decision, resource_type="agent", resource_id=own.agent_id, outcome=was)
         session.commit()
-        return _view(session, user, m), was
+        return _view(session, user, m)
 
 
 @router.post(
@@ -733,9 +734,9 @@ async def retry_agent(
     user_id: str, request: Request, actor: Actor = Depends(current_actor)
 ) -> UserResponse:
     """Vuelve a intentar crear su agente propio o, si alguien lo abrió en OpenClaw, lo vuelve a cerrar."""
-    view, was = await asyncio.to_thread(_retry_agent, user_id, actor)
-    if view.own_agent is not None:
-        request.app.state.agent_setup.retry(view.own_agent.id, close=was == AGENT_CHANGED)
+    setup = request.app.state.agent_setup
+    view = await asyncio.to_thread(_retry_agent, user_id, actor, setup)
+    setup.poke()
     return view
 
 

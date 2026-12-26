@@ -34,6 +34,8 @@ JOAN = lambda raw: raw["agents"]["entries"]["joan"]  # noqa: E731
 
 @pytest.mark.parametrize("params", [
     {}, {"raw": "{}", "baseHash": "h"}, {"raw": "no", "baseHash": "h"}, {"raw": CREATE["raw"]},
+    _with(lambda r: JOAN(r).update(workspace=None)), _with(lambda r: JOAN(r).update(model={"primary": "m"})),
+    _with(lambda r: JOAN(r).pop("name")), {**close_patch("joan", OPEN, "h"), "replacePaths": None},
     {**CREATE, "replacePaths": ["agents.entries"]}, {**CREATE, "force": True},
     _with(lambda r: r.update(gateway={})), _with(lambda r: r["agents"].update(defaults={})),
     _with(lambda r: r["agents"]["entries"].update(otro={})), _with(lambda r: JOAN(r).update(sandbox={})),

@@ -142,7 +142,7 @@ def context(client, owner, ready, db_engine, mock_registry, admin_headers, confi
         "/homes/home/vocabulary/replacements", json={"from": "mine", "to": "main"}, headers=owner
     ).json()["id"]
     role = client.post("/home/roles", json={"name": "Rol", "permissions": ["chat"]}, headers=owner).json()["id"]
-    monkeypatch.setattr(client.app.state.agent_setup, "isolate", AsyncMock(return_value=[]))
+    monkeypatch.setattr(client.app.state.agent_setup, "isolate", AsyncMock(return_value={"settings": []}))
     with_agent = _add_user(db_engine, "con-agente")
     with Session(db_engine) as s:
         s.add(PersonalAgentRecord(agent_id="suyo", user_id=with_agent, reason="agent_changed"))

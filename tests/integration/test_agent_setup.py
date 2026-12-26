@@ -2,6 +2,7 @@
 tres ajustes generales, que no cambian sin confirmación."""
 
 import json
+import re
 from functools import partial
 
 import pytest
@@ -9,7 +10,6 @@ from sqlmodel import Session, select
 
 from fogar_gateway.api.home_routes import close_person_events
 from fogar_gateway.db.models import (
-    AuditEventRecord,
     MembershipRecord,
     PersonalAgentRecord,
     UserRecord,
@@ -70,8 +70,10 @@ def test_a_new_person_gets_a_closed_agent_and_nothing_else(client, db_engine, oc
 
     assert oc.step() is False
     assert _state(client) == ("ready", None)
+    workspace = oc.entries["joan"]["workspace"]
+    assert re.fullmatch(r"/srv/oc/workspace-joan-[0-9a-f]{8}", workspace)
     assert oc.entries["joan"] == {
-        "name": "Joan", "workspace": "/srv/oc/workspace-joan", "model": "claude/uno",
+        "name": "Joan", "workspace": workspace, "model": "claude/uno",
         "tools": {"allow": ["web_search", "web_fetch", "tv_*", "ha_*", "reminder_*"],
                   "deny": ["group:runtime", "group:fs", "terminal"], "elevated": {"enabled": False}},
         "subagents": {"allowAgents": []},
@@ -80,9 +82,9 @@ def test_a_new_person_gets_a_closed_agent_and_nothing_else(client, db_engine, oc
     r = client.post("/conversations", json={}, headers=phone)
     assert r.status_code == 201 and r.json()["agent"] == "joan"
     assert oc.step() is False and len(oc.patches) == 1  # ya hecho: no escribe más
-    with Session(db_engine) as s:
-        rows = [(e.action, e.outcome) for e in s.exec(select(AuditEventRecord)
-                .where(AuditEventRecord.resource_type == "agent").order_by(AuditEventRecord.id))]
+    events = client.get("/home/audit", headers=MACHINE).json()
+    events = events["events"] if isinstance(events, dict) else events
+    rows = [(e["action"], e["outcome"]) for e in events if e["resource_type"] == "agent"]
     assert sorted(rows, key=str) == [("home.agents.state", "ready"), ("home.agents.write", None)]
 
 
@@ -93,6 +95,11 @@ def test_the_chosen_model_and_id_are_the_ones_written(client, oc):
     assert _new(client, username="otra", id="Casa-Otra").json()["agent"] == "casa-otra"
     oc.step()
     assert oc.entries["joan-p"]["model"] == "claude/dos" and "casa-otra" in oc.entries
+
+
+def test_a_model_openclaw_does_not_use_is_refused(client, oc):
+    r = _new(client, model="otro/tres")
+    assert (r.status_code, r.json()["detail"]) == (422, "model_not_found")
 
 
 @pytest.mark.parametrize("extra", [{}, {"own_agent": {}, "allowed_agents": None}, {"own_agent": {}, "agent": "main"}])
@@ -150,6 +157,41 @@ def test_a_foreign_agent_found_later_is_never_adopted_nor_taken_from_the_others(
     # Al borrar a la persona el nombre se suelta: no era de Fogar.
     assert client.delete(f"/home/users/{joan}", headers=MACHINE).status_code == 204
     assert _new(client, username="luz", id="luz").status_code == 201
+
+
+@pytest.mark.parametrize("stop", ["down", "no_admin", "unsupported"])
+def test_a_name_only_reserved_takes_no_agent_from_anyone(client, oc, world, stop):
+    oc.up = False
+    _new(client, id="dev")
+    oc.up = stop != "down"
+    if stop == "no_admin":
+        oc.gateway_info.scopes = ["operator.read"]
+    if stop == "unsupported":
+        oc.config["agents"].pop("entries")
+        oc._agents_list = lambda _: {"defaultId": "main", "agents": [{"id": "main"}]}
+    oc.step()
+    oc.gateway_info.agents = ["main", "dev"]
+    assert client.post("/conversations", json={"agent": "dev"}, headers=world.sito).status_code == 201
+
+
+def test_one_made_by_hand_in_the_usual_folder_is_not_mistaken_for_its_own(client, oc):
+    _new(client)
+    oc.before_patch = lambda: oc.touch(joan={"workspace": "/srv/oc/workspace-joan"})
+    oc.step()
+    assert _state(client) == ("pending", "name_taken")
+
+
+def test_the_name_a_deleted_person_left_is_free_once_openclaw_does_not_have_it(client, oc, ready):
+    client.delete(f"/home/users/{ready.user}", headers=MACHINE)
+    assert _new(client).json()["detail"] == "agent_name_taken"  # OpenClaw aún lo tiene
+    del oc.entries["joan"]
+    oc.version += 1
+    oc.up = False
+    assert _new(client).json()["detail"] == "agent_name_taken"  # sin poder mirarlo, no
+    oc.up = True
+    assert _new(client).status_code == 201
+    oc.step()
+    assert _state(client) == ("ready", None)
 
 
 def test_one_created_by_someone_else_right_before_writing_is_not_adopted(client, oc):
@@ -281,6 +323,21 @@ def test_renaming_it_or_changing_its_model_is_not_opening_it(client, ready):
     assert _state(client) == ("ready", None)
 
 
+def test_with_another_folder_it_stops_and_is_still_nobody_elses(client, ready, world):
+    ready.touch(joan={**ready.entries["joan"], "workspace": "/otra"})
+    ready.step()
+    assert _state(client) == ("pending", "workspace_changed")
+    _retry(client, ready.user)
+    ready.step()
+    assert _state(client) == ("pending", "workspace_changed")
+    assert client.post("/conversations", json={"agent": "joan"}, headers=world.sito).status_code == 422
+
+
+def test_a_configuration_without_agents_is_not_that_they_removed_it(client, ready):
+    ready.config = {}
+    assert ready.step() is True and _state(client) == ("ready", None)
+
+
 def test_one_removed_from_openclaw_is_created_again_when_asked(client, ready):
     del ready.entries["joan"]
     ready.version += 1
@@ -325,7 +382,7 @@ def test_looking_at_the_settings_changes_nothing(client, oc):
         {"key": "tools.sessions.visibility", "current": "agent", "proposed": "self"},
         {"key": "tools.agentToAgent.enabled", "current": None, "proposed": False},
         {"key": "tools.elevated.enabled", "current": True, "proposed": False},
-    ]}
+    ], "applied": True}
     for body in ({}, {"confirm": False}):
         r = client.post(ISOLATION, headers=MACHINE, json=body)
         assert (r.status_code, r.json()["detail"]) == (409, {"code": "confirmation_required"})
@@ -352,6 +409,8 @@ def test_only_who_manages_settings_and_with_a_stable_error(client, oc, world):
         assert (r.status_code, r.json()["detail"]) == (503, "orchestrator_unavailable")
 
 
-async def test_saved_but_answered_with_an_error_counts_as_done(oc):
+def test_saved_but_not_applied_says_so(client, oc):
     oc.after_patch = OrchestratorRequestError("orchestrator_error", upstream_code="UNAVAILABLE")
-    assert all(s["current"] == s["proposed"] for s in await oc.setup.isolate())
+    oc.applied = False
+    r = client.post(ISOLATION, headers=MACHINE, json={"confirm": True}).json()
+    assert all(s["current"] == s["proposed"] for s in r["settings"]) and r["applied"] is False

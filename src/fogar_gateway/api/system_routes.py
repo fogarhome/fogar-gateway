@@ -225,9 +225,9 @@ def _isolation_error(e: OrchestratorRequestError) -> HTTPException:
 @router.get("/orchestrator/isolation", dependencies=[gate("system.orchestrator.isolation.read")])
 async def get_isolation(request: Request) -> dict:
     """Los tres ajustes de todo OpenClaw que separan a los agentes entre sí: el de ahora (`null` = sin
-    poner) y el que Fogar propone. No cambia nada."""
+    poner) y el que Fogar propone, y si lo guardado ya está aplicado. No cambia nada."""
     try:
-        return {"settings": await request.app.state.agent_setup.isolation()}
+        return await request.app.state.agent_setup.isolation()
     except OrchestratorRequestError as e:
         raise _isolation_error(e) from None
 
@@ -244,7 +244,7 @@ async def set_isolation(
         raise confirmation_required()
     await audit_required(actor, decision, resource_type="orchestrator_isolation")
     try:
-        return {"settings": await request.app.state.agent_setup.isolate()}
+        return await request.app.state.agent_setup.isolate()
     except OrchestratorRequestError as e:
         raise _isolation_error(e) from None
 

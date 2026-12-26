@@ -5,6 +5,7 @@ import type { EstadoTono } from '@/components/FgEstado.vue'
 const PARADO: Record<string, string> = {
   name_taken: 'OpenClaw ya tenía un agente con ese nombre y Fogar no lo toca. Borra a esta persona y añádela con otro nombre de agente.',
   agent_changed: 'Alguien lo ha abierto en OpenClaw. No puede hablar con él hasta que lo vuelvas a cerrar.',
+  workspace_changed: 'En OpenClaw tiene otra carpeta, así que ya no es seguro que sea el suyo. Devuélvesela allí, o borra ese agente, y reintenta.',
   agent_missing: 'Alguien lo ha quitado de OpenClaw. Reintenta para crearlo otra vez.',
   not_closed: 'OpenClaw le ofrece más herramientas de las permitidas, así que no se activa.',
   no_admin: 'OpenClaw no deja a Fogar crear agentes. Dale ese permiso y seguirá solo.',

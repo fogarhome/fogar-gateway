@@ -8,7 +8,7 @@ import type {
   Home,
   Me,
   MyDevice,
-  IsolationSetting,
+  Isolation,
   UserInput,
   UserRow,
   RoleRow,
@@ -107,9 +107,8 @@ export const createUser = (body: UserInput) => api<UserRow>('/home/users', { met
 export const getAgentModels = () => api<AgentModels>('/home/users/agent-models')
 export const retryAgent = (id: string) => api<UserRow>(`/home/users/${enc(id)}/agent/retry`, { method: 'POST' })
 const ISOLATION = '/system/orchestrator/isolation'
-export const getIsolation = async () => (await api<{ settings: IsolationSetting[] }>(ISOLATION)).settings
-export const setIsolation = async () =>
-  (await api<{ settings: IsolationSetting[] }>(ISOLATION, { method: 'POST', body: json({ confirm: true }), timeoutMs: 60_000 })).settings
+export const getIsolation = () => api<Isolation>(ISOLATION)
+export const setIsolation = () => api<Isolation>(ISOLATION, { method: 'POST', body: json({ confirm: true }), timeoutMs: 60_000 })
 export const updateUser = (id: string, body: UserInput) =>
   api<UserRow>(`/home/users/${enc(id)}`, { method: 'PATCH', body: json(body) })
 export const deleteUser = (id: string) => api<void>(`/home/users/${enc(id)}`, { method: 'DELETE' })

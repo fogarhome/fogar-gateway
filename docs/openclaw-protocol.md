@@ -2146,7 +2146,8 @@ session it has no answer, so it would say nothing of a new agent.
 - `config.get` has `configRevisionHash` and `appliedConfigHash`: equal once the change is applied. Every
   change also sends the event `config.changed`.
 - `config.patch` with `null` removes a key; `allow` and `alsoAllow` in the same block are refused.
-  `agents.entries` cannot be empty, and adding an agent does not change `defaultId`.
+  Adding an agent does not change `defaultId`. With `ownership: "explicit"`, an OpenClaw without
+  `agents.entries` does not start; a fresh install with only the implicit agent was not tried.
 - Right after starting, `sessions.create` and `tools.effective` answer `UNAVAILABLE` for some seconds.
   Repeating `sessions.create` with the same key is fine.
 - **Run** through the gateway itself: signup, repeated name, OpenClaw stopped and back, an agent opened by

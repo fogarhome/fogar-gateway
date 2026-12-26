@@ -26,6 +26,12 @@ class AgentTaken(ValueError):
     """Ese id ya es de alguien o ya se usa en Fogar: nunca se adopta un agente ajeno."""
 
 
+def only_a_name(row: PersonalAgentRecord) -> bool:
+    """Reservado, pero Fogar nunca llegó a crearlo: si OpenClaw tiene uno así, es de quien ya lo usaba, y
+    reservarlo no se lo quita a nadie."""
+    return row.state == PENDING and (row.workspace is None or row.reason == NAME_TAKEN)
+
+
 def foreign_and_waiting(session: Session, user_id: str | None) -> tuple[frozenset[str], bool]:
     """Los agentes propios que `user_id` no puede usar (None = un aparato del hogar: ninguno es suyo) y
     si espera al suyo: tiene alguno reservado y ninguno listo."""
@@ -33,8 +39,7 @@ def foreign_and_waiting(session: Session, user_id: str | None) -> tuple[frozense
     # Comparado aquí y no en SQL: una fila sin dueño es de nadie, no de quien no tiene persona.
     mine = [r for r in rows if user_id is not None and r.user_id == user_id]
     return (
-        # Uno que resultó ser ajeno sigue siendo de quien lo usaba: reservarlo no se lo quita a nadie.
-        frozenset(r.agent_id for r in rows if r not in mine and r.reason != NAME_TAKEN),
+        frozenset(r.agent_id for r in rows if r not in mine and not only_a_name(r)),
         bool(mine) and all(r.state != READY for r in mine),
     )
 
@@ -52,14 +57,20 @@ def id_for(username: str) -> str:
 
 
 def reserve(
-    session: Session, agent_id: str, user_id: str, model: str | None = None
+    session: Session, agent_id: str, user_id: str, model: str | None = None, *, free: bool = False
 ) -> PersonalAgentRecord:
     """Reserva `agent_id` para `user_id`, sin listo aún. Quien llama tiene la escritura tomada, lo hace en
     la misma transacción que el alta de la persona, después de ella y antes de su pertenencia (que ya lo
-    nombra: contaría como usado), y mira aparte que OpenClaw no lo tenga."""
+    nombra: contaría como usado), y mira aparte que OpenClaw no lo tenga. `free`: lo ha mirado, y
+    entonces se suelta el nombre que dejó una persona borrada."""
     if not re.fullmatch(AGENT_ID_PATTERN, agent_id) or agent_id != agent_id.lower():
         raise ValueError("invalid agent id")
-    if session.get(PersonalAgentRecord, agent_id) is not None or _in_use(session, agent_id):
+    old = session.get(PersonalAgentRecord, agent_id)
+    if old is not None and old.user_id is None and free:
+        session.delete(old)
+        session.flush()
+        old = None
+    if old is not None or _in_use(session, agent_id):
         raise AgentTaken(agent_id)
     row = PersonalAgentRecord(agent_id=agent_id, user_id=user_id, model=model)
     session.add(row)

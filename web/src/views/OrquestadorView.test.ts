@@ -64,7 +64,7 @@ const AJUSTES = [
 ]
 beforeEach(() => {
   setIsolation.mockReset()
-  getIsolation.mockResolvedValue(AJUSTES)
+  getIsolation.mockResolvedValue({ settings: AJUSTES, applied: true })
   apps.splice(0).forEach((a) => a.unmount())
   document.body.innerHTML = ''
   vi.clearAllMocks()
@@ -256,7 +256,7 @@ describe('OrquestadorView: dónde ejecuta cada agente', () => {
 
 describe('Separar a los agentes', () => {
   it('enseña los tres y no cambia nada hasta confirmar', async () => {
-    setIsolation.mockResolvedValue(AJUSTES.map((a) => ({ ...a, current: a.proposed })))
+    setIsolation.mockResolvedValue({ settings: AJUSTES.map((a) => ({ ...a, current: a.proposed })), applied: true })
     const { el } = await mount()
     expect(texto(el, 'aislar')).toBe('Leer otras conversacionesAbiertoHablar con otros agentesSin cerrar (lo que traiga OpenClaw)Salir de su cajaCerrado')
     const boton = (t: string) => [...document.querySelectorAll('button')].filter((b) => b.textContent?.trim() === t).at(-1)

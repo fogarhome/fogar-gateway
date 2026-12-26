@@ -444,6 +444,11 @@ export interface IsolationSetting {
   current: unknown
   proposed: unknown
 }
+export interface Isolation {
+  settings: IsolationSetting[]
+  /** OpenClaw ya usa lo que tiene guardado. */
+  applied: boolean
+}
 
 export interface UserInput {
   username?: string

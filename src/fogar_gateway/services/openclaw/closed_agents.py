@@ -5,8 +5,12 @@ the answers. See `docs/openclaw-protocol.md`, "Creating an agent already closed"
 
 import json
 import posixpath
+import re
+import secrets
 from fnmatch import fnmatchcase
 from typing import Any, Final
+
+from fogar_gateway.core.session_key import AGENT_ID_PATTERN
 
 # A closed list: what a new OpenClaw version or plugin brings stays out. `deny` is the second barrier.
 ALLOW: Final = ("web_search", "web_fetch", "tv_*", "ha_*", "reminder_*")
@@ -21,7 +25,7 @@ _ISOLATION: Final[dict[str, Any]] = {
     "agentToAgent": {"enabled": False},
     "elevated": {"enabled": False},
 }
-_ENTRY_KEYS: Final = frozenset({"name", "workspace", "model", "tools", "subagents"})
+_TEXTS: Final = ("name", "workspace", "model")
 
 
 def _dict(value: Any) -> dict:
@@ -36,10 +40,11 @@ def entries(config: Any) -> dict[str, dict]:
 
 
 def workspace_for(config_path: Any, agent_id: str) -> str | None:
-    """Next to OpenClaw's own configuration: by default it would fall inside the default agent's folder."""
+    """A new one next to OpenClaw's own configuration (by default it would fall inside the default
+    agent's folder). Its random suffix is how the gateway tells its agent from one made by hand."""
     if not isinstance(config_path, str) or not posixpath.isabs(config_path):
         return None
-    return posixpath.join(posixpath.dirname(config_path), f"workspace-{agent_id}")
+    return posixpath.join(posixpath.dirname(config_path), f"workspace-{agent_id}-{secrets.token_hex(4)}")
 
 
 def _model_id(value: Any) -> str | None:
@@ -126,14 +131,20 @@ def valid_patch(params: dict) -> bool:
         return False
     if not set(params) <= {"raw", "baseHash", "replacePaths"} or not isinstance(params.get("baseHash"), str):
         return False
+    replace = params.get("replacePaths")
     if change == {"tools": _ISOLATION}:
-        return "replacePaths" not in params
+        return replace is None
     found = _dict(_dict(_dict(change).get("agents")).get("entries"))
     if len(found) != 1 or change != {"agents": {"entries": found}}:
         return False
     [(agent_id, entry)] = found.items()
-    return (
-        isinstance(entry, dict) and set(entry) <= _ENTRY_KEYS
+    if not re.fullmatch(AGENT_ID_PATTERN, agent_id) or not isinstance(entry, dict):
+        return False
+    if replace is None:  # create it
+        return is_closed(entry) and set(entry) == {*_TEXTS, "tools", "subagents"} and all(
+            isinstance(entry[k], str) and entry[k] for k in _TEXTS
+        )
+    return (  # close it again
+        replace == _lists_of(agent_id) and set(entry) == {"tools", "subagents"}
         and is_closed(_without_nulls(entry))
-        and params.get("replacePaths") in (None, _lists_of(agent_id))
     )

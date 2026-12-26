@@ -48,6 +48,7 @@ CODES = {
     "agent_not_allowed": "El agente que la atiende tiene que ser uno de los que puede usar.",
     "agent_is_personal": "Ese agente es de otra persona: no se puede dar a nadie más.",
     "agent_name_taken": "Ya hay un agente con ese nombre en OpenClaw: elige otro con --agent.",
+    "model_not_found": "OpenClaw no usa ese modelo.",
     "own_agent_only": "Tiene un agente propio sin terminal: no puede usar además otros.",
     "owner_has_all_agents": "Un dueño tiene todos los agentes: no se le pueden limitar.",
     "user_required": "Hace falta una persona con sesión, no la máquina.",
