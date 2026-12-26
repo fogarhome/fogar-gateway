@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.28.0](https://github.com/fogarhome/fogar-gateway/compare/v5.27.0...v5.28.0) (2026-12-26)
+
+### Features
+
+* Fogar enseña dónde ejecuta cada agente ([#633](https://github.com/fogarhome/fogar-gateway/issues/633)) ([4d99697](https://github.com/fogarhome/fogar-gateway/commit/4d996975bdfc48c82b180f25f4453fc7fc88e457)), references [#611](https://github.com/fogarhome/fogar-gateway/issues/611) [#632](https://github.com/fogarhome/fogar-gateway/issues/632)
+
 ## [5.27.0](https://github.com/fogarhome/fogar-gateway/compare/v5.26.0...v5.27.0) (2026-12-26)
 
 ### Features
