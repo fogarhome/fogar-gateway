@@ -247,8 +247,13 @@ def test_the_text_is_in_no_log_nor_audit(http, ana, db_engine, caplog):
     notice = _fire(http, ana, text=SECRET)
     http.post(f"/notices/{notice['id']}/seen", headers=ana)
     http.delete(f"/automations/{created['id']}", headers=ana)
+    for _ in range(100):  # el disparo se apunta justo después de enseñar el aviso
+        with Session(db_engine) as s:
+            rows = s.exec(select(AuditEventRecord)).all()
+        if "automations.fired" in {r.action for r in rows}:
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("el disparo no se apuntó")
+    assert SECRET not in "".join(r.model_dump_json() for r in rows)
     assert SECRET not in caplog.text
-    with Session(db_engine) as s:
-        rows = s.exec(select(AuditEventRecord)).all()
-        assert "automations.fired" in {r.action for r in rows}
-        assert SECRET not in "".join(r.model_dump_json() for r in rows)
