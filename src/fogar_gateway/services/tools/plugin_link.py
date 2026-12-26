@@ -156,6 +156,7 @@ class PluginLink:
         self._sleep = sleep  # solo para las pausas entre intentos (los tests la controlan)
         self._debounce_s = debounce_s
         self._status = UNKNOWN
+        self._answered = asyncio.Event()  # el plugin contestó (o falta) desde la última conexión
         self._version: str | None = None
         self._known: dict[str, frozenset[str]] = {}
         self._capabilities: frozenset[str] = frozenset()
@@ -247,9 +248,15 @@ class PluginLink:
             self._push_task.add_done_callback(_log_task_failure)
 
     async def catalog_sent(self) -> None:
-        """Vuelve cuando no queda un catálogo por mandar (o a los `REQUEST_TIMEOUT_S`)."""
-        if self._push_task is not None:
-            await asyncio.wait({self._push_task}, timeout=REQUEST_TIMEOUT_S)
+        """Vuelve cuando el plugin saludó tras la última conexión y no queda un catálogo por mandar (o a los
+        `REQUEST_TIMEOUT_S`: sin plugin no hay a quién esperar)."""
+        try:
+            async with asyncio.timeout(REQUEST_TIMEOUT_S):
+                await self._answered.wait()
+                if self._push_task is not None:
+                    await asyncio.wait({self._push_task})
+        except TimeoutError:
+            logger.info("tools: el plugin Fogar no contesta; se sigue sin esperar al catálogo")
 
     # --- el supervisor ---------------------------------------------------------------------
 
@@ -285,6 +292,10 @@ class PluginLink:
         if status != self._status:
             logger.info("tools: plugin Fogar %s → %s", self._status, status)
             self._status = status
+        if status == UNKNOWN:
+            self._answered.clear()
+        else:
+            self._answered.set()
 
     async def _hello(self) -> bool:
         try:

@@ -196,7 +196,10 @@ async def set_reminder(automations: Automations, call: GatewayCall) -> dict[str,
             order_id = args.pop("id")
             if args.pop("kind") != "order":
                 raise AutomationError("invalid_automation")
-            row = await automations.change_order(_viewer(call), order_id, args, client_id)
+            # Solo los suyos: un agente no reescribe lo que otro, quizá con más permisos, hará solo.
+            row = await automations.change_order(
+                _viewer(call), order_id, args, client_id, agent=conversation.agent
+            )
         else:
             row, _ = await automations.create(
                 args,

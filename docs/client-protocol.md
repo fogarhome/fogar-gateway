@@ -2058,7 +2058,7 @@ An order in `GET /automations` has these fields too. It is also listed while `pa
 ```
 
 - `chat`: the conversation of its last run; `null` before the first.
-- `pause_reason`: `person`, or why it can no longer run: `device_gone` (the device it was asked from was removed or its person deactivated), `not_allowed` or `agent_not_allowed`. The person's permissions are read again before every run. `{"paused":false}` from another device of theirs moves it to that device.
+- `pause_reason`: `person`, or why it can no longer run: `device_gone` (the device it was asked from was removed or its person deactivated), `not_allowed` or `agent_not_allowed`. The person's permissions are read again before every run. Pausing does not cut a run that is going on; losing access does. `{"paused":false}` from another device of theirs moves it to that device.
 - `run`: the last one, or `null`. `status`: `pending` (its time came, it has not started), `running`, `waiting` (for a permission), `done`, `failed` or `unconfirmed` (it was cut short and it is not known how much was done: it is **never** repeated by itself). `error` is a code; show a general text for one you do not know: `not_started`, `too_long`, `stopped`, `permission_timeout`, `dismissed`, `cancelled`, `paused`, `interrupted`, the pause reasons and those of §9.
 
 **Limits**, for everyone and not configurable: 10 orders per person counting the paused ones (`409 orders_limit`), 24 runs a day per person, 15 minutes per run without counting the time a permission is pending, and as always no more than 2 minutes without any progress from the agent (it ends `unconfirmed`). A run whose turn comes while the previous one has not ended is skipped. With OpenClaw down, or while the person's own agent is not ready, it waits until the next time (a one-off one, a day). After the gateway was off only the last missed one runs.
@@ -2095,7 +2095,7 @@ The unseen ones the device sees, oldest first. Call it on start, on every reconn
 
 ### `POST /notices/{id}/seen`
 
-`204`, also if it was already seen. Marking a `waiting` one as seen gives that run up. For everyone who sees it: the others receive `notice_seen` and must stop sounding. `404 notice_not_found` if it does not exist or is not visible: hide it.
+`204`, also if it was already seen. Marking a `waiting` one as seen, or snoozing it, gives that run up. For everyone who sees it: the others receive `notice_seen` and must stop sounding. `404 notice_not_found` if it does not exist or is not visible: hide it.
 
 ### `POST /notices/{id}/snooze`
 

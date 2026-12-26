@@ -22,6 +22,7 @@ from fogar_gateway.db.models import (
 from fogar_gateway.services import events as ev
 from fogar_gateway.services.orchestration import OrchestratorError
 from fogar_gateway.services.reconnection import ConnectionState
+from fogar_gateway.services.tools import plugin_link
 from tests.fakes.speech import FakeTts
 from tests.integration.conftest import VALID_KEY
 from tests.integration.test_notify_device import (  # noqa: F401
@@ -272,7 +273,8 @@ def _order(http, auth, request_id="o1", **body):
         "kind": "order", "name": "Correo", "text": SECRET, "every_h": 6, "request_id": request_id, **body})
 
 
-def test_an_order_from_creation_to_its_notice(http, ana, sito, mock_registry):
+def test_an_order_from_creation_to_its_notice(http, ana, sito, mock_registry, monkeypatch):
+    monkeypatch.setattr(plugin_link, "REQUEST_TIMEOUT_S", 0.1)  # aquí no hay plugin que conteste
     mock_registry.state = ConnectionState.CONNECTED
     mock_registry.send = AsyncMock(side_effect=OrchestratorError("orchestrator_error"))
     created = _order(http, ana, options={"card": "sticky"})

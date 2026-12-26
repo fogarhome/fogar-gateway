@@ -270,6 +270,8 @@ async def test_the_agent_sets_changes_and_pauses_an_order_and_sees_what_it_chose
     for args, conversation, code in (
         ({"kind": "order", "id": made["id"], "name": "x"}, BEA, "automation_not_found"),
         ({"kind": "reminder", "id": made["id"], "text": "x"}, ANA, "invalid_automation"),
+        # Otro agente de la misma persona no reescribe lo que este hará solo.
+        ({"kind": "order", "id": made["id"], "text": "x"}, replace(ANA, agent="otro"), "automation_not_found"),
         (ORDER, HOUSE, "private_only"),
     ):
         with pytest.raises(ToolFailure, match=code):

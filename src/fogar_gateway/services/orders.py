@@ -62,7 +62,7 @@ WAIT_MAX: Final = timedelta(hours=24)  # cuánto espera a que alguien le dé per
 CUT_BEFORE_S: Final = 5.0  # cuánto antes de que caduque un permiso se corta el turno
 TICK_S: Final = 1.0  # con una en marcha: cada cuánto se miran sus permisos y su tiempo
 POLL_S: Final = 15.0  # lo pendiente que no pudo lanzarse (OpenClaw caído) y las esperas que vencen
-SPOKEN_MAX: Final = 2000
+SPOKEN_MAX: Final = 500  # como un recordatorio: una lectura larga taparía un temporizador
 NO_NEWS: Final = "Sin novedades."
 # Con estos no se sabe si OpenClaw llegó a hacerlo.
 _UNSURE: Final = frozenset({"orchestrator_disconnected", "turn_timeout", "turn_absorbed", "internal_error"})
@@ -180,7 +180,7 @@ class Orders:
                 deadline_at=record.next_at if record.next_at > now else now + store.ONCE_WAITS,
             ))
 
-        row, _ = await self._automations.edit_order(viewer, automation_id, client_id, write)
+        row = await self._automations.edit_order(viewer, automation_id, client_id, write)
         self._wake.set()
         return row
 
@@ -201,10 +201,9 @@ class Orders:
                 notice.seen_by_user_id = record.owner_user_id
                 seen.append(notice.id)
 
-        row, notices = await self._automations.edit_order(
+        row = await self._automations.edit_order(
             viewer, automation_id, client_id, write, any_status=True, notices=seen
         )
-        self._automations.notices_seen(notices)
         self._wake.set()
         return row
 
@@ -251,13 +250,16 @@ class Orders:
                 return  # la que acabe despierta esta tarea
             if run_id not in self._live:
                 job = await asyncio.to_thread(_job, run_id)
-                if job is None:
+                # Con su agente sin preparar sigue pendiente, y sin quitarle el sitio a los demás.
+                if job is None or await asyncio.to_thread(_agent_waiting, job.owner_user_id):
                     continue
                 task = asyncio.create_task(self._launch(job), name="order-run")
                 self._live[run_id] = (job.automation_id, task)
                 task.add_done_callback(partial(self._finished, run_id))
 
-    def _finished(self, run_id: str, _: "asyncio.Task[None]") -> None:
+    def _finished(self, run_id: str, task: "asyncio.Task[None]") -> None:
+        if not task.cancelled() and (e := task.exception()) is not None:
+            logger.warning("orders: no se guardó cómo acabó id=%s (%s)", run_id, describe_error(e))
         self._live.pop(run_id, None)
         self._wake.set()
 
@@ -267,8 +269,7 @@ class Orders:
             try:
                 client = await self._allowed(job)
             except AgentNotReady:
-                await asyncio.sleep(POLL_S)  # sigue pendiente: se prueba otra vez hasta que pase su turno
-                return
+                return  # sigue pendiente
             except NotAllowed as e:
                 await self._end(job.run_id, "failed", e.code, was="pending", pause=e.code)
                 return
@@ -320,20 +321,23 @@ class Orders:
         await self._tools_sent()
 
     async def _turn(self, job: _Job, client: Client, chat: Conversation) -> None:
-        answer = _Answer()
-        busy = self._automations.busy_chats
-        busy.add(chat.id)
+        answer, busy = _Answer(), self._automations.busy_chats
 
         async def send() -> ExclusiveOutcome:
             # Sin await entre coger el canal y usarlo: podría soltarse por no tener a nadie.
             return await self._hub.get_or_create(chat).send_exclusive(
                 prompt(job), by_client_id=client.id, by_name=client.name or "", sink=answer,
                 on_accepted=lambda: note_turn_safely(self._conversations, chat.id),
+                on_sending=lambda: busy.add(chat.id),
             )
 
         task = asyncio.create_task(send(), name="order-turn")
         try:
-            stopped = await self._watch(task, chat.id, wait=job.options["permission"] == "wait")
+            stopped = await self._watch(task, job, chat.id)
+            sent = chat.id in busy
+        except NotAllowed as e:  # perdió el acceso a medias
+            await self._end(job.run_id, "failed", e.code, pause=e.code)
+            return
         finally:
             if not task.done():
                 task.cancel()
@@ -343,20 +347,37 @@ class Orders:
             await self._end(job.run_id, "waiting", None)
         elif stopped is not None:
             await self._end(job.run_id, "failed", stopped)
+        elif not sent:  # el chat estuvo ocupado todo el rato: no salió nada
+            await self._end(job.run_id, "failed", "not_started")
         else:
             await self._ended(job, task.result(), answer.text)
 
     async def _watch(
-        self, task: "asyncio.Task[ExclusiveOutcome]", chat_id: str, *, wait: bool
+        self, task: "asyncio.Task[ExclusiveOutcome]", job: _Job, chat_id: str
     ) -> str | None:
         """Espera a que acabe. `waiting` si un permiso está a punto de caducar sin respuesta, `too_long` si
-        pasa de su tiempo; None si acabó."""
+        pasa de su tiempo; None si acabó. `NotAllowed` si su persona pierde el acceso mientras tanto."""
+        wait = job.options["permission"] == "wait"
         spent, last = 0.0, time.monotonic()
+        checked = last
         while True:
             done, _ = await asyncio.wait({task}, timeout=TICK_S)
             if done:
                 return None
-            now, pending = time.monotonic(), self._approvals.pending_for(chat_id)
+            now = time.monotonic()
+            if now - checked >= POLL_S:
+                checked = now
+                fresh = await asyncio.to_thread(_job, job.run_id)
+                if fresh is None:
+                    raise NotAllowed("device_gone")
+                try:
+                    await self._allowed(fresh)
+                except AgentNotReady:
+                    pass
+            if chat_id not in self._automations.busy_chats:
+                last = now
+                continue  # aún no ha salido: los permisos que haya son de otro turno del chat
+            pending = self._approvals.pending_for(chat_id)
             if not pending:
                 spent += now - last
             last = now

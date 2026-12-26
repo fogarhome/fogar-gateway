@@ -46,13 +46,17 @@ class Agent:
 
     def __init__(self):
         self.sent, self.cut, self.approvals = [], [], []
+        self.free = asyncio.Event()  # el chat, sin otro turno en marcha
+        self.free.set()
 
     async def script(self, sink):
         sink(ChannelToken("Hecho."))
         return ExclusiveOutcome()
 
     def get_or_create(self, chat):
-        async def send_exclusive(text, *, by_client_id, by_name, sink, on_accepted):
+        async def send_exclusive(text, *, by_client_id, by_name, sink, on_accepted, on_sending):
+            await self.free.wait()
+            on_sending()
             self.sent.append((chat.id, by_client_id, text))
             try:
                 await on_accepted()
@@ -512,7 +516,78 @@ async def test_an_agent_not_ready_yet_waits_instead_of_pausing(service, orders, 
             assert s.get_one(AutomationRecord, row.id).status == "active"
             s.get_one(MembershipRecord, ("ana", "home")).allowed_agents = None
             s.commit()
+        waiting[0] = False
         await _until(db, "done")
+
+
+async def test_agents_not_ready_do_not_take_the_place_of_others(service, orders, agent, db, clock, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(od, "_agent_waiting", lambda user_id: user_id == "ana")
+    for key in ("k1", "k2"):
+        await _order(service, key=key, in_s=30)
+    await _order(service, key="k3", owner="bea", client="bea-mac")
+    async with running(orders):
+        await _due(service, clock)
+        await wait_until(lambda: ("done", None) in _runs(db), timeout=10)
+    assert [client for _, client, _ in agent.sent] == ["bea-mac"]
+    assert sorted(s for s, _ in _runs(db)) == ["done", "pending", "pending"]
+
+
+async def test_another_turn_of_its_chat_is_not_its_own(service, orders, agent, db, clock):  # noqa: F811
+    agent.free.clear()
+    agent.asks(expires_in_s=4)  # del turno que tiene el chat ocupado
+    await _order(service)
+    async with running(orders):
+        await _due(service, clock)
+        await _until(db, "running")
+        await asyncio.sleep(0.1)
+        assert _runs(db) == [("running", None)] and service.busy_chats == set()
+        agent.approvals = []
+        agent.free.set()
+        await _until(db, "done")
+
+
+async def test_one_that_never_left_is_not_half_done(service, orders, agent, db, clock, monkeypatch):  # noqa: F811
+    async def busy(*args, **kwargs):
+        return ExclusiveOutcome(error="turn_timeout")
+
+    monkeypatch.setattr(agent, "get_or_create", lambda chat: SimpleNamespace(send_exclusive=busy))
+    await _order(service)
+    async with running(orders):
+        await _due(service, clock)
+        await _until(db, "failed")
+    assert _runs(db) == [("failed", "not_started")]
+
+
+async def test_losing_access_half_way_cuts_and_pauses(service, orders, agent, db, clock):  # noqa: F811
+    seen = []
+
+    async def script(sink):
+        seen.append(set(service.busy_chats))
+        await asyncio.Event().wait()
+
+    agent.script = script
+    row = await _order(service, in_s=None, every_h=1)
+    async with running(orders):
+        await _due(service, clock, hours=1)
+        await wait_until(lambda: seen, timeout=10)
+        assert seen == [{agent.sent[0][0]}]  # mientras trabaja, no toca automatismos
+        with Session(db) as s:
+            s.get_one(UserRecord, "ana").is_active = False
+            s.commit()
+        await _until(db, "failed")
+    assert len(agent.cut) == 1
+    with Session(db) as s:
+        assert s.get_one(AutomationRecord, row.id).status == "paused"
+
+
+async def test_cancelling_wins_over_ending(service, orders, agent, db, clock):  # noqa: F811
+    row = await _order(service)
+    await _due(service, clock)
+    assert await service.cancel(ANA, row.id)
+    before = _runs(db)
+    [run] = _rows(db, AutomationRunRecord)
+    await orders._end(run.id, "done", None, was="pending")
+    assert _runs(db) == before and await service.unseen(ANA) == []
 
 
 # -- esperar permiso --------------------------------------------------------------------
@@ -606,6 +681,15 @@ async def test_snoozing_its_notice_makes_a_reminder(service, orders, agent, db, 
         assert (later.kind, later.text) == ("reminder", "Correo")
         await _due(service, clock, seconds=601)
     assert len(agent.sent) == 1
+
+
+async def test_snoozing_the_one_that_asks_gives_that_run_up(service, orders, agent, db, clock):  # noqa: F811
+    async with running(orders):
+        await _waiting(service, orders, agent, db, clock)
+        await _until(db, "waiting")
+        [notice] = await service.unseen(ANA)
+        await service.snooze(ANA, notice.id, 600, user_id="ana", client_id="ana-mac", request_key="s")
+        assert _runs(db) == [("failed", "dismissed")]
 
 
 async def test_no_text_nor_result_in_logs_or_audit(service, orders, agent, db, clock, caplog):  # noqa: F811

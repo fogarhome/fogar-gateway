@@ -690,13 +690,15 @@ class Automations:
     async def edit_order(
         self, viewer: Viewer, automation_id: str, client_id: str | None,
         write: Callable[[Session, AutomationRecord], None], *, any_status: bool = False,
-        notices: Sequence[str] = (),
-    ) -> tuple[AutomationRow, list[NoticeRow]]:
-        """`write` sobre un encargo que ve, en una transacción, y el encargo como queda (con los avisos
-        `notices`, leídos después). `client_id` debe ser un aparato de su dueño y desde entonces corre en
-        su nombre. `any_status`: también uno de una sola vez que ya venció. Lanza `AutomationError`."""
+        notices: Sequence[str] = (), agent: str | None = None,
+    ) -> AutomationRow:
+        """`write` sobre un encargo que ve, en una transacción, y el encargo como queda (publica como vistos
+        los avisos `notices`, leídos después). `client_id` debe ser un aparato de su dueño y desde entonces corre en
+        su nombre. `any_status`: también uno de una sola vez que ya venció. `agent`: solo si es de ese agente.
+        Lanza `AutomationError`."""
+        loop = asyncio.get_running_loop()
 
-        def run() -> tuple[AutomationRow, list[NoticeRow]]:
+        def run() -> AutomationRow:
             with Session(get_engine()) as session:
                 write_lock(session)
                 rows = _automation_rows(session, AutomationRecord.id == automation_id)
@@ -705,21 +707,23 @@ class Automations:
                 ):
                     raise AutomationError("automation_not_found")
                 record = session.get_one(AutomationRecord, automation_id)
+                if agent is not None and agent.lower() != (record.agent or "").lower():
+                    raise AutomationError("automation_not_found")
                 _require_own_device(session, client_id, record.owner_user_id)
                 record.client_id = client_id
                 write(session, record)
                 session.commit()
-                return (
-                    _automation_rows(session, AutomationRecord.id == automation_id)[0],
-                    _notice_rows(session, col(NoticeRecord.id).in_(notices)) if notices else [],
-                )
+                row = _automation_rows(session, AutomationRecord.id == automation_id)[0]
+                seen = _notice_rows(session, col(NoticeRecord.id).in_(notices)) if notices else []
+            loop.call_soon_threadsafe(self._changed, row)  # como en `create`
+            loop.call_soon_threadsafe(self.notices_seen, seen)
+            return row
 
-        row, seen = await asyncio.to_thread(run)
-        self._changed(row)
-        return row, seen
+        return await asyncio.to_thread(run)
 
     async def change_order(
-        self, viewer: Viewer, automation_id: str, changes: Mapping[str, Any], client_id: str | None
+        self, viewer: Viewer, automation_id: str, changes: Mapping[str, Any], client_id: str | None,
+        *, agent: str | None = None,
     ) -> AutomationRow:
         """Cambia lo que traiga `changes` (los campos de crear menos `kind`, y `paused`). Las opciones que
         no se nombran se quedan; el horario se cambia entero. Lanza `AutomationError`."""
@@ -727,7 +731,7 @@ class Automations:
         def write(session: Session, record: AutomationRecord) -> None:
             _change(session, record, changes)
 
-        return (await self.edit_order(viewer, automation_id, client_id, write))[0]
+        return await self.edit_order(viewer, automation_id, client_id, write, agent=agent)
 
     def notices_seen(self, rows: Sequence[NoticeRow]) -> None:
         for row in rows:
@@ -801,12 +805,7 @@ class Automations:
                     return True
                 record.seen_at = _now()
                 record.seen_by_user_id, record.seen_by_client_id = user_id, client_id
-                run = session.get(AutomationRunRecord, record.run_id) if record.run_id else None
-                closed: list[AutomationRow] = []
-                if record.outcome == "waiting" and run is not None and run.status == "waiting":
-                    run.status, run.error, run.ended_at = "failed", "dismissed", _now()
-                    session.flush()
-                    closed = _automation_rows(session, AutomationRecord.id == run.automation_id)
+                closed = _give_up_waiting(session, record)
                 session.commit()
             loop.call_soon_threadsafe(self._seen, rows[0])  # como en `create`
             if closed:
@@ -839,6 +838,7 @@ class Automations:
                     raise AutomationError("notice_seen")
                 notice.seen_at = _now()
                 notice.seen_by_user_id, notice.seen_by_client_id = user_id, client_id
+                closed = _give_up_waiting(session, notice)
                 row = _insert(
                     # El de un encargo vuelve como recordatorio: posponer un aviso no lanza nada.
                     session, replace(
@@ -849,7 +849,7 @@ class Automations:
                     conversation_id=notice.conversation_id, request_key=request_key,
                 )
             loop.call_soon_threadsafe(self._seen, rows[0])
-            loop.call_soon_threadsafe(self._changed, row)
+            loop.call_soon_threadsafe(self._changed, row, *closed)
             return row, True
 
         return await asyncio.to_thread(write)
@@ -943,6 +943,16 @@ class Automations:
             resource_type="automation", resource_id=None if private else automation.id,
             conversation_id=None if private else automation.conversation_id,
         )
+
+
+def _give_up_waiting(session: Session, notice: NoticeRecord) -> list[AutomationRow]:
+    """Atender sin continuar el aviso que pide permiso cierra esa ejecución. Su encargo, si la había."""
+    run = session.get(AutomationRunRecord, notice.run_id) if notice.run_id else None
+    if notice.outcome != "waiting" or run is None or run.status != "waiting":
+        return []
+    run.status, run.error, run.ended_at = "failed", "dismissed", _now()
+    session.flush()
+    return _automation_rows(session, AutomationRecord.id == run.automation_id)
 
 
 def _by_local_time(home_id: str) -> tuple[Any, ...]:

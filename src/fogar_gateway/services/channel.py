@@ -994,6 +994,7 @@ class ConversationChannel:
         sink: Callable[[ChannelEvent], None],
         tracker: PipelineTracker | None = None,
         on_accepted: Callable[[], Coroutine[Any, Any, None]] | None = None,
+        on_sending: Callable[[], None] | None = None,
     ) -> ExclusiveOutcome:
         """A message whose answer must be its own run's (a /v1 request, 5.0 PR 2b.3): it never
         steers into another run, nor lets another message steer into its own.
@@ -1005,7 +1006,8 @@ class ConversationChannel:
         flight, nothing deferred or waiting for the worker), sends, and keeps the lock until its
         run has ended. Its message and its turn reach the subscribers like any other (origin
         `by_client_id`/`by_name`; nobody plays its audio); `sink` gets its turn's events (the
-        answer). `on_accepted` runs once OpenClaw acked it (/v1 counts its turn there).
+        answer). `on_accepted` runs once OpenClaw acked it (/v1 counts its turn there);
+        `on_sending`, right before the `chat.send`: without it, nothing left the gateway.
 
         Cancelling the caller (the HTTP client left) cuts only its own run: its turn ends
         `cancelled` for every subscriber and `chat.abort` goes by its `runId`, never the key;
@@ -1033,6 +1035,8 @@ class ConversationChannel:
                     return ExclusiveOutcome(error=TURN_TIMEOUT)
                 if self._closed:
                     return ExclusiveOutcome(error=_UNAVAILABLE)
+                if on_sending is not None:
+                    on_sending()
                 result = await self._chat_send(
                     text,
                     sender=None,

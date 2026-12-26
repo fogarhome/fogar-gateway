@@ -1920,7 +1920,7 @@ same service as `/automations`, always on offer to a plugin whose `fogar.hello` 
   (missing or not visible, the same).
 - An order's item adds `name`, `every_h`, `options` (all of them, so the agent can say what it chose),
   `status` and `last_run`. While an order runs, `reminder_set` and `reminder_cancel` in its chat fail
-  with `not_during_an_order`.
+  with `not_during_an_order`. An agent only changes the orders it carries out itself.
 - The owner is the conversation's, never an argument. A person's private conversation only sees
   that person's; a household one, only the home's, and of those only the ones asked for in a
   conversation of the same agent or in none.
