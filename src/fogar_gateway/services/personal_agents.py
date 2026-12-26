@@ -37,7 +37,8 @@ def foreign_and_waiting(session: Session, user_id: str | None) -> tuple[frozense
 
 def reserve(session: Session, agent_id: str, user_id: str) -> PersonalAgentRecord:
     """Reserva `agent_id` para `user_id`, sin listo aún. Quien llama tiene la escritura tomada, lo hace en
-    la misma transacción que el alta de la persona y mira aparte que OpenClaw no lo tenga."""
+    la misma transacción que el alta de la persona, después de ella y antes de su pertenencia (que ya lo
+    nombra: contaría como usado), y mira aparte que OpenClaw no lo tenga."""
     if not re.fullmatch(AGENT_ID_PATTERN, agent_id) or agent_id != agent_id.lower():
         raise ValueError("invalid agent id")
     if session.get(PersonalAgentRecord, agent_id) is not None or _in_use(session, agent_id):

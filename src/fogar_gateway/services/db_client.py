@@ -130,9 +130,7 @@ class DbClient:
             raise ClientInactive()
 
         agents = effective_agents(record, membership)
-        if waiting:  # su agente aún no está listo: ninguno, ni el del hogar (también un dueño)
-            agents = []
-        elif agents is not None:
+        if agents is not None:
             agents = [a for a in agents if a not in denied]
         client = Client(
             id=record.id,
@@ -145,6 +143,8 @@ class DbClient:
             agents=None if agents is None else frozenset(agents),
             actions=None if permissions is None else actions_of(permissions),
         )
+        if waiting:  # su agente aún no está listo: no habla con ninguno, ni el del hogar (también un
+            agents = []  # dueño). `Client.agents` no cambia: sigue administrando lo que administraba.
         # `include` explícito: ClientConfig es extra="allow" y no debe recibir id/client_key.
         config = ClientConfig(
             **record.model_dump(include=_CONFIG_COLUMNS),

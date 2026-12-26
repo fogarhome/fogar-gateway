@@ -156,6 +156,21 @@ def test_someone_waiting_for_theirs_never_falls_to_the_house(client, db_engine, 
     assert client.post("/conversations", json={"agent": f"casa-{who}"}, headers=world[who]).status_code == 201
 
 
+def test_an_owner_waiting_for_theirs_still_manages_the_house(client, db_engine, world):
+    """Esperar al suyo quita hablar, no administrar: si no, un alta fallida no la arregla nadie."""
+    _own(db_engine, "casa-sito", world.ids["sito"], "pending")
+    r = client.patch(f"/home/users/{world.ids['ana']}", headers=world.sito, json={"display_name": "Ana B"})
+    assert r.status_code == 200, r.text
+    assert client.post("/home/devices/ana/rotate-key", headers=world.sito).status_code == 200
+    # Ve la conversación común, pero no habla en ella.
+    r = client.post("/conversations/comun/messages", headers=world.sito, json={"text": "x"})
+    assert (r.status_code, r.json()["detail"]) == (403, "agent_not_permitted")
+    assert _close_code(client, "key-sito", conversation="comun") == 4020
+    r = client.post("/v1/chat/completions", headers={**world.sito, "x-fogar-conversation": "comun"},
+                    json={"messages": [{"role": "user", "content": "x"}]})
+    assert r.status_code == 403
+
+
 def test_without_agents_of_their_own_all_stays_the_same(client, db_engine, world):
     _change(db_engine, HomeRecord, "home", agent="main")
     for who in ("salon", "ana", "sito"):
