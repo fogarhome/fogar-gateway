@@ -2044,7 +2044,7 @@ Something the agent does by itself later, once or regularly, in the name of the 
 | Option | Default | Otherwise |
 |---|---|---|
 | `notify` | `always` | `news`: no notice when the agent has nothing new to tell |
-| `voice` | `none`: the notice does not sound | `short`: says it is done. `full`: reads the result. It rings on the person's notice device |
+| `voice` | `none`: the notice does not sound | `short`: says it is done. `full`: reads the result, up to 500 characters. It rings on the person's notice device |
 | `card` | `auto`: the device puts the card away by itself; the notice stays unseen in the list | `sticky`: it stays until dismissed |
 | `permission` | `wait`: if a step needs approval and nobody answers, it stops and waits for the person | `skip`: the agent goes on without that step and says so |
 | `chat` | `same`: always the same chat | `new`: one for each run |
