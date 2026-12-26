@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.29.0](https://github.com/fogarhome/fogar-gateway/compare/v5.28.0...v5.29.0) (2026-12-26)
+
+### Features
+
+* un aparato puede gestionar sus propios avisos ([#634](https://github.com/fogarhome/fogar-gateway/issues/634)) ([d52feeb](https://github.com/fogarhome/fogar-gateway/commit/d52feeb68514e45063828b486167137a0670b627))
+
 ## [5.28.0](https://github.com/fogarhome/fogar-gateway/compare/v5.27.0...v5.28.0) (2026-12-26)
 
 ### Features
