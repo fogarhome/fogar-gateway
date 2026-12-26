@@ -82,6 +82,6 @@ async def test_ws_max_size_closes_with_1009(make_server):
 
 
 def test_handshake_defaults():
-    # Default de HANDSHAKE_TIMEOUT_S bajado de 10 a 5 s (#216); documentado en CLAUDE.md.
+    # Default de HANDSHAKE_TIMEOUT_S bajado de 10 a 5 s (#216); documentado en docs/architecture/conversations.md.
     assert Settings.model_fields["HANDSHAKE_TIMEOUT_S"].default == 5.0
     assert Settings.model_fields["HANDSHAKE_MAX_BYTES"].default == 4096
