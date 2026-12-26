@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.31.0](https://github.com/fogarhome/fogar-gateway/compare/v5.30.0...v5.31.0) (2026-12-26)
+
+### Features
+
+* agente propio sin terminal para una persona nueva ([#636](https://github.com/fogarhome/fogar-gateway/issues/636)) ([cbf72f9](https://github.com/fogarhome/fogar-gateway/commit/cbf72f9ddcec888f763d2dff33af5b20a9d167eb))
+
 ## [5.30.0](https://github.com/fogarhome/fogar-gateway/compare/v5.29.0...v5.30.0) (2026-12-26)
 
 ### Features
