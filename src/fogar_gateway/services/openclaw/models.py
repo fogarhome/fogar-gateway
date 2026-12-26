@@ -182,12 +182,16 @@ class ToolCallEvent:
             return None
 
         if phase == "result":
-            result_payload = data.get("result") or {}
+            # A bare string when the call never ran (an approval that expired, checked live 2026.12.18).
+            result = data.get("result")
             return cls(
                 phase="result",
                 name=name,
                 tool_call_id=tool_call_id,
-                result=_flatten_tool_result_content(result_payload.get("content")),
+                result=(
+                    _flatten_tool_result_content(result.get("content"))
+                    if isinstance(result, dict) else result if isinstance(result, str) else None
+                ),
                 is_error=data.get("isError"),
             )
 
