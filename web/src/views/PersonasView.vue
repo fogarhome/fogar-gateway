@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, shallowRef, useTemplateRef } from 'vue'
-import { getConversationAgents, getHome, listClients, listRoles, listUsers, updateHome } from '@/api/admin'
-import type { ClientResponse, Home, Roles, UserRow } from '@/api/types'
+import { getAgentsExecution, getConversationAgents, getHome, listClients, listRoles, listUsers, updateHome } from '@/api/admin'
+import type { AgentExecution, ClientResponse, Home, Roles, UserRow } from '@/api/types'
 import AvisosEn from '@/components/AvisosEn.vue'
 import FgBoton from '@/components/FgBoton.vue'
 import FichaPersona from '@/components/FichaPersona.vue'
@@ -46,6 +46,15 @@ async function cargarAgentes(): Promise<void> {
     agentesMios.value = (await getConversationAgents()).agents
   } catch {
     agentesMios.value ??= []
+  }
+}
+// Dónde ejecuta cada agente: un dato de más en la ficha. Sin él (OpenClaw caído, sin permiso) no se enseña.
+const ejecucion = shallowRef<AgentExecution[]>([])
+async function cargarEjecucion(): Promise<void> {
+  try {
+    ejecucion.value = await getAgentsExecution()
+  } catch {
+    ejecucion.value = []
   }
 }
 
@@ -113,6 +122,7 @@ function volver(): void {
 
 onMounted(async () => {
   void cargarAgentes()
+  void cargarEjecucion()
   void cargarAparatos()
   await cargar()
   if (items.value.length) abrirYo()
@@ -180,6 +190,7 @@ const nota = (u: UserRow) =>
           :persona="persona"
           :rol-inicial="elegido.rol"
           :agentes="agentesMios"
+          :ejecucion="ejecucion.find((e) => e.agent === persona?.effective_agent)"
           :aparatos="aparatos && aparatos.filter((a) => a.user_id === persona?.id)"
           @guardado="guardado('persona', $event)"
           @cambiado="cargar(), cargarAparatos()"

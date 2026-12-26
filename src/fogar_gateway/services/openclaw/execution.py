@@ -1,0 +1,101 @@
+"""Where each agent's terminal and file tools run, read from OpenClaw's own configuration
+(`config.get`). Pure and read-only. It names the most exposed place the configuration allows: when
+in doubt, `server`, never `sandbox` or `none`. See `docs/openclaw-protocol.md`, "Where an agent
+runs its commands"."""
+
+from collections.abc import Iterable
+from fnmatch import fnmatchcase
+from typing import Any, Literal, TypedDict
+
+Place = Literal["none", "sandbox", "server", "node"]
+
+_EXEC = ({"exec", "bash"}, "group:runtime")
+_FILES = tuple(({tool}, "group:fs") for tool in ("read", "write", "edit", "apply_patch"))
+# Profiles without terminal or file tools; any other one is treated as having them.
+_BARE_PROFILES = frozenset({"minimal", "messaging"})
+
+
+class Execution(TypedDict):
+    agent: str
+    terminal: Place
+    files: Place
+
+
+def _dict(value: Any) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _matches(tool: tuple[set[str], str], patterns: Any) -> bool:
+    names, group = tool
+    return any(
+        fnmatchcase(name, p.strip().lower())
+        for p in (patterns if isinstance(patterns, list) else []) if isinstance(p, str)
+        for name in (*names, group)
+    )
+
+
+def _offered(tool: tuple[set[str], str], levels: list[dict]) -> bool:
+    """`levels`: the `tools` block of the gateway and of the agent. Both filter; deny wins."""
+    if any(_matches(tool, level.get("deny")) for level in levels):
+        return False
+    if any(level.get("allow") and not _matches(tool, level["allow"]) for level in levels):
+        return False
+    profile = next((p for level in reversed(levels) if (p := level.get("profile"))), None)
+    return profile not in _BARE_PROFILES or any(
+        _matches(tool, level.get(key)) for level in levels for key in ("allow", "alsoAllow")
+    )
+
+
+def _terminal(levels: list[dict], boxed: bool) -> Place:
+    if not _offered(_EXEC, levels):
+        return "none"
+    blocks = [_dict(level.get("exec")) for level in levels]
+
+    def setting(key: str) -> Any:
+        return next((v for block in reversed(blocks) if (v := block.get(key))), None)
+
+    host = setting("host")
+    in_box = boxed and host not in ("gateway", "node")
+    # Inside a sandbox OpenClaw denies exec until it is allowed (seen on 2026.12.18).
+    if (setting("mode") or setting("security") or ("deny" if in_box else "full")) == "deny":
+        return "none"
+    if host == "node":
+        return "node"
+    elevated = [_dict(level.get("elevated")) for level in levels]
+    escapes = all(e.get("enabled") is not False for e in elevated) and any(
+        _dict(elevated[0].get("allowFrom")).values()
+    )
+    return "sandbox" if in_box and not escapes else "server"
+
+
+def execution(config: Any, agents: Iterable[str]) -> list[Execution]:
+    """One row per agent, in the order given.
+
+    Raises:
+        ValueError: `config` does not look like an OpenClaw configuration.
+    """
+    if not isinstance(config, dict):
+        raise ValueError("config")
+    section = _dict(config.get("agents"))
+    entries = _dict(section.get("entries"))
+    legacy = section.get("list")  # before `agents.entries`
+    if isinstance(legacy, list):
+        entries = {a["id"]: a for a in legacy if isinstance(a, dict) and "id" in a} | entries
+    default_box = _dict(_dict(section.get("defaults")).get("sandbox"))
+    rows: list[Execution] = []
+    for agent in agents:
+        entry = _dict(entries.get(agent))
+        box = _dict(entry.get("sandbox"))
+        # `non-main` leaves the agent's main session (other channels, cron) outside the box, and
+        # `binds` puts folders of the server inside it.
+        boxed = (box.get("mode") or default_box.get("mode")) == "all" and not any(
+            _dict(b.get("docker")).get("binds") for b in (box, default_box)
+        )
+        levels = [_dict(config.get("tools")), _dict(entry.get("tools"))]
+        files = any(_offered(tool, levels) for tool in _FILES)
+        rows.append({
+            "agent": agent,
+            "terminal": _terminal(levels, boxed),
+            "files": "none" if not files else "sandbox" if boxed else "server",
+        })
+    return rows

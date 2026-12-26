@@ -42,7 +42,7 @@ async def test_read_methods_return_their_payload():
 
 async def test_no_admin_or_write_method_goes_through_request():
     """M19: el gateway tiene operator.admin pero no llama a ningún método de admin."""
-    assert {"sessions.list", "chat.history"} == READ_METHODS
+    assert {"sessions.list", "chat.history", "config.get"} == READ_METHODS
     client = _client(1)
     for method in ("sessions.reset", "sessions.compact", "config.patch", "chat.send", "agents.create"):
         with pytest.raises(ValueError):

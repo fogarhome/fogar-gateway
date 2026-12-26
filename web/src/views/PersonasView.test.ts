@@ -22,6 +22,7 @@ vi.mock('@/api/admin', () => ({
   listClients: vi.fn(),
   deleteClient: vi.fn(),
   getConversationAgents: vi.fn(),
+  getAgentsExecution: vi.fn(),
 }))
 vi.mock('@/lib/toasts', () => ({ toast: vi.fn() }))
 const admin = vi.mocked(await import('@/api/admin'))
@@ -117,6 +118,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   admin.getHome.mockResolvedValue(home(null))
   admin.getConversationAgents.mockResolvedValue({ agents: ['casa', 'joan'], default: 'casa' })
+  admin.getAgentsExecution.mockResolvedValue([])
   admin.listRoles.mockResolvedValue({ permissions: PERMISOS, roles: ROLES })
   admin.listUsers.mockResolvedValue([user('yo', 'Yo', { role: 'owner' }), user('u1', 'Ana'), user('u2', 'Luis', { is_active: false })])
   admin.listClients.mockResolvedValue([
@@ -158,6 +160,16 @@ describe('Personas: avisos del hogar', () => {
 })
 
 describe('Personas: cada persona', () => {
+  it('dice dónde ejecuta el agente que la atiende; si no se sabe, no lo inventa', async () => {
+    admin.getAgentsExecution.mockResolvedValue([{ agent: 'main', terminal: 'server', files: 'server' }])
+    const gente = [user('u1', 'Ana'), user('u2', 'Luis', { effective_agent: 'otro' })]
+    const el = await mount('owner', TODO, gente)
+    await abrir(el, 'Ana')
+    expect(el.querySelector('[data-testid=ejecucion]')?.textContent).toBe('Dónde ejecuta «main»: en el servidor, sin caja')
+    await abrir(el, 'Luis')
+    expect(el.querySelector('[data-testid=ejecucion]')).toBeNull()
+  })
+
   it('están bajo su rol, también quien tiene uno propio', async () => {
     const el = await mount('owner', TODO, [user('u1', 'Ana'), user('u2', 'Joan', { role_id: 'r1', allowed_agents: ['joan'] })])
     const grupos = [...el.querySelectorAll('.lista section')].map((s) => s.textContent?.replace(/\s+/g, ' ').trim())

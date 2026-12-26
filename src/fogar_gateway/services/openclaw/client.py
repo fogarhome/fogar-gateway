@@ -62,8 +62,9 @@ ORCHESTRATOR_DEVICE_IDENTITY_REQUIRED_ERROR = "orchestrator_device_identity_requ
 
 
 # Métodos que `request()` deja llamar (M19): solo lectura (`operator.read`). Ningún método de
-# admin (`sessions.reset`, `config.*`…) sale del gateway aunque la conexión tenga el permiso.
-READ_METHODS = frozenset({"sessions.list", "chat.history"})
+# admin (`sessions.reset`, `config.patch`…) sale del gateway aunque la conexión tenga el permiso.
+# `config.get` llega con los secretos tapados; aun así, su contenido no va a logs ni a clientes.
+READ_METHODS = frozenset({"sessions.list", "chat.history", "config.get"})
 # Una lectura más lenta deja una línea en el log: de ella depende lo que tarda un chat en abrirse.
 SLOW_READ_S = 0.5
 # Los métodos del plugin «Fogar» de OpenClaw (#480): el enlace de las herramientas de los

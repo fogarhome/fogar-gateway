@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { getAgentsExecution } from '@/api/admin'
 import { checkPlugin, getPlugin, installPlugin } from '@/api/plugin'
-import type { PluginJob, PluginOverview } from '@/api/types'
+import type { AgentExecution, PluginJob, PluginOverview } from '@/api/types'
 import AccesoOpenClaw from '@/components/AccesoOpenClaw.vue'
 import FgBoton from '@/components/FgBoton.vue'
 import FgEstado from '@/components/FgEstado.vue'
 import FgIcono from '@/components/FgIcono.vue'
 import { copyText } from '@/lib/clipboard'
+import { dondeEjecuta } from '@/lib/ejecucion'
 import { formatDateTime, formatShortDate } from '@/lib/format'
 import { serviceTone } from '@/lib/health'
 import { cannotInstallText, jobText, manualSteps, pluginError } from '@/lib/plugin'
@@ -24,6 +26,19 @@ const conexion = computed(() => {
   const tono = serviceTone(o)
   return { tono, texto: CONEXION[tono] }
 })
+
+// Dónde ejecuta cada agente. Aparte del plugin: un fallo aquí no tumba lo demás.
+const agentes = ref<AgentExecution[] | null>(null)
+const agentesError = ref(false)
+async function cargarAgentes(): Promise<void> {
+  try {
+    agentes.value = await getAgentsExecution()
+    agentesError.value = false
+  } catch {
+    agentesError.value = true
+  }
+}
+onMounted(() => void cargarAgentes())
 
 const datos = ref<PluginOverview | null>(null)
 const cargando = ref(true)
@@ -164,6 +179,20 @@ onBeforeUnmount(() => document.removeEventListener('keydown', alTeclear))
         <AccesoOpenClaw :access="live.state.services.orchestrator" />
       </template>
       <p v-else class="fg-meta">Esperando al gateway…</p>
+    </section>
+
+    <section aria-labelledby="h-agentes" class="bloque">
+      <h2 id="h-agentes" class="fg-h2">Dónde ejecuta cada agente</h2>
+      <p class="fg-suave explica">Un agente «en el servidor» puede leer y cambiar lo que hay en la máquina de OpenClaw. Se decide en OpenClaw; aquí solo se ve.</p>
+      <p v-if="agentesError" role="alert">No pude leerlo de OpenClaw. <FgBoton tam="sm" @click="cargarAgentes">Reintentar</FgBoton></p>
+      <p v-else-if="!agentes" class="fg-meta">Leyendo los agentes…</p>
+      <p v-else-if="!agentes.length" class="fg-meta">OpenClaw no ha dicho qué agentes tiene.</p>
+      <dl v-else class="datos agentes" data-testid="agentes">
+        <div v-for="a in agentes" :key="a.agent">
+          <dt>{{ a.agent }}</dt>
+          <dd>{{ dondeEjecuta(a) }}</dd>
+        </div>
+      </dl>
     </section>
 
     <section aria-labelledby="h-plugin" class="bloque">
@@ -317,6 +346,11 @@ onBeforeUnmount(() => document.removeEventListener('keydown', alTeclear))
   grid-template-columns: 110px minmax(0, 1fr);
   gap: 12px;
 }
+.agentes {
+  padding: 18px;
+  border-radius: var(--radio-bloque);
+  background: var(--piedra);
+}
 dt {
   color: var(--hueso-tenue);
 }
@@ -324,7 +358,8 @@ dd {
   margin: 0;
 }
 .aviso,
-.progreso {
+.progreso,
+.bloque > .explica {
   margin: 0;
 }
 .progreso {
