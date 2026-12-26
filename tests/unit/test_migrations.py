@@ -849,7 +849,7 @@ def test_migration_orders_keeps_the_reminders_and_notices_there_are(tmp_path, mo
 
     _point_at(monkeypatch, tmp_path / "orders.db")
     cfg = database._alembic_config()
-    command.upgrade(cfg, "50a0e1f00012")
+    command.upgrade(cfg, "50a0e1f00013")
     engine = database.get_engine()
 
     def automation(c, id, kind, status="active"):
@@ -890,7 +890,7 @@ def test_migration_orders_keeps_the_reminders_and_notices_there_are(tmp_path, mo
         notice(c, "n2", "o1", "order")
     with pytest.raises(IntegrityError), engine.begin() as c:
         automation(c, "z", "otra")
-    command.downgrade(cfg, "50a0e1f00012")
+    command.downgrade(cfg, "50a0e1f00013")
     assert kept() == before
     with engine.connect() as c:
         assert "automation_runs" not in inspect(c).get_table_names()

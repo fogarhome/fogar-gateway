@@ -119,28 +119,36 @@ def list_(ctx: click.Context) -> None:
 @click.option("--allow-agent", "allow", multiple=True, metavar="AGENT",
               help="Solo puede usar este agente (repetible).")
 @click.option("--all-agents", is_flag=True, help="Puede usar todos los agentes.")
+@click.option("--own-agent", is_flag=True,
+              help="Un agente nuevo solo para esta persona, sin terminal, que crea Fogar en OpenClaw. "
+                   "Con --agent, ese es su nombre.")
 @click.pass_context
 def add(ctx: click.Context, username: str, display_name: str | None, role: str,
-        agent: str | None, allow: tuple[str, ...], all_agents: bool) -> None:
+        agent: str | None, allow: tuple[str, ...], all_agents: bool, own_agent: bool) -> None:
     """Da de alta a una persona; la contraseña, oculta o por stdin."""
-    if not allow and not all_agents and role != OWNER:
-        raise api.ApiError("Di qué agentes puede usar: --allow-agent AGENT (repetible) o "
-                           "--all-agents.", 2)
-    allowed = _agents(allow, all_agents or (role == OWNER and not allow))
+    if own_agent and (allow or all_agents):
+        raise api.ApiError("--own-agent no va con --allow-agent ni --all-agents.", 2)
+    if not allow and not all_agents and not own_agent and role != OWNER:
+        raise api.ApiError("Di qué agentes puede usar: --own-agent (uno nuevo y suyo), "
+                           "--allow-agent AGENT (repetible) o --all-agents.", 2)
+    if own_agent:
+        agents: dict[str, Any] = {"own_agent": {"id": agent} if agent else {}}
+    else:
+        agents = {"allowed_agents": _agents(allow, all_agents or (role == OWNER and not allow)),
+                  **({"agent": agent} if agent else {})}
     client = api.from_context(ctx)
     given = _role(client, role)
     body: dict[str, Any] = {"username": username, "display_name": display_name or username,
                             **{k: v for k, v in given.items() if v is not None},
-                            "allowed_agents": allowed, "password": _password()}
-    if agent:
-        body["agent"] = agent
+                            **agents, "password": _password()}
     data = client.request("POST", "/home/users", body)
     out = _out(ctx)
     if out.as_json:
         out.json(data)
     else:
         out.message(f"«{data['username']}» dado de alta como {ROLE_NAMES.get(role, role)}. "
-                    "Ya puede entrar en el dashboard con su usuario y contraseña.")
+                    "Ya puede entrar en el dashboard con su usuario y contraseña."
+                    + (" Su agente se está preparando: mira cómo va en Personas." if own_agent else ""))
 
 
 def _patch(ctx: click.Context, ref: str, body: dict[str, Any], done: str) -> None:

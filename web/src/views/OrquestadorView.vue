@@ -4,6 +4,7 @@ import { getAgentsExecution } from '@/api/admin'
 import { checkPlugin, getPlugin, installPlugin } from '@/api/plugin'
 import type { AgentExecution, PluginJob, PluginOverview } from '@/api/types'
 import AccesoOpenClaw from '@/components/AccesoOpenClaw.vue'
+import AislarAgentes from '@/components/AislarAgentes.vue'
 import FgBoton from '@/components/FgBoton.vue'
 import FgEstado from '@/components/FgEstado.vue'
 import FgIcono from '@/components/FgIcono.vue'
@@ -194,6 +195,8 @@ onBeforeUnmount(() => document.removeEventListener('keydown', alTeclear))
         </div>
       </dl>
     </section>
+
+    <AislarAgentes />
 
     <section aria-labelledby="h-plugin" class="bloque">
       <div class="cabeza">

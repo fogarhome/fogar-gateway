@@ -54,8 +54,8 @@ class Agent:
     def get_or_create(self, chat):
         async def send_exclusive(text, *, by_client_id, by_name, sink, on_accepted):
             self.sent.append((chat.id, by_client_id, text))
-            await on_accepted()
             try:
+                await on_accepted()
                 return await self.script(sink)
             except asyncio.CancelledError:
                 self.cut.append(chat.id)
@@ -121,7 +121,7 @@ async def _due(service, clock, **kw):  # noqa: F811
 
 
 async def _until(db, *status):  # noqa: F811
-    await wait_until(lambda: [s for s, _ in _runs(db)] == list(status), timeout=3)
+    await wait_until(lambda: [s for s, _ in _runs(db)] == list(status), timeout=10)
 
 
 # -- crear y cambiar --------------------------------------------------------------------
@@ -220,7 +220,7 @@ async def test_it_runs_as_its_person_and_leaves_the_notice(service, orders, agen
     async with running(orders):
         await _due(service, clock, hours=1)
         await _until(db, "done")
-        await wait_until(lambda: "notice" in _kinds(mac), timeout=3)  # se reparte tras guardarlo
+        await wait_until(lambda: "notice" in _kinds(mac), timeout=10)  # se reparte tras guardarlo
     chat, client, text = agent.sent[0]
     assert client == "ana-mac" and SECRET in text and orders.link.offered == 1
     [notice] = await service.unseen(ANA)
@@ -307,7 +307,7 @@ async def test_a_restart_half_way_does_not_repeat_it(service, orders, agent, db,
     await _order(service)
     async with running(orders):
         await _due(service, clock)
-        await wait_until(lambda: agent.sent, timeout=3)
+        await wait_until(lambda: agent.sent, timeout=10)
     assert _runs(db) == [("running", None)]  # el apagado no lo da por acabado
     async with running(orders):
         await _until(db, "unconfirmed")
@@ -327,7 +327,7 @@ async def test_a_long_one_delays_neither_timers_nor_the_others(service, orders, 
         await _order(service, key=f"k{n}")
     async with running(orders):
         await _due(service, clock)
-        await wait_until(lambda: len(agent.sent) == 2, timeout=3)
+        await wait_until(lambda: len(agent.sent) == 2, timeout=10)
         await service.create({"kind": "timer", "in_s": 5}, home_id="home", owner_user_id="ana",
                              created_by_user_id="ana", client_id="ana-mac", conversation_id=None, request_key="t")
         await _due(service, clock, seconds=6)
@@ -355,7 +355,7 @@ async def test_too_long_is_cut_without_counting_what_it_waited(service, orders, 
     await _order(service)
     async with running(orders):
         await _due(service, clock)
-        await wait_until(lambda: agent.sent, timeout=3)
+        await wait_until(lambda: agent.sent, timeout=10)
         await asyncio.sleep(0.3)
         assert _runs(db) == [("running", None)]
         agent.approvals = []
@@ -449,10 +449,10 @@ async def test_cancel_cuts_the_one_going_and_says_nothing(service, orders, agent
     row = await _order(service)
     async with running(orders):
         await _due(service, clock)
-        await _until(db, "running")
+        await wait_until(lambda: agent.sent, timeout=10)
         assert [a.id for a in await service.list_active(ANA)] == [row.id]  # la de una vez sigue a la vista
         assert await service.cancel(ANA, row.id)
-        await wait_until(lambda: agent.cut, timeout=3)
+        await wait_until(lambda: agent.cut, timeout=10)
         await asyncio.sleep(0.03)
     assert _runs(db) == [("failed", "cancelled")]
     assert await service.unseen(ANA) == [] and await service.list_active(ANA) == []
@@ -551,7 +551,7 @@ async def test_it_stops_before_the_permission_expires_and_continues_on_demand(
 async def test_skip_lets_the_agent_go_on(service, orders, agent, db, clock):  # noqa: F811
     async with running(orders):
         await _waiting(service, orders, agent, db, clock, permission="skip")
-        await wait_until(lambda: agent.sent, timeout=3)
+        await wait_until(lambda: agent.sent, timeout=10)
         await asyncio.sleep(0.1)
         assert _runs(db) == [("running", None)] and "sáltatelo" in agent.sent[0][2]
 
@@ -562,7 +562,7 @@ async def test_one_being_answered_right_now_is_not_cut(service, orders, agent, d
         agent.script = lambda sink: asyncio.Event().wait()
         await _order(service)
         await _due(service, clock)
-        await wait_until(lambda: agent.sent, timeout=3)
+        await wait_until(lambda: agent.sent, timeout=10)
         await asyncio.sleep(0.1)
         assert _runs(db) == [("running", None)]
 

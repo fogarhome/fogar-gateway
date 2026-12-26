@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, shallowRef, useTemplateRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef } from 'vue'
 import { getAgentsExecution, getConversationAgents, getHome, listClients, listRoles, listUsers, updateHome } from '@/api/admin'
-import type { AgentExecution, ClientResponse, Home, Roles, UserRow } from '@/api/types'
+import type { AgentExecution, ClientResponse, Home, OwnAgent, Roles, UserRow } from '@/api/types'
 import AvisosEn from '@/components/AvisosEn.vue'
 import FgBoton from '@/components/FgBoton.vue'
 import FichaPersona from '@/components/FichaPersona.vue'
 import FichaRol from '@/components/FichaRol.vue'
+import { enMarcha } from '@/lib/agentePropio'
 import { opcionAvisos } from '@/lib/notifyDevice'
 import { rolDe, Yo } from '@/lib/roles'
 import { useSessionStore } from '@/stores/session'
@@ -143,8 +144,19 @@ async function guardarAvisos(id: string | null): Promise<void> {
   home.value = await updateHome({ notify_client_id: id })
 }
 const compartido = computed(() => items.value.some((u) => u.agent_shared))
+// Mientras se prepara el agente de alguien, se mira cada poco cómo va.
+const reloj = window.setInterval(async () => {
+  if (!items.value.some((u) => enMarcha(u.own_agent))) return
+  try {
+    items.value = await listUsers()
+  } catch {
+    // la próxima vez
+  }
+}, 2000)
+onBeforeUnmount(() => window.clearInterval(reloj))
+const notaPropio = (a: OwnAgent) => (a.state === 'ready' ? 'Agente propio' : enMarcha(a) ? 'Preparando su agente…' : 'Su agente necesita atención')
 const nota = (u: UserRow) =>
-  !u.is_active ? 'Desactivada' : u.allowed_agents === null ? 'Todos los agentes' : u.allowed_agents.join(', ') || 'Ningún agente'
+  !u.is_active ? 'Desactivada' : u.own_agent ? notaPropio(u.own_agent) : u.allowed_agents === null ? 'Todos los agentes' : u.allowed_agents.join(', ') || 'Ningún agente'
 </script>
 
 <template>

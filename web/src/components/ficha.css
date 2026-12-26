@@ -28,6 +28,24 @@ h3 {
 p {
   margin: 0;
 }
+.agente {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.agente legend {
+  padding: 0 0 12px;
+  font: 600 15px/1.4 var(--font-texto);
+}
+.agente .opcion {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+}
 .fuerte {
   font-weight: 550;
 }

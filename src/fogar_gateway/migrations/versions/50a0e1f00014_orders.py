@@ -4,7 +4,7 @@
 Lo que ya hay no cambia. Bajar borra los encargos y sus avisos: la versión de antes no los conoce.
 
 Revision ID: 50a0e1f00014
-Revises: 50a0e1f00012
+Revises: 50a0e1f00013
 Create Date: 2026-12-26
 """
 from typing import Sequence, Union
@@ -14,7 +14,7 @@ from alembic import op
 from sqlmodel.sql.sqltypes import AutoString, UTCDateTime
 
 revision: str = '50a0e1f00014'
-down_revision: Union[str, None] = '50a0e1f00012'
+down_revision: Union[str, None] = '50a0e1f00013'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -14,6 +14,7 @@ from websockets.exceptions import ConnectionClosed
 from fogar_gateway.core.config import settings
 from fogar_gateway.core.logging import fingerprint_key, pin_websockets_logging
 from fogar_gateway.services.openclaw import frames
+from fogar_gateway.services.openclaw.closed_agents import valid_patch
 from fogar_gateway.services.openclaw.device import (
     DeviceFileError,
     DeviceIdentity,
@@ -61,10 +62,10 @@ ORCHESTRATOR_PAIRING_REQUIRED_ERROR = "orchestrator_pairing_required"
 ORCHESTRATOR_DEVICE_IDENTITY_REQUIRED_ERROR = "orchestrator_device_identity_required"
 
 
-# Métodos que `request()` deja llamar (M19): solo lectura (`operator.read`). Ningún método de
-# admin (`sessions.reset`, `config.patch`…) sale del gateway aunque la conexión tenga el permiso.
+# Métodos que `request()` deja llamar (M19): solo lectura (`operator.read`). De los de admin, solo
+# sale `config.patch`, y solo con uno de los tres cambios de `closed_agents` (`AGENT_METHODS`).
 # `config.get` llega con los secretos tapados; aun así, su contenido no va a logs ni a clientes.
-READ_METHODS = frozenset({"sessions.list", "chat.history", "config.get"})
+READ_METHODS = frozenset({"sessions.list", "chat.history", "config.get", "agents.list"})
 # Una lectura más lenta deja una línea en el log: de ella depende lo que tarda un chat en abrirse.
 SLOW_READ_S = 0.5
 # Los métodos del plugin «Fogar» de OpenClaw (#480): el enlace de las herramientas de los
@@ -90,9 +91,16 @@ TITLE_PREPARE_KEYS = frozenset({"agentId", "message"})
 # Conversation titles (#451): `sessions.title.prepare` (`operator.write`) asks the utility model
 # for a title and writes nothing; the title is stored with `sessions.patch {key, autoLabel}`.
 TITLE_METHODS = frozenset({"sessions.title.prepare"})
+# A person's own agent (`services/personal_agents.py`): create it closed and check what it is offered.
+# `sessions.create` opens the empty session the check needs, never one of a conversation.
+AGENT_METHODS = frozenset({"config.patch", "sessions.create", "tools.effective"})
 _REQUEST_METHODS = (
-    READ_METHODS | PLUGIN_METHODS | APPROVAL_METHODS | GROUP_METHODS | TITLE_METHODS
+    READ_METHODS | PLUGIN_METHODS | APPROVAL_METHODS | GROUP_METHODS | TITLE_METHODS | AGENT_METHODS
 )
+
+
+def check_session_key(agent_id: str) -> str:
+    return f"agent:{agent_id}:fogar-check"
 
 
 class OrchestratorRequestError(RuntimeError):
@@ -794,7 +802,8 @@ class OpenClawClient:
 
     async def request(self, method: str, params: dict, timeout: float = 10.0) -> dict:
         """A read request (READ_METHODS), Fogar plugin (PLUGIN_METHODS), approvals
-        (APPROVAL_METHODS), groups (GROUP_METHODS) or titles (TITLE_METHODS) request, and its
+        (APPROVAL_METHODS), groups (GROUP_METHODS), titles (TITLE_METHODS) or a person's own agent
+        (AGENT_METHODS) request, and its
         `payload`. Its answer is collected by id, like ping()'s, without going through the
         dispatcher.
 
@@ -808,6 +817,12 @@ class OpenClawClient:
             raise ValueError("sessions.patch only takes key and category, or key and autoLabel")
         if method == "sessions.title.prepare" and frozenset(params) != TITLE_PREPARE_KEYS:
             raise ValueError("sessions.title.prepare only takes agentId and message")
+        if method == "config.patch" and not valid_patch(params):
+            raise ValueError("config.patch only takes the changes of closed_agents")
+        if method in ("sessions.create", "tools.effective"):
+            key = "key" if method == "sessions.create" else "sessionKey"
+            if params != {"agentId": (agent := params.get("agentId")), key: check_session_key(str(agent))}:
+                raise ValueError(f"{method} only takes the agent's check session")
         if not self._ws:
             raise OrchestratorRequestError(ORCHESTRATOR_UNAVAILABLE_ERROR)
         req_id = str(uuid.uuid4())
