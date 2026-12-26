@@ -49,23 +49,23 @@ def _offered(tool: tuple[set[str], str], levels: list[dict]) -> bool:
 def _terminal(levels: list[dict], boxed: bool) -> Place:
     if not _offered(_EXEC, levels):
         return "none"
-    blocks = [_dict(level.get("exec")) for level in levels]
-
-    def setting(key: str) -> Any:
-        return next((v for block in reversed(blocks) if (v := block.get(key))), None)
-
-    host = setting("host")
-    in_box = boxed and host not in ("gateway", "node")
-    # Inside a sandbox OpenClaw denies exec until it is allowed (seen on 2026.12.18).
-    if (setting("mode") or setting("security") or ("deny" if in_box else "full")) == "deny":
-        return "none"
-    if host == "node":
-        return "node"
+    blocks = [_dict(level.get("exec")) for level in reversed(levels)]  # the agent's first
+    host = next((h for block in blocks if (h := block.get("host"))), None)
     elevated = [_dict(level.get("elevated")) for level in levels]
     escapes = all(e.get("enabled") is not False for e in elevated) and any(
         _dict(elevated[0].get("allowFrom")).values()
     )
-    return "sandbox" if in_box and not escapes else "server"
+    in_box = boxed and host not in ("gateway", "node") and not escapes
+    # Inside a sandbox OpenClaw denies exec until it is allowed (seen on 2026.12.18).
+    security = next(
+        (v for block in blocks if (v := block.get("mode") or block.get("security"))),
+        "deny" if in_box else "full",
+    )
+    if security == "deny":
+        return "none"
+    if host == "node":
+        return "node"
+    return "sandbox" if in_box else "server"
 
 
 def execution(config: Any, agents: Iterable[str]) -> list[Execution]:

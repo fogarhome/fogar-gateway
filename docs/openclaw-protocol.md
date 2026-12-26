@@ -2118,10 +2118,12 @@ backend: "podman", network: "none"}`:
 other than `all` counts as no sandbox (`non-main` leaves the main session out), and so does one with
 extra host folders (`docker.binds`); `tools.exec.host:
 "gateway"` or a usable `tools.elevated.allowFrom` take the terminal back to the server, and an unknown
-profile counts as full. `tools.byProvider` and per-session overrides are not read.
+profile counts as full. `tools.byProvider` and per-session overrides are not read. Two tools
+are left out on purpose: `terminal`, which cannot open a terminal, only use one an operator opened for
+that session and under the `exec` policy; and `ls`, which lists names without opening files.
 
-`tools.effective` agreed for every green-house agent it could answer for. It is not used: it needs an
-existing session, so a new agent has no answer.
+`tools.effective` agreed for the five green-house agents that had a session. It is not used: without a
+session it has no answer, so it would say nothing of a new agent.
 
 **Not checked:** the third-party `clawd` CLI backend in a sandbox, and a sandbox with network.
 

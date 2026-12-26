@@ -43,6 +43,10 @@ def where(agent=None, tools=None, defaults=None):
     ({"sandbox": BOX, "tools": FULL}, {"elevated": {"allowFrom": {"webchat": ["*"]}}}, ("server", "sandbox")),
     ({"sandbox": BOX, "tools": FULL}, {"elevated": {"enabled": False, "allowFrom": {"webchat": ["*"]}}},
      ("sandbox", "sandbox")),
+    ({"sandbox": BOX}, {"elevated": {"allowFrom": {"webchat": ["*"]}}}, ("server", "sandbox")),
+    # Lo del agente manda sobre lo general, se escriba con `mode` o con `security`.
+    ({"tools": FULL}, {"exec": {"mode": "deny"}}, ("server", "server")),
+    ({"tools": {"exec": {"security": "deny"}}}, {"exec": {"mode": "full"}}, ("none", "server")),
     ({"sandbox": {"mode": "non-main"}, "tools": FULL}, {}, ("server", "server")),
     ({"sandbox": BOX | {"docker": {"binds": ["/home:/casa"]}}, "tools": FULL}, {}, ("server", "server")),
 ])
