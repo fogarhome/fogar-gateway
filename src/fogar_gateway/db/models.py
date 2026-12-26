@@ -429,17 +429,23 @@ class VocabularyCandidateRecord(SQLModel, table=True):
 
 
 class AutomationRecord(SQLModel, table=True):
-    """Un temporizador o un recordatorio (`services/automations.py`). `owner_user_id` NULL = del hogar.
+    """Un temporizador, un recordatorio o un encargo al agente (`order`, `services/orders.py`; siempre de
+    una persona) (`services/automations.py`). `owner_user_id` NULL = del hogar.
     `text` es dato personal: nunca en logs ni en `audit_events`; se borra con su persona y, ya
     terminado, a los 30 días. Una espera guarda `duration_s`; una hora, `local_time` (hora del
     hogar, sin zona) y `days` (`mon,tue`; vacío = una sola vez). `next_at`: cuándo toca o, si ya no
-    está activa, cuándo tocó. `request_key` lleva dentro quién la pide: un reintento no crea dos."""
+    está activa, cuándo tocó. `request_key` lleva dentro quién la pide: un reintento no crea dos.
+
+    De un encargo: `name` (corto, para enseñarlo; también personal), `agent`, `every_h` (cada cuántas
+    horas, en vez de `days`), `options` (JSON), `chat_id` (su chat) y `pause_reason`."""
 
     __tablename__ = "automations"
     __table_args__ = (
         Index("ix_automations_status_next_at", "status", "next_at"),
-        CheckConstraint("kind IN ('timer', 'reminder')", name="ck_automations_kind"),
-        CheckConstraint("status IN ('active', 'ended', 'cancelled')", name="ck_automations_status"),
+        CheckConstraint("kind IN ('timer', 'reminder', 'order')", name="ck_automations_kind"),
+        CheckConstraint(
+            "status IN ('active', 'paused', 'ended', 'cancelled')", name="ck_automations_status"
+        ),
     )
 
     id: str = Field(default_factory=_gen_uuid, primary_key=True)
@@ -462,17 +468,56 @@ class AutomationRecord(SQLModel, table=True):
     request_key: str = Field(unique=True)
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     ended_at: datetime | None = Field(default=None)
+    name: str | None = Field(default=None)
+    agent: str | None = Field(default=None)
+    every_h: int | None = Field(default=None)
+    options: str | None = Field(default=None)
+    chat_id: str | None = Field(default=None, foreign_key="conversations.id", ondelete="SET NULL")
+    pause_reason: str | None = Field(default=None)
+
+
+class AutomationRunRecord(SQLModel, table=True):
+    """Una ejecución de un encargo (`services/orders.py`). `running` se guarda antes de enviar nada: lo
+    que siga así al arrancar no se sabe si llegó a hacerse (`unconfirmed`) y no se repite. `client_id`:
+    el aparato en cuyo nombre corre. Sin textos: el resultado está en su conversación."""
+
+    __tablename__ = "automation_runs"
+    __table_args__ = (
+        UniqueConstraint("automation_id", "due_at", name="uq_automation_runs_due"),
+        Index("ix_automation_runs_status", "status"),
+        CheckConstraint(
+            "status IN ('pending', 'running', 'waiting', 'done', 'failed', 'unconfirmed')",
+            name="ck_automation_runs_status",
+        ),
+    )
+
+    id: str = Field(default_factory=_gen_uuid, primary_key=True)
+    automation_id: str = Field(foreign_key="automations.id", ondelete="CASCADE")
+    conversation_id: str | None = Field(
+        default=None, foreign_key="conversations.id", ondelete="SET NULL"
+    )
+    client_id: str | None = Field(default=None, foreign_key="clients.id", ondelete="SET NULL")
+    status: str = Field(default="pending")
+    resumed: bool = Field(default=False)  # la siguiente vuelta continúa la de antes
+    error: str | None = Field(default=None)  # un código, nunca un texto
+    due_at: datetime
+    deadline_at: datetime  # sin empezar hasta entonces, ya no se lanza; esperando, se cierra
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    ended_at: datetime | None = Field(default=None)
 
 
 class NoticeRecord(SQLModel, table=True):
     """Un aviso guardado hasta que alguien lo ve. `automation_id` + `due_at` son únicos: el mismo
     disparo no avisa dos veces. `target_client_id`: el aparato que suena (NULL = el dispositivo de
-    avisos). La misma privacidad y limpieza que `AutomationRecord`."""
+    avisos). La misma privacidad y limpieza que `AutomationRecord`.
+
+    De un encargo: `run_id`, `outcome` (cómo acabó o qué espera), `sticky` (la tarjeta no se recoge
+    sola), `voice` y, si se lee el resultado, `spoken` (su texto, también personal)."""
 
     __tablename__ = "notices"
     __table_args__ = (
         UniqueConstraint("automation_id", "due_at", name="uq_notices_automation_due"),
-        CheckConstraint("kind IN ('timer', 'reminder')", name="ck_notices_kind"),
+        CheckConstraint("kind IN ('timer', 'reminder', 'order')", name="ck_notices_kind"),
     )
 
     id: str = Field(default_factory=_gen_uuid, primary_key=True)
@@ -497,6 +542,13 @@ class NoticeRecord(SQLModel, table=True):
     seen_by_client_id: str | None = Field(
         default=None, foreign_key="clients.id", ondelete="SET NULL"
     )
+    run_id: str | None = Field(
+        default=None, foreign_key="automation_runs.id", ondelete="SET NULL"
+    )
+    outcome: str | None = Field(default=None)
+    sticky: bool = Field(default=False)
+    voice: str | None = Field(default=None)
+    spoken: str | None = Field(default=None)
 
 
 class GatewayIdentityRecord(SQLModel, table=True):
