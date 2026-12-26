@@ -258,6 +258,11 @@ class HomeAssistantHome:
         for listener in [x for x in self._listeners if x.client_id == client_id]:
             listener.cut()
 
+    def cut_listeners(self) -> None:
+        """Cuts every `/home/ha/stream` now: the server is stopping (`core/server_exit`)."""
+        for listener in list(self._listeners):
+            listener.cut()
+
     # Ciclo de vida del túnel
 
     def tunnel_opened(self, owner: object, ha_version: str | None, send: Sender) -> None:

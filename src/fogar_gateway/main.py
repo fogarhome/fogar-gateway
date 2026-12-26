@@ -37,12 +37,14 @@ from fogar_gateway.api.pairing_routes import admin_router as pairing_admin_route
 from fogar_gateway.api.pairing_routes import public_router as pairing_public_router
 from fogar_gateway.api.role_routes import router as role_router
 from fogar_gateway.api.routes import router as stream_router
+from fogar_gateway.api.system_routes import close_all_state_streams
 from fogar_gateway.api.system_routes import router as system_router
 from fogar_gateway.api.tools_routes import prune_calls_loop
 from fogar_gateway.api.tools_routes import router as tools_router
 from fogar_gateway.api.vocabulary_routes import router as vocabulary_router
 from fogar_gateway.api.web_routes import WEB_DIR, web_available
 from fogar_gateway.api.web_routes import router as web_router
+from fogar_gateway.core import server_exit
 from fogar_gateway.core.body_limit import BodySizeLimitMiddleware
 from fogar_gateway.core.config import settings
 from fogar_gateway.core.logging import configure_logging, pin_websockets_logging
@@ -381,6 +383,17 @@ async def _lifespan_body(app: FastAPI):
     app.state.mdns = _build_mdns(app.state.gateway_id)
     app.state.mdns.start()
 
+    # D1: uvicorn waits for every open response before running the shutdown below, so from the
+    # moment it starts stopping the long-lived streams end now (each one as its own 25 s end).
+    def _end_streams() -> None:
+        close_all_state_streams()
+        events.end_streams()
+        app.state.ha_home.cut_listeners()
+
+    app.state.server_exit = asyncio.create_task(
+        server_exit.watch(_end_streams), name="server-exit-watch"
+    )
+
     try:
         yield
     finally:
@@ -404,6 +417,7 @@ async def _lifespan_body(app: FastAPI):
         app.state.events.close_all()
         # Every step runs even if the lifespan is cancelled; failures go to DEBUG (#221).
         async with Teardown("apagado") as td:
+            await td.cancel(app.state.server_exit, "end of the streams on stopping")
             # 1b. El anuncio mDNS se retira lo primero: el gateway ya no acepta conexiones.
             await td.step(app.state.mdns.aclose(), "anuncio mDNS")
             # 2. Speech providers, then OpenClaw.
