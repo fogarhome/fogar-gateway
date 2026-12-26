@@ -48,6 +48,7 @@ from fogar_gateway.services.channel import (
 )
 from fogar_gateway.services.conversations import Conversation, ConversationService, note_turn_safely
 from fogar_gateway.services.db_client import ClientInactive, ClientNotFound
+from fogar_gateway.services.personal_agents import foreign_and_waiting
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import CONVERSATIONS_WRITE
 from fogar_gateway.services.teardown import Teardown
@@ -77,6 +78,10 @@ class NotAllowed(Exception):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
+
+
+class AgentNotReady(Exception):
+    """El agente propio de la persona aún no está listo: suele ser pasajero."""
 
 
 @dataclass(frozen=True)
@@ -261,6 +266,9 @@ class Orders:
         try:
             try:
                 client = await self._allowed(job)
+            except AgentNotReady:
+                await asyncio.sleep(POLL_S)  # sigue pendiente: se prueba otra vez hasta que pase su turno
+                return
             except NotAllowed as e:
                 await self._end(job.run_id, "failed", e.code, was="pending", pause=e.code)
                 return
@@ -294,6 +302,8 @@ class Orders:
         ):
             raise NotAllowed("not_allowed")
         if not agent_permitted(job.agent, config.allowed_agents, config.denied_agents or ()):
+            if await asyncio.to_thread(_agent_waiting, job.owner_user_id):
+                raise AgentNotReady
             raise NotAllowed("agent_not_allowed")
         return client
 
@@ -388,6 +398,11 @@ def _ids(status: str, expired_at: object = None) -> Sequence[str]:
         if expired_at is not None:
             query = query.where(col(AutomationRunRecord.deadline_at) <= expired_at)
         return session.exec(query.order_by(col(AutomationRunRecord.due_at))).all()
+
+
+def _agent_waiting(user_id: str) -> bool:
+    with Session(get_engine()) as session:
+        return foreign_and_waiting(session, user_id)[1]
 
 
 def _job(run_id: str) -> _Job | None:

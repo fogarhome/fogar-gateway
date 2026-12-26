@@ -497,6 +497,24 @@ async def test_without_access_it_pauses_and_nothing_is_sent(service, orders, age
         assert [n.outcome for n in s.exec(select(NoticeRecord)).all()] == ["paused"]
 
 
+async def test_an_agent_not_ready_yet_waits_instead_of_pausing(service, orders, agent, db, clock, monkeypatch):  # noqa: F811
+    waiting = [True]
+    monkeypatch.setattr(od, "_agent_waiting", lambda user_id: waiting[0])
+    row = await _order(service, in_s=None, every_h=1)
+    with Session(db) as s:
+        _agents(s)
+        s.commit()
+    async with running(orders):
+        await _due(service, clock, hours=1)
+        await asyncio.sleep(0.1)
+        assert _runs(db) == [("pending", None)] and agent.sent == []
+        with Session(db) as s:
+            assert s.get_one(AutomationRecord, row.id).status == "active"
+            s.get_one(MembershipRecord, ("ana", "home")).allowed_agents = None
+            s.commit()
+        await _until(db, "done")
+
+
 # -- esperar permiso --------------------------------------------------------------------
 
 
