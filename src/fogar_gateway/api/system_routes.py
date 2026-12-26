@@ -211,6 +211,44 @@ async def get_agents_execution(request: Request) -> dict:
         raise HTTPException(502, ORCHESTRATOR_ERROR) from None
 
 
+class IsolationSet(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: StrictBool = False
+
+
+def _isolation_error(e: OrchestratorRequestError) -> HTTPException:
+    code = str(e)  # estable
+    return HTTPException(502 if code == ORCHESTRATOR_ERROR else 503, code)
+
+
+@router.get("/orchestrator/isolation", dependencies=[gate("system.orchestrator.isolation.read")])
+async def get_isolation(request: Request) -> dict:
+    """Los tres ajustes de todo OpenClaw que separan a los agentes entre sí: el de ahora (`null` = sin
+    poner) y el que Fogar propone. No cambia nada."""
+    try:
+        return {"settings": await request.app.state.agent_setup.isolation()}
+    except OrchestratorRequestError as e:
+        raise _isolation_error(e) from None
+
+
+@router.post("/orchestrator/isolation")
+async def set_isolation(
+    body: IsolationSet,
+    request: Request,
+    decision: Decision = gate("system.orchestrator.isolation.set"),
+    actor: Actor = Depends(current_actor),
+) -> dict:
+    """Pone los tres, con `confirm: true` y apuntado ANTES (sin fila no se cambia nada)."""
+    if not body.confirm:
+        raise confirmation_required()
+    await audit_required(actor, decision, resource_type="orchestrator_isolation")
+    try:
+        return {"settings": await request.app.state.agent_setup.isolate()}
+    except OrchestratorRequestError as e:
+        raise _isolation_error(e) from None
+
+
 # ---------------------------------------------------------------------------
 # El plugin Fogar de OpenClaw — versiones e instalación (services/plugin_updates.py)
 # ---------------------------------------------------------------------------

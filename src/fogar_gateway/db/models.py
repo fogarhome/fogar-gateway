@@ -123,6 +123,9 @@ class PersonalAgentRecord(SQLModel, table=True):
     user_id: str | None = Field(default=None, foreign_key="users.id", index=True, ondelete="SET NULL")
     # `pending`: reservado, aún sin comprobar en OpenClaw. Mientras no tenga otro listo, su persona no habla.
     state: str = Field(default="pending")
+    model: str | None = Field(default=None)  # NULL = el que tenga OpenClaw por defecto al crearlo
+    reason: str | None = Field(default=None)  # por qué está parado (`personal_agents.STOPPED`)
+    write_started_at: datetime | None = Field(default=None)  # NULL = nunca se escribió en OpenClaw
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 

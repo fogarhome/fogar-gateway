@@ -115,8 +115,8 @@ against a server outside the schema.
 **No per-agent `tools` field is included.** There is currently no known API method that
 returns an agent's *resolved* tool list. `config.get` with no params returns the entire raw
 `openclaw.json` (`operator.read` in 2026.10.5, see "Method → scope" below; the gateway asks for
-read, write and admin since 2026-11-13, see "Device identity, pairing and `operator.admin`", but
-calls neither `config.get` nor any admin method), including `agents.list[].tools.allow`/`.deny` — but that's the config-level
+read, write and admin since 2026-11-13, see "Device identity, pairing and `operator.admin`", and
+since 2026-12-26 calls `config.get` and, for a person's own agent, `config.patch`), including `agents.list[].tools.allow`/`.deny` — but that's the config-level
 allow/deny, not the resolved set after profile expansion. The only reliable way found so far:
 ask the agent to do something and watch for `session.tool` events (below).
 
@@ -800,8 +800,8 @@ and in the reference client `@openclaw/gateway-client@2026.8.1`; the local admin
 **Who the gateway is.** `connect` declares `client.id: "gateway-client"`, `client.mode: "backend"`,
 `role: "operator"`. That id/mode is also the default of OpenClaw's own reference client for external
 apps (`@openclaw/gateway-client`, only in its code, not its docs), so it stays. Since this date the
-gateway asks for `scopes: ["operator.read", "operator.write", "operator.admin"]` (no feature calls
-an admin method yet) and signs every `connect` with a device identity.
+gateway asks for `scopes: ["operator.read", "operator.write", "operator.admin"]` (the only
+admin method is `config.patch`, see "Creating an agent already closed") and signs every `connect` with a device identity.
 
 **Local trust path (same host).** With `gateway-client`/`backend` on a loopback connection
 authenticated by the shared token (`resolvePairingLocality` → `direct_local` or
@@ -1809,9 +1809,8 @@ has, as gateway methods the plugin registers. The gateway is the only caller; th
 `services/tools/plugin_link.py` (`PluginLink`) and `OpenClawClient.request()`.
 
 **Scope.** All four methods are registered with `scope: "operator.write"`, which the gateway's
-connection already holds (it asks for read, write and admin). The gateway calls nothing
-`operator.admin`: `request()` accepts `READ_METHODS` (`sessions.list`, `chat.history`) and
-`PLUGIN_METHODS` (the four below) and refuses anything else with a `ValueError`.
+connection already holds (it asks for read, write and admin). `request()`
+accepts them (`PLUGIN_METHODS`) next to its other closed lists and refuses anything else with a `ValueError`.
 
 | Method | Params | Result |
 |---|---|---|
@@ -2099,8 +2098,8 @@ conversation. "Reached" = the secret, the other session's row or the message got
 
 `config.get {}` (`operator.read`) answers `{config, hash, …}` with the secrets redacted. The gateway
 reads it for `GET /system/orchestrator/agents` and returns only two places per agent
-(`services/openclaw/execution.py`); the configuration never reaches a log or a client. It writes
-nothing: no `config.patch`.
+(`services/openclaw/execution.py`); the configuration never reaches a log or a client. What it
+writes is in "Creating an agent already closed".
 
 **Run** with a throwaway OpenClaw, `claude-cli` and rootless Podman 4.9.3, `sandbox: {mode: "all",
 backend: "podman", network: "none"}`:
@@ -2129,7 +2128,8 @@ session it has no answer, so it would say nothing of a new agent.
 
 ## Creating an agent already closed (2026-12-26, server 2026.12.18)
 
-**Run** against a throwaway OpenClaw with `claude-cli` and a scripted model. The gateway does none of this yet.
+**Run** against a throwaway OpenClaw with `claude-cli` and a scripted model. The gateway does it in
+`services/agent_setup.py`, with the changes of `services/openclaw/closed_agents.py`.
 
 - `config.get` answers in full to a client with `operator.write`/`admin`; with `operator.read` alone (what
   `openclaw gateway call` asks for) `sessions`, `agentToAgent`, `elevated` and `sandbox` are missing.
@@ -2143,11 +2143,21 @@ session it has no answer, so it would say nothing of a new agent.
   listed 61 tools where the model was offered 68: good to confirm an absence, not as the exact list.
 - Denying terminal and files left it with web search and fetch only; every forced call failed, native
   Claude tools included.
+- `config.get` has `configRevisionHash` and `appliedConfigHash`: equal once the change is applied. Every
+  change also sends the event `config.changed`.
+- `config.patch` with `null` removes a key; `allow` and `alsoAllow` in the same block are refused.
+  `agents.entries` cannot be empty, and adding an agent does not change `defaultId`.
+- Right after starting, `sessions.create` and `tools.effective` answer `UNAVAILABLE` for some seconds.
+  Repeating `sessions.create` with the same key is fine.
+- **Run** through the gateway itself: signup, repeated name, OpenClaw stopped and back, an agent opened by
+  hand and closed again, and the three settings.
 - **Not checked:** the `clawd` backend, the Fogar tools in such an agent, memory with an index, and an
   OpenClaw on another machine.
 
 ## Change log of this file
 
+- **2026-12-26**: the gateway creates closed agents with `config.patch`; applied hashes, `null`, start-up
+  `UNAVAILABLE` and `config.changed`, seen on 2026.12.18.
 - **2026-12-26**: "Creating an agent already closed": `config.patch`, `agents.create` and
   `tools.effective`, tried on 2026.12.18.
 - **2026-12-26**: "Where an agent runs its commands": `config.get`, sandboxes with `claude-cli` tried on

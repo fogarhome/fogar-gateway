@@ -7,8 +7,8 @@ import type { GatewayState, PluginJob, PluginOverview } from '@/api/types'
 import { useLiveStore } from '@/stores/live'
 
 vi.mock('@/api/plugin', () => ({ getPlugin: vi.fn(), checkPlugin: vi.fn(), installPlugin: vi.fn() }))
-vi.mock('@/api/admin', () => ({ getAgentsExecution: vi.fn() }))
-const getAgentsExecution = vi.mocked((await import('@/api/admin')).getAgentsExecution)
+vi.mock('@/api/admin', () => ({ getAgentsExecution: vi.fn(), getIsolation: vi.fn(), setIsolation: vi.fn() }))
+const { getAgentsExecution, getIsolation, setIsolation } = vi.mocked(await import('@/api/admin'))
 const api = await import('@/api/plugin')
 const getPlugin = vi.mocked(api.getPlugin)
 const checkPlugin = vi.mocked(api.checkPlugin)
@@ -57,7 +57,14 @@ const tick = async () => {
 const texto = (el: Element, id: string) => el.querySelector(`[data-testid="${id}"]`)?.textContent?.replace(/\s+/g, ' ').trim()
 const click = (el: Element | null | undefined) => (el as HTMLElement).click()
 
+const AJUSTES = [
+  { key: 'tools.sessions.visibility', current: 'agent', proposed: 'self' },
+  { key: 'tools.agentToAgent.enabled', current: null, proposed: false },
+  { key: 'tools.elevated.enabled', current: false, proposed: false },
+]
 beforeEach(() => {
+  setIsolation.mockReset()
+  getIsolation.mockResolvedValue(AJUSTES)
   apps.splice(0).forEach((a) => a.unmount())
   document.body.innerHTML = ''
   vi.clearAllMocks()
@@ -244,5 +251,26 @@ describe('OrquestadorView: dónde ejecuta cada agente', () => {
     click([...el.querySelectorAll('button')].find((b) => b.textContent?.includes('Reintentar')))
     await tick()
     expect(texto(el, 'agentes')).toBe('devEn una caja')
+  })
+})
+
+describe('Separar a los agentes', () => {
+  it('enseña los tres y no cambia nada hasta confirmar', async () => {
+    setIsolation.mockResolvedValue(AJUSTES.map((a) => ({ ...a, current: a.proposed })))
+    const { el } = await mount()
+    expect(texto(el, 'aislar')).toBe('Leer otras conversacionesAbiertoHablar con otros agentesSin cerrar (lo que traiga OpenClaw)Salir de su cajaCerrado')
+    const boton = (t: string) => [...document.querySelectorAll('button')].filter((b) => b.textContent?.trim() === t).at(-1)
+    click(el.querySelector('[data-testid=separar]'))
+    await tick()
+    expect(document.body.textContent).toContain('tampoco los tuyos')
+    click(boton('Cancelar'))
+    await tick()
+    expect(setIsolation).not.toHaveBeenCalled()
+    click(el.querySelector('[data-testid=separar]'))
+    await tick()
+    click(boton('Cerrar los tres'))
+    await tick()
+    expect(setIsolation).toHaveBeenCalledOnce()
+    expect(el.textContent).toContain('Los tres están cerrados.')
   })
 })

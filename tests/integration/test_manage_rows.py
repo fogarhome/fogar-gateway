@@ -10,7 +10,7 @@ import httpx
 import pytest
 from sqlmodel import Session, select
 
-from fogar_gateway.db.models import AuditEventRecord, DeviceProfileRecord
+from fogar_gateway.db.models import AuditEventRecord, DeviceProfileRecord, PersonalAgentRecord
 from fogar_gateway.services.plugin_updates import PluginUpdates
 from fogar_gateway.services.reconnection import ConnectionState, ServiceStatus
 from tests.integration.test_auth import PASSWORD, _add_user
@@ -68,6 +68,10 @@ PROBES = {
     "POST /system/restart": lambda c, h, x: c.post("/system/restart", headers=h),
     "POST /system/orchestrator/plugin/install": lambda c, h, x: c.post(
         "/system/orchestrator/plugin/install", json={"version": "0.3.0", "confirm": True}, headers=h),
+    "POST /system/orchestrator/isolation": lambda c, h, x: c.post(
+        "/system/orchestrator/isolation", json={"confirm": True}, headers=h),
+    "POST /home/users/{user_id}/agent/retry": lambda c, h, x: c.post(
+        f"/home/users/{x['with_agent']}/agent/retry", headers=h),
     "PUT /home/devices/{client_id}/profiles/{profile_id}": lambda c, h, x: c.put(
         f"/home/devices/{x['device']}/profiles/tv:ana", json={"user_id": x["user"]}, headers=h),
     "PUT /home/devices/{client_id}/tools/{tool}": lambda c, h, x: c.put(
@@ -138,8 +142,13 @@ def context(client, owner, ready, db_engine, mock_registry, admin_headers, confi
         "/homes/home/vocabulary/replacements", json={"from": "mine", "to": "main"}, headers=owner
     ).json()["id"]
     role = client.post("/home/roles", json={"name": "Rol", "permissions": ["chat"]}, headers=owner).json()["id"]
+    monkeypatch.setattr(client.app.state.agent_setup, "isolate", AsyncMock(return_value=[]))
+    with_agent = _add_user(db_engine, "con-agente")
+    with Session(db_engine) as s:
+        s.add(PersonalAgentRecord(agent_id="suyo", user_id=with_agent, reason="agent_changed"))
+        s.commit()
     return {
-        "role": role, "device": device, "pairing": pairing, "machine": admin_headers, "etag": etag,
+        "with_agent": with_agent, "role": role, "device": device, "pairing": pairing, "machine": admin_headers, "etag": etag,
         "user": _add_user(db_engine, "otra"), "term": term, "rule": rule,
     }
 

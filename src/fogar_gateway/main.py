@@ -4,6 +4,7 @@ import math
 import socket
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from functools import partial
 
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
@@ -27,6 +28,7 @@ from fogar_gateway.api.ha_control_routes import router as ha_control_router
 from fogar_gateway.api.ha_home_routes import router as ha_home_router
 from fogar_gateway.api.ha_routes import router as ha_router
 from fogar_gateway.api.health_routes import router as health_router
+from fogar_gateway.api.home_routes import close_person_events
 from fogar_gateway.api.home_routes import router as home_router
 from fogar_gateway.api.link_routes import router as link_router
 from fogar_gateway.api.openai_routes import router as openai_router
@@ -61,6 +63,7 @@ from fogar_gateway.db.database import (
 )
 from fogar_gateway.models.schemas import PROTOCOL_VERSION
 from fogar_gateway.services import device_feed, reminder_tools
+from fogar_gateway.services.agent_setup import AgentSetup
 from fogar_gateway.services.approvals import Approvals
 from fogar_gateway.services.audit import AuditUnavailable, prune_audit_loop
 from fogar_gateway.services.auth import LoginLimiter
@@ -348,7 +351,12 @@ async def _lifespan_body(app: FastAPI):
         channel_hub.reconnected()
         tool_link.on_reconnected()
         channel_hub.spawn(approvals.backfill(), "approvals-backfill")
+        app.state.agent_setup.poke()
 
+    # El agente propio de cada persona: lo crea cerrado en OpenClaw y vigila que siga así.
+    app.state.agent_setup = AgentSetup(openclaw, partial(close_person_events, app))
+    dispatcher.on_config_changed = app.state.agent_setup.poke
+    app.state.agent_setup_task = asyncio.create_task(app.state.agent_setup.run(), name="agent-setup")
     openclaw.on_connected = _openclaw_connected
     app.state.tool_catalog = tool_catalog
     app.state.tool_calls = tool_calls
@@ -386,6 +394,7 @@ async def _lifespan_body(app: FastAPI):
         app.state.ha_home.on_ready_change = None
         conversations.index.on_change = None
         dispatcher.on_sessions_changed = None
+        dispatcher.on_config_changed = None
         group_changes.close()
         stt.on_state_change = None
         tts.on_state_change = None
@@ -410,6 +419,7 @@ async def _lifespan_body(app: FastAPI):
             await td.cancel(app.state.vocabulary_prune, "caducidad del vocabulario")
             await td.step(app.state.vocabulary_pairing.aclose(), "aprendizaje del vocabulario")
             await td.step(candidates_client.aclose(), "cliente de candidatos del transcriptor")
+            await td.cancel(app.state.agent_setup_task, "agentes propios")
             await td.cancel(app.state.plugin_check, "consulta de versiones del plugin")
             await td.step(plugin_updates.aclose(), "instalación del plugin Fogar")
             # Antes que OpenClaw: sus llamadas en vuelo se cierran y se registran.

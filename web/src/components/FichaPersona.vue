@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { createUser, deleteClient, deleteUser, setUserPassword, updateUser } from '@/api/admin'
-import type { AgentExecution, ClientResponse, UserInput, UserRow } from '@/api/types'
+import { computed, onMounted, ref, watch } from 'vue'
+import { createUser, deleteClient, deleteUser, getAgentModels, retryAgent, setUserPassword, updateUser } from '@/api/admin'
+import { ApiError } from '@/api/http'
+import type { AgentExecution, AgentModels, ClientResponse, UserInput, UserRow } from '@/api/types'
+import { estadoPropio } from '@/lib/agentePropio'
 import { dondeEjecuta } from '@/lib/ejecucion'
 import { comoRol, diferencia, enumerar, intentar, puede, rolDe, type Yo } from '@/lib/roles'
 import { useSessionStore } from '@/stores/session'
@@ -10,6 +12,7 @@ import BarraGuardar from './BarraGuardar.vue'
 import FgBoton from './FgBoton.vue'
 import FgCampo from './FgCampo.vue'
 import FgConfirmar from './FgConfirmar.vue'
+import FgEstado from './FgEstado.vue'
 
 // Una persona (sin `persona`, el alta). Nada se guarda hasta «Guardar», que dice antes qué cambia.
 const props = defineProps<{
@@ -37,6 +40,22 @@ const rol = ref(props.rolInicial ?? (antes ? rolDe(antes) : 'member'))
 const susAgentes = ref<string[] | null | undefined>(antes ? antes.allowed_agents : undefined)
 const suAgente = ref<string | null>(antes?.agent ?? null)
 const ocupado = ref(false)
+// Al dar de alta: un agente nuevo, cerrado, que crea Fogar (lo recomendado), o de los que ya hay.
+const propio = ref(!antes)
+const nombreAgente = ref('')
+const pideNombre = ref(false) // el suyo ya existía en OpenClaw: que elija otro
+const modelos = ref<AgentModels>({ default: null, models: [] })
+const modelo = ref<string | null>(null)
+onMounted(async () => {
+  if (antes) return
+  try {
+    modelos.value = await getAgentModels()
+    modelo.value = modelos.value.default
+  } catch {
+    // Sin OpenClaw no hay entre qué elegir: el agente se creará con el modelo que tenga por defecto.
+  }
+})
+const conPropio = computed(() => !antes && propio.value && rol.value !== 'owner')
 
 const cambiaRol = computed(() => !antes || rol.value !== rolDe(antes))
 const roles = computed(() => {
@@ -57,7 +76,10 @@ const cambio = computed<UserInput>(() => {
   const c: UserInput = {}
   if (nombre.value.trim() !== (antes?.display_name ?? '')) c.display_name = nombre.value.trim()
   if (cambiaRol.value && r) Object.assign(c, comoRol(r))
-  if (rol.value !== 'owner' && (!antes || JSON.stringify([susAgentes.value, suAgente.value]) !== JSON.stringify([antes.allowed_agents, antes.agent]))) {
+  if (conPropio.value) {
+    const id = nombreAgente.value.trim()
+    c.own_agent = { ...(id && { id }), ...(modelo.value && { model: modelo.value }) }
+  } else if (rol.value !== 'owner' && (!antes || JSON.stringify([susAgentes.value, suAgente.value]) !== JSON.stringify([antes.allowed_agents, antes.agent]))) {
     c.allowed_agents = susAgentes.value
     if (susAgentes.value) c.agent = suAgente.value
   } else if (!antes) c.allowed_agents = null
@@ -70,7 +92,8 @@ const falta = computed(() => {
       !nombre.value.trim() && 'el nombre',
       !antes && !/^[\w.-]+$/.test(usuario.value.trim()) && 'un usuario con letras sin acentos, cifras, punto o guion',
       !antes && clave.value.length < 8 && 'una contraseña de 8 caracteres o más',
-      rol.value !== 'owner' && sinAgentes,
+      rol.value !== 'owner' && !conPropio.value && sinAgentes,
+      conPropio.value && pideNombre.value && !/^[A-Za-z0-9][\w-]*$/.test(nombreAgente.value.trim()) && 'otro nombre para su agente',
     ].filter((x) => typeof x === 'string' && x !== '') as string[],
   )
 })
@@ -95,9 +118,16 @@ async function guardar(): Promise<void> {
   let id = antes?.id
   const mandar = async () => {
     if (antes) await updateUser(antes.id, cambio.value)
-    else id = (await createUser({ username: usuario.value.trim(), password: clave.value, ...cambio.value })).id
+    else {
+      try {
+        id = (await createUser({ username: usuario.value.trim(), password: clave.value, ...cambio.value })).id
+      } catch (e) {
+        if (e instanceof ApiError && e.message === 'agent_name_taken') pideNombre.value = true
+        throw e
+      }
+    }
   }
-  if (await intentar(ocupado, mandar, antes ? 'Guardado' : `${nombre.value.trim()} ya puede entrar`)) emit('guardado', id!)
+  if (await intentar(ocupado, mandar, antes ? 'Guardado' : `${nombre.value.trim()} ya puede entrar${conPropio.value ? '; preparo su agente' : ''}`)) emit('guardado', id!)
 }
 
 // Lo que se hace al momento, sin pasar por «Guardar».
@@ -107,6 +137,9 @@ async function cambiarClave(): Promise<void> {
 }
 async function activar(si: boolean): Promise<void> {
   if (await intentar(ocupado, () => updateUser(antes!.id, { is_active: si }), si ? 'Ya puede entrar otra vez' : 'Ya no puede entrar')) emit('cambiado')
+}
+async function reintentar(): Promise<void> {
+  if (await intentar(ocupado, () => retryAgent(antes!.id), 'En ello')) emit('cambiado')
 }
 const pide = ref<{ aparato?: ClientResponse } | null>(null)
 async function confirmar(): Promise<void> {
@@ -149,8 +182,32 @@ async function confirmar(): Promise<void> {
       <div v-if="persona && yo.rol(rol)"><FgBoton tam="sm" @click="emit('rol', rol)">Ver este rol</FgBoton></div>
     </section>
 
+    <section v-if="persona?.own_agent" data-testid="agente-propio">
+      <h3>Su agente</h3>
+      <p>«{{ persona.own_agent.id }}», solo suyo y sin terminal</p>
+      <p aria-live="polite"><FgEstado v-bind="estadoPropio(persona.own_agent)" /></p>
+      <div v-if="toca && !soy && persona.own_agent.reason">
+        <FgBoton tam="sm" :ocupado="ocupado" @click="reintentar">{{ persona.own_agent.reason === 'agent_changed' ? 'Volver a cerrarlo' : 'Reintentar' }}</FgBoton>
+      </div>
+    </section>
+    <fieldset v-else-if="!persona && rol !== 'owner'" class="agente">
+      <legend>Agente</legend>
+      <label class="opcion"><input v-model="propio" type="radio" name="agente" :value="true" />Uno propio, sin terminal (recomendado)</label>
+      <label class="opcion"><input v-model="propio" type="radio" name="agente" :value="false" />Elegir entre los que hay</label>
+      <template v-if="propio">
+        <p class="fg-meta">Fogar lo crea en OpenClaw solo para esta persona: busca en Internet y usa la casa y los aparatos, pero no ejecuta órdenes ni toca archivos.</p>
+        <FgCampo v-if="pideNombre" v-model="nombreAgente" etiqueta="Nombre de su agente" pista="Letras sin acentos, cifras o guiones." />
+        <label v-if="modelos.models.length > 1" class="campo">
+          Modelo
+          <select v-model="modelo" data-testid="modelo">
+            <option v-for="m in modelos.models" :key="m" :value="m">{{ m }}</option>
+          </select>
+        </label>
+      </template>
+    </fieldset>
+
     <AgentesPersona
-      v-if="rol !== 'owner' && !soy && toca"
+      v-if="rol !== 'owner' && !soy && toca && !persona?.own_agent && !conPropio"
       v-model:agentes="susAgentes"
       v-model:atiende="suAgente"
       :disponibles="agentes"

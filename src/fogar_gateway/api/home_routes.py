@@ -94,6 +94,7 @@ from fogar_gateway.models.admin_schemas import (
     UserUpdate,
 )
 from fogar_gateway.services import device_feed
+from fogar_gateway.services.agent_setup import AGENT_CHANGED, NameTaken
 from fogar_gateway.services.audit import add_audit, audit, audit_sync, list_events
 from fogar_gateway.services.auth import hash_key, hash_password, new_key
 from fogar_gateway.services.authz import ACTIONS, Actor, Decision, Resource, safe_authorize
@@ -107,7 +108,17 @@ from fogar_gateway.services.notify_device import (
     home_device_ok,
     shown_choice,
 )
-from fogar_gateway.services.personal_agents import foreign_and_waiting
+from fogar_gateway.services.openclaw.client import OrchestratorRequestError
+from fogar_gateway.services.openclaw.failures import ORCHESTRATOR_ERROR
+from fogar_gateway.services.personal_agents import (
+    NAME_TAKEN,
+    PENDING,
+    AgentTaken,
+    foreign_and_waiting,
+    id_for,
+    of_person,
+    reserve,
+)
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.roles import permissions_of
 from fogar_gateway.services.schedule import is_timezone
@@ -149,6 +160,13 @@ def _scopes_delta(old: frozenset[str], new: frozenset[str]) -> dict[str, str]:
 router = APIRouter(prefix="/home", dependencies=[Depends(require_scope(HOME_READ))])
 
 
+class OwnAgentState(BaseModel):
+    id: str
+    state: str  # pending | ready
+    reason: str | None  # por qué está parado (`services/agent_setup.py`); null = en ello, o listo
+    model: str | None
+
+
 class UserResponse(BaseModel):
     id: str
     username: str
@@ -162,6 +180,7 @@ class UserResponse(BaseModel):
     created_at: datetime
     effective_agent: str | None = None  # solo en la lista
     agent_shared: bool | None = None  # solo en la lista
+    own_agent: OwnAgentState | None = None  # el que Fogar creó para esta persona
 
 
 def _agents_of(m: MembershipRecord) -> list[str] | None:
@@ -219,7 +238,12 @@ def beyond(actor: Actor, reach: Reach) -> bool:
 
 
 def _reach_of(session: Session, m: MembershipRecord) -> Reach:
-    return Reach(m.role, m.role_id, _agents_of(m), permissions_of(session, m))
+    # Su agente propio no es poder de nadie más: quien tiene unos pocos agentes puede gestionar igual a
+    # quien solo tiene el suyo.
+    agents, own = _agents_of(m), of_person(session, m.user_id)
+    if agents is not None and own is not None:
+        agents = [a for a in agents if a.lower() != own.agent_id]
+    return Reach(m.role, m.role_id, agents, permissions_of(session, m))
 
 
 def deny(
@@ -297,11 +321,23 @@ def _agents_text(agents: list[str] | None) -> str:
     return "*" if agents is None else ",".join(sorted(agents))
 
 
-def _view(user: UserRecord, m: MembershipRecord) -> UserResponse:
+def _view(session: Session, user: UserRecord, m: MembershipRecord) -> UserResponse:
+    own = of_person(session, user.id)
     return UserResponse(
         id=user.id, username=user.username, display_name=user.display_name, role=m.role,
         role_id=m.role_id, agent=m.agent, allowed_agents=_agents_of(m), is_active=user.is_active, created_at=user.created_at,
+        own_agent=None if own is None else OwnAgentState(
+            id=own.agent_id, state=own.state, reason=own.reason, model=own.model),
     )
+
+
+def _only_its_own(session: Session, m: MembershipRecord) -> None:
+    """422 si a quien tiene un agente propio, sin terminal, se le daría además otro: «sin terminal» vale
+    para todos los suyos.
+    shortcut: ningún otro, tampoco uno cerrado; para dejar pasar esos habría que vigilarlos también."""
+    own = of_person(session, m.user_id)
+    if own is not None and (m.role == OWNER or m.agent != own.agent_id or _agents_of(m) != [own.agent_id]):
+        raise HTTPException(status_code=422, detail="own_agent_only")
 
 
 def _fallback_agent(home: HomeRecord | None, gateway_info: Any) -> str:
@@ -380,8 +416,8 @@ def list_users(request: Request) -> list[UserResponse]:
         ).all()
         home = session.get(HomeRecord, DEFAULT_HOME_ID)
         names = {r.id: r.name for r in session.exec(select(RoleRecord)).all()}
+        views = [_view(session, u, m) for u, m in rows]
     fallback = _fallback_agent(home, request.app.state.openclaw.gateway_info)
-    views = [_view(u, m) for u, m in rows]
     effective = [(m.agent or fallback).lower() for _, m in rows]
     for view, agent in zip(views, effective, strict=True):
         view.effective_agent = agent
@@ -394,13 +430,32 @@ def list_users(request: Request) -> list[UserResponse]:
     "/users", response_model=UserResponse, status_code=status.HTTP_201_CREATED,
     dependencies=[gate("home.users.create")],
 )
-def create_user(body: UserCreate, actor: Actor = Depends(current_actor)) -> UserResponse:
+async def create_user(
+    body: UserCreate, request: Request, actor: Actor = Depends(current_actor)
+) -> UserResponse:
+    """Con `own_agent`, la persona queda dada de alta y su agente `pending`: se crea en OpenClaw aparte
+    (`services/agent_setup.py`) y hasta que esté `ready` no puede hablar."""
+    if body.own_agent is None:
+        return await asyncio.to_thread(_create, body, actor)
+    agent_id = (body.own_agent.id or id_for(body.username)).lower()
+    setup = request.app.state.agent_setup
+    try:
+        await setup.check_free(agent_id)
+    except NameTaken:
+        raise HTTPException(status_code=409, detail="agent_name_taken") from None
+    view = await asyncio.to_thread(_create, body, actor, agent_id)
+    setup.poke()
+    return view
+
+
+def _create(body: UserCreate, actor: Actor, own: str | None = None) -> UserResponse:
     # Dar el rol de dueño: solo un dueño o la máquina (`owner_required`, 403 `owner_only`).
     decision = check(
         actor, ACTIONS["home.users.create"], Resource("person", None, owner=body.role == OWNER)
     )
-    _check_person_agents(body.role, body.agent, body.allowed_agents)
-    if more_agents(actor, body.allowed_agents):
+    agent, allowed = (own, [own]) if own is not None else (body.agent, body.allowed_agents)
+    _check_person_agents(body.role, agent, allowed)
+    if own is None and more_agents(actor, allowed):
         raise deny(actor, decision, "agents_not_yours", "person", None)
     with Session(get_engine()) as session:
         given = _role_given(session, actor, decision, body.role, body.role_id, None)
@@ -408,7 +463,8 @@ def create_user(body: UserCreate, actor: Actor = Depends(current_actor)) -> User
     with Session(get_engine()) as session:
         write_lock(session)
         _same_role(session, body.role, body.role_id, given)
-        _not_someone_elses(session, None, body.agent, *(body.allowed_agents or ()))
+        if own is None:
+            _not_someone_elses(session, None, agent, *(allowed or ()))
         user = UserRecord(
             username=body.username, display_name=body.display_name, password_hash=password_hash
         )
@@ -418,17 +474,23 @@ def create_user(body: UserCreate, actor: Actor = Depends(current_actor)) -> User
         except IntegrityError:
             session.rollback()
             raise HTTPException(status_code=409, detail="username_taken") from None
+        if own is not None:
+            try:
+                reserve(session, own, user.id, body.own_agent.model if body.own_agent else None)
+            except AgentTaken:
+                session.rollback()
+                raise HTTPException(status_code=409, detail="agent_name_taken") from None
         membership = MembershipRecord(
-            user_id=user.id, home_id=DEFAULT_HOME_ID, role=body.role, role_id=body.role_id, agent=body.agent,
-            allowed_agents=None if body.allowed_agents is None else json.dumps(body.allowed_agents),
+            user_id=user.id, home_id=DEFAULT_HOME_ID, role=body.role, role_id=body.role_id, agent=agent,
+            allowed_agents=None if allowed is None else json.dumps(allowed),
         )
         session.add(membership)
         add_audit(session, actor, decision, resource_type="person", resource_id=user.id,
-                  detail={"role": body.role, "role_id": body.role_id, "agents": _agents_text(body.allowed_agents)})
+                  detail={"role": body.role, "role_id": body.role_id, "agents": _agents_text(allowed)})
         session.commit()
         session.refresh(user)
         session.refresh(membership)
-        return _view(user, membership)
+        return _view(session, user, membership)
 
 
 def _role_permissions(session: Session, role: str, role_id: str | None) -> frozenset[str]:
@@ -529,6 +591,8 @@ def _update(
             m.allowed_agents = None if agents is None else json.dumps(agents)
         elif "agent" in patch or role_changed:
             _check_person_agents(m.role, m.agent, _agents_of(m))
+        if {"agent", "allowed_agents"} & set(patch) or role_changed:
+            _only_its_own(session, m)
         session.add(user)
         session.add(m)
         add_audit(session, actor, decision, resource_type="person", resource_id=user_id, detail=delta)
@@ -537,7 +601,7 @@ def _update(
         session.refresh(m)
         deactivated = patch.get("is_active") is False
         cut = _device_ids(session, user_id) if deactivated or role_changed or agents_changed else []
-        return _view(user, m), cut, deactivated
+        return _view(session, user, m), cut, deactivated
 
 
 @router.patch(
@@ -599,6 +663,13 @@ def _delete(user_id: str, actor: Actor) -> tuple[list[str], list[str]]:
             clear_notify_device(session, device_id)
         add_audit(session, actor, decision, resource_type="person", resource_id=user_id,
                   detail={"was_role": m.role, "was_role_id": m.role_id})
+        # Su agente propio sigue reservado, de nadie, mientras exista en OpenClaw; si no llegó a
+        # crearse (o resultó ser ajeno), se suelta el nombre.
+        own = of_person(session, user_id)
+        if own is not None and own.state == PENDING and (
+            own.write_started_at is None or own.reason == NAME_TAKEN
+        ):
+            session.delete(own)
         # ON DELETE CASCADE: sus conversaciones privadas, su pertenencia y sus dispositivos.
         session.delete(user)
         session.commit()
@@ -621,6 +692,51 @@ async def delete_user(
     conversations = getattr(request.app.state, "conversations", None)
     if conversations is not None:
         await conversations.load()  # el índice de push ya no debe ver las que se fueron
+
+
+@router.get("/users/agent-models", dependencies=[gate("home.users.agent.models")])
+async def get_agent_models(request: Request) -> dict[str, Any]:
+    """Los modelos que este OpenClaw ya usa, para el agente propio de una persona nueva."""
+    try:
+        return await request.app.state.agent_setup.models()
+    except OrchestratorRequestError as e:
+        code = str(e)  # estable
+        raise HTTPException(502 if code == ORCHESTRATOR_ERROR else 503, code) from None
+
+
+def _retry_agent(user_id: str, actor: Actor) -> tuple[UserResponse, str | None]:
+    with Session(get_engine()) as session:
+        user, m = _get(session, user_id)
+        seen = _reach_of(session, m)
+        decision = check(
+            actor, ACTIONS["home.users.agent.retry"],
+            Resource("person", user_id, owner=m.role == OWNER, beyond=beyond(actor, seen)),
+        )
+        _lock_person(session, user_id, seen)
+        own = of_person(session, user_id)
+        if own is None:
+            raise HTTPException(status_code=404, detail="no_own_agent")
+        was = own.reason
+        if own.state == PENDING:
+            own.reason = None
+            session.add(own)
+        add_audit(session, actor, decision, resource_type="agent", resource_id=own.agent_id, outcome=was)
+        session.commit()
+        return _view(session, user, m), was
+
+
+@router.post(
+    "/users/{user_id}/agent/retry", response_model=UserResponse, status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[gate("home.users.agent.retry")],
+)
+async def retry_agent(
+    user_id: str, request: Request, actor: Actor = Depends(current_actor)
+) -> UserResponse:
+    """Vuelve a intentar crear su agente propio o, si alguien lo abrió en OpenClaw, lo vuelve a cerrar."""
+    view, was = await asyncio.to_thread(_retry_agent, user_id, actor)
+    if view.own_agent is not None:
+        request.app.state.agent_setup.retry(view.own_agent.id, close=was == AGENT_CHANGED)
+    return view
 
 
 # ── El hogar ──────────────────────────────────────────────────────────────────
@@ -1254,6 +1370,16 @@ def close_client_events(app: FastAPI, client_id: str) -> None:
     system_routes.close_state_streams(client_id)
     # #480: reconecta y vuelve a declarar su catálogo; entre medias, la gracia.
     tools_routes.mark_disconnected(app, client_id)
+
+
+async def close_person_events(app: FastAPI, user_id: str) -> None:
+    """Rehace lo abierto de esa persona: su agente propio está listo, o ha dejado de estarlo."""
+    def ids() -> list[str]:
+        with Session(get_engine()) as session:
+            return _device_ids(session, user_id)
+
+    for device_id in await asyncio.to_thread(ids):
+        close_client_events(app, device_id)
 
 
 def _retire_client_record(client_id: str, actor: Actor) -> bool:

@@ -3,10 +3,12 @@ import { api } from './http'
 import type {
   AccessInfo,
   AgentExecution,
+  AgentModels,
   ClientInput,
   Home,
   Me,
   MyDevice,
+  IsolationSetting,
   UserInput,
   UserRow,
   RoleRow,
@@ -102,6 +104,12 @@ export const createConversation = (agent: string | null) =>
 // Personas y hogar (4.0): /home/users y /home son de dueños y administradores.
 export const listUsers = () => api<UserRow[]>('/home/users')
 export const createUser = (body: UserInput) => api<UserRow>('/home/users', { method: 'POST', body: json(body) })
+export const getAgentModels = () => api<AgentModels>('/home/users/agent-models')
+export const retryAgent = (id: string) => api<UserRow>(`/home/users/${enc(id)}/agent/retry`, { method: 'POST' })
+const ISOLATION = '/system/orchestrator/isolation'
+export const getIsolation = async () => (await api<{ settings: IsolationSetting[] }>(ISOLATION)).settings
+export const setIsolation = async () =>
+  (await api<{ settings: IsolationSetting[] }>(ISOLATION, { method: 'POST', body: json({ confirm: true }), timeoutMs: 60_000 })).settings
 export const updateUser = (id: string, body: UserInput) =>
   api<UserRow>(`/home/users/${enc(id)}`, { method: 'PATCH', body: json(body) })
 export const deleteUser = (id: string) => api<void>(`/home/users/${enc(id)}`, { method: 'DELETE' })

@@ -60,6 +60,7 @@ PERMISSIONS: Final = (
        "conversations.groups.rename conversations.groups.delete", "chat"),
     _p("people", _PEOPLE, "Añadir y cambiar personas", "Nunca a quien pueda más que quien lo hace",
        "home.users.list home.users.create home.users.update home.users.password.set "
+       "home.users.agent.models home.users.agent.retry "
        "home.users.delete home.roles.read home.devices.read home.devices.personal.read"),
     _p("roles", _PEOPLE, "Crear y asignar roles", "Solo con permisos que ya tenga",
        "home.roles.read home.roles.write home.roles.assign", "people"),
@@ -75,6 +76,7 @@ PERMISSIONS: Final = (
     _p("settings", _FOGAR, "Cambiar ajustes y reiniciar", "",
        "system.state.read system.services.read system.config.read system.config.write system.restart "
        "system.orchestrator.reconnect system.orchestrator.plugin.read system.orchestrator.plugin.install "
+       "system.orchestrator.isolation.read system.orchestrator.isolation.set "
        "home.update home.vocabulary.read home.vocabulary.write ha.policies.read ha.policies.set "
        "ha.policies.delete"),
 )

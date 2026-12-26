@@ -1,0 +1,64 @@
+"""Lo único que el gateway puede cambiar en la configuración de OpenClaw."""
+
+import json
+
+import pytest
+
+from fogar_gateway.services.openclaw.client import OpenClawClient
+from fogar_gateway.services.openclaw.closed_agents import (
+    close_patch,
+    create_patch,
+    is_closed,
+    isolation_patch,
+    offers_only_allowed,
+    valid_patch,
+)
+
+CREATE = create_patch("joan", "Joan", "/srv/workspace-joan", "m", "h")
+OPEN = {"tools": {"allow": ["exec"], "exec": {"host": "gateway"}, "elevated": {"allowFrom": {}}}}
+
+
+@pytest.mark.parametrize("params", [CREATE, close_patch("joan", OPEN, "h"), isolation_patch("h")])
+def test_its_three_changes_pass(params):
+    assert valid_patch(params)
+
+
+def _with(change) -> dict:
+    raw = json.loads(CREATE["raw"])
+    change(raw)
+    return {**CREATE, "raw": json.dumps(raw)}
+
+
+JOAN = lambda raw: raw["agents"]["entries"]["joan"]  # noqa: E731
+
+
+@pytest.mark.parametrize("params", [
+    {}, {"raw": "{}", "baseHash": "h"}, {"raw": "no", "baseHash": "h"}, {"raw": CREATE["raw"]},
+    {**CREATE, "replacePaths": ["agents.entries"]}, {**CREATE, "force": True},
+    _with(lambda r: r.update(gateway={})), _with(lambda r: r["agents"].update(defaults={})),
+    _with(lambda r: r["agents"]["entries"].update(otro={})), _with(lambda r: JOAN(r).update(sandbox={})),
+    _with(lambda r: JOAN(r)["tools"]["allow"].append("exec")), _with(lambda r: JOAN(r).pop("tools")),
+    _with(lambda r: JOAN(r)["tools"].update(exec={"host": "gateway"})),
+    {"raw": '{"tools": {"elevated": {"enabled": true}}}', "baseHash": "h"},
+])
+async def test_anything_else_never_leaves_the_gateway(params):
+    assert not valid_patch(params)
+    with pytest.raises(ValueError):
+        await OpenClawClient.request(object(), "config.patch", params)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("method", "params"), [
+    ("sessions.create", {"agentId": "joan", "key": "agent:joan:fogar-1"}),
+    ("sessions.create", {"agentId": "joan", "key": "agent:joan:fogar-check", "message": "x"}),
+    ("tools.effective", {"sessionKey": "agent:joan:fogar-check"}),
+])
+async def test_the_check_only_uses_its_own_session(method, params):
+    with pytest.raises(ValueError):
+        await OpenClawClient.request(object(), method, params)  # type: ignore[arg-type]
+
+
+def test_an_answer_it_cannot_read_is_not_closed():
+    assert not is_closed({}) and not is_closed(OPEN)
+    assert offers_only_allowed({"groups": [{"tools": [{"id": "ha_call"}]}]})
+    for payload in ({}, {"groups": None}, {"groups": [{"tools": [{"id": "exec"}]}]}, {"groups": [{"tools": [{}]}]}):
+        assert not offers_only_allowed(payload)
