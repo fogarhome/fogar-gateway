@@ -135,7 +135,8 @@ def test_audio_only_session_gets_no_token(voice):
 
 def test_the_machine_may_say_too(voice, admin_headers):
     with voice.client.websocket_connect("/ws/stream") as ws:
-        ws.send_json(_handshake(["text", "audio"]))
+        # `notices` is only about saved notices: `/say` still speaks here.
+        ws.send_json({**_handshake(["text", "audio"]), "capabilities": ["notices"]})
         _ready(ws)
         assert voice.client.post(SAY, json={"text": TEXT}, headers=admin_headers).status_code == 202
         messages, _ = _until_turn_end(ws)

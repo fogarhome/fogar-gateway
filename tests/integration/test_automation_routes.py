@@ -176,7 +176,9 @@ def test_common_of_an_agent_the_person_may_not_use(http, ana, people, db_engine)
     assert http.delete(f"/automations/{created['id']}", headers=ana).status_code == 404
 
 
-def test_it_fires_reaches_events_and_is_seen_from_another_device(http, ana, sito, monkeypatch):
+def test_it_fires_reaches_events_and_is_seen_from_another_device(
+    http, ana, sito, db_engine, monkeypatch
+):
     phone = _login(http, "ana", "Móvil")[1]
     monkeypatch.setattr(ev, "STREAM_MAX_S", 0.2)
     last = {}  # abrirlo una vez crea el búfer de cada aparato
@@ -185,6 +187,8 @@ def test_it_fires_reaches_events_and_is_seen_from_another_device(http, ana, sito
                if line.startswith("id: ")]
         last[name] = ids[-1] if ids else "0"
     notice = _fire(http, ana, text="pasta")
+    with Session(db_engine) as s:
+        assert notice["automation_id"] == s.exec(select(AutomationRecord.id)).one()
     assert notice["ring"] is True and notice["late"] is False and notice["text"] == "pasta"
     path = f"/notices/{notice['id']}/seen"
     assert http.post(path, headers=phone).status_code == 204
@@ -197,6 +201,7 @@ def test_it_fires_reaches_events_and_is_seen_from_another_device(http, ana, sito
         got[name] = [e for e in got[name] if e["type"].startswith(("notice", "automations"))]
     kinds = ["automations_changed", "notice", "automations_changed", "notice_seen"]
     assert [e["type"] for e in got["ana"]] == [e["type"] for e in got["phone"]] == kinds
+    assert got["ana"][1]["notice"]["automation_id"] == notice["automation_id"]
     assert (got["ana"][1]["notice"]["ring"], got["phone"][1]["notice"]["ring"]) == (True, False)
     assert got["ana"][3] == {"type": "notice_seen", "id": notice["id"]}
     assert got["sito"] == got["home"] == []

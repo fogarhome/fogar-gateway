@@ -30,7 +30,7 @@ class Service:
 
 
 class Session:
-    claimed, closing, wants_audio = True, False, True
+    claimed, closing, wants_audio, handles_notices = True, False, True, False
     client = Client(id="mac", name="mac", key_hash="h", is_active=True, user_id="ana")
     allowed_agents: list[str] | None = None
 
@@ -103,9 +103,9 @@ async def test_without_a_session_nothing_is_said_until_it_comes_back():
     s = speaker(service, sessions)
     s.poke("tv")
     assert not s._live
-    for silent in ("closing", "claimed", "wants_audio"):
+    for silent in ("closing", "claimed", "wants_audio", "handles_notices"):
         bad = Session()
-        setattr(bad, silent, silent == "closing")
+        setattr(bad, silent, silent in ("closing", "handles_notices"))
         sessions[:] = [bad]
         s.poke("tv")
         assert not s._live and bad.said == []

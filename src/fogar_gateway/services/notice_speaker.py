@@ -7,6 +7,9 @@ reintenta: al volver el aparato (`poke` tras su `ready`) y, si sigue conectado, 
 crece. Entre intento e intento se vuelve a leer qué toca, así que lo visto en otro aparato, lo
 caducado o lo que ya no puede sonar ahí no se dice.
 
+Por una sesión que declaró `notices` no se dice nada: su aparato enseña el aviso, le pone la voz y lo
+marca como visto cuando alguien lo atiende.
+
 El texto es dato personal: nunca en un log.
 """
 
@@ -88,7 +91,10 @@ class NoticeSpeaker:
 
     def _session(self, client_id: str) -> "TurnController | None":
         for turns in reversed(self._sessions_of(client_id)):
-            if turns.claimed and not turns.closing and turns.wants_audio:
+            if (
+                turns.claimed and not turns.closing
+                and turns.wants_audio and not turns.handles_notices
+            ):
                 return turns
         return None
 
@@ -162,8 +168,8 @@ class NoticeSpeaker:
             return False
         ok = await heard
         logger.info("notices: dicho client_id=%s id=%s heard=%s", client_id, notice.id, ok)
-        # shortcut: la tele aún no enseña avisos, así que decirlo con la sala vacía lo deja visto;
-        # cuando los enseñe, que lo marque quien lo atienda.
+        # shortcut: en un aparato que no declara `notices`, decirlo con la sala vacía lo deja visto;
+        # se quita cuando todos los declaren.
         if not ok or not await self._automations.mark_seen(
             _viewer(session), notice.id, user_id=session.client.user_id, client_id=client_id
         ):
