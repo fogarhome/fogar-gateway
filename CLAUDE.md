@@ -102,11 +102,11 @@ Breaking any of these is a bug, whatever the change is for. These are summaries:
 
 ## Working with subagents
 
-- Give each subagent one objective, its own files, what is out of scope, how to check it is done and what to return. Name the area document it must read.
-- Fan out reading, measuring and reviewing freely. Two agents never edit the same file at once: `channel.py`, `turns.py` and `bridge.py` count as one unit.
-- Whoever writes a change never reviews it. Project agents (`.claude/agents/`): `perf-investigator` (measures, edits nothing in `src/`), `implementer` (own worktree), `change-reviewer` (tries to refute the change and its numbers).
-- A performance change needs a before and an after from the same script, machine and load, and the behaviour tests green. No measurable gain, no change.
-- Measure against fakes and a temporary `FOGAR_GATEWAY_HOME`. Never against the installed gateway, its DB or the real OpenClaw.
+- You decide whether to use subagents, how many, of what kind and with what instructions. There is no fixed list of roles.
+- Tell each one the objective, its files, what is out of scope, how to check it is done and what to return. Name the area document it must read.
+- Two agents never edit the same file at once: use worktrees. `channel.py`, `turns.py` and `bridge.py` count as one unit.
+- Before a PR, someone who did not write the change tries to prove it wrong.
+- Speed work follows [`docs/performance.md`](docs/performance.md): how to measure without touching the live gateway, and what counts as a gain.
 
 ## Obsidian
 
