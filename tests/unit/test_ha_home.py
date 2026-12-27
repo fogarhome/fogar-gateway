@@ -876,11 +876,11 @@ async def test_expose_refresh_rebuild_error_resyncs(home, monkeypatch):
     real = home_mod._Copy.rebuild
     calls = {"n": 0}
 
-    def rebuild(self):
+    def rebuild(self, registry_stale=False):
         calls["n"] += 1
         if calls["n"] == 1:
             raise RuntimeError("inesperado")
-        real(self)
+        real(self, registry_stale)
 
     monkeypatch.setattr(home_mod._Copy, "rebuild", rebuild)
     fake.data[EXPOSE]["exposed_entities"]["sensor.temperatura"] = {"conversation": True}

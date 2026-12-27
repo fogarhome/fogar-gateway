@@ -54,16 +54,17 @@ async def get_summary(request: Request) -> dict:
     return request.app.state.ha_home.summary()
 
 
-def _exposed_only(principal: Principal) -> bool:
-    """Solo la máquina y un aparato con `home:admin` ven toda la casa; el resto, las entidades
-    expuestas a Assist (las demás, `person.*` y `device_tracker.*` incluidas, son presencia)."""
-    return actor_kind(principal) == "limited"
+def _view(principal: Principal) -> tuple[bool, bool]:
+    """`(exposed_only, personal)`. Un aparato con `home:admin` ve toda la casa y el resto, las
+    entidades expuestas a Assist; lo personal (dónde está cada persona, su móvil) solo la máquina."""
+    kind = actor_kind(principal)
+    return kind == "limited", kind == "machine"
 
 
 @router.get("/home")
 async def get_home(request: Request, principal: Principal = Depends(current_principal)) -> dict:
     home = request.app.state.ha_home
-    snapshot = home.snapshot(_exposed_only(principal))
+    snapshot = home.snapshot(*_view(principal))
     if snapshot is None:
         raise HTTPException(
             status_code=503, detail={"code": "ha_unavailable", "status": home.status}
@@ -78,7 +79,7 @@ def _last_id(value: str | None) -> int | None:
         return None  # basura: foto entera
 
 
-async def _same_view(principal: Principal, exposed_only: bool) -> bool:
+async def _same_view(principal: Principal, view: tuple[bool, bool]) -> bool:
     """Lo que ve sigue siendo lo que se decidió al autenticar: un cambio de permisos entre esa
     lectura y `listen()` no encontró oyente que cortar (como `_still` de `/events`)."""
     if not isinstance(principal, Caller):
@@ -89,7 +90,7 @@ async def _same_view(principal: Principal, exposed_only: bool) -> bool:
     except (ClientNotFound, ClientInactive, ValueError, HTTPException):
         return False
     # El `Client` entero, como `_still`: scopes, permisos del rol (`actions`) y agentes.
-    return client == principal.device and _exposed_only(fresh) == exposed_only
+    return client == principal.device and _view(fresh) == view
 
 
 @router.get("/stream")
@@ -99,22 +100,22 @@ async def get_stream(
     last_event_id: str | None = Header(default=None),
 ) -> StreamingResponse:
     home = request.app.state.ha_home
-    exposed_only = _exposed_only(principal)
+    exposed_only, personal = _view(principal)
     resume = _last_id(last_event_id)
 
     async def stream():
         # Sin await entre `listen()` y las lecturas: lo perdido, o la foto con el id de su último
         # evento, enlaza con la cola sin huecos ni repetidos.
         listener = home.listen(
-            exposed_only, principal.device.id if isinstance(principal, Caller) else None
+            exposed_only, principal.device.id if isinstance(principal, Caller) else None, personal
         )
         try:
             status = ev.sse({"type": "status", **home.summary()})  # sin id: no es un punto de reanudación
             head = home.replay(listener, resume)
             if head is None:
-                snapshot = home.snapshot(exposed_only)
+                snapshot = home.snapshot(exposed_only, personal)
                 head = [] if snapshot is None else [(home.last_id, {"type": "snapshot", **snapshot})]
-            if not await _same_view(principal, exposed_only):
+            if not await _same_view(principal, (exposed_only, personal)):
                 yield "retry: 1000\n\n"  # reconecta y se autentica con lo de ahora
                 return
             yield "retry: 1000\n\n"

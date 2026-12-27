@@ -523,7 +523,7 @@ def test_the_stream_rereads_who_listens_once_registered(client, ready, member, o
     def same(headers, exposed_only):
         async def go():
             principal = await deps._caller_from_bearer(headers["authorization"])
-            return await ha_home_routes._same_view(principal, exposed_only)
+            return await ha_home_routes._same_view(principal, (exposed_only, False))
         return ready.run(go)
 
     ana = ready.run(lambda: deps._caller_from_bearer(member["authorization"]))
@@ -534,7 +534,7 @@ def test_the_stream_rereads_who_listens_once_registered(client, ready, member, o
     assert client.patch(f"/home/users/{eva_id}", json={"role": "member"}, headers=admin_headers).status_code == 200
     assert not same(eva, False)  # demoted: now only what is exposed
     assert client.patch("/home/devices/movil-ana", json={"is_active": False}, headers=admin_headers).status_code == 200
-    assert not ready.run(lambda: ha_home_routes._same_view(ana, True))
+    assert not ready.run(lambda: ha_home_routes._same_view(ana, (True, False)))
 
 
 def test_a_policy_change_tells_every_stream_to_reread_the_controls(client, ready, admin_headers):

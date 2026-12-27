@@ -79,6 +79,31 @@ def _only_exposed(snap: dict) -> dict:
     return {**snap, "entities": ents, "devices": [d for d in snap["devices"] if d["id"] in seen]}
 
 
+def _without_personal(snap: dict) -> dict:
+    """Lo que ve quien no es la máquina: sin lo personal (`model.is_personal`) ni los aparatos que
+    solo tienen eso (el móvil de una persona)."""
+    ents, personal_devices = [], set()
+    for e in snap["entities"]:
+        if model.is_personal(e):
+            personal_devices.add(e["device_id"])
+        else:
+            ents.append(e)
+    personal_devices -= {e["device_id"] for e in ents}
+    devices = [d for d in snap["devices"] if d["id"] not in personal_devices]
+    return {**snap, "entities": ents, "devices": devices}
+
+
+def _sees(listener: "HomeListener", seen_by_limited: bool, personal: bool) -> bool:
+    """Si a ese oyente le llega un evento `state` (en vivo o al reanudar): lo personal, solo la
+    máquina; lo no expuesto, solo quien ve toda la casa."""
+    return (listener.personal or not personal) and (seen_by_limited or not listener.exposed_only)
+
+
+def _view(snap: dict, exposed_only: bool, personal: bool) -> dict:
+    snap = snap if personal else _without_personal(snap)
+    return _only_exposed(snap) if exposed_only else snap
+
+
 @dataclass
 class _Copy:
     floors: list[dict]
@@ -121,9 +146,13 @@ class _Copy:
             self.exposed,
         )
 
-    def rebuild(self) -> None:
+    def rebuild(self, registry_stale: bool = False) -> None:
+        """`registry_stale`: the entity registry is being re-read; a new entity without its entry is
+        left out until then (without its `platform` it cannot be told personal)."""
         entities = {}
         for entity_id in sorted(self.registry.keys() | self.states.keys()):
+            if registry_stale and entity_id not in self.registry and entity_id not in self.entities:
+                continue
             if (entity := self.build(entity_id)) is not None:
                 entities[entity_id] = entity
         self.entities = entities
@@ -133,11 +162,17 @@ class HomeListener:
     """Un oyente de la copia: cola acotada; si se llena, queda `overflowed` y deja de recibir."""
 
     def __init__(
-        self, home: "HomeAssistantHome", exposed_only: bool = False, client_id: str | None = None
+        self,
+        home: "HomeAssistantHome",
+        exposed_only: bool = False,
+        client_id: str | None = None,
+        personal: bool = False,
     ) -> None:
         self._home = home
         # Quien no es admin solo ve las entidades expuestas a Assist (`exposed is True`).
         self.exposed_only = exposed_only
+        # Solo la máquina ve lo personal (`model.is_personal`).
+        self.personal = personal
         self.client_id = client_id  # el aparato que escucha (None: la máquina)
         # (id, evento): el id va en el `id:` del SSE (`Last-Event-ID` al reconectar).
         self.queue: asyncio.Queue[tuple[int, dict]] = asyncio.Queue(maxsize=LISTENER_QUEUE_MAX)
@@ -189,9 +224,9 @@ class HomeAssistantHome:
         # Ids de los eventos: siempre suben, también entre reinicios (base: µs al arrancar), así
         # que un `Last-Event-ID` de otro proceso nunca se reanuda.
         self._seq = time.time_ns() // 1000
-        # Lo emitido desde la última foto: (id, evento, ¿lo ve quien solo ve lo expuesto?). Quien
-        # trae un id >= `_floor` lo tiene todo hasta ahí y puede reanudar.
-        self._history: deque[tuple[int, dict, bool]] = deque(maxlen=HISTORY_MAX)
+        # Lo emitido desde la última foto: (id, evento, ¿lo ve quien solo ve lo expuesto?, ¿es
+        # personal?). Quien trae un id >= `_floor` lo tiene todo hasta ahí y puede reanudar.
+        self._history: deque[tuple[int, dict, bool, bool]] = deque(maxlen=HISTORY_MAX)
         self._floor = self._seq
         # Aparato → el último id antes de cortarle el stream (`close_client`): sus permisos
         # cambiaron, así que al volver recibe una foto entera aunque traiga un id reanudable.
@@ -224,7 +259,7 @@ class HomeAssistantHome:
             },
         }
 
-    def snapshot(self, exposed_only: bool = False) -> dict | None:
+    def snapshot(self, exposed_only: bool = False, personal: bool = False) -> dict | None:
         c = self._copy
         if self.status != "ready" or c is None:
             return None
@@ -236,7 +271,7 @@ class HomeAssistantHome:
             "entities": list(c.entities.values()),
             "labels": list(c.labels),
         }
-        return _only_exposed(snap) if exposed_only else snap
+        return _view(snap, exposed_only, personal)
 
     def entity(self, entity_id: str) -> dict | None:
         """La entidad pública (`model.build_entity`), solo con la copia lista."""
@@ -276,8 +311,10 @@ class HomeAssistantHome:
         """El id del último evento emitido: una foto leída ahora está al día hasta él."""
         return self._seq
 
-    def listen(self, exposed_only: bool = False, client_id: str | None = None) -> HomeListener:
-        listener = HomeListener(self, exposed_only, client_id)
+    def listen(
+        self, exposed_only: bool = False, client_id: str | None = None, personal: bool = False
+    ) -> HomeListener:
+        listener = HomeListener(self, exposed_only, client_id, personal)
         self._listeners.add(listener)
         return listener
 
@@ -292,8 +329,8 @@ class HomeAssistantHome:
             return None
         return [
             (event_id, event)
-            for event_id, event, seen_by_limited in self._history
-            if event_id > last_id and (seen_by_limited or not listener.exposed_only)
+            for event_id, event, seen_by_limited, personal in self._history
+            if event_id > last_id and _sees(listener, seen_by_limited, personal)
         ]
 
     def close_client(self, client_id: str) -> None:
@@ -497,26 +534,26 @@ class HomeAssistantHome:
 
     @publishes(ACTIONS["ha.home.read"])
     def _emit(self, event: dict, entity: dict | None = None) -> None:
-        """`entity`: la entidad de un evento `state`; si no está expuesta a Assist, no llega a quien
-        solo ve las expuestas. Un `snapshot` se recorta para ellos."""
+        """`entity`: la entidad de un evento `state`; si es personal, solo llega a la máquina, y si no
+        está expuesta a Assist, no llega a quien solo ve las expuestas. Un `snapshot` se recorta."""
         self._seq += 1
         event_id = self._seq
         seen_by_limited = entity is None or entity["exposed"] is True
+        personal = entity is not None and model.is_personal(entity)
         if event["type"] == "snapshot":
             self._forget_history()  # quien reconecte con un id anterior recibe esta foto entera
         else:
-            self._history.append((event_id, event, seen_by_limited))
+            self._history.append((event_id, event, seen_by_limited, personal))
             if len(self._history) == HISTORY_MAX:
                 self._floor = self._history[0][0] - 1  # lo anterior ya no se puede reenviar
-        restricted: dict | None = None
+        views: dict[tuple[bool, bool], dict] = {}
         for listener in list(self._listeners):
-            if not listener.exposed_only:
-                listener.put(event_id, event)
-            elif event["type"] == "snapshot":
-                if restricted is None:
-                    restricted = _only_exposed(event)
-                listener.put(event_id, restricted)
-            elif seen_by_limited:
+            key = (listener.exposed_only, listener.personal)
+            if event["type"] == "snapshot":
+                if key not in views:
+                    views[key] = _view(event, *key)
+                listener.put(event_id, views[key])
+            elif _sees(listener, seen_by_limited, personal):
                 listener.put(event_id, event)
 
     async def _run(self, gen: int, client: HaClient, reset_first: bool, wait: float) -> None:
@@ -571,7 +608,7 @@ class HomeAssistantHome:
         for entry in self._buffer or []:
             self._merge_buffered(copy, entry)
         self._buffer = None
-        copy.rebuild()
+        copy.rebuild("entity" in self._dirty)
         self._copy = copy
         self._expose_applied = seq
         self.synced_at = _now()
@@ -667,7 +704,7 @@ class HomeAssistantHome:
                 if not self._set_exposed(copy, seq, exposed):
                     continue
                 before = copy.entities
-                copy.rebuild()
+                copy.rebuild(self._registry_stale())
                 if copy.entities != before:
                     self._emit_snapshot()
             except Exception as e:  # noqa: BLE001 — boundary of the expose task: a copy that could not be rebuilt is unknown, so resync (as the refetch task does)
@@ -707,7 +744,7 @@ class HomeAssistantHome:
                 del copy.states[entity_id]
 
     def _emit_snapshot(self) -> None:
-        if (snap := self.snapshot()) is not None:
+        if (snap := self.snapshot(personal=True)) is not None:
             self._emit({"type": "snapshot", **snap})
 
     def _on_event(self, gen: int, event: dict) -> None:
@@ -754,6 +791,14 @@ class HomeAssistantHome:
                 self._emit({"type": "state", "entity_id": entity_id, "removed": True}, gone)
             return
         copy.states[entity_id] = model.reduce_state(new)
+        if (
+            entity_id not in copy.entities
+            and entity_id not in copy.registry
+            and self._registry_stale()
+        ):
+            # Una entidad nueva sin su entrada del registro, que se está releyendo: aún no se sabe si
+            # es personal (`platform`). Sale con la foto de después de la relectura.
+            return
         entity = copy.build(entity_id)
         before = copy.entities.get(entity_id)
         if entity is None or before == entity:
@@ -782,6 +827,11 @@ class HomeAssistantHome:
         await asyncio.sleep(REGISTRY_DEBOUNCE_S)
         if gen == self._gen:
             self._emit_snapshot()
+
+    def _registry_stale(self) -> bool:
+        """A registry change is waiting to be re-read, or being re-read."""
+        task = self._refetch_task
+        return "entity" in self._dirty or (task is not None and not task.done())
 
     def _schedule_refetch(self, gen: int, client: HaClient) -> None:
         if self._refetch_task is None or self._refetch_task.done():
@@ -823,7 +873,7 @@ class HomeAssistantHome:
                 logger.warning("ha: no se pudo recargar un registro (%s); se resincroniza.", code)
                 self.resync()
                 return
-            copy.rebuild()
+            copy.rebuild("entity" in self._dirty)  # dirty again: another round follows
             self._set_status("ready")
             self._emit_snapshot()
 
