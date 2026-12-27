@@ -334,7 +334,7 @@ def test_dictation_with_elevenlabs_closing_the_phrase_before_end_is_1000(voice, 
         portal.call(fake.stop)
 
 
-def _elevenlabs_dictation(voice, monkeypatch, frames, pause_at=0, pause=0.4, **fake_kw):
+def _elevenlabs_dictation(voice, monkeypatch, frames, pause_at=0, pause=0.4, gate="energy", **fake_kw):
     """A real ElevenLabs STT behind `/speech/dictation` with its default gate: send `frames` (with
     a `pause` s pause before frame `pause_at`), `end`; return (everything sent
     until the close, close code, s from `end` to the close, the fake). SETTLE_S is long here, so
@@ -350,7 +350,7 @@ def _elevenlabs_dictation(voice, monkeypatch, frames, pause_at=0, pause=0.4, **f
         provider = ElevenLabsSttProvider(settings.model_copy(update={
             "ELEVENLABS_API_KEY": SecretStr("fake-el-key"),
             "ELEVENLABS_BASE_URL": fake.url,
-            "STT_AUDIO_GATE": "energy",
+            "STT_AUDIO_GATE": gate,
         }))
         voice.client.app.state.speech = SimpleNamespace(stt=provider, tts=voice.tts)
         with voice.client.websocket_connect("/speech/dictation") as ws:
@@ -403,12 +403,27 @@ def test_dictation_with_elevenlabs_commit_answered_insufficient_closes_at_once(v
     """The server's VAD committed the phrase before `end` (its final came by itself) and the
     commit `end` sends gets `insufficient_audio_activity`: that answers it, close 1000 at once."""
     got, code, took, fake = _elevenlabs_dictation(
-        voice, monkeypatch, [_speech()] * 10 + [_quiet()] * 3, pause_at=10,
+        voice, monkeypatch, [_speech()] * 10 + [_quiet()] * 3, pause_at=10, pause=0.9,
         on_audio=[("ho", False), ("hola", True)], on_audio_after_bytes=10 * 3200 + 1,
         commit_reply="insufficient_audio_activity", commit_delay_s=0.2,
     )
     assert code == 1000 and _texts(got) == ["hola"] and fake.commits == 1
     assert 0.15 < took < 1.0
+
+
+@pytest.mark.parametrize("text", ["hola", ""])
+def test_dictation_with_elevenlabs_and_no_gate_closes_on_the_answer_to_its_commit(
+    voice, monkeypatch, text
+):
+    """Gate `off`: the trailing silence is sent too, so `end` commits it and the take closes when
+    that commit is answered (with text or an empty `committed_transcript`), not before it and not
+    after SETTLE_S."""
+    got, code, took, fake = _elevenlabs_dictation(
+        voice, monkeypatch, [_speech()] * 10 + [_quiet()] * 5, gate="off",
+        on_end=[(text, True)], commit_delay_s=0.4,
+    )
+    assert code == 1000 and _texts(got) == [text] * bool(text) and fake.commits == 1
+    assert 0.35 < took < 1.5
 
 
 def test_dictation_with_an_elevenlabs_drop_mid_take_closes_4901_phrase_lost(voice, monkeypatch):

@@ -76,6 +76,7 @@ PROBE_TIMEOUT_S = 5.0
 PROBE_CONNECT_TIMEOUT_S = 4.0  # TCP + handshake WS: vencer aquí es un fallo, no "sano"
 MAX_FRAME_BYTES = 4 * 1024 * 1024
 VAD_SILENCE_S = 1.0  # silencio con el que el VAD del proveedor confirma la frase
+_VAD_COVER_S = VAD_SILENCE_S - 0.2  # a VAD final this long after the last speech covers it
 IDLE_CLOSE_S = 5.0  # sin audio reenviado este tiempo: se cierra la conexión upstream
 SEND_TIMEOUT_S = 5.0  # un envío que no avanza en este plazo aborta la conexión (E-r6-1)
 DRAIN_S = 1.5  # espera máxima del `committed_transcript` al cerrar
@@ -482,10 +483,12 @@ class ElevenLabsSttSession:
                     self._speech_at = None  # our commit covered all of it
             elif now - (self._last_fwd or 0.0) > 0.3:
                 self._uncommitted = False
-            # shortcut: the same 0.3 s margin as above for speech the server's VAD committed; a
-            # word within it of the VAD's commit whose own final is overtaken by the answer to our
-            # commit could be missed. Upgrade if the provider ever says what a final covers.
-            if self._speech_at is not None and now - self._speech_at > 0.3:
+            # A final of the server's VAD covers speech at least VAD_SILENCE_S (+ its latency)
+            # old. One that comes sooner after the last speech is an earlier phrase's, late: the
+            # last word's own final is still due, so the session is not settled yet.
+            # shortcut: an earlier phrase's final later than ~0.8 s + the new word still clears
+            # it. Upgrade if the provider ever says what a final covers.
+            if self._speech_at is not None and now - self._speech_at >= _VAD_COVER_S:
                 self._speech_at = None
             if isinstance(text, str) and text:
                 self.last_transcript_at = now

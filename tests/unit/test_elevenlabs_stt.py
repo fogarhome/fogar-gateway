@@ -465,10 +465,10 @@ async def test_insufficient_audio_activity_answers_our_commit(env):
     fake, _p, s, rec = await env({
         "on_audio": [("hola", True)], "on_audio_after_bytes": 5 * 3200 + 1,
         "commit_reply": "insufficient_audio_activity", "commit_delay_s": 0.2,
-    }, STT_AUDIO_GATE="energy", IDLE_CLOSE_S=0.6)
+    }, STT_AUDIO_GATE="energy", IDLE_CLOSE_S=1.5)
     for _ in range(5):
         await s.send_audio(frame())
-    await asyncio.sleep(0.4)  # the server's VAD commits after a silence
+    await asyncio.sleep(0.9)  # the server's VAD commits after a silence: its final comes ≥ 1 s later
     await s.send_audio(silence())  # still within the gate's hangover: forwarded
     await wait_until(lambda: ("hola", True) in rec.events, 3)
     await s.send_end()
@@ -479,6 +479,27 @@ async def test_insufficient_audio_activity_answers_our_commit(env):
     await wait_until(lambda: fake.sockets_open == 0, 3)  # our idle close
     await asyncio.sleep(0.1)
     assert rec.incomplete == []
+
+
+async def test_a_late_final_of_an_earlier_phrase_does_not_settle_a_new_last_word(env):
+    """Phrase P, a silence its VAD commits, a short word W; P's final comes late, 0.4 s after W,
+    and the commit of `end` is answered with `insufficient_audio_activity` (the VAD took W too)
+    before W's final: not settled until W's final comes."""
+    fake, _p, s, rec = await env(
+        {"commit_reply": "insufficient_audio_activity"}, STT_AUDIO_GATE="energy", IDLE_CLOSE_S=5.0
+    )
+    for f in [frame()] * 5 + [silence()] * 11 + [frame()] * 2:  # P, 1.1 s (< hangover), W
+        await s.send_audio(f)
+    await wait_until(lambda: s._conn is not None and s._conn.ready.is_set())
+    await asyncio.sleep(0.4)
+    await s._on_message(s._conn, {"message_type": "committed_transcript", "text": "P"})
+    await s.send_end()
+    await wait_until(lambda: s._conn.final.is_set(), 3)  # the commit's answer came
+    await asyncio.sleep(0.1)
+    assert rec.settled == []
+    await asyncio.sleep(0.5)  # W's own final, ≥ VAD_SILENCE_S after W
+    await s._on_message(s._conn, {"message_type": "committed_transcript", "text": "W"})
+    assert rec.events == [("P", True), ("W", True)] and rec.settled == [2]
 
 
 async def test_counters_count_audio_seconds(env):
