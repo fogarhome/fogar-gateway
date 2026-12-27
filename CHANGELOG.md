@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.32.2](https://github.com/fogarhome/fogar-gateway/compare/v5.32.1...v5.32.2) (2026-12-27)
+
+### Bug Fixes
+
+* **orquestador:** la pantalla dice si un agente con clawd conserva los archivos ([#640](https://github.com/fogarhome/fogar-gateway/issues/640)) ([12b1fc2](https://github.com/fogarhome/fogar-gateway/commit/12b1fc27d4cd10751a7d712afbc25972a13884d4))
+
 ## [5.32.1](https://github.com/fogarhome/fogar-gateway/compare/v5.32.0...v5.32.1) (2026-12-27)
 
 ### Bug Fixes
