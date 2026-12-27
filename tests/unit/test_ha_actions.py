@@ -8,6 +8,7 @@ from fogar_gateway.services.ha.actions import (
     InvalidParams,
     UnsupportedAction,
     available,
+    classifiable,
     level_of,
     resolve,
 )
@@ -16,8 +17,9 @@ from fogar_gateway.services.ha.actions import (
 # defecto. Ampliar el catálogo obliga a tocar esta tabla a propósito.
 SPEC = {
     "light": {"turn_on": "everyday", "turn_off": "everyday", "toggle": "everyday"},
-    "switch": {"turn_on": "everyday", "turn_off": "everyday", "toggle": "everyday"},
-    "input_boolean": {"turn_on": "everyday", "turn_off": "everyday", "toggle": "everyday"},
+    # Fogar no sabe qué hay detrás: delicadas hasta que alguien las marque «Cotidiana».
+    "switch": {"turn_on": "delicate", "turn_off": "delicate", "toggle": "delicate"},
+    "input_boolean": {"turn_on": "delicate", "turn_off": "delicate", "toggle": "delicate"},
     "fan": {
         "turn_on": "everyday",
         "turn_off": "everyday",
@@ -25,10 +27,10 @@ SPEC = {
         "set_percentage": "everyday",
     },
     "cover": {
-        "open_cover": "everyday",
+        "open_cover": "delicate",  # cotidiana solo con una clase inofensiva (`level_of`)
         "close_cover": "everyday",
         "stop_cover": "everyday",
-        "set_cover_position": "everyday",
+        "set_cover_position": "delicate",
     },
     "climate": {
         "set_temperature": "everyday",
@@ -47,10 +49,10 @@ SPEC = {
         "turn_on": "everyday",
         "turn_off": "everyday",
     },
-    "scene": {"turn_on": "everyday"},
-    "script": {"turn_on": "everyday"},
-    "button": {"press": "everyday"},
-    "input_button": {"press": "everyday"},
+    "scene": {"turn_on": "delicate"},
+    "script": {"turn_on": "delicate"},
+    "button": {"press": "delicate"},
+    "input_button": {"press": "delicate"},
     "lock": {"lock": "everyday", "unlock": "delicate", "open": "delicate"},
     "alarm_control_panel": {
         "alarm_arm_home": "everyday",
@@ -202,9 +204,43 @@ def test_cover_garage_open_is_delicate():
         assert level_of(cover["open_cover"], ent) == "delicate"
     # Fuera de cover, el nivel es el del catálogo, diga lo que diga device_class.
     assert level_of(CATALOG["lock"]["unlock"], entity("lock.puerta")) == "delicate"
-    assert level_of(CATALOG["switch"]["turn_on"], entity("switch.x", device_class="garage")) == (
+    assert level_of(CATALOG["light"]["turn_on"], entity("light.x", device_class="garage")) == (
         "everyday"
     )
+
+
+@pytest.mark.parametrize(
+    ("device_class", "level", "can_be_classified"),
+    [
+        *((c, "everyday", False) for c in ("blind", "curtain", "shade", "shutter", "awning")),
+        *((c, "delicate", False) for c in ("garage", "gate", "door")),
+        *((c, "delicate", True) for c in (None, "window", "damper", "una_nueva", ["blind"])),
+    ],
+)
+def test_a_cover_opens_everyday_only_with_a_known_harmless_class(device_class, level, can_be_classified):
+    ent = entity("cover.x", device_class=device_class, supported_features=15)
+    for action in ("open_cover", "set_cover_position"):
+        spec = CATALOG["cover"][action]
+        assert (level_of(spec, ent), classifiable(spec, ent)) == (level, can_be_classified)
+    for action in ("close_cover", "stop_cover"):
+        spec = CATALOG["cover"][action]
+        assert (level_of(spec, ent), classifiable(spec, ent)) == ("everyday", False)
+
+
+def test_what_can_be_marked_everyday_is_a_closed_list():
+    """Ni cerraduras, ni alarma, ni válvulas, ni sirena, ni escenas ni scripts. Una acción nueva del
+    catálogo tampoco, mientras no se ponga aquí a propósito."""
+    can = {
+        (domain, action)
+        for domain, specs in CATALOG.items()
+        for action, spec in specs.items()
+        if classifiable(spec, entity(f"{domain}.x"))
+    }
+    assert can == {
+        *((d, a) for d in ("switch", "input_boolean") for a in ("turn_on", "turn_off", "toggle")),
+        ("button", "press"), ("input_button", "press"),
+        ("cover", "open_cover"), ("cover", "set_cover_position"),
+    }
 
 
 def test_unsupported_by_features():
@@ -480,7 +516,7 @@ def test_weird_entity_shapes_do_not_raise_other_errors():
     weird = {"entity_id": "light.x", "domain": "light", "attributes": None, "device_class": 3}
     assert resolve(weird, "turn_off", {})[1] == {}
     assert _invalid(weird, "turn_on", {"brightness_pct": 40}) == ("brightness_pct", "unknown")
-    assert level_of(CATALOG["cover"]["open_cover"], {"domain": "cover"}) == "everyday"
+    assert level_of(CATALOG["cover"]["open_cover"], {"domain": "cover"}) == "delicate"
     assert [s.action for s in available({"domain": ["cover"]})] == []
 
 

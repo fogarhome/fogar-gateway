@@ -103,6 +103,8 @@ def test_reader_without_write_is_403(client, world):
 @pytest.mark.parametrize(
     ("body", "field", "error"),
     [({}, "decision", "missing"), ({"decision": "yes"}, "decision", "choice"),
+     # Fogar solo deja una vez o nada: «permitir siempre» no existe.
+     ({"decision": "allow-always"}, "decision", "choice"), ({"decision": "always"}, "decision", "choice"),
      ({"decision": "approve", "x": 1}, "body", "unknown"), ([], "body", "type")],
 )
 def test_bad_body_is_422(client, world, body, field, error):

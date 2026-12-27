@@ -172,6 +172,7 @@ def entity_registry(result: object) -> tuple[dict[str, dict], set[str]]:
             continue
         raw_labels = e.get("labels")
         enabled[entity_id] = {
+            "registry_id": _str(e.get("id")),  # el interno de HA: no cambia al renombrarla
             "name": _str(e.get("name")),
             "original_name": _str(e.get("original_name")),
             "device_id": _str(e.get("device_id")),
@@ -266,4 +267,5 @@ def build_entity(
         "entity_category": reg["entity_category"] if reg else None,
         "platform": reg["platform"] if reg else None,
         "aliases": list(reg["aliases"]) if reg else [],
+        "registry_id": reg["registry_id"] if reg else None,
     }

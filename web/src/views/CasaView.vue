@@ -9,7 +9,7 @@ import ControlEntidad from '@/components/ControlEntidad.vue'
 import DecirAlgo from '@/components/DecirAlgo.vue'
 import FgBoton from '@/components/FgBoton.vue'
 import FgCampo from '@/components/FgCampo.vue'
-import { accionLegible, actionError, agrupar, aplicarEstado, controlsFor, denyLabel, estadoLegible, filtrar, resultadoLegible, textoCabecera } from '@/lib/casa'
+import { MODOS, accionLegible, actionError, agrupar, aplicarEstado, controlsFor, denyLabel, estadoLegible, filtrar, resultadoLegible, textoCabecera } from '@/lib/casa'
 import { formatDateTime, formatRelative } from '@/lib/format'
 import { toast } from '@/lib/toasts'
 import { useLiveStore } from '@/stores/live'
@@ -47,8 +47,9 @@ function recibir(evento: HaStreamEvent): void {
     }
   } else if (evento.type === 'snapshot') {
     snapshot.value = evento
-    // Una copia nueva puede traer otras entidades y otra exposición a Assist.
+    // Una copia nueva puede traer otras entidades (también sin clasificar) y otra exposición a Assist.
     void cargarControles()
+    if (ajusta.value) void cargarAjustes()
   } else if (snapshot.value) snapshot.value = aplicarEstado(snapshot.value, evento)
 }
 
@@ -136,11 +137,19 @@ async function mandar(entity: HaEntity, order: HaOrder, confirm: boolean): Promi
 
 // Según su rol: el ajuste por entidad («Desde Fogar») y el registro («Actividad de la casa»).
 const ajustes = shallowRef<Map<string, HaPolicy>>(new Map())
+const clasificables = shallowRef<Set<string>>(new Set())
+const idsSinClasificar = shallowRef<Set<string>>(new Set())
+let vueltaAjustes = 0
 const abierta = ref<string | null>(null) // la entidad con su ajuste a la vista
 const guardandoAjuste = ref<string | null>(null)
 async function cargarAjustes(): Promise<void> {
+  const mia = ++vueltaAjustes
   try {
-    ajustes.value = new Map((await getPolicies()).map((p) => [p.entity_id, p]))
+    const r = await getPolicies()
+    if (mia !== vueltaAjustes) return
+    ajustes.value = new Map(r.policies.map((p) => [p.entity_id, p]))
+    clasificables.value = new Set(r.classifiable)
+    idsSinClasificar.value = new Set(r.unclassified)
   } catch (e) {
     if (errorCode(e) === 'unauthorized') salir()
   }
@@ -149,13 +158,16 @@ async function cargarAjustes(): Promise<void> {
 function modoDe(id: string): '' | HaPolicyMode {
   const p = ajustes.value.get(id)
   if (!p) return ''
-  return p.known && p.mode === 'all_delicate' ? 'all_delicate' : 'blocked'
+  // Una «Cotidiana» que ya no vale (se dio a otro aparato, o ahora es un garaje) no cuenta.
+  if (p.mode === 'everyday') return clasificables.value.has(id) && !idsSinClasificar.value.has(id) ? 'everyday' : ''
+  return modoGuardado(p)
 }
-async function cambiarAjuste(id: string, modo: string): Promise<void> {
+const modoGuardado = (p: HaPolicy): HaPolicyMode => (p.known && Object.hasOwn(MODOS, p.mode) ? (p.mode as HaPolicyMode) : 'blocked')
+async function cambiarAjuste(id: string, modo: '' | HaPolicyMode): Promise<void> {
   if (guardandoAjuste.value) return
   guardandoAjuste.value = id
   try {
-    if (modo === 'all_delicate' || modo === 'blocked') await putPolicy(id, modo)
+    if (modo) await putPolicy(id, modo)
     else await deletePolicy(id)
   } catch (e) {
     avisar(e)
@@ -167,7 +179,7 @@ async function cambiarAjuste(id: string, modo: string): Promise<void> {
 }
 function alCambiarAjuste(id: string, e: Event): void {
   const select = e.target as HTMLSelectElement
-  const modo = select.value
+  const modo = select.value as '' | HaPolicyMode
   select.value = modoDe(id) // el selector enseña lo guardado: cambia cuando el gateway lo acepta
   void cambiarAjuste(id, modo)
 }
@@ -208,8 +220,18 @@ const nombres = computed(() => new Map((snapshot.value?.entities ?? []).map((e) 
 const quien = (f: HaActionRow) => [f.actor === 'machine' ? 'máquina' : (f.device?.name ?? 'aparato borrado'), f.user?.name].filter(Boolean).join(' · ')
 const que = (f: HaActionRow) => `${accionLegible(f.entity_id.split('.')[0] ?? '', f.action)} · ${nombres.value.get(f.entity_id) ?? f.entity_id}`
 const como = (f: HaActionRow) => (f.outcome === 'denied' ? `${resultadoLegible(f.outcome)} · ${denyLabel(f.reason)}` : resultadoLegible(f.outcome))
-// Ajustes de entidades que ya no están en HA (pueden volver): se listan aparte para quitarlos.
-const huerfanos = computed(() => (snapshot.value ? [...ajustes.value.values()].filter((p) => !nombres.value.has(p.entity_id)) : []))
+// Ajustes que no se ven en la casa y pueden volver a valer: de entidades ocultas o que ya no están en HA,
+// o una «Cotidiana» que hoy no vale. Se listan aparte para poder quitarlos.
+const ocultas = computed(() => new Set((snapshot.value?.entities ?? []).filter((e) => e.hidden).map((e) => e.entity_id)))
+const huerfanos = computed(() => (snapshot.value ? [...ajustes.value.values()].filter((p) => !nombres.value.has(p.entity_id) || ocultas.value.has(p.entity_id) || !modoDe(p.entity_id)) : []))
+
+// Lo que pide permiso solo porque Fogar no sabe qué hace. Lo nuevo entra solo, con la copia siguiente.
+const sinClasificar = computed(() =>
+  (snapshot.value?.entities ?? [])
+    .filter((e) => idsSinClasificar.value.has(e.entity_id))
+    .sort((a, b) => (a.name || a.entity_id).localeCompare(b.name || b.entity_id, 'es', { sensitivity: 'base' })),
+)
+const opcionesDe = (id: string) => (Object.keys(MODOS) as HaPolicyMode[]).filter((m) => m !== 'everyday' || clasificables.value.has(id))
 
 const dialogo = ref<HTMLElement | null>(null)
 function alTeclear(e: KeyboardEvent): void {
@@ -280,6 +302,22 @@ const hayEntidades = computed(() => plantas.value.length > 0)
 
     <DecirAlgo v-if="session.can('house.announce')" @salir="salir" />
 
+    <details v-if="ajusta && sinClasificar.length" class="sin-clasificar" data-testid="sin-clasificar">
+      <summary><span class="fg-h2">Sin clasificar</span> <small>· {{ sinClasificar.length }}</small></summary>
+      <p class="fg-meta">
+        Fogar no sabe qué hay detrás de estos aparatos, así que piden permiso. Marca «Cotidiana» lo que cualquiera que controle la casa, y los
+        asistentes, puedan usar sin preguntar. No lo hagas con lo que abra una puerta o encienda una caldera.
+      </p>
+      <ul class="entidades">
+        <li v-for="e in sinClasificar" :key="e.entity_id" class="por-clasificar">
+          <span class="que">{{ e.name || e.entity_id }}<br /><code class="fg-meta id">{{ e.entity_id }}</code></span>
+          <span class="opciones" role="group" :aria-label="`Clasificar ${e.name || e.entity_id}`">
+            <FgBoton v-for="m in opcionesDe(e.entity_id)" :key="m" tam="sm" :disabled="guardandoAjuste !== null" @click="cambiarAjuste(e.entity_id, m)">{{ MODOS[m] }}</FgBoton>
+          </span>
+        </li>
+      </ul>
+    </details>
+
     <div v-if="hayEntidades" class="filtros">
       <FgCampo v-model="texto" etiqueta="Buscar" type="search" placeholder="Nombre o entity_id" />
       <div class="campo">
@@ -319,13 +357,14 @@ const hayEntidades = computed(() => plantas.value.length > 0)
                 <label :for="`ajuste-${e.entity_id}`">Desde Fogar</label>
                 <select :id="`ajuste-${e.entity_id}`" :value="modoDe(e.entity_id)" :disabled="guardandoAjuste !== null" @change="alCambiarAjuste(e.entity_id, $event)">
                   <option value="">Según el catálogo</option>
-                  <option value="all_delicate">Todo delicado</option>
-                  <option value="blocked">No se toca</option>
+                  <option v-for="m in opcionesDe(e.entity_id)" :key="m" :value="m">{{ MODOS[m] }}</option>
                 </select>
                 <p class="fg-meta">
                   <template v-if="ajustes.get(e.entity_id)?.known === false">Este gateway no reconoce el ajuste guardado: cuenta como «No se toca».</template>
                   <template v-else-if="modoDe(e.entity_id) === 'all_delicate'">Todo lo que se haga con ella pide confirmación y poder abrir puertas.</template>
                   <template v-else-if="modoDe(e.entity_id) === 'blocked'">Nadie la cambia desde Fogar, tampoco un dueño. Se sigue viendo.</template>
+                  <template v-else-if="modoDe(e.entity_id) === 'everyday'">Quien pueda controlar la casa la usa sin confirmar, también los asistentes.</template>
+                  <template v-else-if="idsSinClasificar.has(e.entity_id)">Fogar no sabe qué hace: pide confirmación y poder abrir puertas.</template>
                   <template v-else>Lo cotidiano, quien pueda controlar la casa; lo delicado, quien pueda abrir puertas y con confirmación.</template>
                 </p>
               </div>
@@ -340,12 +379,12 @@ const hayEntidades = computed(() => plantas.value.length > 0)
     <p v-else-if="!prohibido" class="fg-meta">Aquí aparece la casa en cuanto Home Assistant se sincronice con Fogar.</p>
 
     <section v-if="ajusta && huerfanos.length" class="huerfanos" data-testid="ajustes-huerfanos" aria-labelledby="h-huerfanos">
-      <h2 id="h-huerfanos" class="fg-h2">Ajustes de entidades que ya no están</h2>
-      <p class="fg-meta">Home Assistant ya no las tiene. Si vuelven, su ajuste sigue valiendo; si no, quítalo.</p>
+      <h2 id="h-huerfanos" class="fg-h2">Otros ajustes guardados</h2>
+      <p class="fg-meta">De entidades ocultas o que ya no están en Home Assistant, y «Cotidiana» que hoy no valen. Podrían volver a valer: si no los quieres, quítalos.</p>
       <ul class="entidades">
         <li v-for="p in huerfanos" :key="p.entity_id" class="huerfano">
           <code class="id">{{ p.entity_id }}</code>
-          <span class="fg-meta">{{ p.known && p.mode === 'all_delicate' ? 'Todo delicado' : 'No se toca' }}</span>
+          <span class="fg-meta">{{ MODOS[modoGuardado(p)] }}</span>
           <FgBoton tam="sm" :disabled="guardandoAjuste !== null" :aria-label="`Quitar el ajuste de ${p.entity_id}`" @click="cambiarAjuste(p.entity_id, '')">Quitar</FgBoton>
         </li>
       </ul>
@@ -516,6 +555,37 @@ select {
   gap: 4px 16px;
   align-items: center;
   padding: 12px 16px;
+}
+.sin-clasificar {
+  display: flex;
+  flex-direction: column;
+}
+.sin-clasificar summary {
+  padding: 8px 0;
+  cursor: pointer;
+}
+.sin-clasificar summary .fg-h2 {
+  display: inline;
+}
+.sin-clasificar p {
+  margin: 0 0 12px;
+  max-width: 68ch;
+}
+.por-clasificar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 12px 16px;
+}
+.por-clasificar + .por-clasificar {
+  border-top: 1px solid var(--veta);
+}
+.opciones {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .huerfano {
   grid-template-columns: minmax(0, 1fr) auto auto;

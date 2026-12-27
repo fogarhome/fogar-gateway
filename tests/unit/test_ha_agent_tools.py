@@ -12,6 +12,7 @@ from fogar_gateway.services.approvals import OPENCLAW_ACTOR
 from fogar_gateway.services.authz import Actor
 from fogar_gateway.services.conversations import Conversation
 from fogar_gateway.services.ha import agent_tools, control, store
+from fogar_gateway.services.ha.policy import Everyday
 from fogar_gateway.services.stats import gateway_stats
 from fogar_gateway.services.tools import calls as calls_mod
 from fogar_gateway.services.tools import store as tools_store
@@ -40,12 +41,14 @@ def ent(
     entity_id: str, name: str | None = None, *, exposed: bool | None = True, area: str | None = "salon",
     platform: str | None = "hue", device_class: str | None = None, state: str | None = "off",
     attributes: dict | None = None, aliases: tuple = (), labels: tuple = (), hidden: bool = False,
+    registry_id: str | None = None,
 ) -> dict:
     return {
         "entity_id": entity_id, "name": name or entity_id, "domain": entity_id.split(".")[0],
         "device_class": device_class, "area_id": area, "device_id": None, "labels": list(labels),
         "state": state, "last_changed": None, "attributes": attributes or {}, "exposed": exposed,
         "hidden": hidden, "entity_category": None, "platform": platform, "aliases": list(aliases),
+        "registry_id": registry_id,
     }
 
 
@@ -240,12 +243,43 @@ async def test_every_delicate_row_of_the_catalog_asks_for_approval(seen, entity,
 
 async def test_a_normal_cover_opens_without_asking_a_garage_does_not(seen):
     home = FakeHome(
-        ent("cover.persiana", attributes={"supported_features": 3}),
+        ent("cover.persiana", device_class="shutter", attributes={"supported_features": 3}),
         ent("cover.garaje", device_class="garage", attributes={"supported_features": 3}),
     )
     assert (await check(home, "cover.persiana", "open_cover", HOUSEHOLD)).decision == "allow"
     assert (await check(home, "cover.garaje", "open_cover", HOUSEHOLD)).decision == "approval"
     assert (await check(home, "cover.garaje", "close_cover", HOUSEHOLD)).decision == "allow"
+
+
+async def test_the_unknown_asks_the_agent_until_marked_everyday(seen):
+    home = FakeHome(
+        ent("switch.caldera", "Caldera", registry_id="r1"), ent("button.timbre", "Timbre", registry_id="r2"),
+        ent("scene.noche", "Noche"), ent("script.salir", "Salir"),
+    )
+    for speaker in SPEAKERS.values():
+        assert (await check(home, "switch.caldera", "turn_off", speaker)).decision == "approval"
+    titles = [
+        (await check(home, entity_id, action)).title
+        for entity_id, action in (("switch.caldera", "turn_on"), ("button.timbre", "press"),
+                                  ("scene.noche", "turn_on"), ("script.salir", "turn_on"))
+    ]
+    assert titles == ["Encender · Caldera", "Pulsar · Timbre", "Activar escena · Noche", "Ejecutar script · Salir"]
+    with pytest.raises(ToolFailure) as e:
+        await act(home, "switch.caldera", "turn_on")
+    assert e.value.code == "not_approved" and home.calls == []
+    seen.overrides = {"switch.caldera": Everyday("r1"), "scene.noche": Everyday(None)}
+    assert (await check(home, "switch.caldera", "turn_on", MEMBER)).decision == "allow"
+    assert (await act(home, "switch.caldera", "turn_on", MEMBER))["ok"] is True
+    assert (await check(home, "scene.noche", "turn_on")).decision == "approval"
+    home.ents["switch.caldera"]["registry_id"] = "otro"  # otro aparato con el mismo nombre
+    assert (await check(home, "switch.caldera", "turn_on", MEMBER)).decision == "approval"
+
+
+async def test_the_integration_own_switch_does_not_exist_for_the_agent(seen):
+    seen.overrides = {"switch.otro_nombre": Everyday("r1")}
+    home = FakeHome(ent("switch.otro_nombre", platform="fogar", registry_id="r1"), ent("light.salon"))
+    assert ids(await search(home, ADMIN)) == {"light.salon"}
+    assert (await check(home, "switch.otro_nombre", "turn_off")).reason == "not_found"
 
 
 async def test_all_delicate_override_makes_everyday_ask_and_check_denies_odd_calls(seen):

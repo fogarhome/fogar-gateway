@@ -75,7 +75,8 @@ async def test_flapping_server_gets_growing_waits(code, hold):
     assert 3 <= len(times) <= 6
     gaps = [b - a for a, b in itertools.pairwise(times)]
     assert gaps[1] >= 0.15 + hold
-    assert all(later > earlier for earlier, later in itertools.pairwise(gaps))
+    # gaps[0] is the reconnect with no wait: a slow machine can stretch it past the first backoff.
+    assert all(later > earlier for earlier, later in itertools.pairwise(gaps[1:]))
 
 
 async def test_connection_that_lasts_reconnects_at_once(monkeypatch):

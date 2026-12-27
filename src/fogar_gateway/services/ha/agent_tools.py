@@ -33,7 +33,7 @@ from fogar_gateway.services.authz.registry import HA_ENTITY_ACT
 from fogar_gateway.services.ha import actions as catalog
 from fogar_gateway.services.ha import control, store
 from fogar_gateway.services.ha.home import HomeAssistantHome
-from fogar_gateway.services.ha.policy import ActorKind, Override, safe_decide, security_floor
+from fogar_gateway.services.ha.policy import ActorKind, Setting, decide_entity, in_force
 from fogar_gateway.services.text import clean_display
 from fogar_gateway.services.tools.calls import ToolFailure
 from fogar_gateway.services.tools.catalog import (
@@ -96,6 +96,10 @@ _LABELS: Final[Mapping[tuple[str, str], str]] = {
     ("valve", "open_valve"): "Abrir válvula",
     ("valve", "set_valve_position"): "Mover válvula",
     ("siren", "turn_on"): "Encender sirena",
+    ("scene", "turn_on"): "Activar escena",
+    ("script", "turn_on"): "Ejecutar script",
+    ("button", "press"): "Pulsar",
+    ("input_button", "press"): "Pulsar",
     ("climate", "set_temperature"): "Poner temperatura",
     ("climate", "set_hvac_mode"): "Cambiar modo",
 }
@@ -196,21 +200,21 @@ def _safe(value: object) -> object:
     return None
 
 
-def _visible(entity: dict, kind: ActorKind, override: Override | None) -> bool:
+def _visible(entity: dict, kind: ActorKind, setting: Setting | None) -> bool:
     """THE visibility rule of the three tools (C2, C3). Disabled entities are not in the copy."""
     entity_id = entity.get("entity_id")
     if not isinstance(entity_id, str) or not _ENTITY_ID.fullmatch(entity_id):
         return False
     if entity.get("domain") in _EXCLUDED_DOMAINS or entity.get("platform") in _EXCLUDED_PLATFORMS:
         return False
-    if entity.get("hidden") is True or override == "blocked":
+    if entity.get("hidden") is True or in_force(entity, setting) == "blocked":
         return False
     # Whoever is not admin (a member, the household conversation) only sees what is exposed.
     return kind != "limited" or control.exposed(entity) is True
 
 
 def _verdict(
-    who: Actor, entity: dict, spec: catalog.ActionSpec, override: Override | None
+    who: Actor, entity: dict, spec: catalog.ActionSpec, setting: Setting | None
 ) -> tuple[CheckDecision, str | None]:
     """What an action on a visible entity means for the speaker, through the agent: `allow` for an
     everyday act the policy allows, `approval` for anything sensitive (the agent ceiling: never
@@ -218,10 +222,7 @@ def _verdict(
     reason otherwise (a blocked entity, not exposed, the policy failing)."""
     if who.actions is not None and HA_ENTITY_ACT.id not in who.actions:
         return "deny", "missing_scope"  # su rol no toca la casa: no hay nada que aprobar
-    decision = safe_decide(
-        who, catalog.level_of(spec, entity), control.exposed(entity), override,
-        security=security_floor(spec.domain, spec.action, entity.get("device_class")),
-    )
+    decision = decide_entity(who, spec, entity, control.exposed(entity), setting)
     if decision.kind == "deny" and decision.reason != "delicate_requires_admin":
         return "deny", decision.reason or "policy_error"
     if decision.kind == "allow" and decision.fine is not None and decision.fine.level != "sensitive":
@@ -234,7 +235,7 @@ class _View:
     """The copy as the speaker sees it, at one instant."""
 
     req: control.Requester  # the speaker
-    overrides: Mapping[str, Override]
+    overrides: Mapping[str, Setting]
     snapshot: dict
     areas: Mapping[str, dict]
 
