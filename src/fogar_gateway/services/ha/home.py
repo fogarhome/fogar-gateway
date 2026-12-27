@@ -668,6 +668,10 @@ class HomeAssistantHome:
                 self._schedule_refetch(gen, self._client)
 
     def _set_pending(self, data: dict) -> None:
+        # Un `update` que no renombra deja lo mismo detrás del `entity_id` (HA también lo manda cuando
+        # un reproductor cambia lo que sabe hacer): esa entidad se sigue usando.
+        if data.get("action") == "update" and "old_entity_id" not in data:
+            return
         self._registry_seq += 1
         for entity_id in (data.get("entity_id"), data.get("old_entity_id")):
             if isinstance(entity_id, str):

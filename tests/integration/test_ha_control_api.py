@@ -797,6 +797,21 @@ def test_everyday_does_not_reach_another_entity_before_the_registry_is_read_agai
     assert _detail(r)["reason"] == "delicate_requires_admin"
 
 
+def test_an_update_of_the_same_entity_does_not_take_it_away(client, unknown, owner, tv):
+    """HA avisa igual por un nombre nuevo o porque un reproductor cambia lo que sabe hacer: detrás sigue
+    lo mismo, así que se puede seguir usando mientras se relee."""
+    assert _put(client, owner, "switch.caldera", "everyday").status_code == 200
+
+    def update():
+        unknown.hold("config/entity_registry/list")
+        for entity_id in ("light.salon", "switch.caldera"):
+            unknown.emit("entity_registry_updated", {"action": "update", "entity_id": entity_id, "changes": {}})
+
+    _in_loop(unknown, update)
+    assert _act(client, tv, "light.salon", "turn_on").status_code == 200
+    assert _act(client, tv, "switch.caldera", "turn_on").status_code == 200
+
+
 def test_the_own_switch_stays_blocked_while_it_is_renamed(client, unknown, owner, admin_headers):
     def rename():
         [entry] = [e for e in unknown.data["config/entity_registry/list"] if e["entity_id"] == "switch.renombrado"]
