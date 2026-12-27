@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.34.0](https://github.com/fogarhome/fogar-gateway/compare/v5.33.1...v5.34.0) (2026-12-27)
+
+### Features
+
+* **ha:** lo desconocido de la casa pide permiso ([#644](https://github.com/fogarhome/fogar-gateway/issues/644)) ([d266a52](https://github.com/fogarhome/fogar-gateway/commit/d266a52f00bd91aface0d76a5a0229e1394a95f8))
+
 ## [5.33.1](https://github.com/fogarhome/fogar-gateway/compare/v5.33.0...v5.33.1) (2026-12-27)
 
 ### Bug Fixes
