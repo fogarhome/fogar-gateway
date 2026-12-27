@@ -448,8 +448,8 @@ async def test_silent_tail_is_settled_at_end_without_a_commit(env):
 
 async def test_a_last_word_is_settled_only_after_its_final(env):
     fake, _p, s, rec = await env(
-        {"on_end": [("sí", True)], "commit_delay_s": 0.3}, STT_AUDIO_GATE="energy"
-    )
+        {"on_end": [("sí", True)], "commit_delay_s": 0.3}, STT_AUDIO_GATE="energy", IDLE_CLOSE_S=30.0
+    )  # no idle close racing the commit's answer (the fixture's is 0.3 s)
     for _ in range(2):
         await s.send_audio(frame())
     await s.send_end()
