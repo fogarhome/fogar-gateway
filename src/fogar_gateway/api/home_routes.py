@@ -1147,7 +1147,6 @@ def assign_tool_family(
         add_audit(session, actor, decision, resource_type="tool_family", resource_id=family,
                   target=body.device_id)
         session.commit()
-    if changed:
         from_thread.run_sync(_family_assigned, request.app, family, body.device_id)
     return {"family": family, "device_id": body.device_id, "assigned": body.device_id is not None}
 
