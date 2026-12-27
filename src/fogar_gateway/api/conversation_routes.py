@@ -200,7 +200,8 @@ async def _groups(request: Request) -> list[str]:
 
 
 # Cualquier aparato con `conversations:write` crea grupos en el catálogo de todo OpenClaw: un tope
-# para que nadie lo llene (solo un admin puede limpiarlo).
+# para que nadie lo llene (solo un admin puede limpiarlo). `app.state.groups_lock` hace que mirarlo y
+# crear sea uno (un solo proceso por base de datos).
 MAX_GROUPS = 100
 
 
@@ -231,8 +232,9 @@ async def list_groups(request: Request) -> ConversationGroups:
 )
 async def create_group(body: GroupCreate, request: Request) -> ConversationGroups:
     """Añade el nombre sin tocar los demás (uno que ya existe se queda como está)."""
-    await _room_for(request, body.name)
-    await _openclaw(request, "sessions.groups.create", {"name": body.name})
+    async with request.app.state.groups_lock:  # mirar el tope y crear, sin otra creación en medio
+        await _room_for(request, body.name)
+        await _openclaw(request, "sessions.groups.create", {"name": body.name})
     return ConversationGroups(groups=await _groups(request))  # su respuesta, sin comprobar
 
 
@@ -289,11 +291,12 @@ async def set_conversation_group(
     conversation = await _conversation(
         request, actor, ACTIONS["conversations.group.set"], conversation_id
     )
-    if body.group is not None:
-        await _room_for(request, body.group)  # uno nuevo entraría en el catálogo
-    await _openclaw(
-        request, "sessions.patch", {"key": conversation.session_key, "category": body.group}
-    )
+    async with request.app.state.groups_lock:  # un grupo nuevo entraría en el catálogo
+        if body.group is not None:
+            await _room_for(request, body.group)
+        await _openclaw(
+            request, "sessions.patch", {"key": conversation.session_key, "category": body.group}
+        )
     request.app.state.conversation_titles.group_set(conversation.session_key.lower(), body.group)
     return body
 

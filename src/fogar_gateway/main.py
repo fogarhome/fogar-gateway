@@ -322,6 +322,7 @@ async def _lifespan_body(app: FastAPI):
     ]
     app.state.conversations = conversations
     app.state.conversation_titles = TitleCache()  # títulos de /conversations
+    app.state.groups_lock = asyncio.Lock()  # el tope de grupos (conversation_routes)
     # #451: a conversation with no title gets one when its first message's turn opens.
     titler = ConversationTitler(openclaw, app.state.conversation_titles, channel_hub.spawn)
     channel_hub.on_user_message = lambda conv, text: titler.note_message(
