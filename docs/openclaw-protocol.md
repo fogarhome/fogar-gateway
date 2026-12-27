@@ -2164,11 +2164,19 @@ session it has no answer, so it would say nothing of a new agent.
   Repeating `sessions.create` with the same key is fine.
 - **Run** through the gateway itself: signup, repeated name, OpenClaw stopped and back, an agent opened by
   hand and closed again, and the three settings.
-- **Not checked:** the `clawd` backend, the Fogar tools in such an agent, memory with an index, and an
+- **Another CLI backend needs one more key.** `allow` and `deny` only cover OpenClaw's own tools. Claude
+  Code's (`Read`, `Write`, `Agent`, `Workflow`…) are taken away on every turn only for `claude-cli`; for
+  any other backend, only if something asks for an exact tool list. `tools.fs.workspaceOnly: true` on the
+  agent asks for it. **Seen live** with `multi-clawd` 2.7.4 (`clawd/…`): a closed agent without it kept 19
+  native tools and could read its own folder; with it, a forced `Read` or `Write` is «No such tool
+  available», in subagents too. `tools.effective` shows neither, so it cannot tell.
+- **Not checked:** the Fogar tools in such an agent, memory with an index, and an
   OpenClaw on another machine.
 
 ## Change log of this file
 
+- **2026-12-26**: a closed agent also needs `tools.fs.workspaceOnly` for CLI backends other than
+  `claude-cli` (seen live with `clawd`).
 - **2026-12-26**: the gateway creates closed agents with `config.patch`; applied hashes, `null`, start-up
   `UNAVAILABLE` and `config.changed`, seen on 2026.12.18.
 - **2026-12-26**: "Creating an agent already closed": `config.patch`, `agents.create` and
