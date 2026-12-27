@@ -68,6 +68,28 @@ def _terminal(levels: list[dict], boxed: bool) -> Place:
     return "sandbox" if in_box else "server"
 
 
+def _own_tools_backends(config: dict) -> set[str]:
+    """Model prefixes whose CLI keeps its own file tools whatever `allow` and `deny` say.
+    shortcut: only the `multi-clawd` plugin is known; add another CLI backend here when one is used."""
+    plugin = _dict(_dict(_dict(config.get("plugins")).get("entries")).get("multi-clawd"))
+    if not plugin:
+        return set()
+    settings = _dict(plugin.get("config"))
+    accounts = settings.get("accounts")
+    ids = [_dict(a).get("id") for a in (accounts if isinstance(accounts, list) else [])]
+    return {i for i in ("clawd", _dict(settings.get("pool")).get("id"), *ids) if isinstance(i, str)}
+
+
+def _providers(model: Any, default: Any = None) -> set[str]:
+    """The prefixes of a `model` setting, fallbacks included. One with a primary replaces `default` whole."""
+    chain = [model]
+    if isinstance(model, dict):
+        fallbacks = model.get("fallbacks")
+        chain = [model.get("primary"), *(fallbacks if isinstance(fallbacks, list) else [])]
+    found = {m.split("/", 1)[0] for m in chain if isinstance(m, str)}
+    return found if chain[0] else found | (_providers(default) if default else set())
+
+
 def execution(config: Any, agents: Iterable[str]) -> list[Execution]:
     """One row per agent, in the order given.
 
@@ -81,7 +103,9 @@ def execution(config: Any, agents: Iterable[str]) -> list[Execution]:
     legacy = section.get("list")  # before `agents.entries`
     if isinstance(legacy, list):
         entries = {a["id"]: a for a in legacy if isinstance(a, dict) and "id" in a} | entries
-    default_box = _dict(_dict(section.get("defaults")).get("sandbox"))
+    defaults = _dict(section.get("defaults"))
+    default_box = _dict(defaults.get("sandbox"))
+    own_tools = _own_tools_backends(config)
     rows: list[Execution] = []
     for agent in agents:
         entry = _dict(entries.get(agent))
@@ -92,7 +116,14 @@ def execution(config: Any, agents: Iterable[str]) -> list[Execution]:
             _dict(b.get("docker")).get("binds") for b in (box, default_box)
         )
         levels = [_dict(config.get("tools")), _dict(entry.get("tools"))]
-        files = any(_offered(tool, levels) for tool in _FILES)
+        only_folder = next(
+            (v for lv in reversed(levels) if (v := _dict(lv.get("fs")).get("workspaceOnly")) is not None), False
+        )
+        # A sandbox or `workspaceOnly` makes OpenClaw take them away.
+        keeps_own = not boxed and only_folder is not True and bool(
+            own_tools & _providers(entry.get("model"), defaults.get("model"))
+        )
+        files = keeps_own or any(_offered(tool, levels) for tool in _FILES)
         rows.append({
             "agent": agent,
             "terminal": _terminal(levels, boxed),
