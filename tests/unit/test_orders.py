@@ -445,6 +445,7 @@ async def test_run_now_keeps_the_schedule(service, orders, agent, db, clock):  #
         await _until(db, "running")
         with pytest.raises(au.AutomationError, match="order_running"):
             await orders.run_now(ANA, row.id, "ana-phone")
+        await wait_until(lambda: agent.sent, timeout=10)  # «running» se guarda antes de enviar
     assert agent.sent[0][1] == "ana-phone"
 
 
