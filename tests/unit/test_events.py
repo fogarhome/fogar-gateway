@@ -193,6 +193,51 @@ async def test_a_notify_device_with_audio_hears_the_push(hub, monkeypatch):
     assert all(t != "audio" for _, t, _ in _kinds(speaker))  # el audio no entra en el búfer
 
 
+async def test_an_announcement_sounds_on_events_and_the_fourth_pending_waits_outside(hub, monkeypatch):
+    # `/say` en un aparato con /events?audio=1 (la tele): su par sin conversación, con su voz delante
+    # del turn_end; como en el WebSocket, tres pendientes como mucho.
+    from fogar_gateway.core.config import settings
+    from tests.fakes.speech import FakeTts
+
+    monkeypatch.setattr(settings, "AUDIO_PACING_ENABLED", False)
+    tts = FakeTts()
+    speaker = ev.EventHub(hub).open(_client("speaker"), ClientConfig(), audio=True)
+    listener = speaker.listen()
+    assert [speaker.announce(f"frase {n}", tts) for n in range(4)] == [True, True, True, False]
+    for _ in range(50):
+        if [t for _, t, _ in _kinds(speaker)].count("turn_end") == 3:
+            break
+        await asyncio.sleep(0.01)
+    events = []
+    while not listener.queue.empty():
+        events.append(json.loads(listener.queue.get_nowait()[1].split("data: ", 1)[1]))
+    first = [e for e in events if e["turn_id"] == events[0]["turn_id"]]
+    assert first[0] == {"type": "turn_start", "turn_id": first[0]["turn_id"], "conversation": None,
+                        "origin": "push", "by": None}
+    assert first[1]["type"] == "token" and first[1]["text"] == "frase 0"
+    assert {e["type"] for e in first[2:-1]} == {"audio"}
+    assert first[-1]["type"] == "turn_end" and first[-1]["reason"] == "done"
+    # De una en una: ninguna suena encima de la anterior
+    audio = [e["turn_id"] for e in events if e["type"] == "audio"]
+    assert [t for i, t in enumerate(audio) if i == 0 or audio[i - 1] != t] == list(dict.fromkeys(audio))
+    assert speaker.announce("ya cabe", tts)
+
+
+async def test_only_a_live_audio_stream_takes_announcements(hub, monkeypatch):
+    events = ev.EventHub(hub)
+    speaker = events.open(_client("speaker"), ClientConfig(), audio=True)
+    assert not speaker.speaks_announcements  # aún sin stream
+    listener = speaker.listen()
+    assert speaker.speaks_announcements
+    speaker.unlisten(listener)
+    assert speaker.speaks_announcements  # la reapertura normal de cada 25 s
+    monkeypatch.setattr(ev, "EVENTS_GRACE_S", 0.0)
+    assert not speaker.speaks_announcements  # se fue, aunque siga vivo para reanudar
+    events.open(_client("speaker"), ClientConfig(), audio=False)
+    speaker.listen()
+    assert not speaker.speaks_announcements
+
+
 async def test_events_without_audio_never_takes_the_push_from_its_websocket(session, hub):
     # Revisión 5c: el mismo aparato con /events sin audio en HOME y su WebSocket en OTHER: el
     # aviso suena en el WebSocket (como invitado), no se lo queda el /events mudo.

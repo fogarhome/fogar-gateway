@@ -1388,7 +1388,7 @@ With no audio for 10 s, or past 310 s (120 s until 5.19), the take ends as with 
 - No llevan `id` ni se reenvían al reanudar: en un corte se pierde el audio, nunca el texto.
 - Sin `/events` abierto no hay voz. Sin `speak`, el turno es solo texto.
 - Como el `turn_end` de un turno con voz espera a su audio, el `turn_start` del siguiente turno de la misma conversación puede llegar antes. Separa por `turn_id` (por WebSocket esto nunca pasa).
-- **Avisos con voz:** abre el stream con **`/events?audio=1`**. Si tu aparato es el dispositivo de avisos de una conversación (§10), su aviso suena ahí. `audio` vale para el aparato: si abre dos streams, manda el último.
+- **Avisos con voz:** abre el stream con **`/events?audio=1`**. Si tu aparato es el dispositivo de avisos de una conversación (§10), su aviso suena ahí. También suenan ahí las frases de `POST /home/devices/{id}/say` (§18), con `conversation: null`. `audio` vale para el aparato: si abre dos streams, manda el último.
 
 **Escuchar una respuesta ya terminada: `POST /conversations/{id}/messages/{message_id}/speech`**, con el `id` de esa respuesta en el historial: el `message_id` de su `turn_end` (§5, #465) si lo trae, o si no el de `GET …/messages`. El `message_id` de un `POST …/messages` (y el `id` de su `message` por `/events`) es el de tu mensaje, no el de la respuesta, y aquí da 404. Devuelve en streaming el audio como cuerpo de la respuesta (`audio/L16;rate=24000;channels=1`, el mismo PCM). No pasa por `/events`. El TTS solo se paga cuando alguien pulsa «escuchar». `404 message_not_found` si no es una respuesta del agente que puedas ver; `503 tts_unavailable` con el TTS `off` o caído. Si el TTS deja de dar audio 30 s (`PUSH_TTS_DRAIN_TIMEOUT_S`), el cuerpo termina ahí.
 
@@ -1678,9 +1678,9 @@ POST /home/devices/c3f1…/say
 
 `text` es obligatorio: una cadena con algo más que espacios, de hasta **1000** caracteres; cualquier otra clave se rechaza.
 
-**Destino.** Un aparato del hogar (nunca el aparato personal de una persona) con una sesión de `/ws/stream` abierta cuyo `output_mode` lleve `audio` y con los avisos encendidos (`push_enabled`). Si tiene varias sesiones, suena en la más reciente que tenga audio. Un aparato por llamada: para varios, una llamada por aparato.
+**Destino.** Un aparato del hogar (nunca el aparato personal de una persona) con los avisos encendidos (`push_enabled`) y que pueda sonar ahora. Suena por **uno** de estos dos caminos, en este orden: su `/events?audio=1`, si lo tiene abierto (o se está reabriendo), aunque también tenga una sesión de voz; si no, su sesión de `/ws/stream` más reciente cuyo `output_mode` lleve `audio`. Un aparato por llamada: para varios, una llamada por aparato.
 
-**Cómo le llega al aparato.** Como un aviso (§10) que no es de ninguna conversación, con su propio par en su sesión:
+**Cómo le llega al aparato.** Como un aviso (§10) que no es de ninguna conversación, con su propio par. Por `/events?audio=1`, con los eventos de siempre (§16) y `conversation: null` en todos: `turn_start`, un `token` con el texto, sus `audio` y `turn_end` `done`. Los de `/say` van de uno en uno, pero pueden mezclarse con un turno de una conversación: sepáralos por `turn_id`. No hay `cancel` para ellos: el aparato deja de reproducirlo. Por `/ws/stream`:
 
 ```json
 { "type": "turn_start", "turn_id": "t-7", "turn_seq": 7, "conversation": null, "origin": "push", "by": null }
@@ -1707,12 +1707,12 @@ POST /home/devices/c3f1…/say
 | Tiene los avisos apagados (`push_enabled: false`) | 409 `push_disabled` |
 | El TTS del gateway está apagado (`TTS_PROVIDER=off`) o caído (si no está conectado, el gateway lo sondea antes, hasta 5 s, y solo responde esto si la sonda falla) | 503 `tts_unavailable` |
 | No tiene ninguna conexión viva (`connected: false`) | 409 `device_offline` |
-| Está conectado, pero ninguna sesión suya puede sonar (solo `/events`, o su `/ws/stream` no pide `audio`) | 409 `device_no_audio` |
-| La sesión elegida ya tiene 3 avisos sin acabar de sonar | 429 `busy` |
+| Está conectado, pero no puede sonar (su `/events` no lleva `audio=1` y ninguna sesión suya de `/ws/stream` pide `audio`) | 409 `device_no_audio` |
+| Ya tiene ahí 3 avisos sin acabar de sonar | 429 `busy` |
 | Aceptado | 202 `{"ok": true}` |
 
-- **Tope de la cola:** cada sesión admite como mucho 3 avisos `say` pendientes (esperando turno o sonando). El cuarto recibe `429 {"detail": {"code": "busy"}}` y no se encola; cuando alguno acaba de sonar, vuelve a caber. Reintenta después de unos segundos (sin `Retry-After`) o no reintentes: un aviso viejo ya no suele valer.
-- El 202 dice que el aviso quedó en la cola de esa sesión, no que ya sonó: puede esperar detrás del turno que tenga abierto.
+- **Tope de la cola:** cada sesión (o `/events`) admite como mucho 3 avisos `say` pendientes (esperando turno o sonando). El cuarto recibe `429 {"detail": {"code": "busy"}}` y no se encola; cuando alguno acaba de sonar, vuelve a caber. Reintenta después de unos segundos (sin `Retry-After`) o no reintentes: un aviso viejo ya no suele valer.
+- El 202 dice que el aviso quedó en su cola, no que ya sonó: puede esperar detrás de otro, y el aparato decide qué hace con él (Fogar TV, apagada, lo guarda en «sin ver»; de noche o con un vídeo, lo enseña sin voz).
 - `device_offline` y `device_no_audio` no se reintentan solos: el aparato tiene que conectarse (los eventos `device_connected` lo avisan).
 - El texto nunca va a los logs del gateway (solo su longitud); `gateway_stats.announcements` cuenta los resultados por código.
 

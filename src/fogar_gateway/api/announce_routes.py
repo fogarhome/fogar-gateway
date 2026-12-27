@@ -8,18 +8,19 @@ el «Decir algo» de la pantalla Casa (#617).
 - **Permiso:** `home:announce` (`services/scopes.py`). De los aparatos del hogar, solo uno de tipo
   `ha`, si un administrador se lo concede (código de emparejamiento o edición); el de una persona, si
   lo pidió al entrar y su rol tiene `house.announce`; la máquina, siempre. Ninguno lo incluye.
-- **Destino:** un aparato **del hogar** (nunca el personal de una persona) con una sesión de
-  `/ws/stream` abierta que pida `audio` (su `output_mode` del handshake) y con los avisos
-  encendidos (`push_enabled`). Si tiene varias, la más reciente que suene.
+- **Destino:** un aparato **del hogar** (nunca el personal de una persona) con los avisos encendidos
+  (`push_enabled`) y que pueda sonar: por su `/events?audio=1` si lo tiene abierto (como los avisos
+  del agente: una tele así ignora los que le llegan por su sesión de voz) o, si no, por su sesión de
+  `/ws/stream` con `audio` más reciente.
 - **Qué pasa con el texto:** solo voz. Le llega como un aviso sin conversación
-  (`TurnController.announce`: `origin: "push"`, `conversation: null`), con el TTS del gateway y la
-  voz del aparato. No pasa por OpenClaw ni queda en ninguna conversación.
+  (`DeviceEvents.announce` o `TurnController.announce`: `origin: "push"`, `conversation: null`), con
+  el TTS del gateway y la voz del aparato. No pasa por OpenClaw ni queda en ninguna conversación.
 - **Respuestas** (en este orden; `{"detail": {"code": …}}`, salvo `missing_scope`):
   422 `invalid_params` (+ `field`, `error`), 404 `device_not_found`, 403 `device_not_allowed`,
   409 `push_disabled`, 503 `tts_unavailable` (apagado, o fuera de `CONNECTED` y su sonda
-  falla), 409 `device_offline`, 409 `device_no_audio`, 429 `busy` (la sesión ya tiene
+  falla), 409 `device_offline`, 409 `device_no_audio`, 429 `busy` (ya tiene
   `MAX_PENDING_ANNOUNCEMENTS` avisos sin acabar de sonar),
-  202 `{"ok": true}` en cuanto queda en la cola de la sesión (suena detrás del turno que tenga
+  202 `{"ok": true}` en cuanto queda en su cola (suena detrás del turno que tenga
   abierto). Si el TTS se cae a mitad, ese aviso queda solo en texto.
 
 El texto es de quien llama: nunca va a los logs (solo su longitud).
@@ -140,9 +141,12 @@ async def say(
             raise _Refused(409, "push_disabled")
         if not await tts_ready(request.app.state.speech.tts, PROBE_S):
             raise _Refused(503, "tts_unavailable")
-        bridge = _session_for(request, device_id)
-        # Sin await desde `_session_for`: la sesión elegida no se ha cerrado entre medias.
-        if not bridge.turns.announce(text):
+        # Sin await desde aquí: el stream o la sesión elegida no se cierra entre medias.
+        heard = request.app.state.events.device(device_id)
+        if heard is not None and heard.speaks_announcements:
+            if not heard.announce(text, request.app.state.speech.tts):
+                raise _Refused(429, "busy")
+        elif not (bridge := _session_for(request, device_id)).turns.announce(text):
             if bridge.turns.announcements_pending() >= MAX_PENDING_ANNOUNCEMENTS:
                 raise _Refused(429, "busy")
             raise _Refused(409, "device_no_audio")
