@@ -215,8 +215,9 @@ class ConversationRecord(SQLModel, table=True):
 
 class HaEntityPolicyRecord(SQLModel, table=True):
     """El ajuste de una entidad de Home Assistant (I3, #464), que pone un admin: `mode` es
-    `all_delicate` (todas sus acciones cuentan como delicadas) o `blocked` (nadie actúa desde
-    Fogar). Sin fila = el catálogo. Es configuración, no la copia de la casa: el `entity_id` se
+    `all_delicate` (todas sus acciones cuentan como delicadas), `blocked` (nadie actúa desde
+    Fogar) o `everyday` (lo que pedía permiso solo por no saberse qué hace deja de pedirlo, mientras
+    `registry_id` siga siendo el de esa entidad en HA). Sin fila = el catálogo. Es configuración, no la copia de la casa: el `entity_id` se
     guarda a propósito, y la fila de una entidad que ya no está en HA se conserva.
     `updated_by_actor` dice quién lo puso (`machine` o `device`) y no se pierde nunca;
     `updated_by_client_id` es NULL para la máquina y para un aparato ya borrado."""
@@ -231,6 +232,7 @@ class HaEntityPolicyRecord(SQLModel, table=True):
     updated_by_client_id: str | None = Field(
         default=None, foreign_key="clients.id", ondelete="SET NULL"
     )
+    registry_id: str | None = None  # solo en `everyday`
 
 
 class HomeActionRecord(SQLModel, table=True):

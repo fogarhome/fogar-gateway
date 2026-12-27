@@ -445,7 +445,7 @@ def test_migration_adds_ha_control_tables(tmp_path, monkeypatch):
             assert new <= set(inspect(c).get_table_names())
             assert {col["name"] for col in inspect(c).get_columns("ha_entity_policies")} == {
                 "home_id", "entity_id", "mode", "updated_at", "updated_by_actor",
-                "updated_by_client_id",
+                "updated_by_client_id", "registry_id",
             }
             assert {col["name"] for col in inspect(c).get_columns("home_actions")} == {
                 "id", "home_id", "at", "actor", "client_id", "user_id", "entity_id", "action",
@@ -639,7 +639,7 @@ def test_migration_vocabulary(tmp_path, monkeypatch):
 
     _point_at(monkeypatch, tmp_path / "vocabulary.db")
     cfg = database._alembic_config()
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f00014"]
+    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f00015"]
     command.upgrade(cfg, "50a0e1f0000a")
     engine = database.get_engine()
     new = {"vocabulary_terms", "vocabulary_replacements"}
@@ -898,3 +898,28 @@ def test_migration_orders_keeps_the_reminders_and_notices_there_are(tmp_path, mo
         automation(c, "o2", "order")
     database.run_migrations()
     assert kept() == before
+
+
+def test_migration_everyday_registry_id(tmp_path, monkeypatch):
+    """`registry_id` nace NULL y lo que ya había se conserva. Bajar quita las «Cotidiana»: la versión
+    de antes no conoce el modo (lo daría por bloqueado) y para ella esas entidades ya son cotidianas."""
+    from alembic import command
+    from sqlalchemy import text
+
+    _point_at(monkeypatch, tmp_path / "everyday.db")
+    cfg = database._alembic_config()
+    command.upgrade(cfg, "50a0e1f00014")
+    engine = database.get_engine()
+    insert = "INSERT INTO ha_entity_policies (home_id, entity_id, mode, updated_at, updated_by_actor) VALUES ('home', '{}', '{}', '2026-12-27', 'machine')"
+    with engine.begin() as c:
+        c.execute(text(insert.format("light.a", "blocked")))
+    database.run_migrations()
+    with engine.begin() as c:
+        c.execute(text(insert.format("switch.a", "everyday")))
+        assert c.execute(text("SELECT entity_id, registry_id FROM ha_entity_policies ORDER BY 1")).all() == [
+            ("light.a", None), ("switch.a", None)]
+    command.downgrade(cfg, "50a0e1f00014")
+    with engine.connect() as c:
+        assert c.execute(text("SELECT entity_id, mode FROM ha_entity_policies")).all() == [("light.a", "blocked")]
+        assert "registry_id" not in {x["name"] for x in inspect(c).get_columns("ha_entity_policies")}
+    database.run_migrations()

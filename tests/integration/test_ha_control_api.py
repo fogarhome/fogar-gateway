@@ -14,6 +14,7 @@ from fogar_gateway.core.config import settings
 from fogar_gateway.db.models import ClientRecord, HaEntityPolicyRecord, HomeActionRecord, HomeRecord
 from fogar_gateway.services.auth import hash_key
 from fogar_gateway.services.ha import control
+from fogar_gateway.services.ha import home as ha_home
 from fogar_gateway.services.stats import gateway_stats
 from tests.fakes.fake_ha import T0, FakeHa
 from tests.integration.conftest import ADMIN_TOKEN
@@ -621,7 +622,7 @@ def test_controls_readable_with_home_read_only(client, ready, admin_headers, mon
     def no_policy(*a):
         raise AssertionError("sin home:control no se evalúa la política")
 
-    monkeypatch.setattr(ha_control_routes, "safe_decide", no_policy)
+    monkeypatch.setattr(ha_control_routes, "decide_entity", no_policy)
     r = client.get("/home/ha/controls", headers=panel)
     assert r.status_code == 200
     entities = r.json()["entities"]
@@ -650,7 +651,7 @@ def test_policies_admin_only(client, ready, tv, member, owner, admin_headers):
         assert client.put("/home/ha/policies/light.salon", json={"mode": "blocked"}, headers=headers).status_code == 403
         assert client.get("/home/ha/policies", headers=headers).status_code == 403
         assert client.delete("/home/ha/policies/light.salon", headers=headers).status_code == 403
-    assert client.get("/home/ha/policies", headers=owner).json() == {"policies": []}
+    assert client.get("/home/ha/policies", headers=owner).json()["policies"] == []
     assert client.put("/home/ha/policies/light.salon", json={"mode": "blocked"}, headers=owner).status_code == 200
     assert client.put("/home/ha/policies/lock.entrada", json={"mode": "all_delicate"},
                       headers=admin_headers).status_code == 200
@@ -675,7 +676,169 @@ def test_policy_put_validation(client, house, owner):
     for body in ({"mode": "abierto"}, {}, {"mode": 3}, {"mode": "blocked", "otra": 1}):
         r = put("light.salon", body)
         assert r.status_code == 422 and _detail(r)["code"] == "invalid_params", body
-    assert client.get("/home/ha/policies", headers=owner).json() == {"policies": []}
+    assert client.get("/home/ha/policies", headers=owner).json()["policies"] == []
+
+
+# --- Lo desconocido pide permiso ---
+
+
+@pytest.fixture
+def unknown(house):
+    """La casa de prueba con aparatos que Fogar no sabe qué hacen, y el interruptor de la integración."""
+    extra = [("switch.caldera", "mqtt", {}), ("button.timbre", "mqtt", {}), ("scene.noche", "homeassistant", {}),
+             ("switch.renombrado", "fogar", {}), ("cover.rara", "mqtt", {"supported_features": 15}),
+             ("cover.garaje", "mqtt", None), ("lock.entrada", "mqtt", None)]
+    for entity_id, platform, attributes in extra:
+        if attributes is not None:
+            house.data["get_states"].append(_state(entity_id, "off", attributes))
+        house.data["homeassistant/expose_entity/list"]["exposed_entities"][entity_id] = {"conversation": True}
+        house.data["config/entity_registry/list"].append(
+            {"entity_id": entity_id, "platform": platform, "id": f"reg-{entity_id}", "labels": [],
+             "hidden_by": None, "disabled_by": None})
+    # Un interruptor de YAML: HA no le da entrada en el registro.
+    house.data["get_states"].append(_state("switch.yaml", "off"))
+    house.open_ready()
+    return house
+
+
+def _put(client, headers, entity_id: str, mode: str):
+    return client.put(f"/home/ha/policies/{entity_id}", json={"mode": mode}, headers=headers)
+
+
+def test_unknown_asks_until_marked_everyday(client, unknown, owner, tv):
+    assert _act(client, owner, "switch.caldera", "turn_on").status_code == 409
+    assert _detail(_act(client, tv, "switch.caldera", "turn_on"))["reason"] == "delicate_requires_admin"
+    before = client.get("/home/ha/policies", headers=owner).json()
+    assert before["unclassified"] == ["button.timbre", "cover.rara", "switch.caldera", "switch.yaml"]
+    assert before["classifiable"] == ["button.timbre", "cover.rara", "switch.caldera"]
+    assert _put(client, owner, "switch.caldera", "everyday").status_code == 200
+    assert _put(client, owner, "button.timbre", "all_delicate").status_code == 200
+    after = client.get("/home/ha/policies", headers=owner).json()
+    assert after["unclassified"] == ["cover.rara", "switch.yaml"]
+    assert [(p["entity_id"], p["mode"], p["known"]) for p in after["policies"]] == [
+        ("button.timbre", "all_delicate", True), ("switch.caldera", "everyday", True)]
+    assert _act(client, tv, "switch.caldera", "turn_on").status_code == 200
+    [row] = [r for r in client.get("/home/ha/controls", headers=tv).json()["entities"]["switch.caldera"]
+             if r["action"] == "turn_off"]
+    assert (row["level"], row["decision"]) == ("delicate", "allow")  # `level`, el del catálogo
+
+
+def test_everyday_does_not_survive_the_entity(client, unknown, owner, db_engine):
+    assert _put(client, owner, "switch.caldera", "everyday").status_code == 200
+    with Session(db_engine) as s:
+        s.get(HaEntityPolicyRecord, ("home", "switch.caldera")).registry_id = "el-de-antes"
+        s.commit()
+    assert _act(client, owner, "switch.caldera", "turn_on").status_code == 409
+    assert "switch.caldera" in client.get("/home/ha/policies", headers=owner).json()["unclassified"]
+
+
+def test_everyday_is_refused_outside_the_unknown(client, unknown, owner, db_engine):
+    for entity_id in ("light.salon", "lock.entrada", "cover.garaje", "scene.noche", "switch.renombrado"):
+        r = _put(client, owner, entity_id, "everyday")
+        assert r.status_code == 422 and _detail(r) == {"code": "not_classifiable"}, entity_id
+    r = _put(client, owner, "switch.yaml", "everyday")
+    assert r.status_code == 422 and _detail(r) == {"code": "no_registry_id"}
+    # Escrita a mano en la BD tampoco abre nada.
+    with Session(db_engine) as s:
+        for entity_id in ("lock.entrada", "cover.garaje", "scene.noche", "switch.renombrado"):
+            s.add(HaEntityPolicyRecord(home_id="home", entity_id=entity_id, mode="everyday",
+                                       updated_by_actor="machine", registry_id=f"reg-{entity_id}"))
+        s.commit()
+    for entity_id, action in (("lock.entrada", "unlock"), ("cover.garaje", "open_cover"), ("scene.noche", "turn_on")):
+        assert _act(client, owner, entity_id, action).status_code == 409, entity_id
+    r = _act(client, owner, "switch.renombrado", "turn_off", confirm=True)
+    assert r.status_code == 403 and _detail(r)["reason"] == "entity_blocked"
+    assert _calls(unknown) == []
+
+
+def test_everyday_needs_to_be_able_to_open_doors(client, unknown, owner, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr(ha_control_routes, "held", lambda actor: {"settings"})
+        assert _put(client, owner, "switch.caldera", "everyday").status_code == 403
+    assert _act(client, owner, "switch.caldera", "turn_on").status_code == 409
+
+
+def _in_loop(house, fn):
+    async def go():
+        fn()
+
+    house.run(go)
+
+
+def _until_status(client, headers, entity_id: str, action: str, status: int, **body):
+    deadline = time.monotonic() + 5
+    while (r := _act(client, headers, entity_id, action, **body)).status_code != status:
+        assert time.monotonic() < deadline, r.text
+        time.sleep(0.05)
+    return r
+
+
+def test_everyday_does_not_reach_another_entity_before_the_registry_is_read_again(client, unknown, owner, tv):
+    """HA cambia qué hay detrás de un `entity_id` y avisa; releer la lista tarda. Hasta entonces, nadie
+    actúa con lo que se sabía del de antes."""
+    assert _put(client, owner, "switch.caldera", "everyday").status_code == 200
+
+    def swap():
+        unknown.hold("config/entity_registry/list")
+        [entry] = [e for e in unknown.data["config/entity_registry/list"] if e["entity_id"] == "switch.caldera"]
+        entry["id"] = "otra"
+        unknown.emit("entity_registry_updated", {"action": "remove", "entity_id": "switch.caldera"})
+        unknown.emit_state("switch.caldera", None)
+        unknown.emit("entity_registry_updated", {"action": "create", "entity_id": "switch.caldera"})
+        unknown.emit_state("switch.caldera", {"state": "off", "attributes": {}, "last_changed": T0, "last_updated": T0})
+
+    _in_loop(unknown, swap)
+    assert _act(client, tv, "switch.caldera", "turn_on").status_code == 404
+    time.sleep(ha_home.REGISTRY_DEBOUNCE_S + 0.2)  # la lista ya está pedida, y sin contestar
+    assert _act(client, tv, "switch.caldera", "turn_on").status_code == 404
+    assert _act(client, tv, "light.salon", "turn_on").status_code == 200  # lo demás sigue igual
+    _in_loop(unknown, lambda: unknown.release("config/entity_registry/list"))
+    r = _until_status(client, tv, "switch.caldera", "turn_on", 403)
+    assert _detail(r)["reason"] == "delicate_requires_admin"
+
+
+def test_an_update_of_the_same_entity_does_not_take_it_away(client, unknown, owner, tv):
+    """HA avisa igual por un nombre nuevo o porque un reproductor cambia lo que sabe hacer: detrás sigue
+    lo mismo, así que se puede seguir usando mientras se relee."""
+    assert _put(client, owner, "switch.caldera", "everyday").status_code == 200
+
+    def update():
+        unknown.hold("config/entity_registry/list")
+        for entity_id in ("light.salon", "switch.caldera"):
+            unknown.emit("entity_registry_updated", {"action": "update", "entity_id": entity_id, "changes": {}})
+
+    _in_loop(unknown, update)
+    assert _act(client, tv, "light.salon", "turn_on").status_code == 200
+    assert _act(client, tv, "switch.caldera", "turn_on").status_code == 200
+
+
+def test_the_own_switch_stays_blocked_while_it_is_renamed(client, unknown, owner, admin_headers):
+    def rename():
+        [entry] = [e for e in unknown.data["config/entity_registry/list"] if e["entity_id"] == "switch.renombrado"]
+        entry["entity_id"] = "switch.nuevo"
+        unknown.emit("entity_registry_updated",
+                     {"action": "update", "entity_id": "switch.nuevo", "old_entity_id": "switch.renombrado"})
+        unknown.emit_state("switch.renombrado", None)
+        unknown.emit_state("switch.nuevo", {"state": "on", "attributes": {}, "last_changed": T0, "last_updated": T0})
+
+    _in_loop(unknown, rename)
+    for headers in (owner, admin_headers):
+        assert _act(client, headers, "switch.nuevo", "turn_off", confirm=True).status_code == 404
+    r = _until_status(client, owner, "switch.nuevo", "turn_off", 403, confirm=True)
+    assert _detail(r)["reason"] == "entity_blocked"
+    assert _calls(unknown) == []
+
+
+def test_unclassified_is_only_for_who_may_open_doors(client, unknown, owner, monkeypatch):
+    """Los ids de lo no expuesto no se cuentan a quien solo tiene los ajustes."""
+    monkeypatch.setattr(ha_control_routes, "held", lambda actor: {"settings"})
+    body = client.get("/home/ha/policies", headers=owner).json()
+    assert body["classifiable"] == [] and body["unclassified"] == []
+
+
+def test_policies_without_the_copy_have_nothing_to_classify(client, owner):
+    assert client.get("/home/ha/policies", headers=owner).json() == {
+        "policies": [], "classifiable": [], "unclassified": []}
 
 
 def test_policy_delete(client, ready, owner):

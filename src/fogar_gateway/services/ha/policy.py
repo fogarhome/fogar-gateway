@@ -8,7 +8,7 @@ cliente (`delicate_requires_admin` sigue siendo el de hoy). Es pura: sin E/S y s
 
 Falla cerrado: sin exposición confirmada (`False` o `None`, que es «HA no dio la lista»)
 quien no es admin no actúa, y cualquier excepción aquí dentro es deny `policy_error`
-(`safe_decide`, que es lo que llaman las rutas).
+(`safe_decide`; las rutas llaman a `decide_entity`).
 """
 
 import logging
@@ -26,7 +26,8 @@ from fogar_gateway.services.authz import (
 )
 from fogar_gateway.services.authz import Decision as AuthzDecision
 from fogar_gateway.services.authz.registry import HA_ENTITY_ACT, HA_ENTITY_ACT_DELICATE
-from fogar_gateway.services.ha.actions import Level
+from fogar_gateway.services.ha import actions as catalog
+from fogar_gateway.services.ha.actions import ActionSpec, Level
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.stats import gateway_stats
 
@@ -34,9 +35,26 @@ logger = logging.getLogger(__name__)
 
 ActorKind = Literal["machine", "admin", "limited"]
 __all__ = [
-    "ActorKind", "Decision", "DenyReason", "Override", "action_of", "actor_kind", "decide",
-    "kind_of", "safe_decide", "security_floor",
+    "ActorKind", "Decision", "DenyReason", "Everyday", "Mode", "Setting", "action_of", "actor_kind",
+    "can_be_everyday", "decide", "decide_entity", "in_force", "kind_of", "safe_decide",
+    "security_floor",
 ]
+# Lo que se guarda como ajuste de una entidad. `everyday` («Cotidiana») no llega a `authorize`: aquí
+# se decide si rebaja la acción, y solo a lo desconocido (`actions.classifiable`).
+Mode = Literal["all_delicate", "blocked", "everyday"]
+
+
+@dataclass(frozen=True)
+class Everyday:
+    """El ajuste «Cotidiana» y la entidad a la que se le dio: el id interno del registro de HA, que no
+    cambia al renombrarla y es otro si otro aparato acaba con el mismo `entity_id`."""
+
+    registry_id: str | None
+
+
+Setting = Override | Everyday
+
+
 # Los motivos de un `deny` (los ve el cliente en `reason`). `missing_scope` no sale de `decide`: lo
 # pone `/controls` cuando quien llama no tiene `home:control`.
 DenyReason = Literal[
@@ -119,6 +137,55 @@ def action_of(level: Level) -> Action:
     return HA_ENTITY_ACT if level == "everyday" else HA_ENTITY_ACT_DELICATE
 
 
+def _is_own_switch(entity: dict) -> bool:
+    """El interruptor de la integración de Fogar: corta el acceso de Fogar a la casa, así que desde
+    Fogar no se toca. Se reconoce por su integración, no por su `entity_id`, que se puede cambiar."""
+    return entity.get("domain") == "switch" and entity.get("platform") == "fogar"
+
+
+def in_force(entity: dict, setting: Setting | None) -> Setting | None:
+    """El ajuste que vale hoy para esta entidad: el interruptor propio está siempre bloqueado y una
+    «Cotidiana» que se dio a otra entidad del registro no vale."""
+    if _is_own_switch(entity):
+        return "blocked"
+    if isinstance(setting, Everyday):
+        registry_id = entity.get("registry_id")
+        if not isinstance(registry_id, str) or registry_id != setting.registry_id:
+            return None
+    return setting
+
+
+def can_be_everyday(entity: dict) -> bool:
+    """Si alguna acción de la entidad pide permiso solo por no saberse qué hace."""
+    return not _is_own_switch(entity) and any(
+        catalog.classifiable(spec, entity) for spec in catalog.available(entity)
+    )
+
+
+def _failed(e: Exception) -> Decision:
+    gateway_stats.ha_policy_error()
+    logger.error("ha: la política falló (%s): se deniega", describe_error(e))
+    return Decision("deny", "policy_error")
+
+
+def decide_entity(
+    who: Actor, spec: ActionSpec, entity: dict, exposed: bool | None, setting: Setting | None
+) -> Decision:
+    """La decisión de una acción sobre una entidad de la copia, con su ajuste guardado. Es la única
+    que llaman la orden, los controles del panel y las herramientas del agente. Falla cerrado."""
+    try:
+        level = catalog.level_of(spec, entity)
+        override = in_force(entity, setting)
+        if isinstance(override, Everyday):
+            if catalog.classifiable(spec, entity):
+                level = "everyday"
+            override = None
+        security = security_floor(spec.domain, spec.action, entity.get("device_class"))
+    except Exception as e:  # noqa: BLE001 — frontera: la política falla cerrado
+        return _failed(e)
+    return safe_decide(who, level, exposed, override, security=security)
+
+
 def safe_decide(
     who: Actor, level: Level, exposed: bool | None, override: Override | None,
     *, security: bool = False,
@@ -127,6 +194,4 @@ def safe_decide(
     try:
         return decide(who, level, exposed, override, security=security)
     except Exception as e:  # noqa: BLE001 — frontera: la política falla cerrado
-        gateway_stats.ha_policy_error()
-        logger.error("ha: la política falló (%s): se deniega", describe_error(e))
-        return Decision("deny", "policy_error")
+        return _failed(e)

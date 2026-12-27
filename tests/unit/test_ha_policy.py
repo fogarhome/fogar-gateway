@@ -13,7 +13,8 @@ from fogar_gateway.db.models import MembershipRecord, UserRecord
 from fogar_gateway.models.schemas import Client
 from fogar_gateway.services.authz import Actor
 from fogar_gateway.services.ha import policy
-from fogar_gateway.services.ha.policy import Decision, actor_kind
+from fogar_gateway.services.ha.actions import CATALOG
+from fogar_gateway.services.ha.policy import Decision, Everyday, actor_kind
 from fogar_gateway.services.scopes import ALL_SCOPES
 from fogar_gateway.services.stats import gateway_stats
 
@@ -233,8 +234,8 @@ def test_security_cover_tables_match_the_catalog():
     # decir lo mismo: si una cambia sin la otra, el suelo y el catálogo divergen en silencio.
     from fogar_gateway.services.ha import actions
 
-    assert policy._SECURITY_COVERS == actions._DELICATE_COVER_CLASSES
-    assert policy._SECURITY_COVER_ACTIONS == actions._DELICATE_COVER_ACTIONS
+    assert policy._SECURITY_COVERS == actions._DANGEROUS_COVER_CLASSES
+    assert policy._SECURITY_COVER_ACTIONS == actions._COVER_OPENS
 
 
 def test_a_custom_role_reaches_the_policy_of_the_house():
@@ -253,3 +254,89 @@ def test_the_audited_reason_tells_a_missing_scope_from_a_missing_role():
         decision = policy.decide(who, "delicate", True, None)
         assert decision.reason == "delicate_requires_admin"
         assert decision.fine is not None and decision.fine.reason == reason
+
+
+# --- `decide_entity`: el ajuste «Cotidiana» y el interruptor de la propia integración ---
+
+
+def _entity(entity_id: str, **extra) -> dict:
+    return {
+        "entity_id": entity_id, "domain": entity_id.split(".")[0], "device_class": None,
+        "platform": "mqtt", "registry_id": "reg-1", "attributes": {"supported_features": 65535}, **extra,
+    }
+
+
+def _on(actor, entity, action, setting, exposed=True) -> Decision:
+    return policy.decide_entity(
+        WHO[actor], CATALOG[entity["domain"]][action], entity, exposed, setting
+    )
+
+
+MARKED = Everyday("reg-1")
+UNKNOWN_ACTS = [
+    ("switch.caldera", "turn_on"), ("switch.caldera", "turn_off"), ("switch.caldera", "toggle"),
+    ("input_boolean.modo", "turn_on"), ("button.timbre", "press"), ("input_button.x", "press"),
+    ("cover.sin_clase", "open_cover"), ("cover.sin_clase", "set_cover_position"),
+]
+
+
+@pytest.mark.parametrize(("entity_id", "action"), UNKNOWN_ACTS)
+def test_the_unknown_asks_until_marked_everyday(entity_id, action):
+    ent = _entity(entity_id)
+    for actor in ("machine", "admin"):
+        assert _on(actor, ent, action, None) == Decision("confirm")
+        assert _on(actor, ent, action, MARKED) == Decision("allow")
+    assert _on("limited", ent, action, None) == Decision("deny", "delicate_requires_admin")
+    assert _on("limited", ent, action, MARKED) == Decision("allow")
+    assert _on("limited", ent, action, MARKED, exposed=None) == Decision("deny", "not_exposed")
+    assert _on("admin", ent, action, "blocked") == Decision("deny", "entity_blocked")
+    assert _on("admin", ent, action, "all_delicate") == Decision("confirm")
+
+
+@pytest.mark.parametrize("registry_id", ["reg-2", None, "", 3])
+def test_everyday_dies_with_the_entity_it_was_given_to(registry_id):
+    ent = _entity("switch.caldera", registry_id=registry_id)
+    assert _on("admin", ent, "turn_on", MARKED) == Decision("confirm")
+    assert _on("admin", ent, "turn_on", Everyday(None)) == Decision("confirm")
+
+
+@pytest.mark.parametrize(
+    ("ent", "action"),
+    [
+        (_entity("lock.x"), "unlock"), (_entity("lock.x"), "open"),
+        (_entity("alarm_control_panel.x"), "alarm_disarm"),
+        (_entity("valve.x"), "open_valve"), (_entity("valve.x"), "set_valve_position"),
+        (_entity("siren.x"), "turn_on"), (_entity("scene.x"), "turn_on"), (_entity("script.x"), "turn_on"),
+        *((_entity("cover.x", device_class=c), a) for c in ("garage", "gate", "door")
+          for a in ("open_cover", "set_cover_position")),
+    ],
+)
+def test_everyday_never_lowers_what_is_dangerous(ent, action):
+    """Aunque la fila se escriba a mano en la BD, o la persiana sin clase resulte ser un garaje."""
+    assert _on("admin", ent, action, MARKED) == Decision("confirm")
+    assert _on("limited", ent, action, MARKED) == Decision("deny", "delicate_requires_admin")
+
+
+def test_what_was_everyday_stays_everyday():
+    for entity_id, action in (("light.x", "turn_on"), ("climate.x", "set_temperature"), ("fan.x", "turn_on"),
+                              ("media_player.x", "media_play"), ("vacuum.x", "start"), ("lock.x", "lock"),
+                              ("cover.x", "close_cover"), ("cover.x", "stop_cover")):
+        for setting in (None, MARKED):
+            assert _on("limited", _entity(entity_id), action, setting) == Decision("allow")
+    assert _on("limited", _entity("cover.x", device_class="blind"), "open_cover", None) == Decision("allow")
+
+
+def test_the_integration_own_switch_is_always_blocked():
+    """El que corta el acceso de Fogar a la casa: por su integración, se llame como se llame."""
+    own = _entity("switch.renombrado", platform="fogar")
+    for actor, setting in product(ACTORS, (None, MARKED, "all_delicate", "blocked")):
+        for action in ("turn_on", "turn_off", "toggle"):
+            assert _on(actor, own, action, setting) == Decision("deny", "entity_blocked")
+    assert _on("admin", _entity("light.x", platform="fogar"), "turn_on", None) == Decision("allow")
+
+
+def test_decide_entity_fails_closed(caplog):
+    for setting in ("raro", 3):
+        assert _on("admin", _entity("light.x"), "turn_on", setting) == Decision("deny", "policy_error")
+    broken = policy.decide_entity(WHO["admin"], CATALOG["light"]["turn_on"], None, True, None)  # type: ignore[arg-type]
+    assert broken == Decision("deny", "policy_error")

@@ -46,7 +46,7 @@ PERMISSIONS: Final = (
     _p("house.control", _HOUSE, "Controlar la casa", "Luces, persianas, tele, clima",
        "ha.entity.act", "house.view"),
     _p("house.open", _HOUSE, "Abrir puertas y desarmar la alarma",
-       "También cerraduras y garaje. Ve además lo que no está compartido con los asistentes",
+       "También cerraduras y garaje, escenas y los aparatos sin clasificar. Ve además lo que no está compartido con los asistentes",
        "ha.entity.act.delicate", "house.control"),
     _p("house.announce", _HOUSE, "Hablar por los altavoces",
        "Lo que escriba suena en el aparato de la casa que elija",

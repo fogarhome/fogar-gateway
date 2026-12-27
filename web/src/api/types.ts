@@ -596,7 +596,7 @@ export interface HaControl {
 /** `GET /home/ha/controls`: `entity_id` → sus acciones. Una entidad sin acciones no está. */
 export type HaControls = Record<string, HaControl[]>
 
-export type HaPolicyMode = 'all_delicate' | 'blocked'
+export type HaPolicyMode = 'all_delicate' | 'blocked' | 'everyday'
 
 /** Quién hizo algo en la casa: la máquina (`X-Admin-Token`, la CLI) o un aparato. */
 export type HaActor = 'machine' | 'device'
@@ -611,6 +611,15 @@ export interface HaPolicy {
   updated_by_actor: HaActor
   /** El aparato, si lo fue y sigue existiendo: `null` con `updated_by_actor: "device"` = un aparato borrado. */
   updated_by: { id: string; name: string } | null
+}
+
+/** `GET /home/ha/policies`. Las dos listas son de la casa de ahora (vacías sin copia de Home Assistant). */
+export interface HaPolicies {
+  policies: HaPolicy[]
+  /** Las que admiten `everyday` («Cotidiana»): piden permiso solo porque Fogar no sabe qué hacen. */
+  classifiable: string[]
+  /** Las que piden permiso por eso y no tienen un ajuste que valga. */
+  unclassified: string[]
 }
 
 /** `GET /home/ha/actions`: una fila del registro. `actor` dice si fue la máquina; `device: null` con `actor: "device"` = un aparato que ya no existe. */

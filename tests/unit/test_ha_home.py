@@ -118,6 +118,7 @@ async def test_sync_builds_snapshot(home):
         "exposed": True,
         "hidden": False,
         "entity_category": None,
+        "registry_id": None,
         "platform": "hue",
         "aliases": ["Luz del salón"],  # `None` (HA's computed name) and blanks are dropped
     }
@@ -1054,6 +1055,16 @@ def test_model_platform_is_an_integration_domain_or_none():
     # No registry entry: no platform and no aliases, never a missing key.
     entity = model.build_entity("sun.sun", None, None, {}, None)
     assert entity["platform"] is None and entity["aliases"] == []
+
+
+def test_model_keeps_the_registry_id():
+    def built(raw):
+        reg = model.entity_registry([{"entity_id": "switch.a", **raw}])[0]["switch.a"]
+        return model.build_entity("switch.a", reg, None, {}, None)["registry_id"]
+
+    assert built({"id": "abc123"}) == "abc123"
+    assert built({}) is None and built({"id": 7}) is None
+    assert model.build_entity("switch.a", None, None, {}, None)["registry_id"] is None
 
 
 async def test_aliases_and_platform_in_the_copy(home):

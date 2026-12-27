@@ -15,6 +15,7 @@ from fogar_gateway.db.models import (
     UserRecord,
 )
 from fogar_gateway.services.ha import store
+from fogar_gateway.services.ha.policy import Everyday
 
 HOME = DEFAULT_HOME_ID
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
@@ -70,6 +71,15 @@ def test_override_roundtrip(engine):
     assert store.delete_override(HOME, "lock.entrada") is True
     assert store.delete_override(HOME, "lock.entrada") is False
     assert store.overrides(HOME) == {}
+
+
+def test_everyday_keeps_the_registry_id_and_loses_it_with_the_mode(engine):
+    store.set_override(HOME, "switch.a", "everyday", "machine", None, registry_id="reg-1")
+    assert store.overrides(HOME) == {"switch.a": Everyday("reg-1")}
+    store.set_override(HOME, "switch.a", "blocked", "machine", None)
+    assert store.overrides(HOME) == {"switch.a": "blocked"}
+    store.set_override(HOME, "switch.a", "everyday", "machine", None)  # sin id no rebaja nada
+    assert store.overrides(HOME) == {"switch.a": Everyday(None)}
 
 
 def test_list_overrides_names_who_set_them(engine):

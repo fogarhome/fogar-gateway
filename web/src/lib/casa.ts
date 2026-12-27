@@ -1,4 +1,4 @@
-import type { HaArea, HaControl, HaControls, HaEntity, HaSnapshot, HaStateEvent, HaStatus, HaSummary } from '@/api/types'
+import type { HaArea, HaControl, HaControls, HaEntity, HaPolicyMode, HaSnapshot, HaStateEvent, HaStatus, HaSummary } from '@/api/types'
 
 // La casa de Home Assistant, lista para pintar (#462) y los textos de su control (#464). Funciones
 // puras: nada de aquí habla con el gateway.
@@ -153,6 +153,13 @@ const MOTIVOS: Record<string, string> = {
   entity_blocked: 'Bloqueada',
 }
 
+/** Los ajustes de una entidad, como se llaman en pantalla. */
+export const MODOS: Record<HaPolicyMode, string> = {
+  everyday: 'Cotidiana',
+  all_delicate: 'Todo delicado',
+  blocked: 'No se toca',
+}
+
 /** Por qué no se puede: el motivo corto de un `deny`. */
 export function denyLabel(reason: string | null | undefined): string {
   return propio(MOTIVOS, reason) ?? 'Sin permiso'
@@ -164,6 +171,8 @@ const ERRORES: Record<string, string> = {
   entity_not_found: 'Esa entidad ya no está en Home Assistant.',
   unsupported_action: 'Esa entidad no admite esa acción.',
   invalid_params: 'Ese valor no vale para esta entidad.',
+  not_classifiable: 'Esa entidad no se puede marcar como cotidiana.',
+  no_registry_id: 'Home Assistant no identifica esa entidad: no se puede marcar como cotidiana.',
   action_not_allowed: 'No tienes permiso para esa acción.',
   confirmation_required: 'Esa acción necesita confirmación.',
   ha_timeout: 'Home Assistant no ha contestado a tiempo.',
