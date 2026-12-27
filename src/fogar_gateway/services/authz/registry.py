@@ -136,7 +136,7 @@ ACTIONS: Final[Mapping[str, Action]] = MappingProxyType({a.id: a for a in _ALL})
 # Ningún rol propio las da: solo se apuntan en la auditoría, las cierra un scope que una persona no
 # tiene o nadie las usa. Tampoco cuentan para los niveles de `/auth/me`.
 NEVER: Final = frozenset(
-    ["system.admin_token.use", "auth.login", "pairing.redeem", "pairing.burn", "ha.bridge.connect", "announce.say", "tools.call.manage"]
+    ["system.admin_token.use", "auth.login", "pairing.redeem", "pairing.burn", "ha.bridge.connect", "tools.call.manage"]
 )
 
 HA_HOME_READ: Final = ACTIONS["ha.home.read"]

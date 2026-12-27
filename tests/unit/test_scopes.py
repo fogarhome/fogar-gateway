@@ -28,8 +28,7 @@ def test_unknown_scopes_are_dropped():
 def test_caps():
     assert scope_cap(None, None) == HOUSEHOLD_CAP  # del hogar: nunca home:admin
     assert "home:admin" not in HOUSEHOLD_CAP
-    assert scope_cap("u", "owner") == scope_cap("u", "admin") == ALL_SCOPES - {
-        "homeassistant:bridge", "home:announce"}
+    assert scope_cap("u", "owner") == scope_cap("u", "admin") == ALL_SCOPES - {"homeassistant:bridge"}
     assert scope_cap("u", "member") == DEFAULT_SCOPES | {"home:control", "tools:provide"}
     assert scope_cap("u", None) == frozenset()  # sin membresía, nada
 
@@ -49,8 +48,8 @@ def test_ha_bridge_only_for_household_ha_devices():
     assert HA_BRIDGE not in scope_cap("u1", "admin", "ha")
 
 
-def test_announce_only_for_household_ha_devices():
-    # #471: hablar por un aparato, como el puente: solo un aparato del hogar de tipo `ha`
+def test_who_reaches_announce():
+    # #471, #617: de los aparatos del hogar, solo uno `ha`; de las personas, quien administra
     from fogar_gateway.services.scopes import HOME_ANNOUNCE
 
     assert HOME_ANNOUNCE == "home:announce" and HOME_ANNOUNCE in ALL_SCOPES
@@ -59,8 +58,8 @@ def test_announce_only_for_household_ha_devices():
     assert HOME_ANNOUNCE in scope_cap(None, None, "ha")
     for client_type in (None, "screen", "voice", "tv"):
         assert HOME_ANNOUNCE not in scope_cap(None, None, client_type)
-    for role in ("owner", "admin", "member"):
-        assert HOME_ANNOUNCE not in scope_cap("u1", role, "ha")
+    assert HOME_ANNOUNCE in scope_cap("u1", "owner") and HOME_ANNOUNCE in scope_cap("u1", "admin")
+    assert HOME_ANNOUNCE not in scope_cap("u1", "member", "ha")
 
 
 def test_admin_implies_control():

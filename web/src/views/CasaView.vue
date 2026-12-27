@@ -6,6 +6,7 @@ import { followHaStream } from '@/api/haStream'
 import type { StreamConnection } from '@/api/stateStream'
 import type { HaActionRow, HaControls, HaEntity, HaOrder, HaPolicy, HaPolicyMode, HaSnapshot, HaStreamEvent, HaSummary } from '@/api/types'
 import ControlEntidad from '@/components/ControlEntidad.vue'
+import DecirAlgo from '@/components/DecirAlgo.vue'
 import FgBoton from '@/components/FgBoton.vue'
 import FgCampo from '@/components/FgCampo.vue'
 import { accionLegible, actionError, agrupar, aplicarEstado, controlsFor, denyLabel, estadoLegible, filtrar, resultadoLegible, textoCabecera } from '@/lib/casa'
@@ -276,6 +277,8 @@ const hayEntidades = computed(() => plantas.value.length > 0)
       <h1 class="fg-h1" aria-live="polite">{{ titulo }}</h1>
       <p class="fg-meta">{{ frescura }}</p>
     </header>
+
+    <DecirAlgo v-if="session.can('house.announce')" @salir="salir" />
 
     <div v-if="hayEntidades" class="filtros">
       <FgCampo v-model="texto" etiqueta="Buscar" type="search" placeholder="Nombre o entity_id" />

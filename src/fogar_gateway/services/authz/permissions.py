@@ -18,6 +18,7 @@ from fogar_gateway.services.scopes import (
     CONVERSATIONS_READ,
     CONVERSATIONS_WRITE,
     HOME_ADMIN,
+    HOME_ANNOUNCE,
     HOME_CONTROL,
     HOME_READ,
     TOOLS_PROVIDE,
@@ -47,6 +48,9 @@ PERMISSIONS: Final = (
     _p("house.open", _HOUSE, "Abrir puertas y desarmar la alarma",
        "También cerraduras y garaje. Ve además lo que no está compartido con los asistentes",
        "ha.entity.act.delicate", "house.control"),
+    _p("house.announce", _HOUSE, "Hablar por los altavoces",
+       "Lo que escriba suena en el aparato de la casa que elija",
+       "announce.say home.devices.read", "house.view"),
     _p("chat", _CHAT, "Hablar con Fogar", "Con los agentes que tenga cada persona",
        "conversations.read conversations.write conversations.stream conversations.groups.read "
        "conversations.groups.create conversations.group.set events.read speech.dictation "
@@ -108,6 +112,8 @@ def scopes_of(permissions: Collection[str]) -> frozenset[str]:
         out.add(HOME_READ)
     if "house.control" in permissions:
         out.add(HOME_CONTROL)
+    if "house.announce" in permissions:
+        out |= {HOME_READ, HOME_ANNOUNCE}  # y la lista de aparatos donde suena
     if any(ACTIONS[a].level in ("sensitive", "manage") for a in actions_of(permissions)):
         out |= {HOME_READ, HOME_ADMIN}
     return frozenset(out)

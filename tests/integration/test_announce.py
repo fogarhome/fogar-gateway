@@ -16,6 +16,7 @@ from fogar_gateway.services.reconnection import ConnectionState
 from fogar_gateway.services.stats import gateway_stats
 from tests.fakes.speech import FakeTts
 from tests.integration.conftest import CLIENT_ID, VALID_KEY
+from tests.integration.test_auth import _add_user
 
 HA_ID = "ha_casa"
 HA_KEY = "fgr_ha-announce-key-0123456789"
@@ -141,6 +142,20 @@ def test_the_machine_may_say_too(voice, admin_headers):
         assert voice.client.post(SAY, json={"text": TEXT}, headers=admin_headers).status_code == 202
         messages, _ = _until_turn_end(ws)
     assert messages[0]["origin"] == "push"
+
+
+def test_a_person_says_it_from_their_own_device(voice, db_engine):
+    # #617: un dueño (o quien tenga el permiso en su rol), si su aparato lo pidió al entrar
+    key = "fgr_movil-key-0123456789"
+    _add(db_engine, "movil", key, scopes=["conversations:write", "home:announce"],
+         user_id=_add_user(db_engine, "sito", "owner"))
+    with voice.client.websocket_connect("/ws/stream") as ws:
+        ws.send_json(_handshake(["text", "audio"]))
+        _ready(ws)
+        r = voice.client.post(SAY, json={"text": TEXT}, headers={"authorization": f"Bearer {key}"})
+        assert r.status_code == 202, r.text
+        messages, frames = _until_turn_end(ws)
+    assert messages[1]["text"] == TEXT and frames
 
 
 def test_needs_home_announce(voice, db_engine):
