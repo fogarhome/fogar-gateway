@@ -80,13 +80,14 @@ def _own_tools_backends(config: dict) -> set[str]:
     return {i for i in ("clawd", _dict(settings.get("pool")).get("id"), *ids) if isinstance(i, str)}
 
 
-def _providers(model: Any) -> set[str]:
-    """The prefixes of a `model` setting, fallbacks included."""
+def _providers(model: Any, default: Any = None) -> set[str]:
+    """The prefixes of a `model` setting, fallbacks included. One with a primary replaces `default` whole."""
     chain = [model]
     if isinstance(model, dict):
         fallbacks = model.get("fallbacks")
         chain = [model.get("primary"), *(fallbacks if isinstance(fallbacks, list) else [])]
-    return {m.split("/", 1)[0] for m in chain if isinstance(m, str)}
+    found = {m.split("/", 1)[0] for m in chain if isinstance(m, str)}
+    return found if chain[0] else found | (_providers(default) if default else set())
 
 
 def execution(config: Any, agents: Iterable[str]) -> list[Execution]:
@@ -120,7 +121,7 @@ def execution(config: Any, agents: Iterable[str]) -> list[Execution]:
         )
         # A sandbox or `workspaceOnly` makes OpenClaw take them away.
         keeps_own = not boxed and only_folder is not True and bool(
-            own_tools & _providers(entry.get("model") or defaults.get("model"))
+            own_tools & _providers(entry.get("model"), defaults.get("model"))
         )
         files = keeps_own or any(_offered(tool, levels) for tool in _FILES)
         rows.append({

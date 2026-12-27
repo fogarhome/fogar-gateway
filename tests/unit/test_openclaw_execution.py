@@ -73,6 +73,7 @@ NO_FILES = {"allow": ["web_fetch"]}
     ({"model": "claw1/opus"}, {}, "server"),
     ({"model": {"primary": "anthropic/opus", "fallbacks": ["clawd/opus"]}}, {}, "server"),
     ({}, {"defaults": {"model": "clawd/opus"}}, "server"),
+    ({"model": {"fallbacks": ["anthropic/opus"]}}, {"defaults": {"model": "clawd/opus"}}, "server"),
     # Lo que se las quita: solo su carpeta, o una caja.
     ({"model": "clawd/opus", "tools": NO_FILES | {"fs": {"workspaceOnly": True}}}, {}, "none"),
     ({"model": "clawd/opus"}, {"tools": {"fs": {"workspaceOnly": True}}}, "none"),
