@@ -1,5 +1,6 @@
 """Registro de llamadas y perfiles personales de las herramientas (#480): `services/tools/store.py`."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -115,6 +116,33 @@ def test_turn_identity_the_origin_device_must_be_the_owners_or_the_homes(engine)
     # uno del hogar vale (la tele de la sala): sus scopes de hogar, nunca `home:admin`
     role, home_scopes = store.turn_identity(HOME, "ana", "tele")
     assert role == "admin" and "home:admin" not in home_scopes
+
+
+def test_actor_now_is_who_approved_with_the_role_of_now(engine):
+    _user(engine, "ana", "Ana")
+    _role(engine, "ana", "admin")
+    _origin(engine, "phone", '["conversations:write", "home:admin"]', user_id="ana")
+    _origin(engine, "tele", '["conversations:write"]')
+    then = Actor("person", "admin", HOME, "ana", "phone", frozenset({"home:admin"}), "http", "r1")
+    assert "home:admin" in store.actor_now(then).scopes and store.actor_now(then).role == "admin"
+    _role(engine, "ana", "member")
+    now = store.actor_now(then)
+    assert (now.role, now.trace_id) == ("member", "r1") and "home:admin" not in now.scopes
+    machine = Actor("system", "owner", None, None, None, frozenset(), "http", "r2")
+    assert store.actor_now(machine) is machine
+    tele = Actor("unknown", "member", HOME, None, "tele", frozenset(), "http", "r3")
+    assert store.actor_now(tele).scopes >= {"conversations:write"}
+    # Ya no puede entrar: no aprueba nada.
+    for model, key in ((ClientRecord, "phone"), (UserRecord, "ana")):
+        with Session(engine) as s:
+            row = s.get_one(model, key)
+            row.is_active = False
+            s.commit()
+        assert store.actor_now(then) is None
+        with Session(engine) as s:
+            s.get_one(model, key).is_active = True
+            s.commit()
+    assert store.actor_now(replace(then, device_id="nadie")) is None
 
 
 def test_turn_identity_unknown_role_is_member(engine):

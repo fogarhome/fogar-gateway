@@ -7,9 +7,16 @@ import pytest
 from sqlmodel import Session, select
 
 from fogar_gateway.api import home_routes
-from fogar_gateway.db.models import AuditEventRecord, ClientRecord, MembershipRecord, UserRecord
+from fogar_gateway.db.models import (
+    AuditEventRecord,
+    ClientRecord,
+    DeviceProfileRecord,
+    MembershipRecord,
+    ToolFamilyRecord,
+    UserRecord,
+)
 from tests.integration.test_auth import _add_user
-from tests.integration.test_person_agents import PW, _limit_device, _limit_person, world  # noqa: F401
+from tests.integration.test_person_agents import PW, _device, _limit_device, _limit_person, world  # noqa: F401
 
 
 @pytest.fixture
@@ -189,3 +196,127 @@ def test_a_device_born_limited_has_an_agent_it_may_use(client, limited_admin):
     """El admin no tiene agente propio y el de lo común no está entre los suyos."""
     r = client.post("/home/devices", json={"name": "Nueva"}, headers=limited_admin.admi)
     assert (r.json()["allowed_agents"], r.json()["default_agent"]) == (["a"], "a")
+
+
+# --- familias y perfiles (#612) ---
+
+
+@pytest.fixture
+def tools_home(db_engine, limited_admin):
+    """La cocina y el patio solo tienen `a`; la sala, todos los agentes. Un perfil sin persona en la cocina."""
+    for cid in ("cocina", "patio", "sala"):
+        _device(db_engine, cid, ["conversations:write", "tools:provide"], None)
+    for cid in ("cocina", "patio"):
+        _limit_device(db_engine, cid, ["a"])
+    _limit_person(db_engine, limited_admin.ids["ana"], ["a"])
+    with Session(db_engine) as s:
+        s.add(DeviceProfileRecord(client_id="cocina", profile_id="tv:uno", label="Uno"))
+        s.commit()
+    return limited_admin
+
+
+def _family(db_engine, device_id):
+    with Session(db_engine) as s:
+        s.merge(ToolFamilyRecord(home_id="home", family="tv", client_id=device_id))
+        s.commit()
+
+
+def _stored(db_engine):
+    with Session(db_engine) as s:
+        family = s.get(ToolFamilyRecord, ("home", "tv"))
+        profile = s.get(DeviceProfileRecord, ("cocina", "tv:uno"))
+        return family and family.client_id, profile and profile.user_id
+
+
+def _give(client, device_id, h):
+    return client.put("/home/tools/families/tv", json={"device_id": device_id}, headers=h)
+
+
+def _link(client, user_id, h):
+    return client.put("/home/devices/cocina/profiles/tv:uno", json={"user_id": user_id}, headers=h)
+
+
+@pytest.mark.parametrize(("before", "after"), [(None, "sala"), ("sala", "cocina"), ("sala", None)])
+def test_a_family_is_not_moved_to_or_from_a_device_with_more(client, db_engine, tools_home, before, after):
+    if before:
+        _family(db_engine, before)
+    _deny(_give(client, after, tools_home.admi), "beyond_you")
+    assert _stored(db_engine)[0] == before
+    with Session(db_engine) as s:
+        row = s.exec(select(AuditEventRecord).where(AuditEventRecord.reason == "beyond_you")).one()
+    assert (row.action, row.resource_type, row.resource_id) == ("tools.families.assign", "device", "sala")
+    assert _give(client, after, tools_home.sito).status_code == 200  # el dueño, sí
+
+
+def test_a_family_moves_between_devices_within_reach(client, db_engine, tools_home):
+    for device_id in ("cocina", "patio", None):
+        assert _give(client, device_id, tools_home.admi).status_code == 200
+        assert _stored(db_engine)[0] == device_id
+
+
+def test_a_profile_is_not_linked_to_or_taken_from_someone_with_more(client, db_engine, tools_home):
+    w = tools_home
+    ana, link = w.ids["ana"], "/home/devices/cocina/profiles/tv:uno"
+    assert _link(client, ana, w.admi).status_code == 204  # Ana solo tiene `a`
+    _deny(_link(client, w.ids["sito"], w.admi), "beyond_you")
+    _limit_person(db_engine, ana, None)
+    for r in (_link(client, None, w.admi), _link(client, w.ids["admi"], w.admi), client.delete(link, headers=w.admi)):
+        _deny(r, "beyond_you")
+    assert _stored(db_engine)[1] == ana
+    with Session(db_engine) as s:
+        rows = s.exec(select(AuditEventRecord).where(AuditEventRecord.reason == "beyond_you")).all()
+    assert {(r.resource_type, r.resource_id) for r in rows} == {("person", ana), ("person", w.ids["sito"])}
+    assert _link(client, w.ids["sito"], w.sito).status_code == 204
+    assert client.delete(link, headers=w.sito).status_code == 204
+
+
+@pytest.mark.parametrize("what", ["familia", "enlazar", "borrar"])
+def test_families_and_profiles_notice_a_change_after_deciding(client, db_engine, tools_home, monkeypatch, what):
+    w, ana = tools_home, tools_home.ids["ana"]
+    _family(db_engine, "cocina")
+    if what == "borrar":
+        assert _link(client, ana, w.admi).status_code == 204
+    real = home_routes.check
+
+    def check(*args, **kwargs):
+        decision = real(*args, **kwargs)
+        if what == "familia" or args[2].type == "person":  # la última decisión antes de escribir
+            _limit_person(db_engine, ana, None)
+            _family(db_engine, "sala")
+        return decision
+
+    before = _stored(db_engine)[1]
+    monkeypatch.setattr(home_routes, "check", check)
+    r = {
+        "familia": lambda: _give(client, "patio", w.admi),
+        "enlazar": lambda: _link(client, ana, w.admi),
+        "borrar": lambda: client.delete("/home/devices/cocina/profiles/tv:uno", headers=w.admi),
+    }[what]()
+    assert (r.status_code, r.json()["detail"]) == (409, "device_changed" if what == "familia" else "user_changed")
+    assert _stored(db_engine) == ("sala", before)
+
+
+def test_a_device_shows_what_it_may_do_today_and_keeps_what_it_asked_for(client, db_engine, world, monkeypatch):  # noqa: F811
+    """#614: `scopes` es lo guardado; `effective_scopes`, lo que deja hoy el rol de su persona."""
+    published = []
+    monkeypatch.setattr(home_routes.device_feed, "publish", lambda app, data, personal: published.append(data))
+    with Session(db_engine) as s:  # Ana es miembro, y su aparato pidió administrar
+        s.get_one(ClientRecord, "ana").scopes = json.dumps(["conversations:write", "home:admin"])
+        s.commit()
+
+    def ana():
+        listed = {d["id"]: d for d in client.get("/home/devices", headers=world.sito).json()}["ana"]
+        one = client.get("/home/devices/ana", headers=world.sito).json()
+        assert one["effective_scopes"] == listed["effective_scopes"]
+        return one
+
+    device = ana()
+    assert "home:admin" in device["scopes"]
+    assert device["effective_scopes"] == ["conversations:read", "conversations:write", "home:control"]
+    r = client.patch("/home/devices/ana", json={"name": "Móvil"}, headers=world.sito)
+    assert r.json()["scopes"] == device["scopes"] and r.json()["effective_scopes"] == device["effective_scopes"]
+    assert published[-1]["device"]["effective_scopes"] == device["effective_scopes"]
+    assert client.patch(f"/home/users/{world.ids['ana']}", json={"role": "admin"}, headers=world.sito).status_code == 200
+    assert "home:admin" in ana()["effective_scopes"]
+    salon = client.get("/home/devices/salon", headers=world.sito).json()
+    assert salon["user_id"] is None and "conversations:write" in salon["effective_scopes"]

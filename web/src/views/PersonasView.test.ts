@@ -448,7 +448,7 @@ describe('Personas: el agente propio', () => {
     const el = await mount('owner', TODO, [con('pending', 'agent_changed')])
     expect(el.querySelector('.lista')?.textContent).toContain('Su agente necesita atención')
     await abrir(el, 'Joan')
-    expect(suyo(el).textContent).toContain('Alguien lo ha abierto en OpenClaw')
+    expect(suyo(el).textContent).toContain('o esta versión de Fogar pide un límite más')
     await pulsar(el, 'Volver a cerrarlo')
     expect(admin.retryAgent).toHaveBeenCalledWith('u1')
   })

@@ -2132,6 +2132,11 @@ extra host folders (`docker.binds`); `tools.exec.host:
 profile counts as full. `tools.byProvider` and per-session overrides are not read. Two tools
 are left out on purpose: `terminal`, which cannot open a terminal, only use one an operator opened for
 that session and under the `exec` policy; and `ls`, which lists names without opening files.
+An agent with a `multi-clawd` model, also as a fallback, counts as opening files of the server whatever
+its `allow` and `deny` say, unless it has a sandbox or `tools.fs.workspaceOnly` ("Creating an agent
+already closed"). Its terminal needs nothing more: the plugin always blocks Claude Code's `Bash` (`hostOwnedTools`). An
+agent's own `model` with a primary replaces the default chain whole (read in the code of 2026.12.18). Not
+seen: a model chosen for one session, one written as an alias, and `agentRuntime`.
 
 `tools.effective` agreed for the five green-house agents that had a session. It is not used: without a
 session it has no answer, so it would say nothing of a new agent.
@@ -2175,6 +2180,7 @@ session it has no answer, so it would say nothing of a new agent.
 
 ## Change log of this file
 
+- **2026-12-27**: "How the gateway reads it": agents on `multi-clawd` keep Claude Code's file tools.
 - **2026-12-26**: a closed agent also needs `tools.fs.workspaceOnly` for CLI backends other than
   `claude-cli` (seen live with `clawd`).
 - **2026-12-26**: the gateway creates closed agents with `config.patch`; applied hashes, `null`, start-up

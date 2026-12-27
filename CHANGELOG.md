@@ -1,5 +1,23 @@
 # Changelog
 
+## [5.32.3](https://github.com/fogarhome/fogar-gateway/compare/v5.32.2...v5.32.3) (2026-12-27)
+
+### Bug Fixes
+
+* **authz:** quien aprueba y los aparatos, con los permisos de hoy ([#641](https://github.com/fogarhome/fogar-gateway/issues/641)) ([90a17f1](https://github.com/fogarhome/fogar-gateway/commit/90a17f118d1624186d35f5009576ca8eb0952131)), closes [#613](https://github.com/fogarhome/fogar-gateway/issues/613) [#614](https://github.com/fogarhome/fogar-gateway/issues/614), references [#613](https://github.com/fogarhome/fogar-gateway/issues/613) [#614](https://github.com/fogarhome/fogar-gateway/issues/614)
+
+## [5.32.2](https://github.com/fogarhome/fogar-gateway/compare/v5.32.1...v5.32.2) (2026-12-27)
+
+### Bug Fixes
+
+* **orquestador:** la pantalla dice si un agente con clawd conserva los archivos ([#640](https://github.com/fogarhome/fogar-gateway/issues/640)) ([12b1fc2](https://github.com/fogarhome/fogar-gateway/commit/12b1fc27d4cd10751a7d712afbc25972a13884d4))
+
+## [5.32.1](https://github.com/fogarhome/fogar-gateway/compare/v5.32.0...v5.32.1) (2026-12-27)
+
+### Bug Fixes
+
+* **authz:** familias y perfiles tampoco tocan a quien puede más ([#639](https://github.com/fogarhome/fogar-gateway/issues/639)) ([2ebb7d8](https://github.com/fogarhome/fogar-gateway/commit/2ebb7d88eed2fca1d595a1919cd9680f919fe088)), closes [#612](https://github.com/fogarhome/fogar-gateway/issues/612)
+
 ## [5.32.0](https://github.com/fogarhome/fogar-gateway/compare/v5.31.1...v5.32.0) (2026-12-27)
 
 ### Features

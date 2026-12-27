@@ -81,6 +81,7 @@ class Env:
         self.grants: dict[tuple, Actor] = {}  # (sessionKey, toolCallId) → who approved
         monkeypatch.setattr(store, "record_call", lambda **kw: self.records.append(kw))
         monkeypatch.setattr(store, "speaker_actions", lambda *a: None)  # un rol de serie
+        monkeypatch.setattr(store, "actor_now", lambda who: who)  # nada ha cambiado desde que aprobó
         monkeypatch.setattr(
             store, "profile_for", lambda cid, uid: self.profiles.get((cid, uid))
         )
@@ -650,6 +651,24 @@ async def test_an_approver_without_the_level_is_still_refused(monkeypatch):
     assert res.to_plugin() == {"ok": False, "error": "not_allowed"}
     assert dev.published == []
     assert env.audits[0][0] is MEMBER_APPROVER
+
+
+def _boom(who):
+    raise RuntimeError("BD")
+
+
+@pytest.mark.parametrize(("now", "error"), [
+    (lambda who: MEMBER_APPROVER, "not_allowed"),  # le bajaron el rol tras aprobar
+    (lambda who: None, "not_approved"),  # ya no entra
+    (_boom, "not_approved"),  # no se sabe: no se hace
+])
+async def test_the_approver_is_read_again_when_the_call_runs(monkeypatch, now, error):
+    env = Env(monkeypatch)
+    dev = env.provide(client(), spec(level="sensitive"))
+    env.grants[(HOUSE_SK, "tc-1")] = ADMIN_APPROVER
+    monkeypatch.setattr(store, "actor_now", now)
+    res = await env.calls.handle(call())
+    assert res.to_plugin() == {"ok": False, "error": error} and dev.published == []
 
 
 async def test_an_approval_does_not_cover_a_tool_that_became_manage(monkeypatch):

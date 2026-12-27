@@ -162,7 +162,8 @@ class ClientResponse(BaseModel):
     user_id: str | None = None
     capabilities: list[str] | None = None
     last_seen_at: datetime | None = None
-    scopes: list[str] = []  # concedidos (#410); lo efectivo los recorta el rol de su persona
+    scopes: list[str] = []  # guardados (#410): los que edita el PATCH
+    effective_scopes: list[str] = []  # los que valen hoy, con el tope del rol de su persona (#614)
     # Pipeline config
     stt_language: str
     stt_vad_thold: float

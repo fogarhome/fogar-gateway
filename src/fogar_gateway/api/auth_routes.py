@@ -250,7 +250,7 @@ def login(body: LoginRequest, request: Request) -> dict[str, Any]:
             user.id, device.id, fingerprint_key(key),
         )
         publish_device(  # #473
-            request.app, "device_added" if added else "device_updated", device_view(request.app, device)
+            request.app, "device_added" if added else "device_updated", device_view(request.app, session, device)
         )
         who = person(device)
         return {
