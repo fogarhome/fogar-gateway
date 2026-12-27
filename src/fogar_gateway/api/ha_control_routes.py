@@ -247,7 +247,9 @@ async def get_controls(
 
 @router.get("/policies", dependencies=[gate("ha.policies.read")])
 async def get_policies(
-    request: Request, principal: Principal = Depends(current_principal)
+    request: Request,
+    principal: Principal = Depends(current_principal),
+    actor: Actor = Depends(current_actor),
 ) -> dict:
     home_id = _home_id(principal)
     rows = await asyncio.to_thread(store.list_overrides, home_id)
@@ -255,7 +257,9 @@ async def get_policies(
     # Of the copy of now (without one, nothing): what asks only because Fogar does not know what it
     # does. A hidden entity still asks, but it is not offered for classification: the panel hides it.
     home: HomeAssistantHome = request.app.state.ha_home
-    unknown = [e for e in home.entities() if e["hidden"] is not True and can_be_everyday(e)]
+    # Only for whoever may classify them: with the settings alone, a person does not see the house.
+    entities = home.entities() if "house.open" in held(actor) else []
+    unknown = [e for e in entities if e["hidden"] is not True and can_be_everyday(e)]
     # `mode` is what is stored as is; `known: false` = a value outside the contract (the policy
     # treats it as `blocked`), so the panel flags it.
     return {

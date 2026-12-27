@@ -14,6 +14,7 @@ from fogar_gateway.core.config import settings
 from fogar_gateway.db.models import ClientRecord, HaEntityPolicyRecord, HomeActionRecord, HomeRecord
 from fogar_gateway.services.auth import hash_key
 from fogar_gateway.services.ha import control
+from fogar_gateway.services.ha import home as ha_home
 from fogar_gateway.services.stats import gateway_stats
 from tests.fakes.fake_ha import T0, FakeHa
 from tests.integration.conftest import ADMIN_TOKEN
@@ -755,6 +756,69 @@ def test_everyday_needs_to_be_able_to_open_doors(client, unknown, owner, monkeyp
         m.setattr(ha_control_routes, "held", lambda actor: {"settings"})
         assert _put(client, owner, "switch.caldera", "everyday").status_code == 403
     assert _act(client, owner, "switch.caldera", "turn_on").status_code == 409
+
+
+def _in_loop(house, fn):
+    async def go():
+        fn()
+
+    house.run(go)
+
+
+def _until_status(client, headers, entity_id: str, action: str, status: int, **body):
+    deadline = time.monotonic() + 5
+    while (r := _act(client, headers, entity_id, action, **body)).status_code != status:
+        assert time.monotonic() < deadline, r.text
+        time.sleep(0.05)
+    return r
+
+
+def test_everyday_does_not_reach_another_entity_before_the_registry_is_read_again(client, unknown, owner, tv):
+    """HA cambia qué hay detrás de un `entity_id` y avisa; releer la lista tarda. Hasta entonces, nadie
+    actúa con lo que se sabía del de antes."""
+    assert _put(client, owner, "switch.caldera", "everyday").status_code == 200
+
+    def swap():
+        unknown.hold("config/entity_registry/list")
+        [entry] = [e for e in unknown.data["config/entity_registry/list"] if e["entity_id"] == "switch.caldera"]
+        entry["id"] = "otra"
+        unknown.emit("entity_registry_updated", {"action": "remove", "entity_id": "switch.caldera"})
+        unknown.emit_state("switch.caldera", None)
+        unknown.emit("entity_registry_updated", {"action": "create", "entity_id": "switch.caldera"})
+        unknown.emit_state("switch.caldera", {"state": "off", "attributes": {}, "last_changed": T0, "last_updated": T0})
+
+    _in_loop(unknown, swap)
+    assert _act(client, tv, "switch.caldera", "turn_on").status_code == 404
+    time.sleep(ha_home.REGISTRY_DEBOUNCE_S + 0.2)  # la lista ya está pedida, y sin contestar
+    assert _act(client, tv, "switch.caldera", "turn_on").status_code == 404
+    assert _act(client, tv, "light.salon", "turn_on").status_code == 200  # lo demás sigue igual
+    _in_loop(unknown, lambda: unknown.release("config/entity_registry/list"))
+    r = _until_status(client, tv, "switch.caldera", "turn_on", 403)
+    assert _detail(r)["reason"] == "delicate_requires_admin"
+
+
+def test_the_own_switch_stays_blocked_while_it_is_renamed(client, unknown, owner, admin_headers):
+    def rename():
+        [entry] = [e for e in unknown.data["config/entity_registry/list"] if e["entity_id"] == "switch.renombrado"]
+        entry["entity_id"] = "switch.nuevo"
+        unknown.emit("entity_registry_updated",
+                     {"action": "update", "entity_id": "switch.nuevo", "old_entity_id": "switch.renombrado"})
+        unknown.emit_state("switch.renombrado", None)
+        unknown.emit_state("switch.nuevo", {"state": "on", "attributes": {}, "last_changed": T0, "last_updated": T0})
+
+    _in_loop(unknown, rename)
+    for headers in (owner, admin_headers):
+        assert _act(client, headers, "switch.nuevo", "turn_off", confirm=True).status_code == 404
+    r = _until_status(client, owner, "switch.nuevo", "turn_off", 403, confirm=True)
+    assert _detail(r)["reason"] == "entity_blocked"
+    assert _calls(unknown) == []
+
+
+def test_unclassified_is_only_for_who_may_open_doors(client, unknown, owner, monkeypatch):
+    """Los ids de lo no expuesto no se cuentan a quien solo tiene los ajustes."""
+    monkeypatch.setattr(ha_control_routes, "held", lambda actor: {"settings"})
+    body = client.get("/home/ha/policies", headers=owner).json()
+    assert body["classifiable"] == [] and body["unclassified"] == []
 
 
 def test_policies_without_the_copy_have_nothing_to_classify(client, owner):

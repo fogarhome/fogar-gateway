@@ -19,7 +19,7 @@ import asyncio
 import functools
 import json
 import logging
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -85,6 +85,9 @@ class _Copy:
     states: dict[str, dict]
     exposed: dict[str, bool] | None
     entities: dict[str, dict]
+    # Las entidades cuyo registro cambió en HA y aún no se ha vuelto a leer (`_pending` de la casa).
+    # No están en la copia mientras tanto: qué hay detrás de ese `entity_id` decide si pide permiso.
+    pending: Mapping[str, int]
 
     def set_registry(self, kind: str, result: object) -> None:
         if kind == "floor":
@@ -103,7 +106,7 @@ class _Copy:
             reg["aliases"] = aliases.get(entity_id, [])
 
     def build(self, entity_id: str) -> dict | None:
-        if entity_id in self.disabled:
+        if entity_id in self.disabled or entity_id in self.pending:
             return None
         return model.build_entity(
             entity_id,
@@ -165,6 +168,10 @@ class HomeAssistantHome:
         # None: no se sincroniza.
         self._buffer: list[dict] | None = None
         self._dirty: set[str] = set()
+        # `entity_id` → el número del último aviso de su registro; sale cuando se aplica una lista
+        # pedida después de ese aviso.
+        self._pending: dict[str, int] = {}
+        self._registry_seq = 0
         self._sync_task: asyncio.Task[None] | None = None
         self._refetch_task: asyncio.Task[None] | None = None
         self._expose_task: asyncio.Task[None] | None = None
@@ -484,13 +491,14 @@ class HomeAssistantHome:
         started = asyncio.get_running_loop().time()
         self._buffer = []
         self._dirty.clear()
+        self._pending.clear()
         for event_type in _EVENTS:
             await client.subscribe(event_type, functools.partial(self._on_event, gen))
         results = {kind: await client.request({"type": cmd}) for kind, cmd in _REGISTRIES.items()}
         states = model.states(await client.request({"type": "get_states"}))
         seq, exposed = await self._read_exposed(client)
         aliases = await self._read_aliases(client, results["entity"])
-        copy = _Copy([], [], {}, {}, set(), [], states, exposed, {})
+        copy = _Copy([], [], {}, {}, set(), [], states, exposed, {}, self._pending)
         for kind, result in results.items():
             copy.set_registry(kind, result)
         copy.set_aliases(aliases)
@@ -654,8 +662,18 @@ class HomeAssistantHome:
                 self._apply_state(self._copy, data)
         elif isinstance(event_type, str) and (kind := _REGISTRY_EVENTS.get(event_type)):
             self._dirty.add(kind)
+            if kind == "entity":
+                self._set_pending(data)
             if self._buffer is None and self._copy is not None and self._client is not None:
                 self._schedule_refetch(gen, self._client)
+
+    def _set_pending(self, data: dict) -> None:
+        self._registry_seq += 1
+        for entity_id in (data.get("entity_id"), data.get("old_entity_id")):
+            if isinstance(entity_id, str):
+                self._pending[entity_id] = self._registry_seq
+                if self._copy is not None:
+                    self._copy.entities.pop(entity_id, None)
 
     def _apply_state(self, copy: _Copy, data: dict) -> None:
         entity_id = data.get("entity_id")
@@ -692,6 +710,7 @@ class HomeAssistantHome:
             await asyncio.sleep(REGISTRY_DEBOUNCE_S)
             kinds = [kind for kind in _REGISTRIES if kind in self._dirty]
             self._dirty.clear()
+            asked = self._registry_seq
             logger.debug("ha: se recargan %d registros", len(kinds))
             try:
                 results = {
@@ -711,6 +730,8 @@ class HomeAssistantHome:
                     copy.set_registry(kind, result)
                 if aliases is not None:
                     copy.set_aliases(aliases)
+                    for entity_id in [k for k, seq in self._pending.items() if seq <= asked]:
+                        del self._pending[entity_id]
                 if expose is not None:
                     self._set_exposed(copy, *expose)
             except Exception as e:  # noqa: BLE001 — boundary of the refetch task: a failed reload leaves the copy unknown, so resync

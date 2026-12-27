@@ -220,8 +220,10 @@ const nombres = computed(() => new Map((snapshot.value?.entities ?? []).map((e) 
 const quien = (f: HaActionRow) => [f.actor === 'machine' ? 'máquina' : (f.device?.name ?? 'aparato borrado'), f.user?.name].filter(Boolean).join(' · ')
 const que = (f: HaActionRow) => `${accionLegible(f.entity_id.split('.')[0] ?? '', f.action)} · ${nombres.value.get(f.entity_id) ?? f.entity_id}`
 const como = (f: HaActionRow) => (f.outcome === 'denied' ? `${resultadoLegible(f.outcome)} · ${denyLabel(f.reason)}` : resultadoLegible(f.outcome))
-// Ajustes de entidades que ya no están en HA (pueden volver): se listan aparte para quitarlos.
-const huerfanos = computed(() => (snapshot.value ? [...ajustes.value.values()].filter((p) => !nombres.value.has(p.entity_id)) : []))
+// Ajustes que no se ven en la casa y pueden volver a valer: de entidades ocultas o que ya no están en HA,
+// o una «Cotidiana» que hoy no vale. Se listan aparte para poder quitarlos.
+const ocultas = computed(() => new Set((snapshot.value?.entities ?? []).filter((e) => e.hidden).map((e) => e.entity_id)))
+const huerfanos = computed(() => (snapshot.value ? [...ajustes.value.values()].filter((p) => !nombres.value.has(p.entity_id) || ocultas.value.has(p.entity_id) || !modoDe(p.entity_id)) : []))
 
 // Lo que pide permiso solo porque Fogar no sabe qué hace. Lo nuevo entra solo, con la copia siguiente.
 const sinClasificar = computed(() =>
@@ -377,8 +379,8 @@ const hayEntidades = computed(() => plantas.value.length > 0)
     <p v-else-if="!prohibido" class="fg-meta">Aquí aparece la casa en cuanto Home Assistant se sincronice con Fogar.</p>
 
     <section v-if="ajusta && huerfanos.length" class="huerfanos" data-testid="ajustes-huerfanos" aria-labelledby="h-huerfanos">
-      <h2 id="h-huerfanos" class="fg-h2">Ajustes de entidades que ya no están</h2>
-      <p class="fg-meta">Home Assistant ya no las tiene. Si vuelven, su ajuste sigue valiendo; si no, quítalo.</p>
+      <h2 id="h-huerfanos" class="fg-h2">Otros ajustes guardados</h2>
+      <p class="fg-meta">De entidades ocultas o que ya no están en Home Assistant, y «Cotidiana» que hoy no valen. Podrían volver a valer: si no los quieres, quítalos.</p>
       <ul class="entidades">
         <li v-for="p in huerfanos" :key="p.entity_id" class="huerfano">
           <code class="id">{{ p.entity_id }}</code>

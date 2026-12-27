@@ -687,6 +687,14 @@ describe('CasaView: ajuste por entidad y actividad, solo para admins (#464)', ()
     expect(await valor('switch.yaml')).toBe('')
   })
 
+  it('una «Cotidiana» oculta en HA, o que ya no vale, sale aparte para poder quitarla', async () => {
+    getPolicies.mockResolvedValue(conAjustes([ajusteDe('switch.caldera', 'everyday'), ajusteDe('cover.garaje', 'everyday'), ajusteDe('light.salon', 'blocked')]))
+    const el = await lista(await mount('owner'), LUZ, { ...CALDERA, hidden: true }, entidad('cover.garaje', 'Garaje', { device_class: 'garage' }))
+    const aparte = el.querySelector('[data-testid="ajustes-huerfanos"]') as HTMLElement
+    expect([...aparte.querySelectorAll('code')].map((c) => c.textContent)).toEqual(['switch.caldera', 'cover.garaje'])
+    expect(aparte.textContent).toContain('Cotidiana')
+  })
+
   it('quien no puede ajustar la casa no ve «Sin clasificar»', async () => {
     getPolicies.mockResolvedValue(conAjustes([], ['switch.caldera'], ['switch.caldera']))
     const el = await lista(await mount('admin', [...CASA, 'settings']), CALDERA)
