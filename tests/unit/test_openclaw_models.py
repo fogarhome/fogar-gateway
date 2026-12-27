@@ -1,3 +1,5 @@
+import pytest
+
 from fogar_gateway.services.openclaw.models import GatewayInfo, ToolCallEvent
 
 # Real shape since server 2026.6.11: the roster is NOT in hello-ok, only the default agent.
@@ -122,3 +124,10 @@ def test_agents_list_ids_are_lowercased_like_the_gateway():
     info = GatewayInfo.from_hello_ok({})
     info.update_agents_from_list({"defaultId": "Main", "agents": [{"id": "Main"}]})
     assert info.agents == ["main"] and info.default_agent_id == "main"
+
+
+@pytest.mark.parametrize(("result", "shown"), [("no approval", "no approval"), (["x"], None), (None, None)])
+def test_a_tool_result_that_is_not_an_object_still_closes_its_step(result, shown):
+    tc = ToolCallEvent.from_session_tool_payload(
+        {"phase": "result", "name": "t", "toolCallId": "c", "result": result, "isError": True})
+    assert (tc.phase, tc.result, tc.is_error) == ("result", shown, True)

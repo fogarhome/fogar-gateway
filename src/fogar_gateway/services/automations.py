@@ -9,13 +9,17 @@ salta el reloj del sistema). Cada disparo es una transacción con la escritura y
 la próxima hora se guardan juntos y solo si sigue activa, así que ni un reinicio ni una cancelación a
 la vez lo pierden o lo duplican. Se reparte después de guardar; lo que no llegue está en `/notices`.
 
+Un encargo al agente (`order`) no avisa al vencer: deja una ejecución pendiente (`automation_runs`), que
+lanza `services/orders.py` sin que el reloj espere, y el aviso sale cuando acaba o necesita permiso.
+
 El texto es dato personal: nunca en un log, un error ni `audit_events`.
 """
 
 import asyncio
+import json
 import logging
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, Final, cast
@@ -29,6 +33,7 @@ from sqlmodel import Session, col, select
 from fogar_gateway.db.database import get_engine, write_lock
 from fogar_gateway.db.models import (
     AutomationRecord,
+    AutomationRunRecord,
     ClientRecord,
     ConversationRecord,
     HomeRecord,
@@ -59,22 +64,39 @@ MAX_ACTIVE: Final = 100  # por persona, y otras tantas del hogar
 MAX_UNSEEN: Final = 200  # avisos sin ver por persona, y otros tantos del hogar: sale el más antiguo
 MAX_AHEAD: Final = timedelta(days=366)  # «hasta un año», también en uno bisiesto
 RING_FOR: Final = timedelta(minutes=10)  # cuánto después de su hora puede sonar un temporizador
+ONCE_WAITS: Final = timedelta(days=1)  # cuánto espera un encargo de una sola vez a poder lanzarse
 LATE_AFTER: Final = timedelta(seconds=60)
 KEEP: Final = timedelta(days=30)
 MAX_SLEEP_S: Final = 60.0
 RETRY_S: Final = 5.0  # tras un fallo: lo vencido sigue vencido y sin esto no dormiría
 PRUNE_EVERY: Final = timedelta(days=1)
+ORDER_TEXT_MAX: Final = 2000
+NAME_MAX: Final = 80
+MAX_ORDERS: Final = 10  # encargos de una persona, también los que están en pausa
+MAX_RUNS_DAY: Final = 24  # ejecuciones de una persona en un día del hogar
+MAX_EVERY_H: Final = 168
+LIVE_RUNS: Final = ("pending", "running", "waiting")
+# Lo que se elige en cada encargo; lo primero es lo que vale si nadie dice nada.
+ORDER_OPTIONS: Final[Mapping[str, tuple[str, ...]]] = {
+    "notify": ("always", "news"),
+    "voice": ("none", "short", "full"),
+    "card": ("auto", "sticky"),
+    "permission": ("wait", "skip"),
+    "chat": ("same", "new"),
+}
 FIRED_ACTION: Final = "automations.fired"  # en la auditoría: nadie la pide, así que no se registra
 
 _LOCAL = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?")
 _FIELDS: Final = frozenset({"kind", "text", "in_s", "at", "days"})
+_ORDER_FIELDS: Final = _FIELDS | {"name", "every_h", "options"}
 
 _now: Callable[[], datetime] = lambda: datetime.now(UTC)  # noqa: E731 — los tests lo cambian
 
 
 class AutomationError(Exception):
     """No se crea. `code`: `invalid_automation`, `in_the_past`, `timezone_not_set`,
-    `automations_limit` o, al posponer, `notice_not_found` y `notice_seen`; nunca lo que se mandó."""
+    `automations_limit`; de un encargo, `private_only`, `orders_limit` y los de `services/orders.py`; al
+    posponer, `notice_not_found` y `notice_seen`. Nunca lo que se mandó."""
 
     def __init__(self, code: str) -> None:
         super().__init__(code)
@@ -117,6 +139,15 @@ class Viewer:
 
 
 @dataclass(frozen=True)
+class RunRow:
+    id: str
+    status: str
+    error: str | None
+    due_at: datetime
+    ended_at: datetime | None
+
+
+@dataclass(frozen=True)
 class AutomationRow:
     id: str
     home_id: str
@@ -133,6 +164,13 @@ class AutomationRow:
     next_at: datetime
     status: str
     created_at: datetime
+    # Solo de un encargo:
+    name: str | None = None
+    every_h: int | None = None
+    options: Mapping[str, str] | None = None
+    chat_id: str | None = None
+    pause_reason: str | None = None
+    run: RunRow | None = None  # la última
 
 
 @dataclass(frozen=True)
@@ -148,6 +186,10 @@ class NoticeRow:
     ring_until: datetime | None
     ring_client_id: str | None  # el aparato que debe sonar ahora
     automation_id: str | None  # de cuál viene; None si ya no existe
+    # Solo de un encargo:
+    outcome: str | None = None
+    sticky: bool = False
+    spoken: str | None = None
 
 
 def iso(value: datetime) -> str:
@@ -160,7 +202,7 @@ def _owner(row: AutomationRow | NoticeRow) -> str:
 
 def view_automation(row: AutomationRow, client_id: str | None) -> dict[str, Any]:
     """El `Automation` del contrato, para el aparato `client_id`."""
-    return {
+    view = {
         "id": row.id,
         "kind": row.kind,
         "text": row.text,
@@ -175,11 +217,23 @@ def view_automation(row: AutomationRow, client_id: str | None) -> dict[str, Any]
         },
         "created_at": iso(row.created_at),
     }
+    if row.kind != "order":
+        return view
+    run = row.run
+    return {
+        **view,
+        "name": row.name, "every_h": row.every_h, "options": row.options, "chat": row.chat_id,
+        "status": row.status, "pause_reason": row.pause_reason,
+        "run": None if run is None else {
+            "id": run.id, "status": run.status, "error": run.error, "due_at": iso(run.due_at),
+            "ended_at": iso(run.ended_at) if run.ended_at is not None else None,
+        },
+    }
 
 
 def view_notice(row: NoticeRow, client_id: str | None) -> dict[str, Any]:
     """El `Notice` del contrato, para el aparato `client_id` y para ahora."""
-    return {
+    view = {
         "id": row.id,
         "automation_id": row.automation_id,
         "kind": row.kind,
@@ -191,10 +245,25 @@ def view_notice(row: NoticeRow, client_id: str | None) -> dict[str, Any]:
         "owner": _owner(row),
         "conversation": row.conversation_id,
     }
+    if row.kind != "order":
+        return view
+    return {**view, "outcome": row.outcome, "card": "sticky" if row.sticky else "auto"}
+
+
+_ORDER_SPOKEN: Final[Mapping[str, str]] = {
+    "done": "{}: ya está",
+    "waiting": "{} necesita tu permiso",
+    "failed": "{}: no se ha podido terminar",
+    "unconfirmed": "{} se cortó a medias",
+    "paused": "{} está en pausa",
+    "limit": "{}: hoy ya no quedan ejecuciones",
+}
 
 
 def spoken_text(row: NoticeRow) -> str:
     """Lo que se dice en voz alta."""
+    if row.kind == "order":
+        return row.spoken or _ORDER_SPOKEN[row.outcome or "done"].format(row.text)
     return row.text or "Ha terminado el temporizador"
 
 
@@ -208,6 +277,39 @@ class _Spec:
     in_s: int | None
     local: datetime | None
     days: tuple[str, ...]
+    name: str | None = None
+    every_h: int | None = None
+    options: Mapping[str, str] | None = None
+
+
+def _clean(value: Any, limit: int) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise AutomationError("invalid_automation")
+    text = clean_display(value, len(value) + 1) or None
+    if text is not None and len(text) > limit:
+        raise AutomationError("invalid_automation")
+    return text
+
+
+def _order_extras(fields: Mapping[str, Any]) -> dict[str, Any]:
+    """`name`, `every_h` y `options` (con sus valores por defecto) de un encargo."""
+    name, every_h, options = _clean(fields.get("name"), NAME_MAX), fields.get("every_h"), fields.get("options")
+    options = {} if options is None else options
+    if (
+        name is None or not isinstance(options, dict)
+        or any(not isinstance(v, str) or v not in ORDER_OPTIONS.get(k, ()) for k, v in options.items())
+        or (every_h is not None and (
+            type(every_h) is not int or not 1 <= every_h <= MAX_EVERY_H
+            or fields.get("in_s") is not None or fields.get("days")
+        ))
+    ):
+        raise AutomationError("invalid_automation")
+    return {
+        "name": name, "every_h": every_h,
+        "options": {k: options.get(k, values[0]) for k, values in ORDER_OPTIONS.items()},
+    }
 
 
 def _parse(fields: Mapping[str, Any]) -> _Spec:
@@ -215,31 +317,30 @@ def _parse(fields: Mapping[str, Any]) -> _Spec:
     invalid = AutomationError("invalid_automation")
     kind, text, in_s, at = (fields.get(k) for k in ("kind", "text", "in_s", "at"))
     days = fields["days"] if fields.get("days") is not None else []
-    if not set(fields) <= _FIELDS or kind not in ("timer", "reminder"):
+    order = kind == "order"
+    if not set(fields) <= (_ORDER_FIELDS if order else _FIELDS) or kind not in ("timer", "reminder", "order"):
         raise invalid
-    if text is not None:
-        if not isinstance(text, str):
-            raise invalid
-        text = clean_display(text, len(text) + 1) or None
-        if text is not None and len(text) > TEXT_MAX:
-            raise invalid
-    if kind == "reminder" and text is None:
+    text = _clean(text, ORDER_TEXT_MAX if order else TEXT_MAX)
+    if kind != "timer" and text is None:
         raise invalid
+    extras = _order_extras(fields) if order else {}
     if not isinstance(days, list) or any(not isinstance(d, str) or d not in DAYS for d in days):
         raise invalid
+    if extras.get("every_h") is not None and at is None:
+        return _Spec(kind, text, None, None, (), **extras)
     if (in_s is None) == (at is None) or (in_s is not None and days) or (kind == "timer" and at):
         raise invalid
     if in_s is not None:
         if type(in_s) is not int or not 1 <= in_s <= MAX_AHEAD.total_seconds():
             raise invalid
-        return _Spec(kind, text, in_s, None, ())
+        return _Spec(kind, text, in_s, None, (), **extras)
     if not isinstance(at, str) or not _LOCAL.fullmatch(at):
         raise invalid
     try:
         local = datetime.fromisoformat(at)
     except ValueError:
         raise invalid from None
-    return _Spec(kind, text, None, local, tuple(d for d in DAYS if d in days))
+    return _Spec(kind, text, None, local, tuple(d for d in DAYS if d in days), **extras)
 
 
 def _first_at(spec: _Spec, zone: ZoneInfo | None, now: datetime) -> datetime:
@@ -247,7 +348,9 @@ def _first_at(spec: _Spec, zone: ZoneInfo | None, now: datetime) -> datetime:
         # Segundos enteros, hacia arriba: nunca suena antes de lo pedido.
         at = now + timedelta(seconds=spec.in_s)
         return at.replace(microsecond=0) + timedelta(seconds=1 if at.microsecond else 0)
-    assert spec.local is not None
+    if spec.local is None:
+        assert spec.every_h is not None
+        return now.replace(microsecond=0) + timedelta(hours=spec.every_h)
     if zone is None:
         raise AutomationError("timezone_not_set")
     # Con margen para cualquier zona, y antes de convertir: un año 1 o 9999 no cabe en UTC.
@@ -267,9 +370,13 @@ def _first_at(spec: _Spec, zone: ZoneInfo | None, now: datetime) -> datetime:
 def _insert(
     session: Session, spec: _Spec, *, home_id: str, owner_user_id: str | None,
     created_by_user_id: str | None, client_id: str | None, conversation_id: str | None,
-    request_key: str,
+    request_key: str, agent: str | None = None,
 ) -> AutomationRow:
     """Mira la hora y el cupo de su dueño, la añade y guarda la transacción entera."""
+    if spec.kind == "order":
+        if agent is None:
+            raise AutomationError("private_only")
+        _require_own_device(session, client_id, owner_user_id)
     now = _now()
     home = session.get(HomeRecord, home_id)
     at = _first_at(spec, load_zone(home.timezone if home else None), now)
@@ -282,18 +389,100 @@ def _insert(
     ).one()
     if active >= MAX_ACTIVE:
         raise AutomationError("automations_limit")
+    if spec.kind == "order" and session.exec(
+        select(func.count()).select_from(AutomationRecord).where(
+            AutomationRecord.owner_user_id == owner_user_id, AutomationRecord.kind == "order",
+            col(AutomationRecord.status).in_(("active", "paused")),
+        )
+    ).one() >= MAX_ORDERS:
+        raise AutomationError("orders_limit")
     record = AutomationRecord(
         home_id=home_id, owner_user_id=owner_user_id, created_by_user_id=created_by_user_id,
         client_id=client_id, conversation_id=conversation_id, kind=spec.kind, text=spec.text,
-        duration_s=spec.in_s, local_time=spec.local.isoformat() if spec.local is not None else None,
-        days=",".join(spec.days), next_at=at, request_key=request_key, created_at=now,
+        next_at=at, request_key=request_key, created_at=now, agent=agent,
     )
+    _set_spec(record, spec)
     session.add(record)
     session.commit()
     return _automation_rows(session, AutomationRecord.id == record.id)[0]
 
 
+def _require_own_device(session: Session, client_id: str | None, owner_user_id: str | None) -> None:
+    """Un encargo corre en nombre de un aparato de su persona: ni del hogar ni de otra."""
+    client = session.get(ClientRecord, client_id) if client_id is not None else None
+    if owner_user_id is None or client is None or client.user_id != owner_user_id:
+        raise AutomationError("private_only")
+
+
+_WHEN: Final = frozenset({"in_s", "at", "days", "every_h"})
+
+
+def _change(session: Session, record: AutomationRecord, changes: Mapping[str, Any]) -> None:
+    paused, options = changes.get("paused"), changes.get("options", {})
+    if (
+        not changes or not set(changes) <= (_ORDER_FIELDS - {"kind"}) | {"paused"}
+        or not isinstance(options, dict) or ("paused" in changes and type(paused) is not bool)
+    ):
+        raise AutomationError("invalid_automation")
+    when: Mapping[str, Any] = {k: v for k, v in changes.items() if k in _WHEN}
+    moved = bool(when)
+    if not moved:
+        when = (
+            {"every_h": record.every_h} if record.every_h is not None
+            else {"at": record.local_time, "days": list(_days(record))} if record.local_time is not None
+            else {"in_s": record.duration_s}
+        )
+    spec = _parse({
+        "kind": "order", "name": changes.get("name", record.name), "text": changes.get("text", record.text),
+        "options": {**order_options(record), **options}, **when,
+    })
+    now = _now()
+    _set_spec(record, spec)
+    if moved or (paused is False and record.next_at <= now):
+        # Al reanudar, una de una sola vez cuya hora ya pasó necesita otra.
+        if not moved and not spec.days and spec.every_h is None:
+            raise AutomationError("in_the_past")
+        home = session.get(HomeRecord, record.home_id)
+        record.next_at = _first_at(spec, load_zone(home.timezone if home else None), now)
+    if paused is True:
+        record.status, record.pause_reason = "paused", "person"
+        run = live_run(session, record.id)
+        if run is not None and run.status == "pending":
+            run.status, run.error, run.ended_at = "failed", "paused", now
+    elif paused is False:
+        record.status, record.pause_reason = "active", None
+
+
+def _set_spec(record: AutomationRecord, spec: _Spec) -> None:
+    record.text, record.duration_s, record.days = spec.text, spec.in_s, ",".join(spec.days)
+    # Cada N horas va por tiempo transcurrido: sin hora local, un cambio de zona no la mueve.
+    local = spec.local if spec.every_h is None else None
+    record.local_time = local.isoformat() if local is not None else None
+    record.name, record.every_h = spec.name, spec.every_h
+    record.options = json.dumps(spec.options) if spec.options is not None else None
+
+
 # -- lectura ----------------------------------------------------------------------------
+
+
+def order_options(record: AutomationRecord) -> dict[str, str]:
+    saved = json.loads(record.options or "{}")
+    return {k: saved.get(k, values[0]) for k, values in ORDER_OPTIONS.items()}
+
+
+def _last_run(session: Session, automation_id: str) -> RunRow | None:
+    run = session.exec(
+        select(AutomationRunRecord).where(AutomationRunRecord.automation_id == automation_id)
+        .order_by(col(AutomationRunRecord.created_at).desc()).limit(1)
+    ).first()
+    return None if run is None else RunRow(run.id, run.status, run.error, run.due_at, run.ended_at)
+
+
+def live_run(session: Session, automation_id: str) -> AutomationRunRecord | None:
+    return session.exec(select(AutomationRunRecord).where(
+        AutomationRunRecord.automation_id == automation_id,
+        col(AutomationRunRecord.status).in_(LIVE_RUNS),
+    )).first()
 
 
 def _automation_rows(session: Session, *where: Any) -> list[AutomationRow]:
@@ -317,7 +506,9 @@ def _automation_rows(session: Session, *where: Any) -> list[AutomationRow]:
         AutomationRow(
             a.id, a.home_id, a.owner_user_id, a.conversation_id, agent.lower() if agent else None,
             a.client_id, name, a.kind, a.text, a.duration_s, a.local_time, _days(a), a.next_at,
-            a.status, a.created_at,
+            a.status, a.created_at, a.name, a.every_h,
+            order_options(a) if a.kind == "order" else None, a.chat_id, a.pause_reason,
+            _last_run(session, a.id) if a.kind == "order" else None,
         )
         for a, name, agent in found
     ]
@@ -338,7 +529,7 @@ def _notice_rows(session: Session, *where: Any) -> list[NoticeRow]:
         NoticeRow(
             n.id, n.home_id, n.owner_user_id, n.conversation_id, agent.lower() if agent else None,
             n.kind, n.text, n.due_at, n.ring_until, _ring_device(session, n),
-            n.automation_id,
+            n.automation_id, n.outcome, n.sticky, n.spoken,
         )
         for n, agent in found
     ]
@@ -360,6 +551,8 @@ def _ring_device(session: Session, notice: NoticeRecord) -> str | None:
     lo pidió la persona) o, si no, el dispositivo de avisos si los tiene encendidos.
     Ninguno de los dos vale si no puede leer avisos."""
     if notice.seen_at is not None or (notice.ring_until is not None and notice.ring_until <= _now()):
+        return None
+    if notice.kind == "order" and notice.voice in (None, "none"):
         return None
     home, owner, target = notice.home_id, notice.owner_user_id, notice.target_client_id
     if target is not None and (
@@ -395,6 +588,10 @@ class Automations:
         self._seen_ids: set[str] = set()  # los vistos desde que empezó el último disparo
         # Síncrono, en el event loop: el aparato donde debe sonar un aviso recién repartido.
         self.on_ring: Callable[[str], None] | None = None
+        # Los dos de `Orders`: hay una ejecución pendiente, y se canceló un encargo.
+        self.on_order: Callable[[], None] | None = None
+        self.on_cancelled: Callable[[str], None] | None = None
+        self.busy_chats: set[str] = set()  # donde corre ahora un encargo: el agente no toca automatismos
 
     async def create(
         self,
@@ -406,10 +603,12 @@ class Automations:
         client_id: str | None,
         conversation_id: str | None,
         request_key: str,
+        agent: str | None = None,
     ) -> tuple[AutomationRow, bool]:
         """Crea la que piden `fields` (`kind`, `text`, `in_s`, `at`, `days`, sin validar) o devuelve
         la que ya creó esa `request_key`, con False. Lanza `AutomationError`. `request_key` debe
-        llevar dentro quién la pide: con la de otro se devolvería lo suyo."""
+        llevar dentro quién la pide: con la de otro se devolvería lo suyo. `agent`: el que hará un
+        encargo, el de la conversación donde se pide."""
         spec = _parse(fields)
         loop = asyncio.get_running_loop()
 
@@ -424,7 +623,7 @@ class Automations:
                     session, spec,
                     home_id=home_id, owner_user_id=owner_user_id,
                     created_by_user_id=created_by_user_id, client_id=client_id,
-                    conversation_id=conversation_id, request_key=request_key,
+                    conversation_id=conversation_id, request_key=request_key, agent=agent,
                 )
             # Desde aquí: si quien llama se corta (el tope de una herramienta), el reloj se entera igual.
             loop.call_soon_threadsafe(self._changed, row)
@@ -433,14 +632,22 @@ class Automations:
         return await asyncio.to_thread(insert)
 
     async def list_active(self, viewer: Viewer) -> list[AutomationRow]:
-        """Las activas que ve, por su próxima hora."""
+        """Las activas que ve, por su próxima hora; de los encargos, también los que están en pausa o con
+        una ejecución sin acabar."""
 
         def read() -> list[AutomationRow]:
             with Session(get_engine()) as session:
                 return _automation_rows(
                     session,
                     *viewer.where(AutomationRecord),
-                    AutomationRecord.status == "active",
+                    or_(
+                        col(AutomationRecord.status).in_(("active", "paused")),
+                        (col(AutomationRecord.status) == "ended") & col(AutomationRecord.id).in_(
+                            select(AutomationRunRecord.automation_id).where(
+                                col(AutomationRunRecord.status).in_(LIVE_RUNS)
+                            )
+                        ),
+                    ),
                 )
 
         return [row for row in await asyncio.to_thread(read) if viewer.sees(row)]
@@ -453,17 +660,82 @@ class Automations:
             with Session(get_engine()) as session:
                 write_lock(session)
                 rows = _automation_rows(session, AutomationRecord.id == automation_id)
-                if not rows or not viewer.sees(rows[0]) or rows[0].status == "ended":
+                if not rows or not viewer.sees(rows[0]):
+                    return False
+                run = live_run(session, automation_id)
+                if rows[0].status == "ended" and run is None:
                     return False
                 if rows[0].status == "cancelled":
                     return True
                 record = session.get_one(AutomationRecord, automation_id)
                 record.status, record.ended_at = "cancelled", _now()
+                asking: list[NoticeRow] = []
+                if run is not None:
+                    run.status, run.error, run.ended_at = "failed", "cancelled", _now()
+                    # El que pedía permiso ya no sirve para nada.
+                    asking = _notice_rows(
+                        session, NoticeRecord.run_id == run.id, col(NoticeRecord.seen_at).is_(None)
+                    )
+                    for row in asking:
+                        session.get_one(NoticeRecord, row.id).seen_at = _now()
                 session.commit()
             loop.call_soon_threadsafe(self._changed, rows[0])  # como en `create`
+            loop.call_soon_threadsafe(self.notices_seen, asking)
+            if run is not None and self.on_cancelled is not None:
+                loop.call_soon_threadsafe(self.on_cancelled, automation_id)
             return True
 
         return await asyncio.to_thread(write)
+
+    async def edit_order(
+        self, viewer: Viewer, automation_id: str, client_id: str | None,
+        write: Callable[[Session, AutomationRecord], None], *, any_status: bool = False,
+        notices: Sequence[str] = (), agent: str | None = None,
+    ) -> AutomationRow:
+        """`write` sobre un encargo que ve, en una transacción, y el encargo como queda (publica como vistos
+        los avisos `notices`, leídos después). `client_id` debe ser un aparato de su dueño y desde entonces corre en
+        su nombre. `any_status`: también uno de una sola vez que ya venció. `agent`: solo si es de ese agente.
+        Lanza `AutomationError`."""
+        loop = asyncio.get_running_loop()
+
+        def run() -> AutomationRow:
+            with Session(get_engine()) as session:
+                write_lock(session)
+                rows = _automation_rows(session, AutomationRecord.id == automation_id)
+                if not rows or not viewer.sees(rows[0]) or rows[0].kind != "order" or (
+                    rows[0].status not in (("active", "paused", "ended") if any_status else ("active", "paused"))
+                ):
+                    raise AutomationError("automation_not_found")
+                record = session.get_one(AutomationRecord, automation_id)
+                if agent is not None and agent.lower() != (record.agent or "").lower():
+                    raise AutomationError("automation_not_found")
+                _require_own_device(session, client_id, record.owner_user_id)
+                record.client_id = client_id
+                write(session, record)
+                session.commit()
+                row = _automation_rows(session, AutomationRecord.id == automation_id)[0]
+                seen = _notice_rows(session, col(NoticeRecord.id).in_(notices)) if notices else []
+            loop.call_soon_threadsafe(self._changed, row)  # como en `create`
+            loop.call_soon_threadsafe(self.notices_seen, seen)
+            return row
+
+        return await asyncio.to_thread(run)
+
+    async def change_order(
+        self, viewer: Viewer, automation_id: str, changes: Mapping[str, Any], client_id: str | None,
+        *, agent: str | None = None,
+    ) -> AutomationRow:
+        """Cambia lo que traiga `changes` (los campos de crear menos `kind`, y `paused`). Las opciones que
+        no se nombran se quedan; el horario se cambia entero. Lanza `AutomationError`."""
+
+        def write(session: Session, record: AutomationRecord) -> None:
+            _change(session, record, changes)
+
+        return await self.edit_order(viewer, automation_id, client_id, write, agent=agent)
+
+    def notices_seen(self, rows: Sequence[NoticeRow]) -> None:
+        for row in rows:
+            self._seen(row)
 
     async def timezone_changed(self, home_id: str) -> None:
         """Tras guardar una zona nueva (`move_to_timezone`): despierta el reloj y avisa."""
@@ -502,10 +774,24 @@ class Automations:
         rows = await asyncio.to_thread(read)
         return rows[0] if rows and viewer.sees(rows[0]) else None
 
+    async def said(self, notice_id: str) -> None:
+        """El aviso de un encargo ya se dijo: deja de sonar, pero sigue sin ver hasta que lo atiendan."""
+
+        def write() -> None:
+            with Session(get_engine()) as session:
+                write_lock(session)
+                record = session.get(NoticeRecord, notice_id)
+                if record is not None:
+                    record.ring_until = _now()
+                    session.commit()
+
+        await asyncio.to_thread(write)
+
     async def mark_seen(
         self, viewer: Viewer, notice_id: str, *, user_id: str | None, client_id: str | None
     ) -> bool:
-        """Atendido, para todos. False si no existe o no lo ve; repetirlo es True."""
+        """Atendido, para todos. False si no existe o no lo ve; repetirlo es True. Atender el que espera
+        permiso sin continuar cierra esa ejecución."""
         loop = asyncio.get_running_loop()
 
         def write() -> bool:
@@ -519,8 +805,11 @@ class Automations:
                     return True
                 record.seen_at = _now()
                 record.seen_by_user_id, record.seen_by_client_id = user_id, client_id
+                closed = _give_up_waiting(session, record)
                 session.commit()
             loop.call_soon_threadsafe(self._seen, rows[0])  # como en `create`
+            if closed:
+                loop.call_soon_threadsafe(self._changed, *closed)
             return True
 
         return await asyncio.to_thread(write)
@@ -549,14 +838,18 @@ class Automations:
                     raise AutomationError("notice_seen")
                 notice.seen_at = _now()
                 notice.seen_by_user_id, notice.seen_by_client_id = user_id, client_id
+                closed = _give_up_waiting(session, notice)
                 row = _insert(
-                    session, replace(timer, kind=notice.kind, text=notice.text),
+                    # El de un encargo vuelve como recordatorio: posponer un aviso no lanza nada.
+                    session, replace(
+                        timer, kind="reminder" if notice.kind == "order" else notice.kind, text=notice.text
+                    ),
                     home_id=notice.home_id, owner_user_id=notice.owner_user_id,
                     created_by_user_id=user_id, client_id=client_id,
                     conversation_id=notice.conversation_id, request_key=request_key,
                 )
             loop.call_soon_threadsafe(self._seen, rows[0])
-            loop.call_soon_threadsafe(self._changed, row)
+            loop.call_soon_threadsafe(self._changed, row, *closed)
             return row, True
 
         return await asyncio.to_thread(write)
@@ -600,7 +893,10 @@ class Automations:
             try:
                 fired = await asyncio.to_thread(_fire, automation_id)
                 if fired is not None:
-                    await self._deliver(fired)
+                    await self.deliver(fired)
+                    await self._audit_fired(fired.automation)
+                    if fired.automation.kind == "order" and self.on_order is not None:
+                        self.on_order()
             except Exception as e:  # noqa: BLE001 — frontera: se reintenta sin parar a las demás
                 failed = True
                 logger.warning(
@@ -615,7 +911,8 @@ class Automations:
             return limit
         return min(limit, max(0.0, (upcoming - _now()).total_seconds()))
 
-    async def _deliver(self, fired: _Fired) -> None:
+    async def deliver(self, fired: _Fired) -> None:
+        """Publica lo que ya está guardado: el aviso, los que reemplaza y el cambio en la lista."""
         automation, notice = fired.automation, fired.notice
         for row in fired.replaced:
             self._seen(row)
@@ -629,6 +926,10 @@ class Automations:
                 lambda client_id: {"type": "notice", "notice": view_notice(notice, client_id)},
             )
         self._changed(automation)
+        if self.on_ring is not None and notice is not None and notice.ring_client_id is not None:
+            self.on_ring(notice.ring_client_id)
+
+    async def _audit_fired(self, automation: AutomationRow) -> None:
         logger.info("automations: disparada id=%s kind=%s", automation.id, automation.kind)
         # Lo que corre solo queda en la auditoría: ids, nunca el texto; de algo privado, ni de quién
         # ni cuál, que un admin la lee.
@@ -642,14 +943,22 @@ class Automations:
             resource_type="automation", resource_id=None if private else automation.id,
             conversation_id=None if private else automation.conversation_id,
         )
-        if self.on_ring is not None and notice is not None and notice.ring_client_id is not None:
-            self.on_ring(notice.ring_client_id)
+
+
+def _give_up_waiting(session: Session, notice: NoticeRecord) -> list[AutomationRow]:
+    """Atender sin continuar el aviso que pide permiso cierra esa ejecución. Su encargo, si la había."""
+    run = session.get(AutomationRunRecord, notice.run_id) if notice.run_id else None
+    if notice.outcome != "waiting" or run is None or run.status != "waiting":
+        return []
+    run.status, run.error, run.ended_at = "failed", "dismissed", _now()
+    session.flush()
+    return _automation_rows(session, AutomationRecord.id == run.automation_id)
 
 
 def _by_local_time(home_id: str) -> tuple[Any, ...]:
     return (
         AutomationRecord.home_id == home_id,
-        AutomationRecord.status == "active",
+        col(AutomationRecord.status).in_(("active", "paused")),
         col(AutomationRecord.local_time).is_not(None),
     )
 
@@ -694,11 +1003,18 @@ def _fire(automation_id: str) -> _Fired | None:
         if record is None or record.status != "active" or record.next_at > now:
             return None
         due = record.next_at
-        if record.days:
+        repeats = bool(record.days) or record.every_h is not None
+        if record.every_h is not None:
+            step = timedelta(hours=record.every_h)
+            due += (now - due) // step * step
+            record.next_at = due + step
+        elif record.days:
             home = session.get(HomeRecord, record.home_id)
             due, record.next_at = _advance(record, load_zone(home.timezone if home else None), now)
         else:
             record.status, record.ended_at = "ended", now
+        if record.kind == "order":
+            return _fire_order(session, record, due, record.next_at if repeats else now + ONCE_WAITS)
         timer = record.kind == "timer"
         notice_id = str(uuid4())
         session.execute(
@@ -710,34 +1026,119 @@ def _fire(automation_id: str) -> _Fired | None:
                 ring_until=due + RING_FOR if timer else None, created_at=now,
             ).on_conflict_do_nothing(index_elements=["automation_id", "due_at"])
         )
-        # De una repetida solo queda el último: los que nadie vio no se acumulan.
-        replaced = _notice_rows(
-            session, NoticeRecord.automation_id == record.id, NoticeRecord.due_at < due,
-            col(NoticeRecord.seen_at).is_(None),
+        return _store_notice(session, record, notice_id, due, now)
+
+
+def _store_notice(
+    session: Session, record: AutomationRecord, notice_id: str, due: datetime, now: datetime
+) -> _Fired:
+    """Con el aviso ya añadido: retira los que reemplaza y los que no caben, guarda la transacción entera y
+    lo devuelve listo para repartir."""
+    # De una repetida solo queda el último: los que nadie vio no se acumulan.
+    replaced = _notice_rows(
+        session, NoticeRecord.automation_id == record.id, NoticeRecord.due_at < due,
+        col(NoticeRecord.seen_at).is_(None),
+    )
+    for row in replaced:
+        session.get_one(NoticeRecord, row.id).seen_at = now
+    session.flush()
+    unseen = (
+        NoticeRecord.home_id == record.home_id,
+        NoticeRecord.owner_user_id == record.owner_user_id,
+        col(NoticeRecord.seen_at).is_(None),
+    )
+    session.execute(delete(NoticeRecord).where(col(NoticeRecord.id).in_(
+        select(NoticeRecord.id).where(*unseen)
+        .order_by(col(NoticeRecord.due_at).desc()).offset(MAX_UNSEEN).limit(-1)
+    )))
+    session.commit()
+    notices = _notice_rows(session, NoticeRecord.id == notice_id)
+    if record.owner_user_id is not None:  # de una persona desactivada: guardado, sin repartir
+        owner = session.get(UserRecord, record.owner_user_id)
+        if owner is None or not owner.is_active:
+            notices = []
+    return _Fired(
+        _automation_rows(session, AutomationRecord.id == record.id)[0],
+        notices[0] if notices else None,
+        replaced,
+    )
+
+
+def _today(session: Session, home_id: str, now: datetime) -> datetime:
+    """La medianoche del hogar (UTC si no tiene zona)."""
+    home = session.get(HomeRecord, home_id)
+    zone = load_zone(home.timezone if home else None) or UTC
+    return now.astimezone(zone).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
+
+
+def runs_today(session: Session, record: AutomationRecord, now: datetime) -> int:
+    """Las ejecuciones de hoy de su persona; las que no llegaron a empezar no cuentan."""
+    return session.exec(
+        select(func.count()).select_from(AutomationRunRecord)
+        .join(AutomationRecord, col(AutomationRecord.id) == AutomationRunRecord.automation_id)
+        .where(
+            AutomationRecord.owner_user_id == record.owner_user_id,
+            AutomationRunRecord.created_at >= _today(session, record.home_id, now),
+            func.coalesce(AutomationRunRecord.error, "") != "not_started",
         )
-        for row in replaced:
-            session.get_one(NoticeRecord, row.id).seen_at = now
+    ).one()
+
+
+def _fire_order(session: Session, record: AutomationRecord, due: datetime, deadline: datetime) -> _Fired:
+    """Deja una ejecución pendiente. Con otra sin acabar, esta vez no toca; sin cupo hoy, avisa una vez."""
+    now, stale = _now(), live_run(session, record.id)
+    if stale is not None and stale.status == "pending" and stale.deadline_at <= now:
+        # No pudo lanzarse en todo su turno (OpenClaw caído): deja sitio a esta.
+        stale.status, stale.error, stale.ended_at = "failed", "not_started", now
         session.flush()
-        unseen = (
-            NoticeRecord.home_id == record.home_id,
-            NoticeRecord.owner_user_id == record.owner_user_id,
-            col(NoticeRecord.seen_at).is_(None),
-        )
-        session.execute(delete(NoticeRecord).where(col(NoticeRecord.id).in_(
-            select(NoticeRecord.id).where(*unseen)
-            .order_by(col(NoticeRecord.due_at).desc()).offset(MAX_UNSEEN).limit(-1)
-        )))
-        session.commit()
-        notices = _notice_rows(session, NoticeRecord.id == notice_id)
-        if record.owner_user_id is not None:  # de una persona desactivada: guardado, sin repartir
-            owner = session.get(UserRecord, record.owner_user_id)
-            if owner is None or not owner.is_active:
-                notices = []
-        return _Fired(
-            _automation_rows(session, AutomationRecord.id == automation_id)[0],
-            notices[0] if notices else None,
-            replaced,
-        )
+    else:
+        stale = None
+    if live_run(session, record.id) is None:
+        if runs_today(session, record, now) >= MAX_RUNS_DAY:
+            said = session.exec(select(NoticeRecord.id).where(
+                NoticeRecord.automation_id == record.id, NoticeRecord.outcome == "limit",
+                NoticeRecord.created_at >= _today(session, record.home_id, now),
+            )).first()
+            if said is None:
+                return order_notice(session, record, "limit", None)
+            session.commit()
+            return changed(session, record.id)
+        session.add(AutomationRunRecord(
+            automation_id=record.id, client_id=record.client_id, due_at=due, deadline_at=deadline,
+            created_at=now,
+        ))
+    if stale is not None:
+        return order_notice(session, record, "failed", stale)
+    session.commit()
+    return changed(session, record.id)
+
+
+def changed(session: Session, automation_id: str) -> _Fired:
+    """Ya guardado y sin aviso: solo cambia la lista."""
+    return _Fired(_automation_rows(session, AutomationRecord.id == automation_id)[0], None, [])
+
+
+def order_notice(
+    session: Session, record: AutomationRecord, outcome: str, run: AutomationRunRecord | None,
+    spoken: str | None = None,
+) -> _Fired:
+    """El aviso de un encargo, con la hora de ahora (una ejecución puede dejar dos: espera permiso y
+    acaba), y guarda la transacción entera. Suena, si suena, lo mismo que un temporizador."""
+    now, options, notice_id = _now(), order_options(record), str(uuid4())
+    # Siempre después del anterior, aunque el reloj del sistema vuelva atrás: así lo reemplaza.
+    last = session.exec(
+        select(func.max(NoticeRecord.due_at)).where(NoticeRecord.automation_id == record.id)
+    ).one()
+    due = now if last is None or last < now else last + timedelta(microseconds=1)
+    session.add(NoticeRecord(
+        id=notice_id, home_id=record.home_id, owner_user_id=record.owner_user_id,
+        conversation_id=run.conversation_id if run is not None else record.chat_id,
+        automation_id=record.id, kind="order", text=record.name, due_at=due, ring_until=now + RING_FOR,
+        created_at=now, run_id=run.id if run is not None else None, outcome=outcome,
+        sticky=options["card"] == "sticky", voice=options["voice"], spoken=spoken,
+    ))
+    session.flush()
+    return _store_notice(session, record, notice_id, due, now)
 
 
 def _advance(
@@ -777,4 +1178,5 @@ def _prune(now: datetime) -> None:
         session.execute(delete(AutomationRecord).where(
             col(AutomationRecord.status) != "active", col(AutomationRecord.ended_at) < cut
         ))
+        session.execute(delete(AutomationRunRecord).where(col(AutomationRunRecord.ended_at) < cut))
         session.commit()

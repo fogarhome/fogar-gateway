@@ -97,6 +97,7 @@ from fogar_gateway.services.openclaw.dispatcher import FrameDispatcher
 from fogar_gateway.services.openclaw.models import OrchestratorAccess
 from fogar_gateway.services.openclaw.reconnecting import ReconnectingOpenClawClient
 from fogar_gateway.services.openclaw.registry import ClientRegistry, TurnRegistry
+from fogar_gateway.services.orders import Orders
 from fogar_gateway.services.pairing import PairingStore
 from fogar_gateway.services.plugin_updates import PluginUpdates
 from fogar_gateway.services.presence import DevicePresence
@@ -360,6 +361,14 @@ async def _lifespan_body(app: FastAPI):
     dispatcher.on_config_changed = app.state.agent_setup.poke
     app.state.agent_setup_task = asyncio.create_task(app.state.agent_setup.run(), name="agent-setup")
     openclaw.on_connected = _openclaw_connected
+    # Los encargos programados: lanza los que el reloj deja pendientes y avisa de cómo acaban.
+    app.state.orders = Orders(
+        app.state.automations, channel_hub, conversations, approvals,
+        revalidate=db_client.revalidate,
+        connected=lambda: openclaw.state == ConnectionState.CONNECTED,
+        tools_sent=tool_link.catalog_sent,
+    )
+    app.state.orders_task = asyncio.create_task(app.state.orders.run(), name="orders")
     app.state.tool_catalog = tool_catalog
     app.state.tool_calls = tool_calls
     app.state.tool_link = tool_link
@@ -426,6 +435,8 @@ async def _lifespan_body(app: FastAPI):
             await td.step(app.state.conversation_titles.aclose(), "títulos de conversaciones")
             await td.step(app.state.ha_home.aclose(), "copia de la casa de Home Assistant")
             await td.cancel(app.state.automations_clock, "reloj de recordatorios")
+            await td.cancel(app.state.orders_task, "encargos programados")
+            await td.step(app.state.orders.aclose(), "encargos en marcha")
             await td.step(app.state.notice_speaker.aclose(), "voz de los avisos")
             await td.cancel(app.state.ha_actions_prune, "poda del registro de la casa")
             await td.cancel(app.state.tools_prune, "poda del registro de herramientas")

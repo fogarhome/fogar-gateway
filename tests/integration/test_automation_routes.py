@@ -6,6 +6,7 @@ import logging
 import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlmodel import Session, select
@@ -19,6 +20,9 @@ from fogar_gateway.db.models import (
     NoticeRecord,
 )
 from fogar_gateway.services import events as ev
+from fogar_gateway.services.orchestration import OrchestratorError
+from fogar_gateway.services.reconnection import ConnectionState
+from fogar_gateway.services.tools import plugin_link
 from tests.fakes.speech import FakeTts
 from tests.integration.conftest import VALID_KEY
 from tests.integration.test_notify_device import (  # noqa: F401
@@ -262,3 +266,57 @@ def test_the_text_is_in_no_log_nor_audit(http, ana, db_engine, caplog):
         raise AssertionError("el disparo no se apuntó")
     assert SECRET not in "".join(r.model_dump_json() for r in rows)
     assert SECRET not in caplog.text
+
+
+def _order(http, auth, request_id="o1", **body):
+    return http.post("/automations", headers=auth, json={
+        "kind": "order", "name": "Correo", "text": SECRET, "every_h": 6, "request_id": request_id, **body})
+
+
+def test_an_order_from_creation_to_its_notice(http, ana, sito, mock_registry, monkeypatch):
+    monkeypatch.setattr(plugin_link, "REQUEST_TIMEOUT_S", 0.1)  # aquí no hay plugin que conteste
+    mock_registry.state = ConnectionState.CONNECTED
+    mock_registry.send = AsyncMock(side_effect=OrchestratorError("orchestrator_error"))
+    created = _order(http, ana, options={"card": "sticky"})
+    assert created.status_code == 201, created.text
+    order = created.json()
+    assert (order["name"], order["every_h"], order["status"], order["run"]) == ("Correo", 6, "active", None)
+    assert _order(http, ana, options={"card": "sticky"}).status_code == 200
+    path = f"/automations/{order['id']}"
+    r = http.patch(path, headers=ana, json={"options": {"voice": "short"}, "every_h": 12})
+    assert r.status_code == 200 and r.json()["every_h"] == 12
+    assert r.json()["options"] == {
+        "notify": "always", "voice": "short", "card": "sticky", "permission": "wait", "chat": "same"}
+    assert http.patch(path, headers=ana, json={"paused": True}).json()["pause_reason"] == "person"
+    assert http.patch(path, headers=ana, json={"paused": False}).json()["status"] == "active"
+    for call in (http.patch(path, headers=sito, json={"name": "x"}), http.post(f"{path}/run", headers=sito),
+                 http.post(f"{path}/continue", headers=sito), http.delete(path, headers=sito)):
+        assert (call.status_code, call.json()) == (404, {"detail": "automation_not_found"})
+    r = http.post(f"{path}/continue", headers=ana)
+    assert (r.status_code, r.json()) == (409, {"detail": "order_not_waiting"})
+    assert http.post(f"{path}/run", headers=ana).json()["run"]["status"] == "pending"
+    for _ in range(100):
+        if notices := http.get("/notices", headers=ana).json()["notices"]:
+            break
+        time.sleep(0.05)
+    assert [(n["kind"], n["text"], n["outcome"], n["card"]) for n in notices] == [
+        ("order", "Correo", "failed", "sticky")]
+    sent = mock_registry.send.call_args.args[0]
+    assert "Correo" in sent and SECRET in sent
+    assert http.get("/notices", headers=sito).json()["notices"] == []
+    assert http.get("/notices", headers=HOME).json()["notices"] == []
+
+
+def test_what_an_order_does_not_admit_over_http(http, ana):
+    for body, code, detail in (
+        ({"options": {"voice": "loud"}}, 422, "invalid_automation"),
+        ({"agent": 3}, 422, "invalid_automation"),
+        ({"agent": "../otro"}, 422, "agent_not_available"),
+        ({"every_h": 0}, 422, "invalid_automation"),
+    ):
+        r = _order(http, ana, "bad", **body)
+        assert (r.status_code, r.json()) == (code, {"detail": detail})
+    r = _order(http, HOME, "casa")
+    assert (r.status_code, r.json()) == (422, {"detail": "private_only"})
+    r = http.patch("/automations/nada", headers=ana, content=b"{")
+    assert (r.status_code, r.json()) == (422, {"detail": "invalid_automation"})

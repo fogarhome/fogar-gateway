@@ -32,6 +32,10 @@ def test_connect_backend_protocol_range():
     assert p["maxProtocol"] == 4
 
 
+def test_connect_backend_says_it_answers_approvals():
+    assert frames.connect_backend("r1", "secret")["params"]["caps"] == ["approvals"]
+
+
 def test_connect_backend_token_in_auth():
     p = frames.connect_backend("r1", "my-token")["params"]
     assert p["auth"]["token"] == "my-token"
