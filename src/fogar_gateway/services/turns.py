@@ -1061,8 +1061,9 @@ class TurnController:
 
     async def _cut_finishing(self, reason: EndReason) -> Turn | None:
         """Corta los turnos de la sesión cuyo turno del canal ya terminó solo y que siguen
-        abiertos aquí porque su audio suena (7e, A-r2-2): su turn_end sale ya, sin esperar a
-        cerrar su TTS. Devuelve el primero cortado."""
+        abiertos aquí porque su audio suena (7e, A-r2-2): su turn_end sale ya y su TTS se cierra
+        en su propia tarea (en `_cuts`, que el cierre de la sesión espera con su tope), sin que
+        el mensaje nuevo espere a ese cierre. Devuelve el primero cortado."""
         first: Turn | None = None
         for turn in list(self._live):
             source = turn.channel
@@ -1073,7 +1074,15 @@ class TurnController:
             if turn.tts is None and turn.pending is None:
                 continue  # sin audio que esperar: su fin ya sale tal cual (`done`)
             turn.cancel_reason = reason
-            await self._end(turn, reason)
+            if await self._end(turn, reason, release=False):
+                # Its TTS closes in its own task, like `_cut`'s: the new message behind this cut
+                # never waits for the old TTS socket to close (one TTS round trip, or its timeout).
+                release = asyncio.create_task(
+                    self._release_turn_tts(turn, reason), name="turn_cut_tts"
+                )
+                self._cuts.add(release)
+                release.add_done_callback(self._cuts.discard)
+                self._supervise(release)
             first = first or turn
         return first
 
