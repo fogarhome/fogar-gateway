@@ -55,7 +55,7 @@ Each agent is compared with the form of its own groups. Changing them (`PATCH /h
 
 ## `services/auth.py`
 
-M20 credentials, stdlib only: `new_key`/`hash_key` (device keys, prefix `fgr_`, stored as SHA-256), `hash_password`/`verify_password` (scrypt), `LoginLimiter` (failed attempts per IP and per account, growing wait, in memory), `login_transport_ok` (a password travels only over HTTPS, an HTTPS tunnel on this host, loopback without proxy headers, or the tailnet)
+M20 credentials, stdlib only: `new_key`/`hash_key` (device keys, prefix `fgr_`, stored as SHA-256), `hash_password`/`verify_password` (scrypt), `LoginLimiter` (failed attempts per IP and per typed name, growing wait, in memory; for an account that exists the login, and the `current_password` of `PUT /auth/me/password` and of retiring another device, also keep them in its row, `users.failed_logins`/`login_blocked_until`, migration 50a0e1f00020, and checks the attempts on one name one at a time (`_one_at_a_time`, one process per DB), so neither a restart nor many attempts at once give fresh attempts against someone's password; the machine's password reset sets it back to zero; a name that does not exist is never written: it may be a password typed in the wrong field), `login_transport_ok` (a password travels only over HTTPS, an HTTPS tunnel on this host, loopback without proxy headers, or the tailnet)
 
 ## `services/roles.py`, `api/role_routes.py`
 

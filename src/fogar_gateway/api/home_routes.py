@@ -651,10 +651,11 @@ async def update_user(
     dependencies=[gate("home.users.password.set")],
 )
 def set_password(
-    user_id: str, body: PasswordSet, actor: Actor = Depends(current_actor)
+    user_id: str, body: PasswordSet, request: Request, actor: Actor = Depends(current_actor)
 ) -> None:
-    """La recuperación, solo la máquina: una provisional. Las sesiones abiertas siguen hasta que la
-    persona elija la suya (`/auth/login` o `PUT /auth/me/password`): entonces se cierran las demás."""
+    """La recuperación, solo la máquina: una provisional y el freno de intentos a cero. Las sesiones
+    abiertas siguen hasta que la persona elija la suya (`/auth/login` o `PUT /auth/me/password`): entonces
+    se cierran las demás."""
     password_hash = hash_password(body.password)
     with Session(get_engine()) as session:
         user, m = _get(session, user_id)
@@ -667,9 +668,11 @@ def set_password(
         user.password_hash = password_hash
         # Solo la pone la máquina (`others_credential`): provisional, la persona elige la suya.
         user.must_change_password = "at_login"
+        user.failed_logins, user.login_blocked_until = 0, None
         session.add(user)
         add_audit(session, actor, decision, resource_type="person", resource_id=user_id)
         session.commit()
+        request.app.state.login_limiter.succeeded(f"user:{user.username}")
 
 
 def _delete(user_id: str, actor: Actor) -> tuple[list[str], list[str]]:

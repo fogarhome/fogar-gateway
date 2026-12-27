@@ -639,7 +639,7 @@ def test_migration_vocabulary(tmp_path, monkeypatch):
 
     _point_at(monkeypatch, tmp_path / "vocabulary.db")
     cfg = database._alembic_config()
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f00019"]
+    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f00020"]
     command.upgrade(cfg, "50a0e1f0000a")
     engine = database.get_engine()
     new = {"vocabulary_terms", "vocabulary_replacements"}
@@ -1064,5 +1064,34 @@ def test_migration_marks_the_passwords_someone_else_set(tmp_path, monkeypatch):
             assert "must_change_password" not in {r[1] for r in c.execute(text("PRAGMA table_info(users)"))}
             assert c.execute(text("SELECT count(*) FROM users")).scalar() == 5
         database.run_migrations()  # y vuelve a subir
+    finally:
+        database.dispose_engine()
+
+
+def test_migration_keeps_the_login_brake_of_each_account(tmp_path, monkeypatch):
+    """Cada cuenta empieza sin fallos; bajar quita las columnas y deja a la gente como estaba."""
+    from alembic import command
+    from sqlalchemy import text
+
+    _point_at(monkeypatch, tmp_path / "brake.db")
+    cfg = database._alembic_config()
+    command.upgrade(cfg, "50a0e1f00019")
+    engine = database.get_engine()
+    try:
+        with engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO users (id, username, display_name, password_hash, is_active, created_at) "
+                "VALUES ('ana', 'ana', 'Ana', 'h', 1, '2026-12-23')"
+            ))
+        database.run_migrations()
+        with engine.connect() as c:
+            assert c.execute(text("SELECT failed_logins, login_blocked_until FROM users")).all() == [(0, None)]
+        engine.dispose()
+        command.downgrade(cfg, "50a0e1f00019")
+        with engine.connect() as c:
+            columns = {r[1] for r in c.execute(text("PRAGMA table_info(users)"))}
+            assert not {"failed_logins", "login_blocked_until"} & columns
+            assert c.execute(text("SELECT count(*) FROM users")).scalar() == 1
+        database.run_migrations()
     finally:
         database.dispose_engine()

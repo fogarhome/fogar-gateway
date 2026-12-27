@@ -37,7 +37,8 @@ import asyncio
 import json
 import logging
 import math
-from datetime import UTC, datetime
+import threading
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any, cast
 
@@ -208,6 +209,58 @@ def _retire_others(session: Session, user_id: str, keep: str | None) -> list[str
     return [rec.id for rec in others]
 
 
+_ACCOUNTS: dict[str, threading.Lock] = {}
+
+
+def _one_at_a_time(username: str) -> threading.Lock:
+    """Los inicios de sesión de un mismo nombre, de uno en uno (hay un solo proceso por BD): así el
+    freno cuenta cada intento antes de comprobar el siguiente, y varios aciertos a la vez no se frenan."""
+    # shortcut: un cerrojo por nombre tecleado y sin barrido, como `LoginLimiter`; basta para un hogar.
+    return _ACCOUNTS.setdefault(username, threading.Lock())  # `setdefault` es atómico con el GIL
+
+
+def _too_many(wait: float) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        detail="too_many_attempts",
+        headers={"Retry-After": str(math.ceil(wait))},
+    )
+
+
+def _account_failed(user_id: str, limiter: LoginLimiter) -> None:
+    """Un fallo más contra esa cuenta, en su fila: quien puede reiniciar el gateway no vuelve a tener
+    intentos libres contra la contraseña de otra persona."""
+    with Session(get_engine()) as session:
+        write_lock(session)
+        user = session.get(UserRecord, user_id)
+        if user is None:
+            return
+        user.failed_logins += 1
+        wait = limiter.wait_for(user.failed_logins)
+        user.login_blocked_until = datetime.now(UTC) + timedelta(seconds=wait) if wait else None
+        session.add(user)
+        session.commit()
+
+
+def _account_ok(user_id: str) -> None:
+    """La contraseña acertó: el freno guardado de esa cuenta, a cero."""
+    with Session(get_engine()) as session:
+        write_lock(session)
+        user = session.get(UserRecord, user_id)
+        if user is not None and user.failed_logins:
+            user.failed_logins, user.login_blocked_until = 0, None
+            session.add(user)
+            session.commit()
+
+
+def _blocked_for(user: UserRecord) -> float:
+    """Los segundos que le quedan al freno guardado de esa cuenta (0: ninguno)."""
+    until = user.login_blocked_until
+    if until is None:
+        return 0.0
+    return max(0.0, (until.replace(tzinfo=until.tzinfo or UTC) - datetime.now(UTC)).total_seconds())
+
+
 @router.post("/login", status_code=status.HTTP_201_CREATED, dependencies=[PUBLIC])
 def login(body: LoginRequest, request: Request) -> dict[str, Any]:
     if not login_transport_ok(request):
@@ -219,14 +272,12 @@ def login(body: LoginRequest, request: Request) -> dict[str, Any]:
     keys = (f"ip:{peer}", f"user:{username}")
     wait = limiter.retry_after(*keys)
     if wait > 0:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="too_many_attempts",
-            headers={"Retry-After": str(math.ceil(wait))},
-        )
+        raise _too_many(wait)
 
-    with Session(get_engine()) as session:
+    with _one_at_a_time(username), Session(get_engine()) as session:
         user = session.exec(select(UserRecord).where(UserRecord.username == username)).first()
+        if user is not None and (wait := _blocked_for(user)) > 0:
+            raise _too_many(wait)
         seen = user.password_hash if user else DUMMY_PASSWORD_HASH
         # Siempre un scrypt, exista o no la cuenta: el tiempo no dice si existe.
         ok = verify_password(body.password, seen)
@@ -235,6 +286,8 @@ def login(body: LoginRequest, request: Request) -> dict[str, Any]:
         ).first() if user is not None else None
         if not ok or user is None or not user.is_active or membership is None:
             limiter.failed(*keys)
+            if user is not None:
+                _account_failed(user.id, limiter)
             # Sin el nombre: alguien puede teclear la contraseña en ese campo (y en la auditoría
             # solo queda el origen).
             logger.warning("Inicio de sesión fallido desde %s", peer)
@@ -247,6 +300,10 @@ def login(body: LoginRequest, request: Request) -> dict[str, Any]:
                 status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid_credentials"
             )
         limiter.succeeded(*keys)
+        if user.failed_logins:
+            user.failed_logins, user.login_blocked_until = 0, None
+            session.add(user)
+            session.commit()
         chosen = _chosen_password(user, body)
         retired: list[str] = []
         if chosen is not None:
@@ -365,11 +422,31 @@ def _me(caller: PersonalCaller, actor: Actor) -> dict[str, Any]:
     }
 
 
+def _verify_current(caller: PersonalCaller, given: str, limiter: LoginLimiter) -> tuple[bool, float]:
+    """`(acierta, espera)` con el freno guardado de la cuenta, de uno en uno con su login (`_one_at_a_time`):
+    la fila se relee aquí, así que ni un reinicio ni muchas peticiones a la vez dan intentos libres."""
+    with _one_at_a_time(caller.user.username.lower()):
+        with Session(get_engine()) as session:
+            user = session.get(UserRecord, caller.user.id)
+            wait = _blocked_for(user) if user is not None else 0.0
+            failed = user.failed_logins if user is not None else 0
+        if user is None or wait > 0:
+            return False, wait
+        # Contra la que se vio al autenticar: si otro la cambió entre medias, `_set_own_password` lo nota.
+        ok = verify_password(given, caller.user.password_hash)
+        if not ok:
+            _account_failed(caller.user.id, limiter)
+        elif failed:
+            _account_ok(caller.user.id)
+        return ok, 0.0
+
+
 async def _check_current_password(
     request: Request, caller: PersonalCaller, actor: Actor, action_id: str, given: str | None
 ) -> None:
     """La contraseña actual: solo por un transporte que no la lleve en claro (como el login), con el
-    limitador y las llaves del login (un fallo cuenta contra los dos). Una equivocada deja un deny
+    limitador y las llaves del login y el freno guardado en la cuenta (un fallo cuenta contra los dos,
+    también tras un reinicio). Una equivocada deja un deny
     `invalid_credential` en la auditoría (alguien con un token robado probando contraseñas), sin lo
     que se teclee."""
     if not login_transport_ok(request):
@@ -381,15 +458,14 @@ async def _check_current_password(
     keys = (f"ip:{peer}", f"user:{caller.user.username.lower()}")
     wait = limiter.retry_after(*keys)
     if wait > 0:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="too_many_attempts",
-            headers={"Retry-After": str(math.ceil(wait))},
-        )
+        raise _too_many(wait)
     # El intento cuenta antes de verificar (sin un `await` entre mirar la espera y contarlo): el scrypt
     # va en un hilo y, si no, las peticiones concurrentes pasarían todas con la cuenta a cero.
     limiter.failed(*keys)
-    if not await asyncio.to_thread(verify_password, given, caller.user.password_hash):
+    ok, wait = await asyncio.to_thread(_verify_current, caller, given, limiter)
+    if wait > 0:
+        raise _too_many(wait)
+    if not ok:
         act = ACTIONS[action_id]
         await audit(
             actor, Decision("deny", "invalid_credential", act.level, act.id),

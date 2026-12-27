@@ -58,6 +58,10 @@ def test_limiter_waits_after_free_attempts_and_grows():
     assert lim.retry_after(*keys) == 0.0  # un acierto empieza de cero
 
 
+def test_the_wait_has_a_ceiling_however_many_failures():
+    assert LoginLimiter().wait_for(10**6) == 300.0
+
+
 def test_the_slowest_key_wins():
     lim = LoginLimiter(free=0, base_s=1.0, clock=lambda: 0.0)
     lim.failed("user:sito")
