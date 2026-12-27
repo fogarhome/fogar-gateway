@@ -423,6 +423,9 @@ class LoginRequest(BaseModel):
     # Sin la lista, `conversations:write`.
     scopes: Scopes | None = None
     installation_id: InstallationId | None = None
+    # La que elige si `password` la puso otra persona (403 `password_change_required` sin ella). Si no,
+    # no cuenta: un cliente que no la conoce entra como siempre.
+    new_password: Password | None = None
 
 
 # ---------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef } from 'vue'
 import { useRouter } from 'vue-router'
-import { getMe, listMyDevices, retireMyDevice, updateMe } from '@/api/admin'
+import { changeMyPassword, getMe, listMyDevices, retireMyDevice, updateMe } from '@/api/admin'
 import type { MyDevice } from '@/api/types'
 import { ApiError } from '@/api/http'
 import AvisosEn from '@/components/AvisosEn.vue'
@@ -80,6 +80,34 @@ async function retirar(d: MyDevice): Promise<void> {
   }
 }
 
+// Mi contraseña: con la actual. Mis aparatos siguen dentro, salvo si era provisional (solo sigue este).
+const actual = ref('')
+const nueva = ref('')
+const errorNueva = ref<string | null>(null)
+const cambiando = ref(false)
+const NO_CAMBIA: Record<string, string> = {
+  invalid_current_password: 'Esa no es tu contraseña actual.',
+  password_unchanged: 'La nueva tiene que ser distinta de la actual.',
+  insecure_transport: 'Sin HTTPS no se envía una contraseña desde la red de casa. Entra por HTTPS o desde la tailnet.',
+  too_many_attempts: 'Demasiados intentos. Espera un momento y prueba otra vez.',
+}
+async function cambiarClave(): Promise<void> {
+  if (cambiando.value || !actual.value || nueva.value.length < 8) return
+  cambiando.value = true
+  errorNueva.value = null
+  try {
+    await changeMyPassword(actual.value, nueva.value)
+    actual.value = nueva.value = ''
+    toast('ok', 'Contraseña cambiada')
+    await cargar() // si era provisional, los demás aparatos ya no están
+  } catch (e) {
+    errorNueva.value = (e instanceof ApiError && NO_CAMBIA[e.message]) || null
+    if (!errorNueva.value) toast('bad', 'No he podido cambiarla', 'Sigue valiendo la de antes. Prueba otra vez.')
+  } finally {
+    cambiando.value = false
+  }
+}
+
 async function retirarConClave(): Promise<void> {
   const d = pendiente.value
   if (!d || retirando.value) return
@@ -148,6 +176,14 @@ async function retirarConClave(): Promise<void> {
         <FgBoton @click="pendiente = null">Cancelar</FgBoton>
       </div>
     </form>
+    <form class="mi-clave" novalidate aria-labelledby="h-clave" @submit.prevent="cambiarClave">
+      <h2 id="h-clave" class="fg-h2">Tu contraseña</h2>
+      <FgCampo v-model="actual" etiqueta="Contraseña actual" type="password" autocomplete="current-password" />
+      <FgCampo v-model="nueva" etiqueta="Contraseña nueva" type="password" autocomplete="new-password" pista="8 caracteres o más. Solo la sabrás tú. Si era una provisional (la de recuperar tu cuenta), tus otros aparatos tendrán que volver a entrar." :error="errorNueva" />
+      <div class="botones">
+        <FgBoton type="submit" :ocupado="cambiando" :disabled="!actual || nueva.length < 8">Cambiarla</FgBoton>
+      </div>
+    </form>
     <AvisosEn
       v-if="!error && avisos !== undefined"
       etiqueta="Avisos en…"
@@ -172,7 +208,8 @@ header {
 .accion {
   text-align: right;
 }
-.clave {
+.clave,
+.mi-clave {
   display: flex;
   flex-direction: column;
   gap: 12px;

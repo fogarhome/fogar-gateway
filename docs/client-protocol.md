@@ -197,10 +197,14 @@ Content-Type: application/json
 - **Empieza un aparato nuevo**, también con `installation_id`, si un administrador desactivó el anterior (ese sigue desactivado, también si después se retira). Si otro aparato tuyo ya lleva ese nombre, el nuevo recibe un número («iPhone 2»).
 - Un gateway anterior a este campo lo ignora: puedes mandarlo siempre.
 
+**`new_password` (5.40): la contraseña que puso otra persona sirve para elegir la tuya.** Solo cuenta si el login respondió `403 password_change_required`; en otro caso se ignora (un gateway anterior también la ignora). Mándala solo entonces, con la contraseña de antes en `password`.
+
 | Respuesta | Qué significa |
 |-----------|---------------|
 | `201 {"client_id", "token", "scopes", "levels", "permissions", "user": {"id", "username", "display_name", "role", "role_id"}, "home": {"id", "name"}}` | Dentro. `token` es la credencial de este aparato: **solo llega aquí, una vez**. Guárdalo como una contraseña (en el Llavero, nunca en un log) y úsalo como `token` en el handshake (§1) y como `Authorization: Bearer` en HTTP. `scopes`, los permisos concedidos (ver «Permisos»); `levels` y `permissions`, lo que puede usar (ver `GET /auth/me`) |
 | `401 {"detail": "invalid_credentials"}` | Usuario o contraseña incorrectos, o cuenta desactivada (siempre el mismo) |
+| `403 {"detail": "password_change_required"}` | La contraseña es buena pero la puso otra persona (al darla de alta o al recuperarla): solo sirve para elegir la suya. Pide una nueva (8 o más, distinta) y repite el login con `"new_password"`; al elegirla, se cierran sus otros aparatos con sesión. Un `422 {"detail": "password_unchanged"}` si es la misma |
+| `403 {"detail": "password_change_on_device"}` | La contraseña es buena pero es de antes de 5.40, la puso otra persona y la cuenta ya se usaba: aquí no se puede elegir otra (quien la puso podría adelantarse). Dile a la persona que la cambie desde un aparato donde ya entró (`PUT /auth/me/password`, «Mis dispositivos» en la web) o que pida al dueño una provisional (`fogar-gw users reset-password` en la máquina) |
 | `403 {"detail": "insecure_transport"}` | Por HTTP desde la red de casa la contraseña iría en claro: el gateway solo la acepta por HTTPS, o por HTTP desde su propia máquina o la tailnet. Usa la URL `https://` del gateway |
 | `429 {"detail": "too_many_attempts"}` + `Retry-After` | Demasiados fallos seguidos (por IP o por cuenta): espera esos segundos |
 
@@ -210,7 +214,7 @@ Content-Type: application/json
 |---|---|
 | `GET /auth/me` | quién eres, tu rol, tu hogar, este aparato, sus `scopes` efectivos y **`levels`**: los niveles de acceso que puedes usar con este aparato, de menor a mayor (`["read", "operate"]`, o `["read", "operate", "sensitive", "manage"]` si eres owner/admin **y** el aparato tiene `home:admin`). Un cliente (el panel web) decide qué enseñar con `levels`, no calculando «admin» por el rol: `manage` = lo del hogar entero. Es lo mismo que contestará el gateway, pero **el gateway decide siempre**. `levels` describe los roles de serie; con roles propios, mira **`permissions`**: los permisos que la persona tiene de verdad en este aparato (`house.view`, `house.control`, `house.open`, `house.announce`, `chat`, `chat.approve`, `chat.groups`, `people`, `roles`, `devices`, `status`, `audit`, `settings`; ignora los que no conozcas). **`features`** dice qué admite este gateway ([abajo](#qué-admite-este-gateway-features)) |
 | `PATCH /auth/me` | `{"notify_client_id"}` elige tu dispositivo de avisos, uno de tus aparatos personales activos (`422 invalid_notify_device` si no). Si ese aparato entró con `installation_id` y cierra sesión, la elección espera: `notify_client_id` es `null` mientras tanto y vuelve cuando inicia sesión otra vez, salvo que hayas elegido otro |
-| `PUT /auth/me/password` | `{"current_password", "new_password"}` cambia tu contraseña (`204`, sin cuerpo). La nueva tiene de 8 a 1024 caracteres; si no, `422` con la lista de errores de validación, que nunca repite lo que enviaste. Tus aparatos siguen dentro, este y los demás, igual que cuando la restablece un administrador: sus `token` no cambian. Si alguien no debería seguir dentro, retira su aparato con `DELETE /auth/devices/{id}`. Ofrécelo solo si `features` trae `own_password` |
+| `PUT /auth/me/password` | `{"current_password", "new_password"}` cambia tu contraseña (`204`, sin cuerpo). La nueva tiene de 8 a 1024 caracteres; si no, `422` con la lista de errores de validación, que nunca repite lo que enviaste. Vale también para la provisional y para una de antes de 5.40. Tus aparatos siguen dentro, este y los demás: sus `token` no cambian. **Salvo si era provisional** (la puso otra persona): entonces solo sigue este y los demás se cierran, como al elegirla al entrar. Si alguien no debería seguir dentro, retira su aparato con `DELETE /auth/devices/{id}`. `422 {"detail": "password_unchanged"}` si la nueva es la misma. Ofrécelo solo si `features` trae `own_password` |
 | `GET /auth/devices` | tus aparatos con sesión |
 | `DELETE /auth/devices/{id}` | retira uno de los tuyos. Si **no es el de esta petición**, exige `{"current_password"}` en el cuerpo (quitarle el acceso a otro aparato con solo un token robado no se puede). Retirar el de esta petición no pide nada. `404` si no es tuyo |
 | `POST /auth/logout` | retira este aparato. Si entró con `installation_id`, su sitio se guarda para el siguiente login de esa instalación, también como dispositivo de avisos (al cerrar sesión, **borra también lo que tengas en caché de esa persona**: un iPad puede ser compartido) |
@@ -225,6 +229,8 @@ Content-Type: application/json
 |---|---|
 | `conversation_archive` | `PUT` y `DELETE /conversations/{id}/archive`, `?archived=true` y los eventos `conversation_archived`/`conversation_unarchived` (§14, «Archivar conversaciones») |
 | `own_password` | `PUT /auth/me/password` |
+
+Elegir la contraseña al entrar (`new_password` en el login) no tiene nombre aquí: se decide antes de tener sesión, y la señal es el propio `403 password_change_required`, que solo manda un gateway que lo admite.
 
 ### Permisos (scopes, 5.0)
 

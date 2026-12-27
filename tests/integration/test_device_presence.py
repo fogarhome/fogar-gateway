@@ -11,7 +11,7 @@ from fogar_gateway.db.models import ClientRecord
 from fogar_gateway.services import events as ev
 from fogar_gateway.services import presence as presence_mod
 from fogar_gateway.services.auth import hash_key
-from tests.integration.conftest import CLIENT_ID, VALID_KEY
+from tests.integration.conftest import CLIENT_ID, VALID_KEY, chose_her_own
 
 WATCHER_ID = "ha_casa"
 WATCHER_KEY = "fgr_ha-watcher-key-0123456789"
@@ -248,6 +248,7 @@ def test_login_logout_and_deleting_a_person(http, admin_headers):
                                        "role": "member", "allowed_agents": None}, headers=admin_headers)
     assert r.status_code == 201, r.text
     user_id = r.json()["id"]
+    chose_her_own(user_id)
     # A5: lo de un aparato personal lo ve quien puede leer los personales (la dueña con `home:admin`);
     # un aparato del hogar con `home:read` (el HA) no recibe nada de él. Para probarlo, tras cada
     # cambio personal el admin crea un aparato del HOGAR: el HA lo recibe, y en su búfer, por

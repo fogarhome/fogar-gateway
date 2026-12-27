@@ -9,7 +9,7 @@ from starlette.testclient import TestClient
 from fogar_gateway.db.models import AutomationRecord, ClientRecord, ConversationRecord, UserRecord
 from fogar_gateway.main import app
 from fogar_gateway.services.auth import verify_password
-from tests.integration.conftest import _configure_app_mocks
+from tests.integration.conftest import _configure_app_mocks, chose_her_own
 
 PW = "contraseña larga"
 
@@ -24,7 +24,10 @@ def http(mock_services, mock_registry, monkeypatch):
 def _create(http, headers, username, role="member", **extra):
     body = {"username": username, "display_name": username.title(), "password": PW, "role": role,
             "allowed_agents": None, **extra}
-    return http.post("/home/users", json=body, headers=headers)
+    r = http.post("/home/users", json=body, headers=headers)
+    if r.status_code == 201:
+        chose_her_own(r.json()["id"])
+    return r
 
 
 def _bearer(http, username) -> dict[str, str]:
@@ -44,12 +47,12 @@ def test_create_list_and_password_is_hashed(http, admin_headers, db_engine, owne
     assert r.status_code == 201, r.text
     ana = r.json()
     assert ana["username"] == "ana" and ana["role"] == "member" and ana["agent"] == "ana"
-    assert "password" not in str(ana)
+    assert {k for k in ana if "password" in k} == {"must_change_password"}  # nunca el hash
     users = http.get("/home/users", headers=admin_headers).json()
     assert [u["username"] for u in users] == ["sito", "ana"]
     with Session(db_engine) as s:
         stored = s.get(UserRecord, ana["id"]).password_hash
-    assert PW not in stored and verify_password(PW, stored)
+    assert PW not in stored and verify_password(PW, stored) and stored not in r.text
 
 
 @pytest.mark.parametrize(
@@ -140,8 +143,11 @@ def test_reset_password_is_the_recovery(http, admin_headers, owner_id):
     assert r.status_code == 204
     bad = http.post("/auth/login", json={"username": "sito", "password": PW, "device_name": "d"})
     assert bad.status_code == 401
-    good = http.post("/auth/login",
-                     json={"username": "sito", "password": "otra-mas-larga", "device_name": "d"})
+    # Provisional: sirve para que la persona elija la suya al entrar.
+    good = http.post("/auth/login", json={"username": "sito", "password": "otra-mas-larga", "device_name": "d"})
+    assert good.json()["detail"] == "password_change_required"
+    good = http.post("/auth/login", json={"username": "sito", "password": "otra-mas-larga", "device_name": "d",
+                                          "new_password": "la mia de verdad"})
     assert good.status_code == 201
 
 

@@ -144,12 +144,14 @@ def authorize(actor: Actor, action: Action, resource: Resource | None = None) ->
     if resource is not None and resource.beyond and not (system or action.read_only):
         return decision("deny", "beyond_you")
     # Con la contraseña o la llave de otra persona se entra como ella: nadie más que la máquina (que ya
-    # salió arriba) la fija ni la recibe, tampoco un dueño ni un rol propio. Sin recurso (la puerta de
-    # la ruta, `/auth/me`) no hay de quién: lo decide la ruta, que siempre lo pasa.
-    if action.id in CREDENTIAL and resource is not None and resource.type in ("person", "device"):
-        holder = resource.id if resource.type == "person" else resource.person
-        if holder is not None and holder != actor.user_id:
-            return decision("deny", "others_credential")
+    # salió arriba) la fija ni la recibe, tampoco un dueño ni un rol propio. Una contraseña, ni la propia:
+    # esa se cambia con la actual (`self.password.set`), no con un token que alguien pudo robar. Sin
+    # recurso (la puerta de la ruta, `/auth/me`) no hay de quién: lo decide la ruta, que siempre lo pasa.
+    if action.id in CREDENTIAL and resource is not None and (
+        resource.type == "person"
+        or (resource.type == "device" and resource.person not in (None, actor.user_id))
+    ):
+        return decision("deny", "others_credential")
     if level == "manage" or action.read_only:
         return decision("allow")
     return decision("confirm")  # un acto sensible: el mismo llamante repite con `confirm: true`

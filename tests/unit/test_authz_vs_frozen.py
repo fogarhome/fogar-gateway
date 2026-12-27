@@ -125,8 +125,9 @@ _SCOPES = (frozenset(), frozenset({"home:read", "home:control"}), frozenset({HOM
 def _someone_elses(actor: Actor, action: Action, resource: Resource | None) -> bool:
     if actor.kind == "system" or action.id not in CREDENTIAL or resource is None:
         return False
-    holder = {"person": resource.id, "device": resource.person}.get(resource.type)
-    return holder is not None and holder != actor.user_id
+    if resource.type == "person":
+        return True  # una contraseña, ni la propia: se cambia con la actual
+    return resource.type == "device" and resource.person not in (None, actor.user_id)
 
 
 @pytest.mark.parametrize("kind", ["system", "person", "unknown", "otro"])

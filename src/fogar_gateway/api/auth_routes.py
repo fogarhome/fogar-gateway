@@ -15,7 +15,8 @@ cada petición busca el token en la BD, así que retirar el dispositivo lo corta
                                      dispositivo de avisos y las `features` de este gateway
   PATCH  /auth/me                  — elige mi dispositivo de avisos: uno de mis aparatos
                                      personales activos (`null` lo quita)
-  PUT    /auth/me/password         — cambia mi contraseña, con la actual; mis aparatos siguen dentro
+  PUT    /auth/me/password         — cambia mi contraseña, con la actual; mis aparatos siguen dentro,
+                                     salvo si era provisional: entonces solo sigue este
   GET    /auth/devices             — mis dispositivos con sesión
   DELETE /auth/devices/{id}        — retira uno de los míos; si no es el de esta petición, con
                                      `{"current_password"}` en el cuerpo
@@ -26,7 +27,10 @@ es pública y apunta su propia fila.
 Errores con código estable en `detail`: `insecure_transport` (403), `too_many_attempts` (429,
 con `Retry-After`; el mismo limitador para el login y para `current_password`),
 `invalid_credentials` (401), `not_authenticated` (401), `invalid_notify_device` (422),
-`current_password_required` (422), `invalid_current_password` (403).
+`current_password_required` (422), `invalid_current_password` (403), `password_change_required` (403:
+la contraseña la puso otra persona; se entra mandando además `new_password`),
+`password_change_on_device` (403: una de antes de 5.40 en una cuenta ya usada; se cambia desde un aparato
+suyo con `PUT /auth/me/password`, o la máquina pone una provisional), `password_unchanged` (422).
 """
 
 import asyncio
@@ -34,6 +38,7 @@ import json
 import logging
 import math
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, cast
 
 from anyio import from_thread
@@ -101,6 +106,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/auth")
 _LOGIN = ACTIONS["auth.login"]
+_CHANGE = ACTIONS["self.password.set"]
 
 # Lo que admite este gateway y otro más antiguo no (`features` de `/auth/me`), en orden alfabético.
 # Nombres estables: una app los busca para saber si puede ofrecerlo.
@@ -160,6 +166,48 @@ def _returning_device(
     return rec
 
 
+def _chosen_password(user: UserRecord, body: LoginRequest) -> str | None:
+    """El hash de la que elige al entrar, si la que trae la puso otra persona (ya comprobada). 403 si aún
+    no la elige, o si es de antes de 5.40 en una cuenta ya usada: quien la puso no puede adelantarse."""
+    if user.must_change_password is None:
+        return None
+    if user.must_change_password != "at_login":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="password_change_on_device")
+    if body.new_password is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="password_change_required")
+    if body.new_password == body.password:
+        raise HTTPException(status_code=422, detail="password_unchanged")
+    return hash_password(body.new_password)
+
+
+def _choose(session: Session, user: UserRecord, seen: str, chosen: str, actor: Actor) -> list[str] | None:
+    """Guarda la que elige y retira sus otros aparatos: quien conociera la provisional pudo entrar antes.
+    None si otra petición la cambió entre medias (dos a la vez: elige una sola)."""
+    write_lock(session)
+    session.refresh(user)
+    if user.must_change_password != "at_login" or user.password_hash != seen:
+        session.rollback()
+        return None
+    user.password_hash, user.must_change_password = chosen, None
+    session.add(user)
+    add_audit(session, actor, Decision("allow", None, _CHANGE.level, _CHANGE.id),
+              resource_type="user", resource_id=user.id)
+    retired = _retire_others(session, user.id, keep=None)
+    session.commit()
+    return retired
+
+
+def _retire_others(session: Session, user_id: str, keep: str | None) -> list[str]:
+    """Retira, en la transacción del cambio, los aparatos de la persona menos `keep`; sus sesiones las
+    corta quien llama (`device_retired`) tras el commit."""
+    others = [rec for rec in session.exec(select(ClientRecord).where(
+        ClientRecord.user_id == user_id, ClientRecord.retired_at.is_(None),  # type: ignore[union-attr]
+    )).all() if rec.id != keep]
+    for rec in others:
+        retire_client(session, rec, commit=False)
+    return [rec.id for rec in others]
+
+
 @router.post("/login", status_code=status.HTTP_201_CREATED, dependencies=[PUBLIC])
 def login(body: LoginRequest, request: Request) -> dict[str, Any]:
     if not login_transport_ok(request):
@@ -179,8 +227,9 @@ def login(body: LoginRequest, request: Request) -> dict[str, Any]:
 
     with Session(get_engine()) as session:
         user = session.exec(select(UserRecord).where(UserRecord.username == username)).first()
+        seen = user.password_hash if user else DUMMY_PASSWORD_HASH
         # Siempre un scrypt, exista o no la cuenta: el tiempo no dice si existe.
-        ok = verify_password(body.password, user.password_hash if user else DUMMY_PASSWORD_HASH)
+        ok = verify_password(body.password, seen)
         membership = session.exec(
             select(MembershipRecord).where(MembershipRecord.user_id == user.id)
         ).first() if user is not None else None
@@ -198,6 +247,16 @@ def login(body: LoginRequest, request: Request) -> dict[str, Any]:
                 status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid_credentials"
             )
         limiter.succeeded(*keys)
+        chosen = _chosen_password(user, body)
+        retired: list[str] = []
+        if chosen is not None:
+            changed = _choose(session, user, seen, chosen, Actor(
+                "person", membership.role, membership.home_id, user.id, None, frozenset(), "http",
+                request_trace_id(request),
+            ))
+            if changed is None:
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid_credentials")
+            retired = changed
 
         key = new_key()
         # Lo pedido ∩ el tope del rol (#410); sin pedir, lo mínimo para conversar.
@@ -261,6 +320,9 @@ def login(body: LoginRequest, request: Request) -> dict[str, Any]:
         session.refresh(device)
         if known is not None:  # la clave de antes ya no vale: fuera lo que siga abierto con ella
             from_thread.run_sync(close_client_sessions, request.app, device.id)
+        for old in retired:
+            if old != device.id:
+                from_thread.run_sync(partial(device_retired, request.app, old, personal=True))
         home = session.get(HomeRecord, device.home_id)
         logger.info(
             "Inicio de sesión: usuario %s, dispositivo %s (fp=%s)",
@@ -378,7 +440,9 @@ def update_me(
     return _me(caller, actor)
 
 
-def _set_own_password(caller: PersonalCaller, actor: Actor, decision: Decision, new: str) -> None:
+def _set_own_password(caller: PersonalCaller, actor: Actor, decision: Decision, new: str) -> list[str]:
+    """Los aparatos retirados: si era provisional (`at_login`), como al elegirla al entrar, fuera sus otros
+    aparatos menos este (quien la puso pudo entrar antes); si no, ninguno."""
     password_hash = hash_password(new)  # antes de tomar la escritura: el scrypt tarda
     with Session(get_engine()) as session:
         write_lock(session)
@@ -386,16 +450,19 @@ def _set_own_password(caller: PersonalCaller, actor: Actor, decision: Decision, 
         if user is None:  # dada de baja entre la auth y aquí
             raise HTTPException(status_code=401, detail="not_authenticated")
         if user.password_hash != caller.user.password_hash:
-            # Otro la cambió tras comprobarla (un admin que la restablece): no se pisa la suya.
+            # Otro la cambió tras comprobarla (la máquina que la restablece): no se pisa la suya.
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN, detail="invalid_current_password"
             )
-        user.password_hash = password_hash
+        provisional = user.must_change_password == "at_login"
+        user.password_hash, user.must_change_password = password_hash, None
         session.add(user)
         add_audit(
             session, actor, decision, resource_type="user", resource_id=user.id, outcome="ok"
         )
+        retired = _retire_others(session, user.id, keep=caller.device.id) if provisional else []
         session.commit()
+        return retired
 
 
 @router.put("/me/password", status_code=status.HTTP_204_NO_CONTENT)
@@ -406,12 +473,19 @@ async def set_my_password(
     caller: PersonalCaller = Depends(current_caller),
     decision: Decision = gate("self.password.set"),
 ) -> None:
-    """Las sesiones abiertas siguen, como cuando la restablece un admin (`PUT
-    /home/users/{id}/password`): un aparato se retira aparte (`DELETE /auth/devices/{id}`)."""
+    """La suya, con la actual (también la provisional o una de antes de 5.40). Las sesiones abiertas
+    siguen, salvo si era provisional: entonces solo sigue esta. Un aparato se retira aparte (`DELETE
+    /auth/devices/{id}`)."""
     await _check_current_password(
         request, caller, actor, "self.password.set", body.current_password
     )
-    await asyncio.to_thread(_set_own_password, caller, actor, decision, body.new_password)
+    if body.new_password == body.current_password:
+        raise HTTPException(status_code=422, detail="password_unchanged")
+    retired = await asyncio.to_thread(
+        _set_own_password, caller, actor, decision, body.new_password
+    )
+    for device_id in retired:
+        device_retired(request.app, device_id, personal=True)
 
 
 @router.get("/devices")

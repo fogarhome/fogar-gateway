@@ -11,7 +11,6 @@ vi.mock('@/api/admin', () => ({
   createUser: vi.fn(),
   deleteUser: vi.fn(),
   updateUser: vi.fn(),
-  setUserPassword: vi.fn(),
   listUsers: vi.fn(),
   listRoles: vi.fn(),
   createRole: vi.fn(),
@@ -280,6 +279,9 @@ describe('Personas: cada persona', () => {
     // La de otra persona no la pone nadie: solo se dice cómo se recupera, en la máquina.
     expect(boton(el, 'Cambiar contraseña')).toBeUndefined()
     expect(el.querySelector('[data-testid=su-clave]')?.textContent).toContain('fogar-gw users reset-password u1')
+    await abrir(el, 'Yo')
+    expect(el.querySelector('[data-testid=su-clave]')?.textContent).toContain('Mis dispositivos')
+    await abrir(el, 'Ana')
     await pulsar(el, 'Quitar')
     expect(admin.deleteClient).not.toHaveBeenCalled()
     el.querySelector<HTMLButtonElement>('[data-testid=aceptar]')!.click()

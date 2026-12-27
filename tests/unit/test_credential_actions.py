@@ -27,6 +27,8 @@ SITES = {
     "api/pairing_routes.py::_bring_back": "solo aparatos del hogar (`_returning`)",
     "api/pairing_routes.py::create": "canje de un código: un aparato del hogar",
     "api/auth_routes.py::login": "la propia persona, con su contraseña",
+    "api/auth_routes.py::_choose": "la propia persona, al entrar con la provisional",
+    "api/auth_routes.py::_set_own_password": "la propia persona, con su contraseña actual",
     "models/admin_schemas.py::from_record": "la respuesta de quien acaba de crear o rotar la llave",
     "cli/clients.py::add": "la CLI (la máquina) importa la llave de un aparato del hogar",
     "services/db_client.py::_lookup": "lee la fila del aparato: no escribe nada",
@@ -43,7 +45,8 @@ def _sites() -> set[str]:
             hit = (
                 isinstance(child, ast.Assign | ast.AugAssign | ast.AnnAssign)
                 and any(isinstance(t, ast.Attribute) and t.attr in _WRITES
-                        for t in (child.targets if isinstance(child, ast.Assign) else [child.target]))
+                        for target in (child.targets if isinstance(child, ast.Assign) else [child.target])
+                        for t in (target.elts if isinstance(target, ast.Tuple) else [target]))
             ) or (isinstance(child, ast.keyword) and child.arg in _WRITES) or (
                 isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
                 and child.func.id == "create_client_record"
@@ -99,12 +102,16 @@ def test_nobody_but_the_machine_sets_or_gets_someone_elses_credential(action, ac
     assert safe_authorize(machine, ACTIONS[action], OTHERS[target]).effect == "allow"
 
 
-@pytest.mark.parametrize("action", sorted(CREDENTIAL))
-def test_ones_own_and_the_households_are_not_someone_elses(action):
-    admin = ACTORS["admin"]
-    own = Resource("person", "yo", owner=False) if action.startswith("home.users") else Resource(
-        "device", "mi-movil", owner=False, person="yo")
-    assert safe_authorize(admin, ACTIONS[action], own).effect == "allow"
-    if action == "home.devices.rotate_key":
-        household = Resource("device", "salon", owner=False, person=None)
-        assert safe_authorize(admin, ACTIONS[action], household).effect == "allow"
+def test_ones_own_device_and_the_households_are_not_someone_elses():
+    admin, action = ACTORS["admin"], ACTIONS["home.devices.rotate_key"]
+    for device in (Resource("device", "mi-movil", owner=False, person="yo"),
+                   Resource("device", "salon", owner=False, person=None)):
+        assert safe_authorize(admin, action, device).effect == "allow"
+
+
+@pytest.mark.parametrize("actor", list(ACTORS))
+def test_not_even_ones_own_password_is_set_without_the_current_one(actor):
+    """La propia se cambia con la actual (`self.password.set`): un token robado no se queda la cuenta."""
+    me = ACTORS[actor].user_id
+    decision = safe_authorize(ACTORS[actor], ACTIONS["home.users.password.set"], Resource("person", me, owner=False))
+    assert (decision.effect, decision.reason) == ("deny", "others_credential")

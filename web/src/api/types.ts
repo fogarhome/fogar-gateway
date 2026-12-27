@@ -426,6 +426,8 @@ export interface UserRow {
   agent_shared: boolean | null
   /** El que Fogar creó para esta persona, sin terminal; un gateway anterior no lo manda. */
   own_agent?: OwnAgent | null
+  /** Aún no ha elegido la suya: `at_login`, al entrar; `from_device`, desde un aparato donde ya entró. */
+  must_change_password?: 'at_login' | 'from_device' | null
 }
 
 export interface OwnAgent {

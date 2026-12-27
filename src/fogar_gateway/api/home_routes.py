@@ -9,10 +9,11 @@ máquina o el aparato personal de un dueño o administrador que lo pidió).
   PATCH  /home                        — los cambia (aviso: cualquier aparato activo del hogar; si
                                         no, 422 `invalid_notify_device`)
   GET    /home/users                  — personas, con el rol y el agente de cada una
-  POST   /home/users                  — alta con contraseña y con sus agentes (obligatorio decirlo)
+  POST   /home/users                  — alta con contraseña provisional (la persona elige la suya al
+                                        entrar) y con sus agentes (obligatorio decirlo)
   PATCH  /home/users/{id}             — nombre, rol, agente, agentes permitidos, activo
-  PUT    /home/users/{id}/password    — contraseña nueva: la propia, o la máquina (la recuperación de
-                                        la CLI); la de otra persona, nadie más (403 `others_credential`)
+  PUT    /home/users/{id}/password    — contraseña provisional, solo la máquina (la recuperación de la
+                                        CLI); nadie más, ni sobre la suya (403 `others_credential`)
   DELETE /home/users/{id}             — borra a la persona, sus aparatos y sus conversaciones
   …      /home/roles                  — los roles (`api/role_routes.py`)
   GET    /home/devices[/{id}]         — aparatos (sin la clave: su huella `key_fp`), con sus scopes
@@ -36,8 +37,8 @@ Reglas:
   la máquina. Así un administrador no puede quedarse con el hogar. Tampoco sus dispositivos
   personales: ni editarlos, ni retirarlos, ni rotar su clave.
 - **La contraseña y las llaves de una persona son suyas** (403 `others_credential`): nadie más las fija
-  ni las recibe, tampoco un dueño; solo la máquina (`fogar-gw users reset-password`). Quitar o
-  desactivar su aparato, sí.
+  ni las recibe, tampoco un dueño; solo la máquina (`fogar-gw users reset-password`). La propia
+  contraseña se cambia con la actual (`PUT /auth/me/password`). Quitar o desactivar su aparato, sí.
 - **Nadie toca a quien puede algo que él no** (403 `beyond_you`), ni a la persona ni a sus aparatos ni a
   uno del hogar; solo un dueño quita a un administrador, y nadie cambia su propio rol (403 `own_role`).
 - **Agentes** (`allowed_agents`): nadie da los que no tiene (403 `agents_not_yours`) ni cambia su
@@ -191,6 +192,7 @@ class UserResponse(BaseModel):
     effective_agent: str | None = None  # solo en la lista
     agent_shared: bool | None = None  # solo en la lista
     own_agent: OwnAgentState | None = None  # el que Fogar creó para esta persona
+    must_change_password: str | None = None  # `at_login` | `from_device`: aún no ha elegido la suya
 
 
 def _agents_of(m: MembershipRecord) -> list[str] | None:
@@ -340,6 +342,7 @@ def _view(session: Session, user: UserRecord, m: MembershipRecord) -> UserRespon
     return UserResponse(
         id=user.id, username=user.username, display_name=user.display_name, role=m.role,
         role_id=m.role_id, agent=m.agent, allowed_agents=_agents_of(m), is_active=user.is_active, created_at=user.created_at,
+        must_change_password=user.must_change_password,
         own_agent=None if own is None else OwnAgentState(
             id=own.agent_id, state=own.state, reason=own.reason, model=own.model),
     )
@@ -487,7 +490,8 @@ def _create(body: UserCreate, actor: Actor, own: str | None = None, free: bool =
         if own is None:
             _not_someone_elses(session, None, agent, *(allowed or ()))
         user = UserRecord(
-            username=body.username, display_name=body.display_name, password_hash=password_hash
+            username=body.username, display_name=body.display_name, password_hash=password_hash,
+            must_change_password="at_login",  # la pone quien la da de alta: ella elige la suya al entrar
         )
         session.add(user)
         try:
@@ -649,7 +653,8 @@ async def update_user(
 def set_password(
     user_id: str, body: PasswordSet, actor: Actor = Depends(current_actor)
 ) -> None:
-    """Las sesiones abiertas siguen: un dispositivo se retira aparte (`/auth/devices`)."""
+    """La recuperación, solo la máquina: una provisional. Las sesiones abiertas siguen hasta que la
+    persona elija la suya (`/auth/login` o `PUT /auth/me/password`): entonces se cierran las demás."""
     password_hash = hash_password(body.password)
     with Session(get_engine()) as session:
         user, m = _get(session, user_id)
@@ -660,6 +665,8 @@ def set_password(
         )
         _lock_person(session, user_id, seen)
         user.password_hash = password_hash
+        # Solo la pone la máquina (`others_credential`): provisional, la persona elige la suya.
+        user.must_change_password = "at_login"
         session.add(user)
         add_audit(session, actor, decision, resource_type="person", resource_id=user_id)
         session.commit()
@@ -1356,6 +1363,7 @@ def retire_client(
     on_retire: Callable[[Session], None] | None = None,
     *,
     keep: bool = False,
+    commit: bool = True,
 ) -> None:
     """Retirar, no borrar (M20): sus conversaciones conservan hogar y dispositivo. La clave pasa
     a un valor que nadie conoce y deja de ser dispositivo de avisos donde estuviera elegido
@@ -1365,7 +1373,8 @@ def retire_client(
     Conserva su `installation_id`: si vuelve a entrar o a emparejarse, es el mismo aparato. Menos el
     personal que un admin desactivó: su persona no lo reactiva retirándolo y entrando otra vez.
     `keep`: el aparato cierra su propia sesión. Conserva además dónde estaba elegido para los avisos
-    y las herramientas que un admin le desactivó; en cualquier otro retiro se borran."""
+    y las herramientas que un admin le desactivó; en cualquier otro retiro se borran. `commit=False`:
+    va en la transacción de quien llama (varios a la vez, todo o nada)."""
     if not keep:
         clear_notify_device(session, rec.id)
         tools_store.forget_device(session, rec.id)  # sus familias del hogar quedan vacantes
@@ -1381,7 +1390,8 @@ def retire_client(
     session.add(rec)
     if on_retire is not None:
         on_retire(session)
-    session.commit()
+    if commit:
+        session.commit()
 
 
 def close_client_sessions(app: FastAPI, client_id: str) -> None:
