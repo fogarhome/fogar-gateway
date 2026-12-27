@@ -18,7 +18,7 @@ from fogar_gateway.services.authz.permissions import (
     valid,
 )
 from fogar_gateway.services.authz.registry import NEVER
-from fogar_gateway.services.scopes import ALL_SCOPES, HA_ONLY, scope_cap
+from fogar_gateway.services.scopes import ALL_SCOPES, HA_BRIDGE, scope_cap
 
 
 def person(role="member", permissions=None, scopes=None):
@@ -46,8 +46,8 @@ def test_the_whole_catalog_is_what_an_admin_can():
 
 
 def test_the_member_bundle_is_what_a_member_can():
-    # Las que hoy un miembro tiene por nivel, pero su aparato nunca abre (piden `home:read`).
-    closed = {"home.devices.read", "system.state.read", "system.services.read"}
+    # Las que hoy un miembro tiene por nivel, pero su aparato nunca abre (piden `home:read` o `home:announce`).
+    closed = {"announce.say", "home.devices.read", "system.state.read", "system.services.read"}
     assert can(person()) - can(person("member", MEMBER_DEFAULT)) == closed
     assert can(person("member", MEMBER_DEFAULT)) <= can(person())
 
@@ -67,7 +67,7 @@ def test_a_role_holds_exactly_what_it_was_given():
         assert held(who) == chosen
         assert set(usable(who)) == chosen
         assert can(who) <= actions_of(chosen)
-        assert not scopes_of(chosen) & HA_ONLY
+        assert HA_BRIDGE not in scopes_of(chosen)
 
 
 @pytest.mark.parametrize("bad", [{"house.open"}, {"house.open", "house.control"}, {"nada"}, {"roles"}])

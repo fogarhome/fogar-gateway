@@ -26,6 +26,7 @@ import base64
 import json
 import logging
 import time
+import uuid
 from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -51,11 +52,16 @@ from fogar_gateway.services.channel import (
 from fogar_gateway.services.conversations import Conversation, ConversationIndex
 from fogar_gateway.services.pacing import AudioPacer
 from fogar_gateway.services.pipeline_tracker import PipelineTracker
+from fogar_gateway.services.presence import EVENTS_GRACE_S
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import HOME_READ
 from fogar_gateway.services.speech.ports import TextToSpeechProvider, TtsStream
 from fogar_gateway.services.turn_progress import Progress, TurnProgress
-from fogar_gateway.services.turns import EndReason, _tool_call_message
+from fogar_gateway.services.turns import (
+    MAX_PENDING_ANNOUNCEMENTS,
+    EndReason,
+    _tool_call_message,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -140,8 +146,8 @@ class _SpeechTurn:
     PUSH_TTS_DRAIN_TIMEOUT_S de inactividad; un TTS caído se abandona y el turno sigue en texto.
     `on_done` corre al terminar (el `turn_end` del aparato sale detrás de su audio)."""
 
-    def __init__(self, adapter: "_Adapter", turn: ChannelTurn, provider: TextToSpeechProvider) -> None:
-        self._adapter = adapter
+    def __init__(self, device: "DeviceEvents", turn: ChannelTurn, provider: TextToSpeechProvider) -> None:
+        self._device = device
         self._turn = turn
         self._provider = provider
         self._text: asyncio.Queue[str | None] = asyncio.Queue()
@@ -160,7 +166,7 @@ class _SpeechTurn:
         self.task.cancel()
 
     async def _run(self) -> None:
-        device = self._adapter.device
+        device = self._device
         stream: TtsStream | None = None
         try:
             stream = await asyncio.wait_for(
@@ -216,7 +222,7 @@ class _SpeechTurn:
             async for frame in for_frames:
                 if turn.cancel_reason is not None:
                     return  # nada desde que se corta
-                self._adapter.device.publish_live({
+                self._device.publish_live({
                     "type": "audio", "turn_id": turn.id, "conversation": turn.conversation_id,
                     "data": base64.b64encode(frame).decode("ascii"),
                 })
@@ -304,7 +310,7 @@ class _Adapter:
             return
         if turn.run_id is not None:
             self._device.speak.pop(turn.run_id, None)
-        speech = _SpeechTurn(self, turn, provider)
+        speech = _SpeechTurn(self._device, turn, provider)
         if turn.text:
             speech.feed(turn.text)
         self._speech[turn.id] = speech
@@ -416,6 +422,9 @@ class DeviceEvents:
         self._floor = _next_id()
         self._listeners: set[_Listener] = set()
         self._expiry: asyncio.TimerHandle | None = None
+        self._left_at = float("-inf")  # cuándo se cerró su último stream
+        self._saying = asyncio.Lock()
+        self._announcements = 0
         self.closed = False
 
     # -- canales ----------------------------------------------------------------------
@@ -455,6 +464,44 @@ class DeviceEvents:
         turn = channel.current_turn
         if adapter is not None and turn is not None and turn.run_id == run_id:
             adapter.maybe_speak(turn)
+
+    @property
+    def speaks_announcements(self) -> bool:
+        """Un `/say` suena aquí: su stream es de `audio=1` y está abierto, o acaba de cerrarse y se
+        está reabriendo (cada `STREAM_MAX_S`)."""
+        return not self.closed and self.audio and (
+            self.connected or time.monotonic() - self._left_at < EVENTS_GRACE_S
+        )
+
+    def announce(self, text: str, tts: TextToSpeechProvider) -> bool:
+        """Dice `text` por aquí sin pasar por el agente (`POST /home/devices/{id}/say`), como
+        `TurnController.announce` en el WebSocket: un aviso sin conversación, de uno en uno. False
+        con `MAX_PENDING_ANNOUNCEMENTS` sin acabar."""
+        if self._announcements >= MAX_PENDING_ANNOUNCEMENTS:
+            return False
+        self._announcements += 1
+        self.track(asyncio.create_task(self._say(text, tts), name="events_say"))
+        return True
+
+    async def _say(self, text: str, tts: TextToSpeechProvider) -> None:
+        try:
+            async with self._saying:
+                if not self.speaks_announcements:
+                    return  # se fue mientras esperaba: al volver ya sería viejo
+                turn = ChannelTurn(
+                    id=uuid.uuid4().hex, conversation_id=None, origin="push", by_client_id=None
+                )
+                base = {"turn_id": turn.id, "conversation": None}
+                self.publish(turn_payload(turn, self.client.id))
+                self.publish({"type": "token", **base, "text": text})
+                speech = _SpeechTurn(self, turn, tts)
+                self.track(speech.task)
+                speech.feed(text)
+                speech.end()
+                await asyncio.wait({speech.task})
+                self.publish({"type": "turn_end", **base, "reason": "done"})
+        finally:
+            self._announcements -= 1
 
     def adapter_for(self, channel: ConversationChannel) -> _Adapter | None:
         adapter = self._adapters.get(channel.session_key)
@@ -525,6 +572,7 @@ class DeviceEvents:
     def unlisten(self, listener: _Listener) -> None:
         self._listeners.discard(listener)
         if not self._listeners and not self.closed:
+            self._left_at = time.monotonic()
             loop = asyncio.get_running_loop()
             self._expiry = loop.call_later(RESUME_S, self._expire)
 

@@ -203,6 +203,36 @@ def test_the_ha_bridge_asks_for_the_doors(client, w):
     denied(client.post("/home/pairing", json=body, headers=w.joan), "permissions_not_yours")
 
 
+def test_speaking_through_the_speakers_is_a_permission(client, w, db_engine):
+    """#617: quien la tiene habla desde su aparato y ve a cuáles; quien no, no, aunque su aparato la pidiera."""
+    joan = _device(db_engine, "joan2", [*FULL, "home:announce"], w.joan_id)
+
+    def say(who, device="nadie"):  # sin permiso no se llega a saber si el aparato existe
+        return client.post(f"/home/devices/{device}/say", json={"text": "hola"}, headers=who)
+
+    denied(say(joan), "missing_scope")  # miembro de serie
+    joan_with(client, w, *MEMBER)
+    denied(say(joan), "missing_scope")
+    assert me(client, joan)["levels"] == ["operate"]  # no tenerlo no le quita un nivel
+    rid = role(client, w.sito, "Con voz", "house.view", "house.announce")
+    give(client, w, rid)
+    assert set(me(client, joan)["permissions"]) == {"house.view", "house.announce"}
+    denied(say(joan), {"code": "device_not_found"}, 404)
+    denied(say(joan, "ana"), {"code": "device_not_allowed"})  # el de otra persona, nunca
+    listed = client.get("/home/devices", headers=joan).json()
+    assert listed and all(d["user_id"] is None for d in listed)
+    denied(say(w.joan), "missing_scope")  # el aparato que no lo pidió entra otra vez
+
+
+def test_a_home_assistant_that_speaks_asks_for_that_permission(client, w):
+    rid = joan_with(client, w, *MEMBER, "devices", "house.open")
+    body = {"name": "ha", "client_type": "ha", "scopes": ["homeassistant:bridge", "home:announce"]}
+    denied(client.post("/home/pairing", json=body, headers=w.joan), "permissions_not_yours")
+    client.patch(f"/home/roles/{rid}", headers=w.sito,
+                 json={"permissions": [*MEMBER, "devices", "house.open", "house.announce"]})
+    assert client.post("/home/pairing", json=body, headers=w.joan).status_code == 201
+
+
 def test_editing_a_role_needs_reach_over_its_people(client, w, db_engine):
     rid = role(client, w.sito, "Equipo", "chat")
     give(client, w, rid)

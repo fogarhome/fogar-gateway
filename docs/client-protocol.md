@@ -6,7 +6,7 @@ Guía completa para implementar clientes que se conecten a fogar-gateway: cómo 
 
 **Una credencial por aparato.** Un aparato se da de alta emparejándose con un código (del hogar: la tele, un altavoz, Home Assistant) o iniciando sesión con la cuenta de una persona (personal: la web, una app). Recibe un **`token`** una sola vez y lo usa siempre igual: como `token` en el handshake de un WebSocket y como `Authorization: Bearer` en HTTP (§0).
 
-**Permisos (scopes).** El aparato los pide al darse de alta y se le concede lo pedido ∩ su tope (§0, «Permisos»): `conversations:read`, `conversations:write`, `home:read`, `home:control`, `home:admin`, `tools:provide` (ofrecer herramientas al agente, §19) y, solo para un aparato del hogar de tipo `ha`, `homeassistant:bridge` (el puente de §17) y `home:announce` (hablar por un aparato, §18). La visibilidad no cambia con ellos: un aparato del hogar ve las conversaciones del hogar; uno personal, además las de su persona.
+**Permisos (scopes).** El aparato los pide al darse de alta y se le concede lo pedido ∩ su tope (§0, «Permisos»): `conversations:read`, `conversations:write`, `home:read`, `home:control`, `home:admin`, `tools:provide` (ofrecer herramientas al agente, §19), `home:announce` (hablar por un aparato, §18) y, solo para un aparato del hogar de tipo `ha`, `homeassistant:bridge` (el puente de §17). La visibilidad no cambia con ellos: un aparato del hogar ve las conversaciones del hogar; uno personal, además las de su persona.
 
 **Tres puertas, un canal, un vocabulario.** Las tres son suscriptores del mismo canal de cada conversación (§14) y hablan el mismo JSON (`message`, `turn_start`, `token`, `tool_call`, `turn_progress`, `error`, `turn_end`):
 
@@ -208,7 +208,7 @@ Content-Type: application/json
 
 | Ruta | Qué hace |
 |---|---|
-| `GET /auth/me` | quién eres, tu rol, tu hogar, este aparato, sus `scopes` efectivos y **`levels`**: los niveles de acceso que puedes usar con este aparato, de menor a mayor (`["read", "operate"]`, o `["read", "operate", "sensitive", "manage"]` si eres owner/admin **y** el aparato tiene `home:admin`). Un cliente (el panel web) decide qué enseñar con `levels`, no calculando «admin» por el rol: `manage` = lo del hogar entero. Es lo mismo que contestará el gateway, pero **el gateway decide siempre**. `levels` describe los roles de serie; con roles propios, mira **`permissions`**: los permisos que la persona tiene de verdad en este aparato (`house.view`, `house.control`, `house.open`, `chat`, `chat.approve`, `chat.groups`, `people`, `roles`, `devices`, `status`, `audit`, `settings`; ignora los que no conozcas) |
+| `GET /auth/me` | quién eres, tu rol, tu hogar, este aparato, sus `scopes` efectivos y **`levels`**: los niveles de acceso que puedes usar con este aparato, de menor a mayor (`["read", "operate"]`, o `["read", "operate", "sensitive", "manage"]` si eres owner/admin **y** el aparato tiene `home:admin`). Un cliente (el panel web) decide qué enseñar con `levels`, no calculando «admin» por el rol: `manage` = lo del hogar entero. Es lo mismo que contestará el gateway, pero **el gateway decide siempre**. `levels` describe los roles de serie; con roles propios, mira **`permissions`**: los permisos que la persona tiene de verdad en este aparato (`house.view`, `house.control`, `house.open`, `house.announce`, `chat`, `chat.approve`, `chat.groups`, `people`, `roles`, `devices`, `status`, `audit`, `settings`; ignora los que no conozcas) |
 | `PATCH /auth/me` | `{"notify_client_id"}` elige tu dispositivo de avisos, uno de tus aparatos personales activos (`422 invalid_notify_device` si no). Si ese aparato entró con `installation_id` y cierra sesión, la elección espera: `notify_client_id` es `null` mientras tanto y vuelve cuando inicia sesión otra vez, salvo que hayas elegido otro |
 | `GET /auth/devices` | tus aparatos con sesión |
 | `DELETE /auth/devices/{id}` | retira uno de los tuyos. Si **no es el de esta petición**, exige `{"current_password"}` en el cuerpo (quitarle el acceso a otro aparato con solo un token robado no se puede). Retirar el de esta petición no pide nada. `404` si no es tuyo |
@@ -228,11 +228,11 @@ Cada aparato tiene **una sola credencial**, su `token`: el mismo en el handshake
 | `home:control` | actuar sobre la casa de Home Assistant (§17, «Control de la casa») y verla (`GET /home/ha*`). No incluye ningún otro; solo `home:admin` lo incluye |
 | `home:admin` | administrar personas, aparatos, emparejamientos y ajustes. Incluye `home:read` y `home:control` |
 | `homeassistant:bridge` | abrir el puente `/ws/ha` (§17). No incluye ni lo incluye ningún otro; solo lo puede tener un aparato del hogar de tipo `ha` |
-| `home:announce` | hablar por un aparato del hogar sin pasar por el agente (`POST /home/devices/{id}/say`, §18). No incluye ni lo incluye ningún otro; solo lo puede tener un aparato del hogar de tipo `ha` |
+| `home:announce` | hablar por un aparato del hogar sin pasar por el agente (`POST /home/devices/{id}/say`, §18). No incluye ni lo incluye ningún otro (tampoco `home:admin`: hay que pedirlo); lo puede tener un aparato del hogar de tipo `ha` y el de una persona cuyo rol lo permita |
 | `tools:provide` | ofrecer herramientas al agente: `PUT /tools/catalog` y `POST /tools/calls/{call_id}` (§19). No incluye ni lo incluye ningún otro; lo puede tener un aparato del hogar o uno personal |
 
 - **Los pide el aparato** en `POST /auth/login` y `POST /pair` (`scopes`); se le concede lo pedido ∩ su tope. Sin la lista, el login concede `conversations:write` y `/pair`, lo que aprobó el administrador.
-- **Tope:** un aparato personal, el rol de su persona (dueño y administrador, todos menos `homeassistant:bridge` y `home:announce`; miembro, `conversations:*`, `home:control` y `tools:provide`); uno del hogar, lo que aprobó el administrador, como mucho `conversations:*`, `home:read`, `home:control` y `tools:provide` (`home:admin` exige una persona detrás), más `homeassistant:bridge` y `home:announce` si es de tipo `ha` (§17, §18). Vale lo guardado ∩ el tope de hoy. El login guarda lo que el aparato **pidió**, aunque el rol de entonces no llegara: si a la persona le suben el rol, sus aparatos ganan al momento lo que ya habían pedido, y nada más. `home:control` hay que pedirlo (login) o concederlo (código de emparejamiento, edición del aparato). El tope se aplica en cada petición: si a una persona le bajan el rol, sus aparatos pierden al momento lo que ya no le toca (una sesión de `/ws/stream`, en la siguiente revalidación).
+- **Tope:** un aparato personal, el rol de su persona (dueño y administrador, todos menos `homeassistant:bridge`; miembro, `conversations:*`, `home:control` y `tools:provide`; un rol propio o ajustado, lo que digan sus permisos, y `home:announce` solo con «Hablar por los altavoces», `house.announce`); uno del hogar, lo que aprobó el administrador, como mucho `conversations:*`, `home:read`, `home:control` y `tools:provide` (`home:admin` exige una persona detrás), más `homeassistant:bridge` y `home:announce` si es de tipo `ha` (§17, §18). Vale lo guardado ∩ el tope de hoy. El login guarda lo que el aparato **pidió**, aunque el rol de entonces no llegara: si a la persona le suben el rol, sus aparatos ganan al momento lo que ya habían pedido, y nada más. `home:control` hay que pedirlo (login) o concederlo (código de emparejamiento, edición del aparato). El tope se aplica en cada petición: si a una persona le bajan el rol, sus aparatos pierden al momento lo que ya no le toca (una sesión de `/ws/stream`, en la siguiente revalidación).
 - **Pedir más:** un aparato personal inicia sesión otra vez; a uno del hogar se los cambia un administrador.
 - **Sin el permiso:** HTTP `403 {"detail": "missing_scope"}` con `WWW-Authenticate: Bearer error="insufficient_scope", scope="<el que falta>"`; `/ws/stream` cierra con **4011** (§13), y `/ws/ha` también (§17). Los permisos no cambian qué conversaciones ves: una privada de otra persona nunca, ni siquiera con `home:admin`.
 
@@ -1388,7 +1388,7 @@ With no audio for 10 s, or past 310 s (120 s until 5.19), the take ends as with 
 - No llevan `id` ni se reenvían al reanudar: en un corte se pierde el audio, nunca el texto.
 - Sin `/events` abierto no hay voz. Sin `speak`, el turno es solo texto.
 - Como el `turn_end` de un turno con voz espera a su audio, el `turn_start` del siguiente turno de la misma conversación puede llegar antes. Separa por `turn_id` (por WebSocket esto nunca pasa).
-- **Avisos con voz:** abre el stream con **`/events?audio=1`**. Si tu aparato es el dispositivo de avisos de una conversación (§10), su aviso suena ahí. `audio` vale para el aparato: si abre dos streams, manda el último.
+- **Avisos con voz:** abre el stream con **`/events?audio=1`**. Si tu aparato es el dispositivo de avisos de una conversación (§10), su aviso suena ahí. También suenan ahí las frases de `POST /home/devices/{id}/say` (§18), con `conversation: null`. `audio` vale para el aparato: si abre dos streams, manda el último.
 
 **Escuchar una respuesta ya terminada: `POST /conversations/{id}/messages/{message_id}/speech`**, con el `id` de esa respuesta en el historial: el `message_id` de su `turn_end` (§5, #465) si lo trae, o si no el de `GET …/messages`. El `message_id` de un `POST …/messages` (y el `id` de su `message` por `/events`) es el de tu mensaje, no el de la respuesta, y aquí da 404. Devuelve en streaming el audio como cuerpo de la respuesta (`audio/L16;rate=24000;channels=1`, el mismo PCM). No pasa por `/events`. El TTS solo se paga cuando alguien pulsa «escuchar». `404 message_not_found` si no es una respuesta del agente que puedas ver; `503 tts_unavailable` con el TTS `off` o caído. Si el TTS deja de dar audio 30 s (`PUSH_TTS_DRAIN_TIMEOUT_S`), el cuerpo termina ahí.
 
@@ -1660,7 +1660,12 @@ Por el `/events` de cada aparato (§16) llegan, **solo si ese aparato tiene `hom
 
 Dice un texto por un aparato del hogar **sin pasar por el agente**: no abre un turno en OpenClaw ni queda en ninguna conversación. Es solo voz.
 
-**Permiso: `home:announce`.** Solo lo puede tener un aparato **del hogar de tipo `ha`** (como `homeassistant:bridge`, §17): una persona no, ni siquiera el dueño, y otro tipo de aparato tampoco. Ninguno lo incluye (tampoco `home:admin`) y nadie lo gana solo: se concede al abrir el código, que aprueba un administrador (`fogar-gw pair --type ha` y la casilla «Puente de Home Assistant» del panel lo proponen), o editando el aparato. A un aparato `ha` que ya existía: `fogar-gw clients edit <ref> --set 'scopes:=["conversations:write","home:read","homeassistant:bridge","home:announce"]'`. La máquina (`X-Admin-Token`) puede siempre. Si un aparato `ha` cambia de tipo, pierde también este permiso.
+**Permiso: `home:announce`.** Ninguno lo incluye (tampoco `home:admin`) y nadie lo gana solo. Lo pueden tener dos:
+
+- **El aparato de una persona**, si lo pide al iniciar sesión (`scopes`) y su rol tiene «Hablar por los altavoces» (`house.announce`): el dueño y el administrador de serie lo tienen, el miembro de serie no, y un rol propio o ajustado, si se le marca. Míralo en `permissions` de `/auth/me`. Un aparato que ya había entrado sin pedirlo tiene que volver a iniciar sesión. Con `house.announce` se ven también los aparatos del hogar en `GET /home/devices` (pide `home:read`), para elegir dónde suena.
+- **Un aparato del hogar de tipo `ha`** (otro tipo, no): se concede al abrir el código, que aprueba un administrador (`fogar-gw pair --type ha` y la casilla «Puente de Home Assistant» del panel lo proponen), o editando el aparato. A un aparato `ha` que ya existía: `fogar-gw clients edit <ref> --set 'scopes:=["conversations:write","home:read","homeassistant:bridge","home:announce"]'`. Si cambia de tipo, pierde también este permiso.
+
+La máquina (`X-Admin-Token`) puede siempre.
 
 ```json
 POST /home/devices/c3f1…/say
@@ -1669,9 +1674,9 @@ POST /home/devices/c3f1…/say
 
 `text` es obligatorio: una cadena con algo más que espacios, de hasta **1000** caracteres; cualquier otra clave se rechaza.
 
-**Destino.** Un aparato del hogar (nunca el aparato personal de una persona) con una sesión de `/ws/stream` abierta cuyo `output_mode` lleve `audio` y con los avisos encendidos (`push_enabled`). Si tiene varias sesiones, suena en la más reciente que tenga audio. Un aparato por llamada: para varios, una llamada por aparato.
+**Destino.** Un aparato del hogar (nunca el aparato personal de una persona) con los avisos encendidos (`push_enabled`) y que pueda sonar ahora. Suena por **uno** de estos dos caminos, en este orden: su `/events?audio=1`, si lo tiene abierto (o se está reabriendo), aunque también tenga una sesión de voz; si no, su sesión de `/ws/stream` más reciente cuyo `output_mode` lleve `audio`. Un aparato por llamada: para varios, una llamada por aparato.
 
-**Cómo le llega al aparato.** Como un aviso (§10) que no es de ninguna conversación, con su propio par en su sesión:
+**Cómo le llega al aparato.** Como un aviso (§10) que no es de ninguna conversación, con su propio par. Por `/events?audio=1`, con los eventos de siempre (§16) y `conversation: null` en todos: `turn_start`, un `token` con el texto, sus `audio` y `turn_end` `done`. Los de `/say` van de uno en uno, pero pueden mezclarse con un turno de una conversación: sepáralos por `turn_id`. No hay `cancel` para ellos: el aparato deja de reproducirlo. Por `/ws/stream`:
 
 ```json
 { "type": "turn_start", "turn_id": "t-7", "turn_seq": 7, "conversation": null, "origin": "push", "by": null }
@@ -1698,12 +1703,12 @@ POST /home/devices/c3f1…/say
 | Tiene los avisos apagados (`push_enabled: false`) | 409 `push_disabled` |
 | El TTS del gateway está apagado (`TTS_PROVIDER=off`) o caído (si no está conectado, el gateway lo sondea antes, hasta 5 s, y solo responde esto si la sonda falla) | 503 `tts_unavailable` |
 | No tiene ninguna conexión viva (`connected: false`) | 409 `device_offline` |
-| Está conectado, pero ninguna sesión suya puede sonar (solo `/events`, o su `/ws/stream` no pide `audio`) | 409 `device_no_audio` |
-| La sesión elegida ya tiene 3 avisos sin acabar de sonar | 429 `busy` |
+| Está conectado, pero no puede sonar (su `/events` no lleva `audio=1` y ninguna sesión suya de `/ws/stream` pide `audio`) | 409 `device_no_audio` |
+| Ya tiene ahí 3 avisos sin acabar de sonar | 429 `busy` |
 | Aceptado | 202 `{"ok": true}` |
 
-- **Tope de la cola:** cada sesión admite como mucho 3 avisos `say` pendientes (esperando turno o sonando). El cuarto recibe `429 {"detail": {"code": "busy"}}` y no se encola; cuando alguno acaba de sonar, vuelve a caber. Reintenta después de unos segundos (sin `Retry-After`) o no reintentes: un aviso viejo ya no suele valer.
-- El 202 dice que el aviso quedó en la cola de esa sesión, no que ya sonó: puede esperar detrás del turno que tenga abierto.
+- **Tope de la cola:** cada sesión (o `/events`) admite como mucho 3 avisos `say` pendientes (esperando turno o sonando). El cuarto recibe `429 {"detail": {"code": "busy"}}` y no se encola; cuando alguno acaba de sonar, vuelve a caber. Reintenta después de unos segundos (sin `Retry-After`) o no reintentes: un aviso viejo ya no suele valer.
+- El 202 dice que el aviso quedó en su cola, no que ya sonó: puede esperar detrás de otro, y el aparato decide qué hace con él (Fogar TV, apagada, lo guarda en «sin ver»; de noche o con un vídeo, lo enseña sin voz).
 - `device_offline` y `device_no_audio` no se reintentan solos: el aparato tiene que conectarse (los eventos `device_connected` lo avisan).
 - El texto nunca va a los logs del gateway (solo su longitud); `gateway_stats.announcements` cuenta los resultados por código.
 

@@ -49,6 +49,9 @@ export const getClient = (id: string) => api<ClientResponse>(`/home/devices/${en
 export const createClient = (body: ClientInput) => api<ClientWithKey>('/home/devices', { method: 'POST', body: json(body) })
 export const updateClient = (id: string, body: ClientInput) =>
   api<ClientResponse>(`/home/devices/${enc(id)}`, { method: 'PATCH', body: json(body) })
+/** Dice `text` por un aparato de la casa (`home:announce`); el gateway puede sondear antes la voz, hasta 5 s. */
+export const sayThrough = (id: string, text: string) =>
+  api<{ ok: true }>(`/home/devices/${enc(id)}/say`, { method: 'POST', body: json({ text }), timeoutMs: 15_000 })
 export const deleteClient = (id: string) => api<void>(`/home/devices/${enc(id)}`, { method: 'DELETE' })
 export const rotateClientKey = (id: string) => api<ClientWithKey>(`/home/devices/${enc(id)}/rotate-key`, { method: 'POST' })
 

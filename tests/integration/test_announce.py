@@ -4,6 +4,7 @@ aparato de voz y un TTS falso."""
 
 import json
 import logging
+import time
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -16,6 +17,7 @@ from fogar_gateway.services.reconnection import ConnectionState
 from fogar_gateway.services.stats import gateway_stats
 from tests.fakes.speech import FakeTts
 from tests.integration.conftest import CLIENT_ID, VALID_KEY
+from tests.integration.test_auth import _add_user
 
 HA_ID = "ha_casa"
 HA_KEY = "fgr_ha-announce-key-0123456789"
@@ -141,6 +143,20 @@ def test_the_machine_may_say_too(voice, admin_headers):
         assert voice.client.post(SAY, json={"text": TEXT}, headers=admin_headers).status_code == 202
         messages, _ = _until_turn_end(ws)
     assert messages[0]["origin"] == "push"
+
+
+def test_a_person_says_it_from_their_own_device(voice, db_engine):
+    # #617: un dueño (o quien tenga el permiso en su rol), si su aparato lo pidió al entrar
+    key = "fgr_movil-key-0123456789"
+    _add(db_engine, "movil", key, scopes=["conversations:write", "home:announce"],
+         user_id=_add_user(db_engine, "sito", "owner"))
+    with voice.client.websocket_connect("/ws/stream") as ws:
+        ws.send_json(_handshake(["text", "audio"]))
+        _ready(ws)
+        r = voice.client.post(SAY, json={"text": TEXT}, headers={"authorization": f"Bearer {key}"})
+        assert r.status_code == 202, r.text
+        messages, frames = _until_turn_end(ws)
+    assert messages[1]["text"] == TEXT and frames
 
 
 def test_needs_home_announce(voice, db_engine):
@@ -289,6 +305,57 @@ def test_connected_only_by_events_has_no_voice(voice):
     finally:
         ev.STREAM_MAX_S = old
     assert r.status_code == 409 and _code(r) == "device_no_audio"
+
+
+def _open_events(voice):
+    """Un `/events?audio=1` del aparato, ya cortado (el TestClient no lo deja a medias): dentro del
+    margen de su reapertura, como la tele cada 25 s."""
+    bearer = {"authorization": f"Bearer {VALID_KEY}"}
+    with voice.client.stream("GET", "/events?audio=1", headers=bearer) as stream:
+        next(line for line in stream.iter_lines() if line.startswith("data: "))
+
+
+def _events_types(voice):
+    device = voice.client.app.state.events.device(CLIENT_ID)
+    for _ in range(100):  # sale en una tarea del gateway
+        types = [json.loads(line.split("data: ", 1)[1])["type"] for _, line in device._buffer]
+        if "turn_end" in types:
+            return types
+        time.sleep(0.02)
+    raise AssertionError(types)
+
+
+@pytest.fixture
+def short_events(monkeypatch):
+    from fogar_gateway.services import events as ev
+
+    monkeypatch.setattr(ev, "STREAM_MAX_S", 0.3)
+    return ev
+
+
+def test_a_device_that_hears_by_events_says_it_without_a_voice_session(voice, short_events, caplog):
+    # La tele del salón: solo abre /ws/stream cuando alguien le habla.
+    _open_events(voice)
+    with caplog.at_level(logging.DEBUG):
+        r = voice.client.post(SAY, json={"text": TEXT}, headers=HA)
+    assert r.status_code == 202, r.text
+    assert _events_types(voice) == ["turn_start", "token", "turn_end"]
+    assert TEXT not in caplog.text
+
+
+def test_events_with_audio_goes_before_its_voice_session(voice, short_events, monkeypatch):
+    # Por su /ws/stream la tele solo atiende sus propios turnos: un aviso ahí se perdería.
+    with voice.client.websocket_connect("/ws/stream") as ws:
+        ws.send_json(_handshake(["text", "audio"]))
+        _ready(ws)
+        _open_events(voice)
+        assert voice.client.post(SAY, json={"text": TEXT}, headers=HA).status_code == 202
+        assert "token" in _events_types(voice)
+        # Si el stream se fue, su sesión de voz
+        monkeypatch.setattr(short_events, "EVENTS_GRACE_S", 0.0)
+        assert voice.client.post(SAY, json={"text": "otra"}, headers=HA).status_code == 202
+        messages, frames = _until_turn_end(ws)
+    assert messages[1]["text"] == "otra" and frames
 
 
 def test_newest_voice_session_plays_it(voice):

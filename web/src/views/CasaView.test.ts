@@ -36,6 +36,7 @@ const getPolicies = vi.mocked(ha.getPolicies)
 const putPolicy = vi.mocked(ha.putPolicy)
 const deletePolicy = vi.mocked(ha.deletePolicy)
 const getActions = vi.mocked(ha.getActions)
+vi.mock('@/api/admin', () => ({ listClients: vi.fn(async () => []), sayThrough: vi.fn() }))
 import CasaView from './CasaView.vue'
 
 const status = (s: string, entities = 2): HaStreamEvent =>
@@ -100,6 +101,11 @@ describe('CasaView', () => {
     expect(el.textContent).toContain('Apagado')
     expect(el.textContent).toContain('21 °C')
     expect(el.querySelectorAll('[data-testid="assist"]')).toHaveLength(1)
+  })
+
+  it('«Decir algo por un altavoz» sale solo a quien tiene el permiso (#617)', async () => {
+    expect((await mount('member')).querySelector('[data-testid="decir"]')).toBeNull()
+    expect((await mount('member', [...CASA, 'house.announce'])).querySelector('[data-testid="decir"]')).not.toBeNull()
   })
 
   it('se actualiza con un state', async () => {

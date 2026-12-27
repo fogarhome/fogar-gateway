@@ -47,7 +47,8 @@ HOME_CONTROL: Final = "home:control"  # actuar sobre la casa (#464); `home:admin
 HA_BRIDGE: Final = "homeassistant:bridge"  # el puente `/ws/ha` (#457); sin implicaciones
 TOOLS_PROVIDE: Final = "tools:provide"  # ofrece herramientas al agente (#480); sin implicaciones
 # Hablar por un aparato del hogar sin pasar por el agente (#471, el `notify` de Home Assistant):
-# `POST /home/devices/{id}/say`. Sin implicaciones y, por ahora, solo para un aparato `ha`.
+# `POST /home/devices/{id}/say`. Sin implicaciones. De los aparatos del hogar, solo uno `ha`; de las
+# personas, quien tenga el permiso `house.announce` (#617).
 HOME_ANNOUNCE: Final = "home:announce"
 
 ALL_SCOPES = frozenset(
@@ -75,11 +76,11 @@ SCREEN_PAIRING_SCOPES = DEFAULT_SCOPES | {TOOLS_PROVIDE}
 HOUSEHOLD_CAP = frozenset(
     {CONVERSATIONS_READ, CONVERSATIONS_WRITE, HOME_READ, HOME_CONTROL, TOOLS_PROVIDE}
 )
-# Lo que solo tiene un aparato del hogar de tipo `ha`, nunca otro ni una persona: el puente (#457) y
-# hablar por los aparatos (#471).
+# De los aparatos del hogar, lo que solo tiene uno de tipo `ha`: el puente (#457) y hablar por los
+# aparatos (#471).
 HA_ONLY = frozenset({HA_BRIDGE, HOME_ANNOUNCE})
 # Una persona nunca llega al puente de HA, ni siquiera owner o admin: es de un aparato del hogar.
-_PERSON_MAX = ALL_SCOPES - HA_ONLY
+_PERSON_MAX = ALL_SCOPES - {HA_BRIDGE}
 _ROLE_CAP: dict[str, frozenset[str]] = {
     OWNER: _PERSON_MAX,
     ADMIN: _PERSON_MAX,

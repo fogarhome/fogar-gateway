@@ -10,7 +10,7 @@ vi.mock('vue-router', () => ({
   RouterLink: { props: ['to'], template: '<a><slot /></a>' },
 }))
 
-const TODO: Permission[] = ['house.view', 'house.control', 'house.open', 'chat', 'chat.approve', 'chat.groups', 'people', 'roles', 'devices', 'status', 'audit', 'settings']
+const TODO: Permission[] = ['house.view', 'house.control', 'house.open', 'house.announce', 'chat', 'chat.approve', 'chat.groups', 'people', 'roles', 'devices', 'status', 'audit', 'settings']
 
 const montados: { unmount: () => void }[] = []
 
