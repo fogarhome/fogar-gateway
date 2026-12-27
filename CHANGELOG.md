@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.33.0](https://github.com/fogarhome/fogar-gateway/compare/v5.32.3...v5.33.0) (2026-12-27)
+
+### Features
+
+* **authz:** permiso para hablar por los altavoces desde el aparato de una persona ([#617](https://github.com/fogarhome/fogar-gateway/issues/617)) ([#642](https://github.com/fogarhome/fogar-gateway/issues/642)) ([cc61965](https://github.com/fogarhome/fogar-gateway/commit/cc61965a5cf06de0e067e0cb30bfe30962cda43f))
+
 ## [5.32.3](https://github.com/fogarhome/fogar-gateway/compare/v5.32.2...v5.32.3) (2026-12-27)
 
 ### Bug Fixes
