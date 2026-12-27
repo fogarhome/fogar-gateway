@@ -42,6 +42,8 @@ def connect_backend(
         },
         "role": ROLE,
         "scopes": list(scopes),
+        # Without it, OpenClaw 2026.12 hands approvals to nobody and blocks the call on the spot.
+        "caps": ["approvals"],
         "auth": auth,
     }
     if device is not None:
