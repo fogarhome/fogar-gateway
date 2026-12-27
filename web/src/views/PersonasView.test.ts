@@ -277,11 +277,9 @@ describe('Personas: cada persona', () => {
   it('contraseña, aparatos y borrar', async () => {
     const el = await mount()
     await abrir(el, 'Ana')
-    await pulsar(el, 'Cambiar contraseña')
-    expect(boton(el, 'Cambiarla').disabled).toBe(true)
-    await escribir(campo(el, 'Contraseña nueva'), 'otra contraseña')
-    await pulsar(el, 'Cambiarla')
-    expect(admin.setUserPassword).toHaveBeenCalledWith('u1', 'otra contraseña')
+    // La de otra persona no la pone nadie: solo se dice cómo se recupera, en la máquina.
+    expect(boton(el, 'Cambiar contraseña')).toBeUndefined()
+    expect(el.querySelector('[data-testid=su-clave]')?.textContent).toContain('fogar-gw users reset-password u1')
     await pulsar(el, 'Quitar')
     expect(admin.deleteClient).not.toHaveBeenCalled()
     el.querySelector<HTMLButtonElement>('[data-testid=aceptar]')!.click()
@@ -311,7 +309,7 @@ describe('Personas: cada persona', () => {
     await abrir(el, 'Joan')
     expect(rolDe(el)).toBeNull()
     expect(boton(el, 'Borrar')).toBeUndefined()
-    expect(boton(el, 'Cambiar contraseña')).toBeDefined()
+    expect(boton(el, 'Cambiar contraseña')).toBeUndefined()
   })
 
   it('quien no puede con roles añade miembros y no los toca', async () => {

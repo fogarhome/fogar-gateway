@@ -252,12 +252,16 @@ async function confirmar(): Promise<void> {
           </div>
         </form>
         <div v-else class="fila">
-          <FgBoton tam="sm" @click="nuevaClave = ''">Cambiar contraseña</FgBoton>
+          <FgBoton v-if="soy" tam="sm" @click="nuevaClave = ''">Cambiar contraseña</FgBoton>
           <template v-if="yo.quita(persona)">
             <FgBoton tam="sm" :disabled="ocupado" @click="activar(!persona.is_active)">{{ persona.is_active ? 'Desactivar' : 'Activar' }}</FgBoton>
             <FgBoton tam="sm" :disabled="ocupado" @click="pide = {}">Borrar</FgBoton>
           </template>
         </div>
+        <p v-if="!soy" class="fg-meta" data-testid="su-clave">
+          Su contraseña solo la elige {{ persona.display_name }}. Si la olvida, en el ordenador del gateway:
+          <code>fogar-gw users reset-password {{ persona.username }}</code>
+        </p>
       </section>
     </template>
 

@@ -38,7 +38,7 @@ from fogar_gateway.services.authz.model import (
     Resource,
 )
 from fogar_gateway.services.authz.principal import Machine, Principal
-from fogar_gateway.services.authz.registry import ACTIONS, HA_ENTITY_ACT_DELICATE, NEVER
+from fogar_gateway.services.authz.registry import ACTIONS, CREDENTIAL, HA_ENTITY_ACT_DELICATE, NEVER
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import (
     ADMIN_ROLES,
@@ -143,6 +143,13 @@ def authorize(actor: Actor, action: Action, resource: Resource | None = None) ->
     # Tocar a quien puede más (su contraseña, su clave) es ponerse en su lugar.
     if resource is not None and resource.beyond and not (system or action.read_only):
         return decision("deny", "beyond_you")
+    # Con la contraseña o la llave de otra persona se entra como ella: nadie más que la máquina (que ya
+    # salió arriba) la fija ni la recibe, tampoco un dueño ni un rol propio. Sin recurso (la puerta de
+    # la ruta, `/auth/me`) no hay de quién: lo decide la ruta, que siempre lo pasa.
+    if action.id in CREDENTIAL and resource is not None and resource.type in ("person", "device"):
+        holder = resource.id if resource.type == "person" else resource.person
+        if holder is not None and holder != actor.user_id:
+            return decision("deny", "others_credential")
     if level == "manage" or action.read_only:
         return decision("allow")
     return decision("confirm")  # un acto sensible: el mismo llamante repite con `confirm: true`

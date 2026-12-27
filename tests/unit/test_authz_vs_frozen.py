@@ -23,6 +23,7 @@ from fogar_gateway.services.authz import (
     authorize,
     usable_levels,
 )
+from fogar_gateway.services.authz.registry import CREDENTIAL
 from fogar_gateway.services.scopes import ADMIN_ROLES, ALL_SCOPES, HOME_ADMIN, MEMBER, OWNER, Role
 
 _ROLES: Final = frozenset(get_args(Role))
@@ -121,6 +122,13 @@ _RESOURCES = (
 _SCOPES = (frozenset(), frozenset({"home:read", "home:control"}), frozenset({HOME_ADMIN}))
 
 
+def _someone_elses(actor: Actor, action: Action, resource: Resource | None) -> bool:
+    if actor.kind == "system" or action.id not in CREDENTIAL or resource is None:
+        return False
+    holder = {"person": resource.id, "device": resource.person}.get(resource.type)
+    return holder is not None and holder != actor.user_id
+
+
 @pytest.mark.parametrize("kind", ["system", "person", "unknown", "otro"])
 @pytest.mark.parametrize("role", ["owner", "admin", "member", "raro"])
 @pytest.mark.parametrize("user", ["u1", None])
@@ -128,8 +136,11 @@ def test_builtin_roles_decide_as_before(kind, role, user):
     for scopes, channel, agents in product(_SCOPES, (*get_args(Channel), "raro"), (None, frozenset({"a"}))):
         actor = Actor(kind, role, "home", user, "d", scopes, channel, "t", agents=agents)
         for action, resource in product(_ACTS, _RESOURCES):
-            assert authorize(actor, action, resource) == _old_authorize(actor, action, resource), (
-                actor, action, resource)
+            expected = _old_authorize(actor, action, resource)
+            if expected.effect != "deny" and _someone_elses(actor, action, resource):
+                # Lo único que cambia: la contraseña o la llave de otra persona, solo la máquina.
+                expected = Decision("deny", "others_credential", expected.level, expected.action)
+            assert authorize(actor, action, resource) == expected, (actor, action, resource)
         assert usable_levels(actor) == [
             level for level in LEVELS
             if _old_authorize(actor, Action(f"probe.{level}", level)).effect != "deny"

@@ -157,7 +157,7 @@ A household device or the machine has no person: every `/me/vocabulary` route an
 | `/home/devices/{id}` | GET | Detalle de un cliente |
 | `/home/devices/{id}` | PATCH | Actualizar cliente (campos parciales) |
 | `/home/devices/{id}` | DELETE | Retirar cliente: su clave deja de valer y sus sesiones se cierran ya (4200); sigue en la BD con sus conversaciones y no sale en la lista |
-| `/home/devices/{id}/rotate-key` | POST | Rotar `client_key` (la respuesta trae la nueva) |
+| `/home/devices/{id}/rotate-key` | POST | Rotar `client_key` (la respuesta trae la nueva). La de un aparato personal de otra persona, solo la `X-Admin-Token` (`403 others_credential`); la de un aparato del hogar con el perfil enlazado de otra persona, solo un dueño o la máquina (`403 owner_only`) |
 | `/home/devices/{id}/say` | POST | Con `home:announce` (un aparato `ha`, #471, o el de una persona con el permiso «Hablar por los altavoces», #617): `{"text"}` → el aparato del hogar lo dice (por su `/events?audio=1` o su sesión de voz), sin pasar por el agente ni quedar en una conversación; `202 {"ok": true}`, o `404 device_not_found`, `403 device_not_allowed` (el de una persona), `409 push_disabled`/`device_offline`/`device_no_audio`, `503 tts_unavailable`, `422 invalid_params`. Ver [`docs/client-protocol.md` §18](docs/client-protocol.md#18-aparatos-quién-está-conectado-y-hablar-por-ellos-471-473) |
 | `/tools/catalog` | PUT | Con `tools:provide` (solo un aparato, #480): el catálogo de herramientas que ofrece al agente y sus perfiles personales; `200 {"warnings"}`, `422 invalid_catalog`, `409 events_not_open`. Ver [`docs/client-protocol.md` §19](docs/client-protocol.md#19-herramientas-para-el-agente-480) |
 | `/tools/calls/{call_id}` | POST | Con `tools:provide` (solo el aparato al que se mandó la llamada): su resultado, `{"ok": true, "result"}` o `{"ok": false, "error"}`; `204`, o `404 call_not_found`. La llamada le llega por `/events` como `tool_call` |
@@ -204,7 +204,7 @@ A household device or the machine has no person: every `/me/vocabulary` route an
 | `/home/agents/{id}/retry` | POST | `202`: vuelve a intentar crearlo o a cerrarlo |
 | `/home/users/{id}/agent/retry` | POST | `202`: vuelve a intentar crear su agente propio o, si ya no está cerrado (`agent_changed`: alguien lo abrió, o esta versión pide un límite más), lo vuelve a cerrar. `404 no_own_agent` |
 | `/home/users/{id}` | PATCH | `display_name`, `role`, `agent` (`null` vuelve al de lo común), `allowed_agents` (`null`, todos), `is_active`. Desactivar corta ya sus dispositivos |
-| `/home/users/{id}/password` | PUT | Contraseña nueva (`{"password"}`); las sesiones abiertas siguen |
+| `/home/users/{id}/password` | PUT | Contraseña nueva (`{"password"}`): la propia, o la de otra persona solo con la `X-Admin-Token` (la recuperación de la CLI); las sesiones abiertas siguen. Sobre otra persona, cualquier otro recibe `403 others_credential` |
 | `/home/users/{id}` | DELETE | Borra a la persona, sus dispositivos y sus conversaciones privadas del gateway (en OpenClaw quedan hasta que se limpie su agente) |
 | `/home/roles` | GET | Los permisos que existen (`permissions`: `id`, `group`, `label`, `hint`, `requires`) y los roles (`roles`: `id`, `name`, `builtin`, `adjusted`, `permissions`, `people`). Los de serie tienen por `id` `owner`, `admin` y `member` |
 | `/home/roles` | POST | Rol propio: `{"name", "permissions"}`. `409 role_name_taken`, `422 invalid_permissions`, `409 too_many_roles` |

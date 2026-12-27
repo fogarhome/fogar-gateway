@@ -163,7 +163,7 @@ def test_an_owner_waiting_for_theirs_still_manages_the_house(client, db_engine, 
     _own(db_engine, "casa-sito", world.ids["sito"], "pending")
     r = client.patch(f"/home/users/{world.ids['ana']}", headers=world.sito, json={"display_name": "Ana B"})
     assert r.status_code == 200, r.text
-    assert client.post("/home/devices/ana/rotate-key", headers=world.sito).status_code == 200
+    assert client.post("/home/devices/salon/rotate-key", headers=world.sito).status_code == 200
     # Ve la conversación común, pero no habla en ella.
     r = client.post("/conversations/comun/messages", headers=world.sito, json={"text": "x"})
     assert (r.status_code, r.json()["detail"]) == (403, "agent_not_permitted")
@@ -221,7 +221,8 @@ def test_who_has_all_agents_still_manages_its_person(client, owned):
     for headers in (owned.sito, owned.admi):
         r = client.patch(f"/home/users/{owned.ids['ana']}", headers=headers, json={"display_name": "Ana B"})
         assert r.status_code == 200, r.text
-        assert client.post("/home/devices/ana/rotate-key", headers=headers).status_code == 200
+        r = client.patch("/home/devices/ana", headers=headers, json={"name": "Móvil de Ana"})
+        assert r.status_code == 200, r.text
 
 
 # --- reservarlo ---

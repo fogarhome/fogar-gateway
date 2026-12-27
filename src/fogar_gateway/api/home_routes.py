@@ -11,7 +11,8 @@ máquina o el aparato personal de un dueño o administrador que lo pidió).
   GET    /home/users                  — personas, con el rol y el agente de cada una
   POST   /home/users                  — alta con contraseña y con sus agentes (obligatorio decirlo)
   PATCH  /home/users/{id}             — nombre, rol, agente, agentes permitidos, activo
-  PUT    /home/users/{id}/password    — contraseña nueva (la recuperación de la CLI)
+  PUT    /home/users/{id}/password    — contraseña nueva: la propia, o la máquina (la recuperación de
+                                        la CLI); la de otra persona, nadie más (403 `others_credential`)
   DELETE /home/users/{id}             — borra a la persona, sus aparatos y sus conversaciones
   …      /home/roles                  — los roles (`api/role_routes.py`)
   GET    /home/devices[/{id}]         — aparatos (sin la clave: su huella `key_fp`), con sus scopes
@@ -21,7 +22,8 @@ máquina o el aparato personal de un dueño o administrador que lo pidió).
                                         `home:control`, más `homeassistant:bridge` si es de
                                         tipo `ha`; a uno personal solo se le quitan)
   DELETE /home/devices/{id}           — lo retira (no lo borra) y corta sus sesiones (4200)
-  POST   /home/devices/{id}/rotate-key — clave nueva
+  POST   /home/devices/{id}/rotate-key — clave nueva; la de un aparato de otra persona, solo la máquina
+                                        (403 `others_credential`)
 
 Cada persona sale con su `effective_agent` (el suyo, el de lo común, `DEFAULT_AGENT`, el de
 OpenClaw o `main`) y `agent_shared`: la atiende el mismo agente que a otra, así que su memoria es
@@ -33,6 +35,9 @@ Reglas:
 - **Un administrador no toca a un dueño** ni da el rol de dueño (403 `owner_only`): solo un dueño o
   la máquina. Así un administrador no puede quedarse con el hogar. Tampoco sus dispositivos
   personales: ni editarlos, ni retirarlos, ni rotar su clave.
+- **La contraseña y las llaves de una persona son suyas** (403 `others_credential`): nadie más las fija
+  ni las recibe, tampoco un dueño; solo la máquina (`fogar-gw users reset-password`). Quitar o
+  desactivar su aparato, sí.
 - **Nadie toca a quien puede algo que él no** (403 `beyond_you`), ni a la persona ni a sus aparatos ni a
   uno del hogar; solo un dueño quita a un administrador, y nadie cambia su propio rol (403 `own_role`).
 - **Agentes** (`allowed_agents`): nadie da los que no tiene (403 `agents_not_yours`) ni cambia su
@@ -854,7 +859,7 @@ def _get_device_for(
     rec = _get_or_404(session, client_id)
     seen = _device_reach(session, client_id)
     decision = check(actor, ACTIONS[action_id], Resource(
-        "device", client_id, owner=seen.role == OWNER, beyond=beyond(actor, seen)
+        "device", client_id, owner=seen.role == OWNER, beyond=beyond(actor, seen), person=rec.user_id
     ))
     return rec, decision, seen
 

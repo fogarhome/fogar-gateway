@@ -30,6 +30,7 @@ DenyReason = Literal[
     "own_role",  # cambia su propio rol
     "permissions_not_yours",  # da a un rol, una persona o un aparato algo que quien lo pide no puede
     "beyond_you",  # toca a una persona o un aparato que puede algo que quien lo pide no puede
+    "others_credential",  # fija o recibe la contraseña o la llave de otra persona (`registry.CREDENTIAL`)
     "invalid_credential",  # solo la auditoría: una `X-Admin-Token` que no vale
     "rate_limited",  # solo la auditoría: la fila resumen de los deny descartados
     "burned_by_failures",  # audit only: an open pairing code burned by failed attempts at /pair (#340)
@@ -84,6 +85,9 @@ class Resource:
     security_floor: bool = False
     owner: bool | None = None  # person/device: es (o es el aparato de) un dueño, o se le da ese rol
     beyond: bool = False  # person/device: puede algo que quien actúa no puede
+    # device: de qué persona es (su llave es la credencial de esa persona); None = del hogar. En un
+    # `person`, la persona es `id`.
+    person: str | None = None
     home_id: str | None = None  # conversation
     owner_user_id: str | None = None  # conversation: su dueño; None = del hogar
     agent: str | None = None  # conversation: su agente, en minúsculas
