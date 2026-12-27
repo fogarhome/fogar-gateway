@@ -249,6 +249,12 @@ def claim_family(home_id: str, family: str, client_id: str) -> tuple[bool, str |
         return (False, None) if record is None else (True, record.client_id)
 
 
+def family_device(session: Session, home_id: str, family: str) -> str | None:
+    """El aparato que tiene la familia."""
+    record = session.get(ToolFamilyRecord, (home_id, family))
+    return record.client_id if record is not None else None
+
+
 def assign_family(session: Session, home_id: str, family: str, client_id: str | None) -> bool:
     """Un admin da la familia a `client_id` (None = vacante: nadie la toma hasta que un admin la
     asigne) en `session`, sin `commit`. False si ya estaba así."""
@@ -341,13 +347,16 @@ def list_profiles(client_id: str) -> list[dict[str, Any]]:
 
 def link_profile(
     client_id: str, profile_id: str, user_id: str | None,
-    on_change: Callable[[Session], None] | None = None,
+    on_change: Callable[[Session], None] | None = None, lock: Callable[[Session], None] | None = None,
 ) -> None:
     """Enlaza el perfil con una persona (`None` = lo deja sin enlazar). `ProfileNotFound` si el
     aparato no lo tiene; `InvalidUser` si la persona no es del hogar del aparato o está de baja;
     `ProfileConflict` si ya tiene otro perfil de la misma familia en ese aparato. `on_change` escribe
-    la fila de auditoría en la transacción del cambio, solo si hay cambio."""
+    la fila de auditoría en la transacción del cambio, solo si hay cambio; `lock` toma la escritura antes
+    de leer nada y lanza si ya no vale lo decidido."""
     with Session(get_engine()) as session:
+        if lock is not None:
+            lock(session)
         record = session.get(DeviceProfileRecord, (client_id, profile_id))
         if record is None:
             raise ProfileNotFound(profile_id)
@@ -378,10 +387,14 @@ def link_profile(
 
 
 def delete_profile(
-    client_id: str, profile_id: str, on_change: Callable[[Session], None] | None = None
+    client_id: str, profile_id: str, on_change: Callable[[Session], None] | None = None,
+    lock: Callable[[Session], None] | None = None,
 ) -> bool:
-    """Borra el perfil. False si no estaba (y `on_change`, la fila de auditoría, no se llama)."""
+    """Borra el perfil. False si no estaba (y `on_change`, la fila de auditoría, no se llama). `lock`,
+    como en `link_profile`."""
     with Session(get_engine()) as session:
+        if lock is not None:
+            lock(session)
         record = session.get(DeviceProfileRecord, (client_id, profile_id))
         if record is None:
             return False

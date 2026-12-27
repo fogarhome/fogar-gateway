@@ -185,24 +185,23 @@ def test_only_an_active_unretired_device_claims_a_family(db_engine, sala):
     assert _families(db_engine) == [("tv", "sala", False)]
 
 
-def test_assigning_retries_once_when_a_device_claimed_it_meanwhile(
+def test_assigning_notices_that_a_device_claimed_it_meanwhile(
     client, tv, owner, db_engine, sala, monkeypatch
 ):
-    real = tools_store.assign_family
-    calls = []
+    from fogar_gateway.api import home_routes
 
-    def racing(session, home_id, family, device_id):
-        changed = real(session, home_id, family, device_id)
-        if not calls:  # la tele la reclama entre la lectura del admin y su escritura
-            assert tools_store.claim_family(home_id, family, CLIENT_ID) == (True, CLIENT_ID)
-        calls.append(device_id)
-        return changed
+    real = home_routes.write_lock
 
-    monkeypatch.setattr(tools_store, "assign_family", racing)
+    def claimed_just_before(session):
+        assert tools_store.claim_family("home", "tv", CLIENT_ID) == (True, CLIENT_ID)
+        real(session)
+
+    monkeypatch.setattr(home_routes, "write_lock", claimed_just_before)
     r = client.put("/home/tools/families/tv", json={"device_id": sala}, headers=owner)
-    assert r.status_code == 200, r.text
-    assert calls == [sala, sala] and _families(db_engine) == [("tv", "sala", True)]
-    assert len(_audit(db_engine, "tools.families.assign")) == 1
+    assert (r.status_code, r.json()["detail"]) == (409, "device_changed")
+    assert _families(db_engine) == [("tv", CLIENT_ID, False)] and _audit(db_engine, "tools.families.assign") == []
+    r = client.put("/home/tools/families/tv", json={"device_id": sala}, headers=owner)  # otra vez, sobre su fila
+    assert r.status_code == 200 and _families(db_engine) == [("tv", "sala", True)]
 
 
 def test_family_assignment_rules(client, tv, owner, member, db_engine):

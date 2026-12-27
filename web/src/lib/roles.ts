@@ -31,7 +31,8 @@ export const MOTIVOS: Record<string, string> = {
   role_in_use: 'Hay gente con ese rol: pásala antes a otro.',
   too_many_roles: 'Hay demasiados roles: borra alguno que no uses.',
 }
-const motivo = (e: unknown) => (e instanceof ApiError && MOTIVOS[e.message]) || 'Prueba otra vez.'
+export const motivoDe = (e: unknown) => (e instanceof ApiError ? MOTIVOS[e.message] : undefined)
+const motivo = (e: unknown) => motivoDe(e) ?? 'Prueba otra vez.'
 
 /** Hace un cambio y dice cómo ha ido. */
 export async function intentar(ocupado: Ref<boolean>, cambio: () => Promise<unknown>, hecho: string): Promise<boolean> {

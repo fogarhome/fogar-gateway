@@ -359,7 +359,7 @@ def _get(session: Session, user_id: str) -> tuple[UserRecord, MembershipRecord]:
     return user, membership
 
 
-def _lock_if_same(session: Session, seen: Reach, read: Callable[[], Reach], detail: str) -> None:
+def _lock_if_same[T](session: Session, seen: T, read: Callable[[], T], detail: str) -> None:
     """Toma la escritura; 409 `detail` si lo que se miró para decidir (`seen`) cambió entre medias.
     Después de decidir, nunca antes: un deny se apunta por otra conexión."""
     write_lock(session)
@@ -1133,22 +1133,20 @@ def assign_tool_family(
         if not rec.is_active or TOOLS_PROVIDE not in effective_scopes(rec, None, None):
             # No podría servirla: la familia quedaría reservada a un aparato que no la ofrece.
             raise HTTPException(status_code=422, detail={"code": "device_cannot_provide"})
-    for retry in (False, True):
-        changed = tools_store.assign_family(session, home_id, family, body.device_id)
-        if not changed:
-            break
-        try:
-            session.flush()  # antes que la auditoría (que hace flush): el conflicto sale aquí
-        except IntegrityError:
-            # Un aparato la reclamó (`claim_family`) entre la lectura y el flush: otra vez sobre su fila.
-            session.rollback()
-            if retry:
-                raise
-            continue
+
+    def reaches() -> dict[str, Reach]:  # el que la recibe y el que la pierde
+        ids = (tools_store.family_device(session, home_id, family), body.device_id)
+        return {cid: _device_reach(session, cid) for cid in ids if cid is not None}
+
+    seen = reaches()
+    for client_id in seen:
+        _get_device_for(session, client_id, actor, "tools.families.assign")
+    _lock_if_same(session, seen, reaches, "device_changed")
+    changed = tools_store.assign_family(session, home_id, family, body.device_id)
+    if changed:
         add_audit(session, actor, decision, resource_type="tool_family", resource_id=family,
                   target=body.device_id)
         session.commit()
-        break
     if changed:
         from_thread.run_sync(_family_assigned, request.app, family, body.device_id)
     return {"family": family, "device_id": body.device_id, "assigned": body.device_id is not None}
@@ -1183,6 +1181,25 @@ class ProfileLink(BaseModel):
     user_id: str | None
 
 
+def _check_profile_people(
+    session: Session, actor: Actor, action_id: str, client_id: str, profile_id: str, user_id: str | None = None
+) -> Callable[[Session], None]:
+    """403 `beyond_you` si la persona que recibe el perfil, o la que lo tiene, puede algo que quien lo pide
+    no. Devuelve el cerrojo (409 `user_changed`) para la transacción del cambio."""
+    def reaches(s: Session) -> dict[str, Reach]:
+        profile = s.get(DeviceProfileRecord, (client_id, profile_id))
+        ids = (profile.user_id if profile is not None else None, user_id)
+        people = {uid: s.get(MembershipRecord, (uid, DEFAULT_HOME_ID)) for uid in ids if uid is not None}
+        return {uid: _reach_of(s, m) for uid, m in people.items() if m is not None}
+
+    seen = reaches(session)
+    for uid, reach in seen.items():
+        check(actor, ACTIONS[action_id], Resource(
+            "person", uid, owner=False, beyond=beyond(actor, reach)  # el perfil de un dueño no es su cuenta
+        ))
+    return lambda s: _lock_if_same(s, seen, lambda: reaches(s), "user_changed")
+
+
 @router.put("/devices/{client_id}/profiles/{profile_id}", status_code=status.HTTP_204_NO_CONTENT,
             dependencies=[gate("home.devices.profiles.link")])
 def link_device_profile(
@@ -1193,9 +1210,12 @@ def link_device_profile(
     actor: Actor = Depends(current_actor),
 ) -> None:
     _, decision, _ = _get_device_for(session, client_id, actor, "home.devices.profiles.link")
+    lock = _check_profile_people(
+        session, actor, "home.devices.profiles.link", client_id, profile_id, body.user_id
+    )
     try:  # el enlace vive en `tools_store`: la fila va en su transacción, solo si hay cambio
         tools_store.link_profile(
-            client_id, profile_id, body.user_id,
+            client_id, profile_id, body.user_id, lock=lock,
             on_change=lambda s: add_audit(
                 s, actor, decision, resource_type="device", resource_id=client_id
             ),
@@ -1217,8 +1237,9 @@ def delete_device_profile(
     actor: Actor = Depends(current_actor),
 ) -> None:
     _, decision, _ = _get_device_for(session, client_id, actor, "home.devices.profiles.delete")
+    lock = _check_profile_people(session, actor, "home.devices.profiles.delete", client_id, profile_id)
     if not tools_store.delete_profile(
-        client_id, profile_id,
+        client_id, profile_id, lock=lock,
         on_change=lambda s: add_audit(s, actor, decision, resource_type="device", resource_id=client_id),
     ):
         raise HTTPException(status_code=404, detail={"code": "profile_not_found"})
