@@ -64,3 +64,11 @@ def test_an_answer_it_cannot_read_is_not_closed():
     assert offers_only_allowed({"groups": [{"tools": [{"id": "ha_call"}]}]})
     for payload in ({}, {"groups": None}, {"groups": [{"tools": [{"id": "exec"}]}]}, {"groups": [{"tools": [{}]}]}):
         assert not offers_only_allowed(payload)
+
+
+def test_one_that_keeps_the_native_tools_of_another_backend_is_not_closed():
+    """Seen live with `clawd` (2026-12-26): without `fs.workspaceOnly` it still had Read, Write and Agent."""
+    entry = JOAN(json.loads(CREATE["raw"]))
+    assert is_closed(entry)
+    del entry["tools"]["fs"]
+    assert not is_closed(entry)

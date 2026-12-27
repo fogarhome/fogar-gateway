@@ -75,7 +75,8 @@ def test_a_new_person_gets_a_closed_agent_and_nothing_else(client, db_engine, oc
     assert oc.entries["joan"] == {
         "name": "Joan", "workspace": workspace, "model": "claude/uno",
         "tools": {"allow": ["web_search", "web_fetch", "tv_*", "ha_*", "reminder_*"],
-                  "deny": ["group:runtime", "group:fs", "terminal"], "elevated": {"enabled": False}},
+                  "deny": ["group:runtime", "group:fs", "terminal"], "elevated": {"enabled": False},
+                  "fs": {"workspaceOnly": True}},
         "subagents": {"allowAgents": []},
     }
     assert oc.entries["main"] == {"model": "claude/dos"}  # lo de los demás, intacto

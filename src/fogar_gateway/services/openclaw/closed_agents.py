@@ -18,6 +18,9 @@ _TOOLS: Final[dict[str, Any]] = {
     "allow": list(ALLOW),
     "deny": ["group:runtime", "group:fs", "terminal"],
     "elevated": {"enabled": False},
+    # Without it only `claude-cli` takes Claude Code's own tools (Read, Write, Agent…) away: another CLI
+    # backend, such as `clawd`, keeps them all whatever `allow` says.
+    "fs": {"workspaceOnly": True},
 }
 _SUBAGENTS: Final[dict[str, Any]] = {"allowAgents": []}
 _ISOLATION: Final[dict[str, Any]] = {
