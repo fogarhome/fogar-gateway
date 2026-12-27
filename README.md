@@ -195,7 +195,7 @@ A household device or the machine has no person: every `/me/vocabulary` route an
 | `/home/users` | GET | Personas del hogar: `id`, `username`, `display_name`, `role`, `agent` (el suyo; `null`, el de lo común), `allowed_agents` (los que puede usar; `null`, todos), `is_active`, `created_at`, `effective_agent`, `agent_shared` y `own_agent` (`{id, state, reason, model}` o `null`; `state` `pending`/`ready`, y `reason` dice por qué está parado) |
 | `/home/users` | POST | Alta: `{"username", "display_name", "password" (8+), "allowed_agents", "role"?, "agent"?}`. `allowed_agents` es obligatorio: una lista o `null` (todos); sin él, `422`. En su lugar, `"own_agent": {"id"?, "model"?}` le crea uno propio sin terminal, que nace `pending`. `409 username_taken`/`agent_name_taken`, `422 model_not_found` |
 | `/home/users/agent-models` | GET | Los modelos que OpenClaw ya usa y el de por defecto, para `own_agent` |
-| `/home/users/{id}/agent/retry` | POST | `202`: vuelve a intentar crear su agente propio o, si alguien lo abrió (`agent_changed`), lo vuelve a cerrar. `404 no_own_agent` |
+| `/home/users/{id}/agent/retry` | POST | `202`: vuelve a intentar crear su agente propio o, si ya no está cerrado (`agent_changed`: alguien lo abrió, o esta versión pide un límite más), lo vuelve a cerrar. `404 no_own_agent` |
 | `/home/users/{id}` | PATCH | `display_name`, `role`, `agent` (`null` vuelve al de lo común), `allowed_agents` (`null`, todos), `is_active`. Desactivar corta ya sus dispositivos |
 | `/home/users/{id}/password` | PUT | Contraseña nueva (`{"password"}`); las sesiones abiertas siguen |
 | `/home/users/{id}` | DELETE | Borra a la persona, sus dispositivos y sus conversaciones privadas del gateway (en OpenClaw quedan hasta que se limpie su agente) |
