@@ -3,6 +3,7 @@ import { onMounted, ref, shallowRef } from 'vue'
 import { errorCode } from '@/api/haControl'
 import { deleteProfile, getProfiles, linkProfile } from '@/api/tools'
 import type { DeviceProfile, UserRow } from '@/api/types'
+import { motivoDe } from '@/lib/roles'
 import { profileError } from '@/lib/tools'
 import FgBoton from './FgBoton.vue'
 
@@ -40,7 +41,7 @@ async function guardar(accion: () => Promise<void>): Promise<void> {
   try {
     await accion()
   } catch (e) {
-    error.value = profileError(errorCode(e))
+    error.value = motivoDe(e) ?? profileError(errorCode(e))
   } finally {
     await cargar()
     ocupado.value = false

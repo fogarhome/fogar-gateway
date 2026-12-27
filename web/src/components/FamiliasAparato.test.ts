@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { ApiError } from '@/api/http'
 import type { ToolFamily } from '@/api/types'
 import FamiliasAparato from './FamiliasAparato.vue'
 
@@ -65,6 +66,15 @@ describe('FamiliasAparato', () => {
     const el = await mount()
     expect(el.textContent).toContain('fue el primero')
     expect(botones(el)).toEqual(['Dársela a este aparato', 'Dejarla libre'])
+  })
+
+  it('si uno de los aparatos puede más que tú, lo dice', async () => {
+    getFamilies.mockResolvedValue([tv({})])
+    assignFamily.mockRejectedValue(new ApiError('forbidden', 403, 'beyond_you'))
+    const el = await mount()
+    el.querySelector('button')!.click()
+    await flush()
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain('Puede algo que tú no')
   })
 
   it('un fallo se dice con un texto fijo', async () => {

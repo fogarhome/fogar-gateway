@@ -2,6 +2,7 @@
 import { onMounted, ref, shallowRef } from 'vue'
 import { assignFamily, getFamilies } from '@/api/tools'
 import type { ToolFamily } from '@/api/types'
+import { motivoDe } from '@/lib/roles'
 import FgBoton from './FgBoton.vue'
 
 // Familias del hogar (`tv`, solo admins): qué aparato del hogar ofrece cada una al agente. La elige un
@@ -13,7 +14,7 @@ const emit = defineEmits<{ cambiada: [] }>()
 
 const familias = shallowRef<ToolFamily[]>([])
 const ocupado = ref(false)
-const error = ref(false) // textos fijos: nunca el mensaje del error
+const error = ref<string | null>(null) // textos fijos: nunca el mensaje del error
 const falloCarga = ref(false)
 
 async function cargar(): Promise<void> {
@@ -29,12 +30,12 @@ onMounted(() => void cargar())
 async function asignar(family: string, deviceId: string | null): Promise<void> {
   if (ocupado.value) return
   ocupado.value = true
-  error.value = false
+  error.value = null
   try {
     await assignFamily(family, deviceId)
     emit('cambiada')
-  } catch {
-    error.value = true
+  } catch (e) {
+    error.value = motivoDe(e) ?? 'No he podido guardarlo. Prueba otra vez.'
   } finally {
     await cargar()
     ocupado.value = false
@@ -62,7 +63,7 @@ function estado(f: ToolFamily): string {
       </li>
     </ul>
     <p v-if="falloCarga" class="fg-meta" role="alert">No he podido leer las familias. Prueba otra vez.</p>
-    <p v-if="error" class="fg-meta" role="alert">No he podido guardarlo. Prueba otra vez.</p>
+    <p v-if="error" class="fg-meta" role="alert">{{ error }}</p>
   </section>
 </template>
 

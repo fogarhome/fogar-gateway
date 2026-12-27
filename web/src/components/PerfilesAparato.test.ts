@@ -79,6 +79,15 @@ describe('PerfilesAparato', () => {
     expect(select(el).value).toBe('')
   })
 
+  it('si esa persona puede más que tú, lo dice', async () => {
+    linkProfile.mockRejectedValue(new ApiError('forbidden', 403, 'beyond_you'))
+    const el = await mount()
+    select(el).value = 'u1'
+    select(el).dispatchEvent(new Event('change'))
+    await flush()
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain('Puede algo que tú no')
+  })
+
   it('un perfil que desapareció se puede quitar; uno presente, no', async () => {
     getProfiles.mockResolvedValue([perfil({}), perfil({ id: 'netflix:viejo', label: 'Viejo', present: false })])
     const el = await mount()
