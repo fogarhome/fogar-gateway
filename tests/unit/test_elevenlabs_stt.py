@@ -54,6 +54,7 @@ class Rec:
         self.warnings: list = []
         self.states: list = []
         self.incomplete: list = []
+        self.settled: list = []  # how many transcriptions had come at each `on_settled`
 
     def callbacks(self) -> SttCallbacks:
         async def on_incomplete(reason):
@@ -68,10 +69,10 @@ class Rec:
         async def on_status(state, reason):
             self.statuses.append((state, reason))
 
-        async def noop(*_a):
-            return None
+        async def on_settled():
+            self.settled.append(len(self.events))
 
-        return SttCallbacks(on_tr, on_warn, on_status, on_incomplete)
+        return SttCallbacks(on_tr, on_warn, on_status, on_incomplete, on_settled=on_settled)
 
 
 async def start_fake(**kw) -> FakeElevenLabsStt:
@@ -422,6 +423,62 @@ async def test_gate_energy_forwards_only_speech_and_commits_on_segment_end(env):
     await wait_until(lambda: ("hablado", True) in rec.events, 3)
     assert fake.commits == 1
     assert fake.audio_bytes > 0
+
+
+async def test_no_speech_is_settled_at_end_without_an_upstream(env):
+    fake, _p, s, rec = await env(STT_AUDIO_GATE="energy")
+    for _ in range(5):
+        await s.send_audio(silence())
+    await s.send_end()
+    assert rec.settled == [0] and fake.connections == []
+
+
+async def test_silent_tail_is_settled_at_end_without_a_commit(env):
+    """The gate already committed the phrase and its final came: `send_end` has nothing to commit
+    and says at once that no final can come."""
+    fake, _p, s, rec = await env({"on_end": [("hablado", True)]}, STT_AUDIO_GATE="energy")
+    for _ in range(5):
+        await s.send_audio(frame())
+    for _ in range(17):  # > 1,5 s de silencio: la compuerta confirma
+        await s.send_audio(silence())
+    await wait_until(lambda: rec.settled == [1], 3)  # after the gate commit's final
+    await s.send_end()
+    assert rec.settled == [1, 1] and fake.commits == 1
+
+
+async def test_a_last_word_is_settled_only_after_its_final(env):
+    fake, _p, s, rec = await env(
+        {"on_end": [("sí", True)], "commit_delay_s": 0.3}, STT_AUDIO_GATE="energy"
+    )
+    for _ in range(2):
+        await s.send_audio(frame())
+    await s.send_end()
+    assert rec.settled == []  # the commit is in flight
+    await wait_until(lambda: rec.settled, 3)
+    assert rec.events == [("sí", True)] and rec.settled == [1]
+
+
+async def test_insufficient_audio_activity_answers_our_commit(env):
+    """The server's VAD committed the phrase (its final came on its own) and our commit of the
+    rest is answered with `insufficient_audio_activity`: that is the commit's answer. No empty
+    final is made up, and the idle close later is not a lost phrase."""
+    fake, _p, s, rec = await env({
+        "on_audio": [("hola", True)], "on_audio_after_bytes": 5 * 3200 + 1,
+        "commit_reply": "insufficient_audio_activity", "commit_delay_s": 0.2,
+    }, STT_AUDIO_GATE="energy", IDLE_CLOSE_S=0.6)
+    for _ in range(5):
+        await s.send_audio(frame())
+    await asyncio.sleep(0.4)  # the server's VAD commits after a silence
+    await s.send_audio(silence())  # still within the gate's hangover: forwarded
+    await wait_until(lambda: ("hola", True) in rec.events, 3)
+    await s.send_end()
+    await wait_until(lambda: fake.commits == 1)
+    assert rec.settled == []  # our commit waits for its answer (`commit_delay_s`)
+    await wait_until(lambda: rec.settled, 3)
+    assert rec.events == [("hola", True)]
+    await wait_until(lambda: fake.sockets_open == 0, 3)  # our idle close
+    await asyncio.sleep(0.1)
+    assert rec.incomplete == []
 
 
 async def test_counters_count_audio_seconds(env):

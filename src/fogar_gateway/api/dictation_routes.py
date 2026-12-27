@@ -11,7 +11,9 @@ quiere, lo envía con `POST /conversations/{id}/messages`.
 2. Audio en frames binarios (PCM float32 LE mono a 16 kHz, como `/ws/stream`) y
    `{"type": "end"}` al terminar la toma. Llegan `transcription_partial` y `transcription`.
 3. After `end`, close 1000 as soon as no phrase is left half-said: a final that arrived before
-   `end` is not repeated, and a take without speech closes 1000 with no `transcription`. No audio
+   `end` is not repeated, and a take without speech closes 1000 with no `transcription`. With
+   nothing half-said the route waits up to `SETTLE_S` in case the last audio still gives a final,
+   unless the STT says first that none can come (`on_settled`, ElevenLabs). No audio
    for `IDLE_S`, or past `MAX_S`, ends the take as `end` does. STT `off`, or a half-said phrase
    (with a partial, or with audio and no final if the session sends no partials) without its final
    in `FINAL_S`: 4901. An STT failure: 1011. If the STT reported lost or truncated text during
@@ -58,7 +60,9 @@ IDLE_S = 10.0  # sin audio: la toma termina
 # Una toma, como mucho. Fogar Desktop corta antes, a los 5 minutos (Sito, 2026-12-22).
 MAX_S = 310.0
 FINAL_S = 10.0  # tras `end`, lo que se espera a la final de una frase a medias
-SETTLE_S = 1.5  # tras `end` sin frase a medias: por si el último audio aún da una final
+# Tras `end` sin frase a medias: por si el último audio aún da una final (ElevenLabs lo acorta
+# con `on_settled` cuando ya no puede llegar ninguna).
+SETTLE_S = 1.5
 
 # Los dictados abiertos, uno por aparato: client_id → cierre con un código (`revoke`).
 _live: dict[str, Callable[[CloseFrame, str | None], None]] = {}
@@ -241,6 +245,12 @@ async def dictation(websocket: WebSocket) -> None:
         if answers_end and ended:
             final.set()
 
+    async def on_settled() -> None:
+        # Nothing sent can still bring a final (ElevenLabs): no need to wait SETTLE_S after `end`.
+        # A half-said phrase (`pending`) still waits for its final.
+        if ended and not pending:
+            final.set()
+
     async def on_incomplete(reason: str | None) -> None:
         nonlocal pending, heard, lost
         pending = False
@@ -270,6 +280,7 @@ async def dictation(websocket: WebSocket) -> None:
         callbacks=SttCallbacks(
             on_transcription=on_transcription, on_warning=ignore, on_status=ignore,
             on_incomplete=on_incomplete, on_applied=on_applied, on_server_ended=on_server_ended,
+            on_settled=on_settled,
         ),
     )
     run: asyncio.Task | None = None
@@ -301,7 +312,8 @@ async def dictation(websocket: WebSocket) -> None:
         ended = True
         await session.send_end()
         # Con una frase a medias se espera su final; sin ella, solo un momento por si el último
-        # audio (sin parcial aún) da una. Una final de antes de `end` no se repite. Sin parciales
+        # audio (sin parcial aún) da una, salvo que la sesión diga antes que no queda nada por
+        # contestar (`on_settled`). Una final de antes de `end` no se repite. Sin parciales
         # (fogar), el audio sin final es la frase a medias: fogar contesta cada `end` con una final.
         expect = pending or (not session.partials and heard)
         try:
