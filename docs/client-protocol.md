@@ -1650,7 +1650,7 @@ Por el `/events` de cada aparato (§16) llegan, **solo si ese aparato tiene `hom
 ```
 
 - `device` es el aparato tal cual lo da `GET /home/devices/{id}` (nunca su clave: la huella `key_fp`).
-- **`scopes` y `effective_scopes`:** `scopes` son los permisos guardados y los que cambia `PATCH` (la lista entera); `effective_scopes`, los que valen hoy, porque el rol de su persona puede dejar menos. Enseña los segundos y edita los primeros: si devuelves en el `PATCH` los efectivos, se pierden los demás. Solo lectura; no miran si el aparato o su persona están desactivados.
+- **`scopes` y `effective_scopes`:** `scopes` son los permisos guardados y los que cambia `PATCH` (la lista entera); `effective_scopes`, los que valen hoy, porque el rol de su persona puede dejar menos. Enseña los segundos y edita los primeros: si devuelves en el `PATCH` los efectivos, se pierden los demás. Solo lectura; no miran si el aparato o su persona están desactivados. Cambian sin evento cuando cambia el rol de su persona o lo que ese rol permite: para verlo, vuelve a pedir `GET /home/devices`.
 - Un `device_updated` no llega por un cambio de clave de un administrador (`rotate-key`) ni por cambios de su persona.
 - El propio `/events` del aparato cuenta como conexión: al abrirlo puede llegarle su propio `device_connected`.
 - Los permisos que se miran son los del aparato al abrir su stream (cada ~25 s); un cambio del aparato en `/home/devices` le corta el stream al momento.
