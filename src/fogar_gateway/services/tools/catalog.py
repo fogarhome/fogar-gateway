@@ -189,28 +189,65 @@ def _compact_len(value: object) -> int:
     return len(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
 
 
-_REF_KEYS = ("$ref", "$dynamicRef")
-_NAME_MAPS = ("properties", "patternProperties", "$defs", "definitions")
+# A device's schema is validated on the event loop for every call, with up to `MAX_ARGS_BYTES` of
+# arguments: only keywords whose cost is linear and small are allowed (no `$ref`, no regex, no
+# pairwise `uniqueItems`, no nested combinators), with caps on what each node checks. Anything else
+# is `unsupported_keyword`. Gateway-made schemas (the `ha` family, reminders) are not checked here.
+_ANNOTATIONS = frozenset({
+    "description", "title", "default", "examples", "$schema", "$comment", "format", "deprecated",
+    "readOnly", "writeOnly",
+})
+_SCALAR = frozenset({
+    "type", "enum", "const", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
+    "minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties",
+}) | _ANNOTATIONS
+_KEYWORDS = _SCALAR | {
+    "properties", "required", "additionalProperties", "items", "prefixItems", "anyOf",
+    "propertyNames",
+}
+_CHILD = ("items", "additionalProperties")  # each matches any number of argument values
+MAX_SCHEMA_DEPTH = 6
+MAX_NODE_ITEMS = 32  # properties, required, enum and prefixItems of one node
+MAX_ANY_OF = 4
 
 
-def _has_remote_ref(node: object) -> bool:
-    """True si algún `$ref`/`$dynamicRef` (palabra clave, no nombre de propiedad) no es local."""
-    if isinstance(node, dict):
-        for key in _REF_KEYS:
-            ref = node.get(key)
-            if ref is not None and not (isinstance(ref, str) and ref.startswith("#")):
-                return True
-        for k, v in node.items():
-            if k in _NAME_MAPS and isinstance(v, dict):
-                # las claves de estos mapas son nombres; sus valores sí son esquemas
-                if any(_has_remote_ref(sub) for sub in v.values()):
-                    return True
-            elif _has_remote_ref(v):
-                return True
+def _scalar(value: object) -> bool:
+    return value is None or isinstance(value, str | int | float | bool)
+
+
+def _schema_ok(node: object, depth: int = 0, repeated: bool = False, leaf: bool = False) -> bool:
+    """`repeated`: under `items`/`additionalProperties`, where a node checks many values; `leaf`:
+    inside `anyOf` or `propertyNames`, where only `_SCALAR` keywords are allowed."""
+    if isinstance(node, bool):
+        return True
+    if not isinstance(node, dict) or depth >= MAX_SCHEMA_DEPTH:
         return False
-    if isinstance(node, list):
-        return any(_has_remote_ref(v) for v in node)
-    return False
+    if not node.keys() <= (_SCALAR if leaf else _KEYWORDS):
+        return False
+    lists = [node.get(k, []) for k in ("properties", "required", "enum", "prefixItems")]
+    if any(not isinstance(v, dict | list) or len(v) > MAX_NODE_ITEMS for v in lists):
+        return False
+    if not all(_scalar(v) for v in node.get("enum", [])) or not _scalar(node.get("const")):
+        return False
+    subs = list(node["properties"].values()) if isinstance(node.get("properties"), dict) else []
+    subs += node.get("prefixItems", [])
+    if not all(_schema_ok(v, depth + 1, repeated) for v in subs):
+        return False
+    if not all(_schema_ok(node[k], depth + 1, True) for k in _CHILD if k in node):
+        return False
+    if "propertyNames" in node and not _schema_ok(node["propertyNames"], depth + 1, True, True):
+        return False
+    if "anyOf" in node:
+        branches = node["anyOf"]
+        if (
+            repeated
+            or not node.keys() <= _SCALAR | {"anyOf"}  # only beside a value's keywords (`nullable`)
+            or not isinstance(branches, list)
+            or not 1 <= len(branches) <= MAX_ANY_OF
+        ):
+            return False
+        return all(_schema_ok(b, depth + 1, repeated, True) for b in branches)
+    return True
 
 
 def _check_schema(schema: object, field: str) -> dict[str, Any]:
@@ -222,12 +259,12 @@ def _check_schema(schema: object, field: str) -> dict[str, Any]:
         raise CatalogInvalid(field, "invalid_schema") from None
     if size > MAX_SCHEMA_BYTES:
         raise CatalogInvalid(field, "too_large")
-    if _has_remote_ref(schema):
-        raise CatalogInvalid(field, "remote_ref")
     try:
         Draft202012Validator.check_schema(schema)
     except Exception:  # noqa: BLE001 — frontera: el esquema viene del aparato; cualquier fallo es «inválido»
         raise CatalogInvalid(field, "invalid_schema") from None
+    if not _schema_ok(schema):
+        raise CatalogInvalid(field, "unsupported_keyword")
     return schema
 
 
