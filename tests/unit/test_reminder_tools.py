@@ -251,3 +251,47 @@ def test_a_role_with_only_the_chat_may_use_them_and_one_with_only_the_house_may_
             assert decide(ANA, provider, tool, actor).effect == effect
         house = replace(provider, family="ha")  # la casa sigue pidiendo su permiso
         assert decide(ANA, house, tool, actor).effect == "deny"
+
+
+ORDER = {"kind": "order", "name": "Correo", "text": "mira el correo", "every_h": 6}
+
+
+async def test_the_agent_sets_changes_and_pauses_an_order_and_sees_what_it_chose(service):
+    made = await rt.set_reminder(service, call({**ORDER, "options": {"voice": "short"}}))
+    assert made["options"] == {
+        "notify": "always", "voice": "short", "card": "auto", "permission": "wait", "chat": "same",
+    }
+    assert (made["name"], made["every_h"], made["status"]) == ("Correo", 6, "active")
+    changed = await rt.set_reminder(
+        service, call({"kind": "order", "id": made["id"], "options": {"notify": "news"}, "paused": True}))
+    assert changed["options"]["voice"] == "short" and changed["options"]["notify"] == "news"
+    assert changed["status"] == "paused"
+    assert [r["id"] for r in (await rt.list_reminders(service, call({})))["reminders"]] == [made["id"]]
+    for args, conversation, code in (
+        ({"kind": "order", "id": made["id"], "name": "x"}, BEA, "automation_not_found"),
+        ({"kind": "reminder", "id": made["id"], "text": "x"}, ANA, "invalid_automation"),
+        # Otro agente de la misma persona no reescribe lo que este hará solo.
+        ({"kind": "order", "id": made["id"], "text": "x"}, replace(ANA, agent="otro"), "automation_not_found"),
+        (ORDER, HOUSE, "private_only"),
+    ):
+        with pytest.raises(ToolFailure, match=code):
+            await rt.set_reminder(service, call(args, conversation))
+    assert await rt.cancel_reminder(service, call({"id": made["id"]})) == {"ok": True}
+
+
+async def test_while_an_order_runs_the_agent_makes_and_cancels_nothing(service):
+    made = await rt.set_reminder(service, call(ORDER))
+    service.busy_chats.add(ANA.id)
+    for run in (rt.set_reminder(service, call({"kind": "timer", "in_s": 60}, call_id="t2")),
+                rt.cancel_reminder(service, call({"id": made["id"]}))):
+        with pytest.raises(ToolFailure, match="not_during_an_order"):
+            await run
+    assert len((await rt.list_reminders(service, call({})))["reminders"]) == 1
+    service.busy_chats.clear()
+    assert await rt.cancel_reminder(service, call({"id": made["id"]})) == {"ok": True}
+
+
+def test_the_schema_refuses_an_option_that_does_not_exist():
+    assert validate_args(rt.SET.input_schema, {**ORDER, "options": {"voice": "full"}})
+    for options in ({"voice": "loud"}, {"permissions": "all"}):
+        assert not validate_args(rt.SET.input_schema, {**ORDER, "options": options})

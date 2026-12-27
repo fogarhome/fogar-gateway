@@ -502,6 +502,25 @@ async def test_known_survives_a_drop_and_an_error(env):
         await link.aclose()
 
 
+async def test_catalog_sent_waits_for_the_hello_after_a_drop(env):
+    orch, _, catalog, _, _, link = env
+    catalog.put(client(), DeviceCatalog("tv", (spec("tv_netflix"),), ()), 0.0)
+    link.start()
+    try:
+        await until(lambda: len(orch.catalogs) == 1)
+        for _ in range(2):
+            orch.polls.put_nowait(OrchestratorRequestError("orchestrator_unavailable"))
+        await until(lambda: link.state()["status"] == "unknown")
+        waiting = asyncio.create_task(link.catalog_sent())
+        await asyncio.sleep(0.05)
+        assert not waiting.done()
+        link.on_reconnected()
+        await asyncio.wait_for(waiting, 2)
+        assert len(orch.catalogs) == 2
+    finally:
+        await link.aclose()
+
+
 async def test_catalog_coalesced(env):
     orch, _, catalog, _, _, link = env
     link.start()

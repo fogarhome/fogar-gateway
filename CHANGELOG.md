@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.32.0](https://github.com/fogarhome/fogar-gateway/compare/v5.31.1...v5.32.0) (2026-12-27)
+
+### Features
+
+* **automations:** encargos programados al agente ([#637](https://github.com/fogarhome/fogar-gateway/issues/637)) ([1646c49](https://github.com/fogarhome/fogar-gateway/commit/1646c49c381bd3b05d627b77ab7e32e751c1e6e1)), references [#636](https://github.com/fogarhome/fogar-gateway/issues/636)
+
 ## [5.31.1](https://github.com/fogarhome/fogar-gateway/compare/v5.31.0...v5.31.1) (2026-12-27)
 
 ### Bug Fixes

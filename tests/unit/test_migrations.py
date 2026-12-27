@@ -639,7 +639,7 @@ def test_migration_vocabulary(tmp_path, monkeypatch):
 
     _point_at(monkeypatch, tmp_path / "vocabulary.db")
     cfg = database._alembic_config()
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f00013"]
+    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f00014"]
     command.upgrade(cfg, "50a0e1f0000a")
     engine = database.get_engine()
     new = {"vocabulary_terms", "vocabulary_replacements"}
@@ -838,3 +838,63 @@ def test_migration_adds_automations(tmp_path, monkeypatch):
             assert c.execute(text("SELECT COUNT(*) FROM automations")).scalar() == 0
     finally:
         database.dispose_engine()
+
+
+def test_migration_orders_keeps_the_reminders_and_notices_there_are(tmp_path, monkeypatch):
+    """Subir y bajar rehace `automations` y `notices`: lo que ya había sigue igual y enlazado; bajar solo
+    quita los encargos."""
+    from alembic import command
+    from sqlalchemy import text
+    from sqlalchemy.exc import IntegrityError
+
+    _point_at(monkeypatch, tmp_path / "orders.db")
+    cfg = database._alembic_config()
+    command.upgrade(cfg, "50a0e1f00013")
+    engine = database.get_engine()
+
+    def automation(c, id, kind, status="active"):
+        c.execute(text(
+            "INSERT INTO automations (id, home_id, kind, text, days, next_at, status, request_key, created_at)"
+            f" VALUES ('{id}', 'home', '{kind}', 'x', 'mon', '2026-12-26', '{status}', '{id}', '2026-12-26')"
+        ))
+
+    def notice(c, id, automation_id, kind):
+        c.execute(text(
+            "INSERT INTO notices (id, home_id, automation_id, kind, text, due_at, created_at"
+            f"{', sticky' if kind == 'order' else ''}) VALUES ('{id}', 'home', '{automation_id}', '{kind}',"
+            f" 'x', '2026-12-26', '2026-12-26'{', 0' if kind == 'order' else ''})"
+        ))
+
+    with engine.begin() as c:
+        automation(c, "a1", "reminder")
+        notice(c, "n1", "a1", "reminder")
+    old_a, old_n = "id, kind, text, days, next_at, status, request_key", "id, automation_id, kind, text, due_at"
+
+    def kept():
+        with engine.connect() as c:
+            assert c.execute(text("PRAGMA foreign_key_check")).all() == []
+            return (
+                c.execute(text(f"SELECT {old_a} FROM automations")).all(),
+                c.execute(text(f"SELECT {old_n} FROM notices")).all(),
+            )
+
+    before = kept()
+    database.run_migrations()
+    assert kept() == before
+    with engine.connect() as c:
+        assert c.execute(text("SELECT sticky, outcome FROM notices")).all() == [(0, None)]
+        indexes = {i["name"] for i in inspect(c).get_indexes("automations")}
+        assert "ix_automations_status_next_at" in indexes
+    with engine.begin() as c:
+        automation(c, "o1", "order", "paused")
+        notice(c, "n2", "o1", "order")
+    with pytest.raises(IntegrityError), engine.begin() as c:
+        automation(c, "z", "otra")
+    command.downgrade(cfg, "50a0e1f00013")
+    assert kept() == before
+    with engine.connect() as c:
+        assert "automation_runs" not in inspect(c).get_table_names()
+    with pytest.raises(IntegrityError), engine.begin() as c:
+        automation(c, "o2", "order")
+    database.run_migrations()
+    assert kept() == before

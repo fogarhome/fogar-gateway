@@ -170,6 +170,9 @@ class NoticeSpeaker:
         logger.info("notices: dicho client_id=%s id=%s heard=%s", client_id, notice.id, ok)
         # shortcut: en un aparato que no declara `notices`, decirlo con la sala vacía lo deja visto;
         # se quita cuando todos los declaren.
+        if ok and notice.kind == "order":  # se dijo, pero sigue sin ver hasta que lo atiendan
+            await self._automations.said(notice.id)
+            return True
         if not ok or not await self._automations.mark_seen(
             _viewer(session), notice.id, user_id=session.client.user_id, client_id=client_id
         ):

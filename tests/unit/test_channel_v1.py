@@ -96,9 +96,10 @@ async def test_v1_gives_up_with_turn_timeout_if_the_channel_never_calms(monkeypa
     orchestrator = _Orchestrator()
     hub, channel, _, _ = _channel(orchestrator)
     channel.open_turn("user", by_client_id="tv", by_name="TV")  # a turn that never ends
-    outcome = await asyncio.wait_for(_v1(channel), 2)
+    sending = []
+    outcome = await asyncio.wait_for(_v1(channel, on_sending=lambda: sending.append(1)), 2)
     assert outcome.error == "turn_timeout"
-    assert orchestrator.sent == 0
+    assert orchestrator.sent == 0 and sending == []  # quien llama sabe que no salió nada
     assert not channel._lock.locked() and channel._senders == 0
     await hub.aclose(1.0)
 
