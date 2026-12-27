@@ -267,6 +267,12 @@ class ToolCalls:
             and self._take_grant is not None
         ):
             approver = await self._take_grant(call.session_key, call.tool_call_id, call.tool)
+            if approver is not None:
+                try:  # con lo que puede ahora, no con lo que podía al aprobar
+                    approver = await asyncio.to_thread(store.actor_now, approver)
+                except Exception as e:  # noqa: BLE001 — frontera con la BD: sin saber quién es hoy, no vale
+                    logger.warning("tools: quien aprobó no disponible: %s", describe_error(e))
+                    approver = None
         try:
             result, provider, decision = await self._run(
                 call, conversation, approver or actor, audience_actor=actor,

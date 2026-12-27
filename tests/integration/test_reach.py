@@ -294,3 +294,29 @@ def test_families_and_profiles_notice_a_change_after_deciding(client, db_engine,
     }[what]()
     assert (r.status_code, r.json()["detail"]) == (409, "device_changed" if what == "familia" else "user_changed")
     assert _stored(db_engine) == ("sala", before)
+
+
+def test_a_device_shows_what_it_may_do_today_and_keeps_what_it_asked_for(client, db_engine, world, monkeypatch):  # noqa: F811
+    """#614: `scopes` es lo guardado; `effective_scopes`, lo que deja hoy el rol de su persona."""
+    published = []
+    monkeypatch.setattr(home_routes.device_feed, "publish", lambda app, data, personal: published.append(data))
+    with Session(db_engine) as s:  # Ana es miembro, y su aparato pidió administrar
+        s.get_one(ClientRecord, "ana").scopes = json.dumps(["conversations:write", "home:admin"])
+        s.commit()
+
+    def ana():
+        listed = {d["id"]: d for d in client.get("/home/devices", headers=world.sito).json()}["ana"]
+        one = client.get("/home/devices/ana", headers=world.sito).json()
+        assert one["effective_scopes"] == listed["effective_scopes"]
+        return one
+
+    device = ana()
+    assert "home:admin" in device["scopes"]
+    assert device["effective_scopes"] == ["conversations:read", "conversations:write"]
+    r = client.patch("/home/devices/ana", json={"name": "Móvil"}, headers=world.sito)
+    assert r.json()["scopes"] == device["scopes"] and r.json()["effective_scopes"] == device["effective_scopes"]
+    assert published[-1]["device"]["effective_scopes"] == device["effective_scopes"]
+    assert client.patch(f"/home/users/{world.ids['ana']}", json={"role": "admin"}, headers=world.sito).status_code == 200
+    assert "home:admin" in ana()["effective_scopes"]
+    salon = client.get("/home/devices/salon", headers=world.sito).json()
+    assert salon["user_id"] is None and "conversations:write" in salon["effective_scopes"]

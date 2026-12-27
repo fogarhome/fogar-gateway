@@ -151,7 +151,7 @@ A household device or the machine has no person: every `/me/vocabulary` route an
 | `/system/services/transcriber` | GET | Estado del proveedor STT activo (`provider`; con fogar, reachability en vivo; con ElevenLabs, salud cacheada + `counters`) |
 | `/system/services/tts` | GET | Estado del proveedor TTS activo (`provider`, breaker, último error; con ElevenLabs, `counters`) |
 | `/system/speech` | GET | Proveedores de voz activos (`stt`, `tts`) y puerta de audio efectiva |
-| `/home/devices` | GET | Lista clientes (sin `client_key`; la huella `key_fp`), con `user_id` (`null` = del hogar), `capabilities` y `last_seen_at`. Un inicio de sesión también es un cliente |
+| `/home/devices` | GET | Lista clientes (sin `client_key`; la huella `key_fp`), con `user_id` (`null` = del hogar), `capabilities`, `last_seen_at`, los permisos guardados (`scopes`) y los que valen hoy (`effective_scopes`). Un inicio de sesión también es un cliente |
 | `/home/devices` | POST | Crear cliente; la respuesta trae su `client_key`, la única vez que se ve (se genera, o se importa una existente de ≥ 32 caracteres). `scopes` (por defecto `conversations:write`; un aparato del hogar como mucho `home:read` y `home:control`, si no `422 scope_not_allowed`); `PATCH` los cambia (a uno personal solo se le pueden quitar) |
 | `/home/devices/{id}` | GET | Detalle de un cliente |
 | `/home/devices/{id}` | PATCH | Actualizar cliente (campos parciales) |

@@ -122,8 +122,10 @@ export interface ClientResponse {
   created_at: string
   /** 4.0: `null`, un aparato del hogar (emparejado); con valor, la sesión de esa persona. */
   user_id?: string | null
-  /** Los permisos concedidos (guardados); lo efectivo lo recorta el gateway. */
+  /** Los permisos guardados: los que edita el PATCH. */
   scopes?: string[]
+  /** Los que valen hoy: el rol de su persona puede dejar menos. */
+  effective_scopes?: string[]
   /** Lo que sabe hacer (lo manda el propio aparato); solo se enseña. */
   capabilities?: string[] | null
   last_seen_at?: string | null

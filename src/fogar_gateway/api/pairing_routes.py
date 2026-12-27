@@ -328,7 +328,7 @@ def pair(
         from_thread.run_sync(partial(device_retired, request.app, old_id, personal=False))
     publish_device(  # #473
         request.app, "device_updated" if back and not was_retired else "device_added",
-        device_view(request.app, record),
+        device_view(request.app, session, record),
     )
     return {
         "client_id": record.id,
