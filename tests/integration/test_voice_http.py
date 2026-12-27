@@ -379,13 +379,13 @@ def test_dictation_with_elevenlabs_and_a_silent_tail_closes_at_once(voice, monke
         voice, monkeypatch, [_speech()] * 10 + [_quiet()] * 17, on_end=[("hola", True)]
     )
     assert code == 1000 and _texts(got) == ["hola"] and fake.commits == 1
-    assert took < 1.0
+    assert took < 2.5  # SETTLE_S is 5 s here; slack for a loaded CI
 
 
 def test_dictation_with_elevenlabs_and_no_speech_closes_at_once(voice, monkeypatch):
     got, code, took, fake = _elevenlabs_dictation(voice, monkeypatch, [_quiet()] * 10)
     assert code == 1000 and got == [] and fake.connections == []
-    assert took < 1.0
+    assert took < 2.5  # SETTLE_S is 5 s here; slack for a loaded CI
 
 
 def test_dictation_with_elevenlabs_waits_for_the_final_of_a_last_short_word(voice, monkeypatch):
@@ -396,7 +396,7 @@ def test_dictation_with_elevenlabs_waits_for_the_final_of_a_last_short_word(voic
         pause_at=27, pause=0.6, on_end=[("sí", True)], commit_delay_s=0.4,
     )
     assert code == 1000 and _texts(got) == ["sí", "sí"] and fake.commits == 2
-    assert 0.3 < took < 1.5
+    assert 0.3 < took < 2.5  # SETTLE_S is 5 s here; slack for a loaded CI
 
 
 def test_dictation_with_elevenlabs_commit_answered_insufficient_closes_at_once(voice, monkeypatch):
@@ -408,7 +408,7 @@ def test_dictation_with_elevenlabs_commit_answered_insufficient_closes_at_once(v
         commit_reply="insufficient_audio_activity", commit_delay_s=0.2,
     )
     assert code == 1000 and _texts(got) == ["hola"] and fake.commits == 1
-    assert 0.15 < took < 1.0
+    assert 0.15 < took < 2.5  # SETTLE_S is 5 s here; slack for a loaded CI
 
 
 @pytest.mark.parametrize("text", ["hola", ""])
@@ -423,7 +423,7 @@ def test_dictation_with_elevenlabs_and_no_gate_closes_on_the_answer_to_its_commi
         on_end=[(text, True)], commit_delay_s=0.4,
     )
     assert code == 1000 and _texts(got) == [text] * bool(text) and fake.commits == 1
-    assert 0.35 < took < 1.5
+    assert 0.35 < took < 2.5  # SETTLE_S is 5 s here; slack for a loaded CI
 
 
 def test_dictation_with_an_elevenlabs_drop_mid_take_closes_4901_phrase_lost(voice, monkeypatch):

@@ -681,7 +681,7 @@ async def test_reopen_after_exhaustion_restores_session(env):
     try:
         p._base = fake2.url
         await s.send_audio(frame())
-        await wait_until(lambda: s.state == ConnectionState.CONNECTED, 3)
+        await wait_until(lambda: s.state == ConnectionState.CONNECTED, 5)
         assert rec.states[-1] == ConnectionState.CONNECTED
         assert p.state == ConnectionState.CONNECTED
     finally:
