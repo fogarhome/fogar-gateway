@@ -1650,6 +1650,7 @@ Por el `/events` de cada aparato (§16) llegan, **solo si ese aparato tiene `hom
 ```
 
 - `device` es el aparato tal cual lo da `GET /home/devices/{id}` (nunca su clave: la huella `key_fp`).
+- **`scopes` y `effective_scopes`:** `scopes` son los permisos guardados y los que cambia `PATCH` (la lista entera); `effective_scopes`, los que valen hoy, porque el rol de su persona puede dejar menos. Enseña los segundos y edita los primeros: si devuelves en el `PATCH` los efectivos, se pierden los demás. Solo lectura; no miran si el aparato o su persona están desactivados. Cambian sin evento cuando cambia el rol de su persona o lo que ese rol permite: para verlo, vuelve a pedir `GET /home/devices`.
 - Un `device_updated` no llega por un cambio de clave de un administrador (`rotate-key`) ni por cambios de su persona.
 - El propio `/events` del aparato cuenta como conexión: al abrirlo puede llegarle su propio `device_connected`.
 - Los permisos que se miran son los del aparato al abrir su stream (cada ~25 s); un cambio del aparato en `/home/devices` le corta el stream al momento.
@@ -1795,7 +1796,7 @@ La tabla es una constante del gateway (`TOOL_FLOORS`). Una herramienta nueva se 
 
 **El agente tiene un techo: `operate`.** El gateway decide cada llamada con `authorize` y un actor del canal `agent`: `read` y `operate` se sirven; `manage` **nunca** (`not_allowed`, y la fila de auditoría con `agent_ceiling`), tampoco a un owner en su conversación privada.
 
-**`sensitive`, solo con aprobación humana (plugin Fogar ≥ 0.5.0).** The gateway sends `sensitive` tools to the plugin only if its `fogar.hello` lists `capabilities: ["sensitive_approval"]`. Before one runs, the plugin asks OpenClaw for a native approval (`severity: critical`, the tool's name and description, never its arguments), which reaches the chat as a high-risk approval (§20): an admin or owner with `home:admin` answers. Approving it grants **that one call** (its `toolCallId`, within 60 s, once): the gateway runs it **as whoever approved it** (audited with their name and `tools.call.sensitive`), with the conversation's audience. Approved in OpenClaw's Control UI instead, it runs as the machine (`system`, trace `openclaw-approval`): an OpenClaw operator is root for Fogar. A `sensitive` call with no approval behind it (an older plugin, a skipped hook) is refused with `not_approved`.
+**`sensitive`, solo con aprobación humana (plugin Fogar ≥ 0.5.0).** The gateway sends `sensitive` tools to the plugin only if its `fogar.hello` lists `capabilities: ["sensitive_approval"]`. Before one runs, the plugin asks OpenClaw for a native approval (`severity: critical`, the tool's name and description, never its arguments), which reaches the chat as a high-risk approval (§20): an admin or owner with `home:admin` answers. Approving it grants **that one call** (its `toolCallId`, within 30 s, once): the gateway runs it **as whoever approved it**, with the role and scopes they have when it runs (audited with their name and `tools.call.sensitive`), with the conversation's audience. Approved in OpenClaw's Control UI instead, it runs as the machine (`system`, trace `openclaw-approval`): an OpenClaw operator is root for Fogar. A `sensitive` call with no approval behind it (an older plugin, a skipped hook) is refused with `not_approved`.
 
 The actor is **who is speaking**, not the device that provides the tool: in a household conversation, a call with no open turn (a scheduled task) or from a run other than the open turn's is `unknown` (member); in a private one with a turn, its owner with the role **they have right now**, and at most what the scopes of the device that started the turn allow. The visibility rules below still apply.
 
@@ -1872,7 +1873,7 @@ El plugin devuelve al agente, como texto JSON, `{"ok": true, "result": …}` o `
 | `error` | Cuándo |
 |---|---|
 | `not_allowed` | Los permisos no lo dejan: conversación desconocida, herramienta `confirm` o desactivada por un admin, otro hogar, aparato personal de otra persona, herramienta `manage` (techo del agente), quien aprobó una `sensitive` sin el nivel para ello, o un aparato que ya no está activo o no tiene `tools:provide` |
-| `not_approved` | A `sensitive` tool with no approval in Fogar behind that very call |
+| `not_approved` | A `sensitive` tool with no approval in Fogar behind that very call, or approved by someone who can no longer enter (whoever approved is read again when it runs; with a lower role, `not_allowed`) |
 | `device_offline` | Ningún aparato conectado la ofrece (o no volvió en los 3 s de la gracia) |
 | `invalid_args` | Los argumentos no cumplen el `input_schema` (o no son un objeto, o pasan de 64 KiB) |
 | `device_busy` | El aparato ya tiene 8 llamadas en vuelo |

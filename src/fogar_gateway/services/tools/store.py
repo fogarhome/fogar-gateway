@@ -4,6 +4,7 @@ los perfiles personales. Todo síncrono sobre `get_engine()`; las rutas lo llama
 son de la casa y nunca van a un log a INFO o más."""
 
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
@@ -101,6 +102,27 @@ def turn_identity(
             )
         role: Role = membership.role if membership.role in ADMIN_ROLES else MEMBER
         return role, scopes
+
+
+def actor_now(who: Actor) -> Actor | None:
+    """`who` (quien aprobó hace un momento) con el rol y los permisos de AHORA; la máquina, tal cual. None
+    si su aparato o su persona ya no pueden entrar."""
+    if who.kind == "system":
+        return who
+    with Session(get_engine()) as s:
+        device = s.get(ClientRecord, who.device_id)
+        if device is None or not device.is_active or device.user_id != who.user_id:
+            return None
+        if who.user_id is None:
+            return replace(who, scopes=effective_scopes(device, None, None))
+        user, membership = s.get(UserRecord, who.user_id), s.get(MembershipRecord, (who.user_id, device.home_id))
+        if user is None or not user.is_active or membership is None:
+            return None
+        return replace(
+            who, role=membership.role if membership.role in ADMIN_ROLES else MEMBER,
+            scopes=effective_scopes(device, membership, custom_permissions(s, membership)),
+            actions=custom_actions(s, membership),
+        )
 
 
 def speaker_actions(home_id: str, owner_user_id: str | None, origin_client_id: str | None) -> frozenset[str] | None:

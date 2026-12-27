@@ -120,7 +120,7 @@ from fogar_gateway.services.personal_agents import (
     reserve,
 )
 from fogar_gateway.services.reconnection import describe_error
-from fogar_gateway.services.roles import permissions_of
+from fogar_gateway.services.roles import custom_permissions, permissions_of
 from fogar_gateway.services.schedule import is_timezone
 from fogar_gateway.services.scopes import (
     ADMIN,
@@ -920,14 +920,21 @@ def list_clients(
     records = [r for r in records if personal_ok or r.user_id is None]
     # #473: quién está conectado ahora, leído en el event loop (la presencia vive allí).
     live = from_thread.run_sync(device_feed.presence_snapshot, request.app)
-    return [device_feed.with_presence(ClientResponse.from_record(r), live.get(r.id)) for r in records]
+    return [_device_view(session, r, live.get(r.id)) for r in records]
 
 
-def device_view(app: FastAPI, rec: ClientRecord) -> ClientResponse:
+def _device_view(session: Session, rec: ClientRecord, since: datetime | None) -> ClientResponse:
+    view = device_feed.with_presence(ClientResponse.from_record(rec), since)
+    membership = session.get(MembershipRecord, (rec.user_id, rec.home_id)) if rec.user_id else None
+    view.effective_scopes = to_list(effective_scopes(rec, membership, custom_permissions(session, membership)))
+    return view
+
+
+def device_view(app: FastAPI, session: Session, rec: ClientRecord) -> ClientResponse:
     """`GET /home/devices/{id}` de este aparato, con su conexión de ahora (#473). Desde una ruta
     síncrona (lee la presencia en el event loop)."""
     since = from_thread.run_sync(device_feed.presence_of, app, rec.id)
-    return device_feed.with_presence(ClientResponse.from_record(rec), since)
+    return _device_view(session, rec, since)
 
 
 def publish_device(app: FastAPI, kind: Literal["device_added", "device_updated"], view: ClientResponse) -> None:
@@ -1031,7 +1038,7 @@ def create_client(
             detail=_scopes_delta(frozenset(), normalize_scopes(json.loads(r.scopes))),
         ),
     )
-    view = device_view(request.app, record)
+    view = device_view(request.app, session, record)
     publish_device(request.app, "device_added", view)
     return ClientWithKey(**view.model_dump(), client_key=key)
 
@@ -1054,7 +1061,7 @@ def get_client(
         from_thread.run(
             partial(audit, actor, decision, resource_type="device", resource_id=client_id)
         )
-    view = device_view(request.app, rec)
+    view = device_view(request.app, session, rec)
     view.tools = _tools_of(request.app, client_id)
     return view
 
@@ -1309,7 +1316,7 @@ def update_client(
     # reconectar (con `resync`): sus adaptadores no se recalculan en caliente.
     cut = close_client_sessions if patch.get("is_active") is False else close_client_events
     from_thread.run_sync(cut, request.app, client_id)  # ruta síncrona: el corte, en el loop
-    view = device_view(request.app, rec)
+    view = device_view(request.app, session, rec)
     publish_device(request.app, "device_updated", view)
     return view
 
@@ -1459,4 +1466,4 @@ def rotate_client_key(
         ) from None
     session.refresh(rec)
     from_thread.run_sync(close_client_sessions, request.app, client_id)  # la clave vieja ya no vale
-    return ClientWithKey(**device_view(request.app, rec).model_dump(), client_key=key)
+    return ClientWithKey(**device_view(request.app, session, rec).model_dump(), client_key=key)
