@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.32.3](https://github.com/fogarhome/fogar-gateway/compare/v5.32.2...v5.32.3) (2026-12-27)
+
+### Bug Fixes
+
+* **authz:** quien aprueba y los aparatos, con los permisos de hoy ([#641](https://github.com/fogarhome/fogar-gateway/issues/641)) ([90a17f1](https://github.com/fogarhome/fogar-gateway/commit/90a17f118d1624186d35f5009576ca8eb0952131)), closes [#613](https://github.com/fogarhome/fogar-gateway/issues/613) [#614](https://github.com/fogarhome/fogar-gateway/issues/614), references [#613](https://github.com/fogarhome/fogar-gateway/issues/613) [#614](https://github.com/fogarhome/fogar-gateway/issues/614)
+
 ## [5.32.2](https://github.com/fogarhome/fogar-gateway/compare/v5.32.1...v5.32.2) (2026-12-27)
 
 ### Bug Fixes
