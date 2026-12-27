@@ -1,5 +1,5 @@
 import { api, ApiError } from './http'
-import type { HaActionRow, HaControls, HaOrder, HaPolicy, HaPolicyMode } from './types'
+import type { HaActionRow, HaControls, HaOrder, HaPolicies, HaPolicyMode } from './types'
 
 // Control de la casa (#464): /home/ha de src/fogar_gateway/api/ha_control_routes.py. Los errores
 // llegan como `{detail: {code, …}}` con un código estable; nunca texto de Home Assistant.
@@ -25,8 +25,8 @@ export const postAction = (entityId: string, order: HaOrder & { confirm?: boolea
 /** Lo que quien llama puede hacer con cada entidad; 503 `ha_unavailable` si la copia no está lista. */
 export const getControls = async () => (await api<{ entities: HaControls }>('/home/ha/controls')).entities
 
-/** Los ajustes por entidad (`home:admin`). */
-export const getPolicies = async () => (await api<{ policies: HaPolicy[] }>('/home/ha/policies')).policies
+/** Los ajustes por entidad y lo que queda sin clasificar (`home:admin`). */
+export const getPolicies = () => api<HaPolicies>('/home/ha/policies')
 export const putPolicy = (entityId: string, mode: HaPolicyMode) =>
   api<{ ok: true }>(`/home/ha/policies/${enc(entityId)}`, { method: 'PUT', body: json({ mode }) })
 export const deletePolicy = (entityId: string) =>

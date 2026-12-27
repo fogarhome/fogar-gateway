@@ -38,9 +38,8 @@ from fogar_gateway.services.ha.policy import (
     ActorKind,
     DenyReason,
     action_of,
+    decide_entity,
     kind_of,
-    safe_decide,
-    security_floor,
 )
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.stats import HaActionOutcome, gateway_stats
@@ -233,13 +232,7 @@ async def act(
     if isinstance(resolved, Result):
         return resolved
     spec, data = resolved
-    decision = safe_decide(
-        req.who,
-        catalog.level_of(spec, fresh),
-        exposed(fresh),
-        overrides.get(entity_id),
-        security=security_floor(spec.domain, spec.action, fresh.get("device_class")),
-    )
+    decision = decide_entity(req.who, spec, fresh, exposed(fresh), overrides.get(entity_id))
     # The fine-grained reason goes to the audit; if the policy failed, a `policy_error` deny.
     order.decision = decision.fine or AuthzDecision(
         "deny", "policy_error", "sensitive", action_of("delicate").id

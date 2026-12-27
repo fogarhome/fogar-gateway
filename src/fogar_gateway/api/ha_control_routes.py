@@ -53,10 +53,11 @@ from fogar_gateway.services.ha import control, store
 from fogar_gateway.services.ha.home import HomeAssistantHome
 from fogar_gateway.services.ha.policy import (
     Decision,
-    Override,
+    Mode,
+    can_be_everyday,
+    decide_entity,
+    in_force,
     kind_of,
-    safe_decide,
-    security_floor,
 )
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import HOME_CONTROL, HOME_READ
@@ -72,7 +73,7 @@ ACTIONS_LIMIT_MAX = 200
 
 _ENTITY_ID = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
 _POSITIVE_INT = re.compile(r"[0-9]{1,18}")
-_MODES: frozenset[str] = frozenset(get_args(Override))
+_MODES: frozenset[str] = frozenset(get_args(Mode))
 
 router = APIRouter(prefix="/home/ha", tags=["home-assistant"])
 
@@ -233,10 +234,7 @@ async def get_controls(
         for spec in specs:
             level = catalog.level_of(spec, entity)
             decision = (
-                safe_decide(
-                    who, level, exposed, override,
-                    security=security_floor(spec.domain, spec.action, entity.get("device_class")),
-                )
+                decide_entity(who, spec, entity, exposed, override)
                 if can_act else Decision("deny", MISSING_SCOPE)
             )
             rows.append({
@@ -248,11 +246,26 @@ async def get_controls(
 
 
 @router.get("/policies", dependencies=[gate("ha.policies.read")])
-async def get_policies(principal: Principal = Depends(current_principal)) -> dict:
-    rows = await asyncio.to_thread(store.list_overrides, _home_id(principal))
+async def get_policies(
+    request: Request, principal: Principal = Depends(current_principal)
+) -> dict:
+    home_id = _home_id(principal)
+    rows = await asyncio.to_thread(store.list_overrides, home_id)
+    settings = await asyncio.to_thread(store.overrides, home_id)
+    # Of the copy of now (without one, nothing): what asks only because Fogar does not know what it
+    # does. A hidden entity still asks, but it is not offered for classification: the panel hides it.
+    home: HomeAssistantHome = request.app.state.ha_home
+    unknown = [e for e in home.entities() if e["hidden"] is not True and can_be_everyday(e)]
     # `mode` is what is stored as is; `known: false` = a value outside the contract (the policy
     # treats it as `blocked`), so the panel flags it.
-    return {"policies": [{**row, "known": row["mode"] in _MODES} for row in rows]}
+    return {
+        "policies": [{**row, "known": row["mode"] in _MODES} for row in rows],
+        "classifiable": sorted(e["entity_id"] for e in unknown if e["registry_id"]),
+        "unclassified": sorted(
+            e["entity_id"] for e in unknown
+            if in_force(e, settings.get(e["entity_id"])) is None
+        ),
+    }
 
 
 async def _may_open_doors(actor: Actor, decision: AuthzDecision, entity_id: str) -> None:
@@ -277,17 +290,26 @@ async def put_policy(
         raise _error(404, "entity_not_found")
     raw = await request.body()
     # Only an entity that is in the copy gets a setting (without a copy it is not known whether it exists).
-    _entity(request.app.state.ha_home, entity_id)
+    entity = _entity(request.app.state.ha_home, entity_id)
     body = _parse(PolicyRequest, raw)
     if body.mode not in _MODES:
         raise _invalid("mode", "choice")
+    registry_id = None
+    if body.mode == "everyday":
+        if not can_be_everyday(entity):
+            raise _error(422, "not_classifiable")
+        # From the gateway's own copy, never from the caller: what is marked is this very entity.
+        registry_id = entity["registry_id"]
+        if registry_id is None:
+            raise _error(422, "no_registry_id")
     by = principal.device.id if isinstance(principal, Caller) else None
     by_kind: store.Actor = "device" if by else "machine"
     await asyncio.to_thread(
-        store.set_override, _home_id(principal), entity_id, cast(Override, body.mode), by_kind, by,
+        store.set_override, _home_id(principal), entity_id, cast(Mode, body.mode), by_kind, by,
         lambda s: add_audit(  # `manage`: the row goes in the setting's transaction
             s, actor, decision, resource_type="ha_entity", resource_id=entity_id, target=body.mode
         ),
+        registry_id=registry_id,
     )
     logger.info("ha: ajuste de entidad puesto client_id=%s mode=%s", by or "machine", body.mode)
     return {"ok": True}

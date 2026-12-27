@@ -19,7 +19,7 @@ from fogar_gateway.db.models import (
     HomeActionRecord,
     UserRecord,
 )
-from fogar_gateway.services.ha.policy import Override
+from fogar_gateway.services.ha.policy import Everyday, Mode, Setting
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 ACTIONS_KEEP_DAYS = 90
 ACTIONS_KEEP_ROWS = 10_000
 
-_MODES: frozenset[str] = frozenset(get_args(Override))
+_MODES: frozenset[str] = frozenset(get_args(Mode))
 
 # Quién hizo algo: la máquina (`X-Admin-Token`) o un aparato. Se guarda aparte de `client_id`,
 # que una FK `SET NULL` vacía al borrar a la persona: sin esto, lo que hizo alguien ya borrado
@@ -55,21 +55,24 @@ def _who(record_id: str | None, name: str | None) -> dict[str, str] | None:
     return {"id": record_id, "name": name}
 
 
-def overrides(home_id: str) -> dict[str, Override]:
-    """`entity_id` → modo, para la política. Un modo que este código no conoce (una versión
+def overrides(home_id: str) -> dict[str, Setting]:
+    """`entity_id` → ajuste, para la política. Un modo que este código no conoce (una versión
     posterior, una BD tocada a mano) cuenta como `blocked`: un ajuste que restringe nunca se
     convierte en «sin restricción» (falla cerrado)."""
     with Session(get_engine()) as session:
         rows = session.exec(
-            select(HaEntityPolicyRecord.entity_id, HaEntityPolicyRecord.mode).where(
-                HaEntityPolicyRecord.home_id == home_id
-            )
+            select(
+                HaEntityPolicyRecord.entity_id,
+                HaEntityPolicyRecord.mode,
+                HaEntityPolicyRecord.registry_id,
+            ).where(HaEntityPolicyRecord.home_id == home_id)
         ).all()
-    result: dict[str, Override] = {
-        entity_id: cast(Override, mode) if mode in _MODES else "blocked"
-        for entity_id, mode in rows
+    result: dict[str, Setting] = {
+        entity_id: Everyday(registry_id) if mode == "everyday"
+        else "all_delicate" if mode == "all_delicate" else "blocked"
+        for entity_id, mode, registry_id in rows
     }
-    unknown = sum(1 for _, mode in rows if mode not in _MODES)
+    unknown = sum(1 for _, mode, _ in rows if mode not in _MODES)
     if unknown:
         # Sin `entity_id` ni el valor: es contenido de HA y de la BD.
         logger.warning("ha: ajustes con un modo desconocido, tratados como bloqueados n=%d", unknown)
@@ -79,14 +82,16 @@ def overrides(home_id: str) -> dict[str, Override]:
 def set_override(
     home_id: str,
     entity_id: str,
-    mode: Override,
+    mode: Mode,
     actor: Actor,
     by_client_id: str | None,
     on_write: Callable[[Session], None] | None = None,
+    *,
+    registry_id: str | None = None,
 ) -> None:
     """Pone o reemplaza el ajuste de una entidad. `actor` dice quién (`machine` o `device`);
     `by_client_id` es None para la máquina. `on_write(session)` escribe la fila de auditoría en la
-    misma transacción."""
+    misma transacción. `registry_id` es el de la entidad en HA, solo para `everyday`: sin él, no vale."""
     actor_value = _checked_actor(actor)
     with Session(get_engine()) as session:
         record = session.get(HaEntityPolicyRecord, (home_id, entity_id))
@@ -95,6 +100,7 @@ def set_override(
                 home_id=home_id, entity_id=entity_id, mode=mode, updated_by_actor=actor_value
             )
         record.mode = mode
+        record.registry_id = registry_id
         record.updated_at = datetime.now(UTC)
         record.updated_by_actor = actor_value
         record.updated_by_client_id = by_client_id

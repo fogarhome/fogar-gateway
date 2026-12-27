@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { ApiError } from '@/api/http'
-import type { HaActionRow, HaControl, HaEntity, HaStreamEvent } from '@/api/types'
+import type { HaActionRow, HaControl, HaEntity, HaPolicy, HaStreamEvent } from '@/api/types'
 import { clearToasts, toasts } from '@/lib/toasts'
 import { useLiveStore } from '@/stores/live'
 import { type Permission, useSessionStore } from '@/stores/session'
@@ -36,6 +36,7 @@ const getPolicies = vi.mocked(ha.getPolicies)
 const putPolicy = vi.mocked(ha.putPolicy)
 const deletePolicy = vi.mocked(ha.deletePolicy)
 const getActions = vi.mocked(ha.getActions)
+const conAjustes = (policies: HaPolicy[], classifiable: string[] = [], unclassified: string[] = []) => ({ policies, classifiable, unclassified })
 vi.mock('@/api/admin', () => ({ listClients: vi.fn(async () => []), sayThrough: vi.fn() }))
 import CasaView from './CasaView.vue'
 
@@ -82,7 +83,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   clearToasts()
   getControls.mockResolvedValue({})
-  getPolicies.mockResolvedValue([])
+  getPolicies.mockResolvedValue(conAjustes([]))
   getActions.mockResolvedValue([])
   postAction.mockResolvedValue({ ok: true })
   putPolicy.mockResolvedValue({ ok: true })
@@ -615,7 +616,7 @@ describe('CasaView: ajuste por entidad y actividad, solo para admins (#464)', ()
     expect([...selector().options].map((o) => o.textContent?.trim())).toEqual(['Según el catálogo', 'Todo delicado', 'No se toca'])
     expect(selector().value).toBe('')
     const antes = getControls.mock.calls.length
-    getPolicies.mockResolvedValue([{ entity_id: 'light.salon', mode: 'blocked', known: true, updated_at: 'x', updated_by_actor: 'machine', updated_by: null }])
+    getPolicies.mockResolvedValue(conAjustes([{ entity_id: 'light.salon', mode: 'blocked', known: true, updated_at: 'x', updated_by_actor: 'machine', updated_by: null }]))
     selector().value = 'blocked'
     selector().dispatchEvent(new Event('change'))
     await tick()
@@ -629,7 +630,7 @@ describe('CasaView: ajuste por entidad y actividad, solo para admins (#464)', ()
   })
 
   it('un ajuste con un modo desconocido se ve como «no se toca» y lo avisa', async () => {
-    getPolicies.mockResolvedValue([{ entity_id: 'light.salon', mode: 'raro', known: false, updated_at: 'x', updated_by_actor: 'machine', updated_by: null }])
+    getPolicies.mockResolvedValue(conAjustes([{ entity_id: 'light.salon', mode: 'raro', known: false, updated_at: 'x', updated_by_actor: 'machine', updated_by: null }]))
     const el = await lista(await mount('owner'), LUZ)
     boton(fila(el, 'light.salon'), 'Ajustes').click()
     await tick()
@@ -639,13 +640,57 @@ describe('CasaView: ajuste por entidad y actividad, solo para admins (#464)', ()
   })
 
   it('los ajustes de entidades que ya no están en HA se listan aparte para quitarlos', async () => {
-    getPolicies.mockResolvedValue([{ entity_id: 'lock.vieja', mode: 'blocked', known: true, updated_at: 'x', updated_by_actor: 'machine', updated_by: null }])
+    getPolicies.mockResolvedValue(conAjustes([{ entity_id: 'lock.vieja', mode: 'blocked', known: true, updated_at: 'x', updated_by_actor: 'machine', updated_by: null }]))
     const el = await lista(await mount('owner'), LUZ)
     const huerfanos = el.querySelector('[data-testid="ajustes-huerfanos"]') as HTMLElement
     expect(huerfanos.textContent).toContain('lock.vieja')
     boton(huerfanos, 'Quitar').click()
     await tick()
     expect(deletePolicy).toHaveBeenCalledWith('lock.vieja')
+  })
+
+  const CALDERA = entidad('switch.caldera', 'Caldera')
+  const YAML = entidad('switch.yaml', 'Bomba')
+  const ajusteDe = (entity_id: string, mode: string): HaPolicy => ({ entity_id, mode, known: true, updated_at: 'x', updated_by_actor: 'machine', updated_by: null })
+
+  it('«Sin clasificar» lista lo desconocido y lo clasifica con un toque; lo nuevo entra solo', async () => {
+    getPolicies.mockResolvedValue(conAjustes([], ['switch.caldera'], ['switch.caldera', 'switch.yaml']))
+    const el = await lista(await mount('owner'), LUZ, CALDERA, YAML)
+    const caja = () => el.querySelector('[data-testid="sin-clasificar"]') as HTMLElement
+    expect(caja().querySelector('summary')!.textContent).toContain('2')
+    expect(caja().textContent).not.toContain('Luz del salón')
+    const [bomba, caldera] = [...caja().querySelectorAll('li')]
+    const textos = (li: Element) => [...li.querySelectorAll('button')].map((b) => b.textContent?.trim())
+    expect(textos(caldera!)).toEqual(['Cotidiana', 'Todo delicado', 'No se toca'])
+    expect(textos(bomba!)).toEqual(['Todo delicado', 'No se toca']) // sin id en HA no se puede marcar
+    getPolicies.mockResolvedValue(conAjustes([ajusteDe('switch.caldera', 'everyday')], ['switch.caldera'], ['switch.yaml']))
+    boton(caldera!, 'Cotidiana').click()
+    await tick()
+    expect(putPolicy).toHaveBeenCalledWith('switch.caldera', 'everyday')
+    expect(caja().querySelectorAll('li')).toHaveLength(1)
+    getPolicies.mockResolvedValue(conAjustes([], ['switch.caldera', 'button.nuevo'], ['button.nuevo']))
+    emit(casa(LUZ, CALDERA, entidad('button.nuevo', 'Botón nuevo')))
+    await tick()
+    expect(caja().textContent).toContain('Botón nuevo')
+  })
+
+  it('«Cotidiana» solo se ofrece a lo desconocido, y una que ya no vale no se enseña como puesta', async () => {
+    getControls.mockResolvedValue({ 'switch.caldera': ON_OFF, 'switch.yaml': ON_OFF })
+    getPolicies.mockResolvedValue(conAjustes([ajusteDe('switch.caldera', 'everyday'), ajusteDe('switch.yaml', 'everyday')], ['switch.caldera'], ['switch.yaml']))
+    const el = await lista(await mount('owner'), CALDERA, YAML)
+    const valor = async (id: string) => {
+      boton(fila(el, id), 'Ajustes').click()
+      await tick()
+      return (fila(el, id).querySelector('[data-testid="ajuste"] select') as HTMLSelectElement).value
+    }
+    expect(await valor('switch.caldera')).toBe('everyday')
+    expect(await valor('switch.yaml')).toBe('')
+  })
+
+  it('quien no puede ajustar la casa no ve «Sin clasificar»', async () => {
+    getPolicies.mockResolvedValue(conAjustes([], ['switch.caldera'], ['switch.caldera']))
+    const el = await lista(await mount('admin', [...CASA, 'settings']), CALDERA)
+    expect(el.querySelector('[data-testid="sin-clasificar"]')).toBeNull()
   })
 
   it('un fallo al guardar el ajuste enseña su mensaje fijo', async () => {

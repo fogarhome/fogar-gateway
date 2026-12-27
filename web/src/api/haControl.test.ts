@@ -30,7 +30,7 @@ describe('control de la casa (#464)', () => {
     expect(await getControls()).toEqual({ 'light.salon': [{ action: 'turn_on', level: 'everyday', decision: 'allow', reason: null }] })
     expect(fetch.mock.calls[0]![0]).toBe('/home/ha/controls')
     fetch = reply(200, { policies: [{ entity_id: 'lock.entrada', mode: 'blocked', known: true, updated_at: 'x', updated_by_actor: 'machine', updated_by: null }] })
-    expect((await getPolicies())[0]!.mode).toBe('blocked')
+    expect((await getPolicies()).policies[0]!.mode).toBe('blocked')
     expect(fetch.mock.calls[0]![0]).toBe('/home/ha/policies')
     fetch = reply(200, { actions: [] })
     expect(await getActions()).toEqual([])

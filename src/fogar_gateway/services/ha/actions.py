@@ -58,9 +58,9 @@ def _domain(
 def _on_off_toggle(domain: str) -> Mapping[str, ActionSpec]:
     return _domain(
         domain,
-        ("turn_on", "everyday", None, ()),
-        ("turn_off", "everyday", None, ()),
-        ("toggle", "everyday", None, ()),
+        ("turn_on", "delicate", None, ()),
+        ("turn_off", "delicate", None, ()),
+        ("toggle", "delicate", None, ()),
     )
 
 
@@ -85,10 +85,10 @@ CATALOG: Mapping[str, Mapping[str, ActionSpec]] = MappingProxyType(
         ),
         "cover": _domain(
             "cover",
-            ("open_cover", "everyday", 1, ()),
+            ("open_cover", "delicate", 1, ()),
             ("close_cover", "everyday", 2, ()),
             ("stop_cover", "everyday", 8, ()),
-            ("set_cover_position", "everyday", 4, ("position",)),
+            ("set_cover_position", "delicate", 4, ("position",)),
         ),
         "climate": _domain(
             "climate",
@@ -109,10 +109,10 @@ CATALOG: Mapping[str, Mapping[str, ActionSpec]] = MappingProxyType(
             ("turn_on", "everyday", 128, ()),
             ("turn_off", "everyday", 256, ()),
         ),
-        "scene": _domain("scene", ("turn_on", "everyday", None, ())),
-        "script": _domain("script", ("turn_on", "everyday", None, ())),
-        "button": _domain("button", ("press", "everyday", None, ())),
-        "input_button": _domain("input_button", ("press", "everyday", None, ())),
+        "scene": _domain("scene", ("turn_on", "delicate", None, ())),
+        "script": _domain("script", ("turn_on", "delicate", None, ())),
+        "button": _domain("button", ("press", "delicate", None, ())),
+        "input_button": _domain("input_button", ("press", "delicate", None, ())),
         "lock": _domain(
             "lock",
             ("lock", "everyday", None, ()),
@@ -150,9 +150,15 @@ CATALOG: Mapping[str, Mapping[str, ActionSpec]] = MappingProxyType(
     }
 )
 
-# Una puerta de garaje, una cancela o una puerta: abrirlas es delicado; cerrarlas, no.
-_DELICATE_COVER_CLASSES = frozenset({"garage", "gate", "door"})
-_DELICATE_COVER_ACTIONS = frozenset({"open_cover", "set_cover_position"})
+# Abrir una persiana o un toldo es cotidiano; un garaje, una cancela o una puerta, delicado y no se
+# puede rebajar. Cualquier otra clase (o ninguna) no dice qué se abre: delicado hasta que alguien
+# la marque «Cotidiana». Cerrar y parar son siempre cotidianos.
+_HARMLESS_COVER_CLASSES = frozenset({"blind", "curtain", "shade", "shutter", "awning"})
+_DANGEROUS_COVER_CLASSES = frozenset({"garage", "gate", "door"})
+_COVER_OPENS = frozenset({"open_cover", "set_cover_position"})
+# Un enchufe, un botón: Fogar no sabe qué hay detrás (una lámpara o la caldera). Una escena y un
+# script tampoco lo dicen, pero su contenido cambia después: no están aquí, así que no se rebajan.
+_UNKNOWN_DOMAINS = frozenset({"switch", "input_boolean", "button", "input_button"})
 
 _RGB_MODES = frozenset({"rgb", "rgbw", "rgbww", "hs", "xy"})
 # Rango de `climate.set_temperature` cuando la entidad no publica `min_temp`/`max_temp`.
@@ -211,15 +217,30 @@ def available(entity: dict) -> list[ActionSpec]:
     return [spec for spec in _specs(entity).values() if _supports(spec, entity)]
 
 
+def _cover_class(entity: dict) -> str | None:
+    value = entity.get("device_class")
+    return value if isinstance(value, str) else None
+
+
 def level_of(spec: ActionSpec, entity: dict) -> Level:
     """El nivel de la acción sobre esta entidad (el del catálogo y su excepción de `cover`)."""
     if (
         spec.domain == "cover"
-        and spec.action in _DELICATE_COVER_ACTIONS
-        and entity.get("device_class") in _DELICATE_COVER_CLASSES
+        and spec.action in _COVER_OPENS
+        and _cover_class(entity) in _HARMLESS_COVER_CLASSES
     ):
-        return "delicate"
+        return "everyday"
     return spec.level
+
+
+def classifiable(spec: ActionSpec, entity: dict) -> bool:
+    """Si el ajuste «Cotidiana» puede rebajar esta acción: solo lo que es delicado por no saberse
+    qué hace. Lo que no esté en estas listas (y una acción nueva del catálogo) no se rebaja nunca."""
+    if spec.domain == "cover":
+        return spec.action in _COVER_OPENS and _cover_class(entity) not in (
+            _HARMLESS_COVER_CLASSES | _DANGEROUS_COVER_CLASSES
+        )
+    return spec.domain in _UNKNOWN_DOMAINS
 
 
 def _int_in(field: str, value: object, low: int, high: int) -> int:
