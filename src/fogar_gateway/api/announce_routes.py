@@ -2,11 +2,12 @@
 announce_routes.py
 ~~~~~~~~~~~~~~~~~~
 `POST /home/devices/{device_id}/say` (#471): decir un texto por un aparato del hogar sin pasar por
-el agente. Es la acción `notify` de la integración de Home Assistant («la lavadora ha terminado»).
+el agente. Es la acción `notify` de la integración de Home Assistant («la lavadora ha terminado») y
+el «Decir algo» de la pantalla Casa (#617).
 
-- **Permiso:** `home:announce` (`services/scopes.py`). Solo lo puede tener un aparato del hogar de
-  tipo `ha` (como `homeassistant:bridge`), y solo si un administrador se lo concede (código de
-  emparejamiento o edición); la máquina puede siempre. Ninguno lo incluye.
+- **Permiso:** `home:announce` (`services/scopes.py`). De los aparatos del hogar, solo uno de tipo
+  `ha`, si un administrador se lo concede (código de emparejamiento o edición); el de una persona, si
+  lo pidió al entrar y su rol tiene `house.announce`; la máquina, siempre. Ninguno lo incluye.
 - **Destino:** un aparato **del hogar** (nunca el personal de una persona) con una sesión de
   `/ws/stream` abierta que pida `audio` (su `output_mode` del handshake) y con los avisos
   encendidos (`push_enabled`). Si tiene varias, la más reciente que suene.
@@ -133,7 +134,7 @@ async def say(
         if not exists:
             raise _Refused(404, "device_not_found")
         if personal:
-            # El aparato de una persona no suena por orden de una automatización (#471).
+            # El aparato de una persona no suena por orden de otro (#471).
             raise _Refused(403, "device_not_allowed")
         if not await asyncio.to_thread(_push_enabled, device_id):
             raise _Refused(409, "push_disabled")

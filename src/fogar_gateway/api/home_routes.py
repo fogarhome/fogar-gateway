@@ -129,7 +129,9 @@ from fogar_gateway.services.scopes import (
     CONVERSATIONS_WRITE,
     DEFAULT_SCOPES,
     HA,
+    HA_BRIDGE,
     HA_ONLY,
+    HOME_ANNOUNCE,
     HOME_CONTROL,
     HOME_READ,
     MEMBER,
@@ -219,7 +221,8 @@ _SCOPE_GIVES: dict[str, frozenset[str]] = {
     HOME_READ: frozenset({"house.view", "status"}),
     HOME_CONTROL: frozenset({"house.view", "house.control"}),
     TOOLS_PROVIDE: frozenset(),
-    **dict.fromkeys(HA_ONLY, frozenset({"house.open"})),
+    HA_BRIDGE: frozenset({"house.open"}),
+    HOME_ANNOUNCE: frozenset({"house.announce"}),
 }
 
 

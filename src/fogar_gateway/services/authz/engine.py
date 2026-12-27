@@ -166,10 +166,11 @@ def _sees_conversation(actor: Actor, resource: Resource) -> bool:
 def usable_levels(actor: Actor) -> list[Level]:
     """Los niveles que `actor` puede usar por HTTP (para `/auth/me`: el panel no calcula «admin»).
     Uno está si no se deniega ninguna de sus acciones (un acto sensible pide confirmar, pero se puede
-    hacer): `manage` es «es administrador» para el panel y las apps, y con una acción suelta no lo es."""
+    hacer): `manage` es «es administrador» para el panel y las apps, y con una acción suelta no lo es.
+    Hablar por los altavoces no cuenta: sin ese permiso se sigue siendo `operate`."""
     denied = {
         a.level for a in ACTIONS.values()
-        if a.id not in NEVER and safe_authorize(actor, a).effect == "deny"
+        if a.id not in NEVER | {"announce.say"} and safe_authorize(actor, a).effect == "deny"
     }
     return [level for level in LEVELS if level not in denied]
 
