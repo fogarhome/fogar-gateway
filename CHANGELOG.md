@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.32.1](https://github.com/fogarhome/fogar-gateway/compare/v5.32.0...v5.32.1) (2026-12-27)
+
+### Bug Fixes
+
+* **authz:** familias y perfiles tampoco tocan a quien puede más ([#639](https://github.com/fogarhome/fogar-gateway/issues/639)) ([2ebb7d8](https://github.com/fogarhome/fogar-gateway/commit/2ebb7d88eed2fca1d595a1919cd9680f919fe088)), closes [#612](https://github.com/fogarhome/fogar-gateway/issues/612)
+
 ## [5.32.0](https://github.com/fogarhome/fogar-gateway/compare/v5.31.1...v5.32.0) (2026-12-27)
 
 ### Features
