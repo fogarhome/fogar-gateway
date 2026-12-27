@@ -1996,11 +1996,12 @@ Needs `conversations:write`. Strict body: `{"decision": "approve" | "deny"}`. Th
 | `404 approval_not_found` | It does not exist, or belongs to a conversation the answerer cannot see |
 | `409 already_resolved` | Another answer, OpenClaw or the expiry won |
 | `403 missing_scope` | The answerer may not: see below |
+| `403 role_not_allowed` | In a household conversation, a person whose role may not write there (a custom role with «Hablar con Fogar» and without «Controlar la casa»): deciding for the household's agent is speaking for the household |
 | `503 audit_unavailable` | A high-risk one that could not be recorded in the audit log first: it is not answered |
 | `503 orchestrator_unavailable` | Could not answer in OpenClaw; it stays pending and can be retried |
 
 **Who may:** decided by the authorization layer (§0, "Who sees what") with the answerer:
-- `risk: "normal"` (only plugins with `info` or `warning`): level `operate`, the person in the conversation (in a household one, any household device).
+- `risk: "normal"` (only plugins with `info` or `warning`): level `operate`, the person in the conversation (in a household one, any household device, and a person only if they may write there).
 - `risk: "high"`: level `sensitive`, only an admin or owner with `home:admin`; clicking "Approve" is their confirmation. When it guards a call to a `sensitive` tool of a Fogar device (§19), that call then runs as them, once. The machine (`ADMIN_TOKEN`) may too. In a member's private conversation nobody else sees it, so it is blocked: answer it from OpenClaw's Control UI or let it expire.
 
 Each applied answer is recorded in the audit log (`approvals.resolve` or `approvals.resolve.sensitive`, with its outcome). Neither the command nor the title go to the logs.

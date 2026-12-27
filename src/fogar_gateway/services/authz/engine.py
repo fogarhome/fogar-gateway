@@ -53,7 +53,11 @@ logger = logging.getLogger(__name__)
 
 _ROLES: Final = frozenset(get_args(Role))
 _KINDS: Final = frozenset(get_args(ActorKind))
-_SPEAKS: Final = frozenset({"conversations.write", "conversations.stream", "openai.chat.write"})
+# Hablar por el agente de una conversación del hogar; decidir lo que pide también lo es.
+_SPEAKS: Final = frozenset({
+    "conversations.write", "conversations.stream", "openai.chat.write",
+    "approvals.resolve", "approvals.resolve.sensitive",
+})
 _CHANNELS: Final = frozenset(get_args(Channel))
 # Excepciones de la política por tipo (lo único que se cuenta y se loguea, nunca su texto).
 policy_errors: Counter[str] = Counter()
