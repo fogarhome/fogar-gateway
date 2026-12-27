@@ -59,7 +59,7 @@ from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
-from fogar_gateway.api import dictation_routes, system_routes, tools_routes
+from fogar_gateway.api import dictation_routes, openai_routes, system_routes, tools_routes
 from fogar_gateway.api.deps import (
     check,
     current_actor,
@@ -1374,10 +1374,11 @@ def retire_client(
 
 def close_client_sessions(app: FastAPI, client_id: str) -> None:
     """Cierra ya (4200) las sesiones vivas de un cliente, sin esperar a la revalidación, y su
-    `/events` (también el que sigue vivo sin conexión para reanudar, #412) y su dictado."""
+    `/events` (también el que sigue vivo sin conexión para reanudar, #412), su dictado y sus /v1."""
     for bridge in app.state.client_registry.for_client(client_id):
         bridge.revoke()
     dictation_routes.revoke(client_id)
+    openai_routes.revoke(client_id)  # sus /v1 en curso
     forget_dictations(app, device_id=client_id)
     close_client_events(app, client_id)
     tools_routes.drop_device(app, client_id)  # #480: retirado o con otra clave, sin gracia

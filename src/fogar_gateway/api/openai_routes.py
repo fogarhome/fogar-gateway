@@ -55,6 +55,29 @@ router = APIRouter(prefix="/v1")
 
 # Cada cuánto mira /v1 sin stream si el cliente sigue ahí (D-r6-1).
 _DISCONNECT_POLL_S = 0.25
+# Las peticiones /v1 en curso de cada aparato (`client_id` → cómo cortar cada una): al retirarlo,
+# desactivarlo o cambiar su clave se cortan ya (`revoke`, desde `close_client_sessions`), como su
+# WebSocket o su dictado, y no le llega nada más del agente.
+_in_flight: dict[str, set[Callable[[], None]]] = {}
+
+
+def revoke(client_id: str) -> None:
+    for cut in list(_in_flight.get(client_id, ())):
+        cut()
+
+
+def _track(client_id: str, cut: Callable[[], None]) -> Callable[[], None]:
+    """Apunta `cut` para `revoke`; devuelve cómo quitarlo."""
+    _in_flight.setdefault(client_id, set()).add(cut)
+
+    def untrack() -> None:
+        cuts = _in_flight.get(client_id)
+        if cuts is not None:
+            cuts.discard(cut)
+            if not cuts:
+                del _in_flight[client_id]
+
+    return untrack
 
 # La conversación elegida (5.0, #413), como `x-openclaw-session-key` en OpenClaw.
 CONVERSATION_HEADER = "x-fogar-conversation"
@@ -320,20 +343,30 @@ async def chat_completions(
                     # El tracker, antes del centinela: al verlo, el generador cancela esta tarea
                     # si aún no terminó, y el cierre se quedaría sin hacer (la sesión, activa).
                     try:
-                        await tracker.close(status=status)
+                        await tracker.close(status="revoked" if revoked else status)
                     except Exception as e:  # noqa: BLE001 — limpieza: va a DEBUG
                         logger.debug("HTTP tracker close failed (%s)", describe_error(e))
                     finally:
                         await queue.put(None)  # siempre, también si el cierre falló
 
+            revoked = False
+
+            def _cut() -> None:
+                nonlocal revoked
+                revoked = True
+                task.cancel()  # su run se aborta ya, aunque el cliente no esté leyendo
+                queue.put_nowait(None)  # despierta al bucle, que ya no entrega nada más
+
             task = asyncio.create_task(_run())
+            untrack = _track(client_id, _cut)
             try:
                 while True:
                     item = await queue.get()
-                    if item is None:
+                    if item is None or revoked:
                         break
                     yield item
             finally:
+                untrack()
                 if not task.done():
                     # El cliente se fue: el turno se corta (solo su run, por su runId).
                     task.cancel()
@@ -343,6 +376,8 @@ async def chat_completions(
                     if not task.cancelled() and (e := task.exception()) is not None:
                         logger.debug("HTTP stream turn failed (%s)", describe_error(e))
 
+            if revoked:
+                orchestrator_error, error_message = RuntimeError(), "session_revoked"
             if orchestrator_error is not None:
                 error = {
                     "error": {
@@ -379,17 +414,21 @@ async def chat_completions(
     orchestrator_error: Exception | None = None
     status: SessionStatus = "error"  # G-26 (#221): una cancelación no es un éxito
     disconnected = False
+    revoked = asyncio.Event()
+    untrack = _track(client_id, revoked.set)
     turn = asyncio.create_task(_turn(tokens.append))
+    revoked_wait = asyncio.create_task(revoked.wait())
     try:
         # D-r6-1: como en la rama de stream, si el cliente se va, el turno se cancela (y con
         # él, solo su run en OpenClaw); si no, la conversación seguiría ocupada hasta
-        # TURN_TIMEOUT_S.
-        while not turn.done():
-            await asyncio.wait({turn}, timeout=_DISCONNECT_POLL_S)
+        # TURN_TIMEOUT_S. Lo mismo si se revoca el aparato.
+        while not turn.done() and not revoked.is_set():
+            await asyncio.wait({turn, revoked_wait}, timeout=_DISCONNECT_POLL_S,
+                               return_when=asyncio.FIRST_COMPLETED)
             if not turn.done() and await request.is_disconnected():
                 disconnected = True
                 break
-        if not disconnected:
+        if not disconnected and not revoked.is_set():
             turn.result()
     except OrchestratorError as e:
         logger.error("HTTP orchestrator error (%s)", e)
@@ -399,11 +438,16 @@ async def chat_completions(
         _log_unexpected_error(e)
         orchestrator_error = RuntimeError("internal_error")
     else:
-        if not disconnected:
+        if not disconnected and not revoked.is_set():
             status = "completed"
+        elif revoked.is_set():
+            status = "revoked"
     finally:
+        untrack()
+        revoked_wait.cancel()
         if not turn.done():
-            # El cliente se fue, o cancelan este handler (#221: esa cancelación sigue su curso).
+            # El cliente se fue, se revocó el aparato o cancelan este handler (#221: esa
+            # cancelación sigue su curso).
             turn.cancel()
             await asyncio.wait({turn})
         # Siempre recogida (también si terminó mientras nos cancelaban): sin «Task exception
@@ -415,6 +459,9 @@ async def chat_completions(
     if disconnected:
         logger.info("HTTP client disconnected; turn aborted")
         return JSONResponse({"error": "client_disconnected"}, status_code=499)
+    if revoked.is_set():
+        logger.info("HTTP device revoked; turn aborted")
+        return JSONResponse({"detail": "authentication required"}, status_code=401)
     if orchestrator_error:
         return JSONResponse({"error": str(orchestrator_error)}, status_code=502)
 

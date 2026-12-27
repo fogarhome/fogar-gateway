@@ -310,7 +310,7 @@ Cualquier herramienta que hable la API de OpenAI (Home Assistant, un script, otr
 | Endpoint | Método | Descripción |
 |----------|--------|-------------|
 | `/v1/models` | GET | Devuelve el alias `fogar-gateway` y los agentes del roster de OpenClaw que el aparato puede usar (filtrados por `allowed_agents`); sin roster, solo el alias |
-| `/v1/chat/completions` | POST | Chat completion; soporta `stream: true/false`. Si el último mensaje `user` falta o solo tiene espacios → `400 empty_message`, sin llamar a OpenClaw. Si el cliente corta antes de la respuesta (con o sin stream), su run (solo ese) se aborta en OpenClaw |
+| `/v1/chat/completions` | POST | Chat completion; soporta `stream: true/false`. Si el último mensaje `user` falta o solo tiene espacios → `400 empty_message`, sin llamar a OpenClaw. Si el cliente corta antes de la respuesta (con o sin stream), su run (solo ese) se aborta en OpenClaw; si su aparato se retira, se desactiva o cambia de clave a mitad, también, y la respuesta acaba en `401` (sin stream) o en un error `session_revoked` dentro del flujo |
 
 ---
 

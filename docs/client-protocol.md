@@ -936,6 +936,7 @@ El `message` de un `TURN_ERROR` es siempre uno de estos códigos fijos, nunca el
 | `turn_in_progress` | Ya no se envía desde 5.0: un `send` con un turno en curso espera en la cola (§4) y una petición de `/v1` con otra en curso espera a que termine (antes, HTTP 409) |
 | `turn_cancelled` | Solo `/v1` (HTTP 502, nuevo en 5.0): otro aparato paró su turno (`cancel`, o un `send` con `interrupt`) o el gateway se apagaba antes de terminar la respuesta |
 | `turn_absorbed` | Solo `/v1` (HTTP 502, nuevo en 5.0): OpenClaw incorporó su mensaje a otro turno que empezó a la vez (un push), así que no hubo respuesta propia. Puede reintentarse |
+| `session_revoked` | Solo `/v1` con `stream: true`: su aparato se retiró, se desactivó o cambió de clave a mitad de la respuesta; no llega nada más del agente y su run se aborta (sin stream, `401`). Hay que volver a emparejar |
 
 **Desde 5.0 (#397)** los cinco códigos `orchestrator_auth_failed`, `orchestrator_model_unavailable`, `orchestrator_rate_limited`, `orchestrator_timeout` y `orchestrator_agent_unavailable` sustituyen a `orchestrator_error` cuando el gateway sabe la causa: los cuatro primeros salen solo de campos estructurales de OpenClaw (nunca de su texto), el último de la política de agentes del propio gateway. Cualquier otro código que no conozcas trátalo como `orchestrator_error`. Un push cuyo agente falla también recibe su `TURN_ERROR` antes del `turn_end` (`reason: "error"`).
 
