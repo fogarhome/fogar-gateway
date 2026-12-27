@@ -1663,7 +1663,9 @@ Dice un texto por un aparato del hogar **sin pasar por el agente**: no abre un t
 **Permiso: `home:announce`.** Ninguno lo incluye (tampoco `home:admin`) y nadie lo gana solo. Lo pueden tener dos:
 
 - **El aparato de una persona**, si lo pide al iniciar sesión (`scopes`) y su rol tiene «Hablar por los altavoces» (`house.announce`): el dueño y el administrador de serie lo tienen, el miembro de serie no, y un rol propio o ajustado, si se le marca. Míralo en `permissions` de `/auth/me`. Un aparato que ya había entrado sin pedirlo tiene que volver a iniciar sesión. Con `house.announce` se ven también los aparatos del hogar en `GET /home/devices` (pide `home:read`), para elegir dónde suena.
-- **Un aparato del hogar de tipo `ha`** (otro tipo, no): se concede al abrir el código, que aprueba un administrador (`fogar-gw pair --type ha` y la casilla «Puente de Home Assistant» del panel lo proponen), o editando el aparato. A un aparato `ha` que ya existía: `fogar-gw clients edit <ref> --set 'scopes:=["conversations:write","home:read","homeassistant:bridge","home:announce"]'`. La máquina (`X-Admin-Token`) puede siempre. Si un aparato `ha` cambia de tipo, pierde también este permiso.
+- **Un aparato del hogar de tipo `ha`** (otro tipo, no): se concede al abrir el código, que aprueba un administrador (`fogar-gw pair --type ha` y la casilla «Puente de Home Assistant» del panel lo proponen), o editando el aparato. A un aparato `ha` que ya existía: `fogar-gw clients edit <ref> --set 'scopes:=["conversations:write","home:read","homeassistant:bridge","home:announce"]'`. Si cambia de tipo, pierde también este permiso.
+
+La máquina (`X-Admin-Token`) puede siempre.
 
 ```json
 POST /home/devices/c3f1…/say
