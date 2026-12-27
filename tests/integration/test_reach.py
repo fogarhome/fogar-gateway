@@ -312,7 +312,7 @@ def test_a_device_shows_what_it_may_do_today_and_keeps_what_it_asked_for(client,
 
     device = ana()
     assert "home:admin" in device["scopes"]
-    assert device["effective_scopes"] == ["conversations:read", "conversations:write"]
+    assert device["effective_scopes"] == ["conversations:read", "conversations:write", "home:control"]
     r = client.patch("/home/devices/ana", json={"name": "Móvil"}, headers=world.sito)
     assert r.json()["scopes"] == device["scopes"] and r.json()["effective_scopes"] == device["effective_scopes"]
     assert published[-1]["device"]["effective_scopes"] == device["effective_scopes"]
