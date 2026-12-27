@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.33.1](https://github.com/fogarhome/fogar-gateway/compare/v5.33.0...v5.33.1) (2026-12-27)
+
+### Bug Fixes
+
+* **announce:** decir una frase también por los aparatos que oyen por /events (la tele) ([#643](https://github.com/fogarhome/fogar-gateway/issues/643)) ([b9e6af4](https://github.com/fogarhome/fogar-gateway/commit/b9e6af471ed29c67048187695b45719e71a15751)), references [#617](https://github.com/fogarhome/fogar-gateway/issues/617)
+
 ## [5.33.0](https://github.com/fogarhome/fogar-gateway/compare/v5.32.3...v5.33.0) (2026-12-27)
 
 ### Features
