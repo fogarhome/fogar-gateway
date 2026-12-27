@@ -139,7 +139,7 @@ y en `async_step_zeroconf` construye la URL con `host`, `port` y `properties["ht
 
 ### Emparejarse
 
-El administrador abre un código en el gateway con `fogar-gw pair` (ver el [README](../README.md#emparejar-un-cliente)). El gateway lo enseña: 6 cifras, de un solo uso y válido 10 minutos. En la configuración del código el administrador ya ha fijado cómo se comportará tu cliente: agente, voz, avisos…
+El administrador abre un código en el gateway con `fogar-gw pair` (ver el [README](../README.md#emparejar-un-cliente)). El gateway lo enseña: 6 cifras, de un solo uso y válido 10 minutos; si se abrió desde un aparato (el panel o el móvil de un admin) y ese aparato se retira, se desactiva o cierra sesión antes del canje, el código deja de valer (`400`, como uno caducado). En la configuración del código el administrador ya ha fijado cómo se comportará tu cliente: agente, voz, avisos…
 
 Tu cliente necesita **una pantalla de emparejamiento donde la persona solo escribe el código**. Todo lo demás lo pone el cliente:
 

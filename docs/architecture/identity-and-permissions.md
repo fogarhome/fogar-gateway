@@ -63,4 +63,4 @@ Custom roles (table `roles`; `memberships.role_id`): a row with `builtin` is an 
 
 ## `services/pairing.py`
 
-`PairingStore` (keeps who opened each code: `/pair` rechecks they could still open it, `_still_gives`): in-memory pairing codes (6 digits, 10 min, single use, ≤ 5 open); `redeem` creates the client under the lock, `MAX_FAILED` wrong codes burn every open code, a failed create keeps the code open
+`PairingStore` (keeps who opened each code: `/pair` rechecks they could still open it, `_still_gives`, with the person's role and agents of now and, when opened from a personal device, that device still theirs, active, not retired and with its scopes of now, `_opener_now`): in-memory pairing codes (6 digits, 10 min, single use, ≤ 5 open); `redeem` creates the client under the lock, `MAX_FAILED` wrong codes burn every open code, a failed create keeps the code open
