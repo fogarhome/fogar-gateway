@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { createAgent, createOwnAgent, listUsers, retryManagedAgent, updateAgent, updateUser } from '@/api/admin'
 import { ApiError } from '@/api/http'
 import type { AgentModels, AgentRow, ToolGroup, UserRow } from '@/api/types'
-import { enMarcha, estadoPropio } from '@/lib/agentePropio'
-import { ID_VALIDO, idDesde, nombreDe, USOS, usan } from '@/lib/agentes'
+import { estadoPropio } from '@/lib/agentePropio'
+import { ID_VALIDO, idDesde, nombrador, nombreDe, USOS, usan } from '@/lib/agentes'
 import { dondeEjecuta } from '@/lib/ejecucion'
+import { recuperarFoco } from '@/lib/foco'
 import { enumerar, intentar, type Yo } from '@/lib/roles'
 import BarraGuardar from './BarraGuardar.vue'
 import FgBoton from './FgBoton.vue'
@@ -26,6 +27,8 @@ const nombre = ref(antes ? nombreDe(antes) : '')
 const modelo = ref<string | null>(antes?.model ?? null)
 const usos = ref<ToolGroup[]>([...(antes?.tools ?? TODOS)])
 const ocupado = ref(false)
+const raiz = useTemplateRef<HTMLElement>('raiz')
+const titulo = () => raiz.value?.querySelector('h2')
 
 const suyo = antes?.kind === 'own' && antes.user_id === props.yo.id
 const duena = computed(() => props.gente.find((u) => u.id === props.agente?.user_id))
@@ -54,11 +57,15 @@ const pierde = computed(() => {
   const comunes = props.agentes.filter((a) => a.kind === 'common').map((a) => a.id)
   const deja = p.allowed_agents.filter((a) => !comunes.includes(a))
   if (!deja.length) return ''
-  return `${p.display_name} dejará de usar ${enumerar(deja.map((a) => `«${a}»`))}. Sus conversaciones con ${deja.length > 1 ? 'ellos' : 'él'} se quedan para leer, pero no podrá seguirlas.`
+  return `${p.display_name} dejará de usar ${enumerar(deja.map((a) => `«${nombrador(props.agentes)(a)}»`))}. Sus conversaciones con ${deja.length > 1 ? 'ellos' : 'él'} se quedan para leer, pero no podrá seguirlas.`
 })
-const cogido = ref(false)
+const cogido = ref<string | null>(null) // el que OpenClaw ya tiene
 const idElegido = ref('')
-const pideId = computed(() => !antes && (cogido.value || (comun.value && nombre.value.trim() !== '' && !idDesde(nombre.value))))
+const pideId = computed(() => !antes && (cogido.value !== null || (comun.value && nombre.value.trim() !== '' && !idDesde(nombre.value))))
+
+const errorId = computed(() =>
+  cogido.value !== null && ['', cogido.value].includes(idElegido.value.trim()) ? 'Ese nombre ya está cogido en OpenClaw. Pon otro aquí; el de arriba no cambia.' : null,
+)
 
 const cambio = computed(() => {
   const c: { name?: string; model?: string; tools?: ToolGroup[] } = {}
@@ -69,6 +76,7 @@ const cambio = computed(() => {
 })
 const hayCambios = computed(() => !antes || (gestionado && Object.keys(cambio.value).length > 0))
 watch(() => (antes ? hayCambios.value : Boolean(nombre.value || persona.value)), (si) => (sucio.value = si), { immediate: true })
+const barra = computed(() => hayCambios.value && lista.value && puedoCambiar.value)
 const falta = computed(() =>
   enumerar(
     [
@@ -81,7 +89,7 @@ const falta = computed(() =>
 )
 const aviso = computed(() => {
   if (falta.value) return `Falta ${falta.value}.`
-  if (!antes) return comun.value ? `Podrán usar «${nombre.value.trim()}» quienes pueden usar todos y los aparatos de la casa.` : `Solo ${para.value?.display_name} hablará con él.`
+  if (!antes) return comun.value ? 'Podrán usarlo quienes pueden usar todos y los aparatos de la casa.' : `Solo ${para.value?.display_name} hablará con él.`
   if (!cambio.value.tools) return 'Cambios sin guardar.'
   return `Al cambiar lo que puede usar, deja de contestar unos segundos mientras Fogar lo comprueba.${antes.kind === 'own' ? ` En ese rato, ${suyo ? 'tú' : duena.value?.display_name} tampoco puede hablar con otros.` : ''}`
 })
@@ -92,6 +100,8 @@ function alternar(u: ToolGroup, si: boolean): void {
 async function guardar(): Promise<void> {
   if (falta.value) return
   let id = antes?.id ?? ''
+  let esCogido = false
+  const pulsado = document.activeElement
   const mandar = async () => {
     if (antes) return void (await updateAgent(antes.id, cambio.value))
     const otro = pideId.value ? idElegido.value.trim() : ''
@@ -99,14 +109,26 @@ async function guardar(): Promise<void> {
       if (comun.value) id = (await createAgent({ id: otro || idDesde(nombre.value), name: nombre.value.trim(), ...cambio.value })).id
       else id = (await createOwnAgent(persona.value, { ...(otro && { id: otro }), ...cambio.value })).own_agent!.id
     } catch (e) {
-      if (e instanceof ApiError && e.message === 'agent_name_taken') cogido.value = true
+      if (e instanceof ApiError && e.message === 'agent_name_taken') {
+        cogido.value = otro
+        esCogido = true
+      }
       throw e
     }
   }
-  if (await intentar(ocupado, mandar, antes ? 'Guardado' : `Preparo a «${nombre.value.trim()}»`)) emit('guardado', id)
+  if (await intentar(ocupado, mandar, antes ? 'Guardado' : `Preparo a «${nombre.value.trim()}»`)) {
+    ocupado.value = true // hasta que la vista relea y vuelva a montar la ficha
+    emit('guardado', id)
+  } else if (esCogido) {
+    await nextTick()
+    raiz.value?.querySelector<HTMLElement>('.en-openclaw input')?.focus()
+  } else await recuperarFoco(pulsado, () => pulsado)
 }
 async function reintentar(): Promise<void> {
-  if (await intentar(ocupado, () => retryManagedAgent(antes!.id), 'En ello')) emit('cambiado')
+  const pulsado = document.activeElement
+  const bien = await intentar(ocupado, () => retryManagedAgent(antes!.id), 'En ello')
+  if (bien) emit('cambiado')
+  await recuperarFoco(pulsado, bien ? titulo : () => pulsado)
 }
 
 // Quién lo usa.
@@ -123,38 +145,42 @@ async function poner(u: UserRow, si: boolean): Promise<void> {
     if (!quedan.length) throw new ApiError('conflict', 409, 'user_changed')
     await updateUser(u.id, { allowed_agents: quedan, agent: hoy.agent && quedan.includes(hoy.agent) ? hoy.agent : quedan[0]! })
   }
+  const pulsado = document.activeElement
   await intentar(ocupado, mandar, si ? `${u.display_name} ya puede usarlo` : `${u.display_name} ya no lo usa`)
   emit('cambiado')
+  nueva.value = ''
+  await recuperarFoco(pulsado, () => raiz.value?.querySelector('.quien'))
 }
 const nueva = ref('')
-async function anadir(): Promise<void> {
+function anadir(): void {
   const u = otros.value.find((x) => x.id === nueva.value)
-  if (u) await poner(u, true)
-  nueva.value = ''
+  if (u) void poner(u, true)
 }
 </script>
 
 <template>
-  <div class="ficha">
+  <div ref="raiz" class="ficha">
     <div>
       <h2 class="nombre" tabindex="-1">{{ agente ? nombreDe(agente) : 'Crear un agente' }}</h2>
       <p v-if="!agente" class="fg-meta">Nace sin terminal ni acceso a los archivos del servidor.</p>
       <p v-else-if="!gestionado" class="fg-meta">
         «{{ agente.id }}» en OpenClaw<template v-if="agente.default"> · Por defecto</template><template v-if="agente.model"> · {{ agente.model }}</template>
       </p>
-      <p v-else class="fg-meta" aria-live="polite">
-        {{ deQuien }} · {{ lista ? 'Listo · Sin terminal ni archivos del servidor' : enMarcha(agente) ? 'Preparando… Aún no contesta' : 'Parado' }}
+      <p v-else class="fg-meta">
+        {{ deQuien }} · {{ lista ? 'Listo · Sin terminal ni archivos del servidor' : agente.reason ? 'Parado' : 'Preparando…' }}
       </p>
+      <template v-if="agente && gestionado">
+        <div data-zona="estado" aria-live="polite">
+          <p v-if="!lista" class="situacion"><FgEstado v-bind="estadoPropio(agente)" /></p>
+          <span v-else class="fg-solo-lector">Listo</span>
+        </div>
+        <div v-if="agente.reason && puedoCambiar" class="reintentar">
+          <FgBoton tam="sm" :ocupado="ocupado" @click="reintentar">{{ agente.reason === 'agent_changed' ? 'Volver a limitarlo' : 'Reintentar' }}</FgBoton>
+        </div>
+      </template>
     </div>
 
     <template v-if="gestionado">
-      <section v-if="agente?.reason">
-        <p><FgEstado v-bind="estadoPropio(agente, agente.kind === 'common')" /></p>
-        <div v-if="puedoCambiar">
-          <FgBoton tam="sm" :ocupado="ocupado" @click="reintentar">{{ agente.reason === 'agent_changed' ? 'Volver a cerrarlo' : 'Reintentar' }}</FgBoton>
-        </div>
-      </section>
-
       <fieldset class="formulario" :disabled="!lista || !puedoCambiar || ocupado">
         <section v-if="!agente" role="radiogroup" aria-labelledby="para-quien">
           <h3 id="para-quien">¿Para quién?</h3>
@@ -166,16 +192,14 @@ async function anadir(): Promise<void> {
             <input v-model="comun" type="radio" name="para" :value="true" :disabled="!creaComunes" />
             <span>Común<small>{{ creaComunes ? 'Lo usan quienes tú digas y quienes puedan usar todos. Comparten su memoria.' : 'Solo los crea quien puede usar todos los agentes.' }}</small></span>
           </label>
-          <template v-if="!comun && candidatas.length">
-            <label class="campo">
-              Persona
-              <select v-model="persona" data-testid="persona">
-                <option value="">Elige a una persona</option>
-                <option v-for="u in candidatas" :key="u.id" :value="u.id">{{ u.display_name }}</option>
-              </select>
-            </label>
-            <p v-if="pierde" class="fg-suave" aria-live="polite">{{ pierde }}</p>
-          </template>
+          <label v-if="!comun && candidatas.length" class="campo">
+            Persona
+            <select v-model="persona" data-testid="persona">
+              <option value="">Elige a una persona</option>
+              <option v-for="u in candidatas" :key="u.id" :value="u.id">{{ u.display_name }}</option>
+            </select>
+          </label>
+          <p class="fg-suave pierde" data-zona="pierde" aria-live="polite">{{ comun ? '' : pierde }}</p>
         </section>
 
         <div class="campos">
@@ -187,7 +211,7 @@ async function anadir(): Promise<void> {
               <option v-for="m in opciones" :key="m" :value="m">{{ m }}</option>
             </select>
           </label>
-          <FgCampo v-if="pideId" v-model="idElegido" etiqueta="Nombre en OpenClaw" autocomplete="off" pista="Letras sin acentos, cifras o guiones." />
+          <FgCampo v-if="pideId" v-model="idElegido" class="en-openclaw" etiqueta="Nombre en OpenClaw" autocomplete="off" :error="errorId" pista="Letras sin acentos, cifras o guiones." />
         </div>
 
         <section>
@@ -220,7 +244,7 @@ async function anadir(): Promise<void> {
     </template>
 
     <section v-if="agente && !(agente.kind === 'own' && gestionado)">
-      <h3>Quién lo usa</h3>
+      <h3 class="quien" tabindex="-1">Quién lo usa</h3>
       <ul>
         <li v-for="u in quien" :key="u.id">
           <span>{{ u.display_name }}<small v-if="!u.is_active"> · cuenta desactivada</small><small v-else-if="u.allowed_agents === null"> · puede usar todos</small><small v-else-if="agente.kind === 'common' && u.allowed_agents.length === 1"> · es el único que tiene</small></span>
@@ -246,7 +270,9 @@ async function anadir(): Promise<void> {
       <p v-else-if="agente.kind === 'unmanaged'" class="fg-meta">Quién lo usa se cambia en la ficha de cada persona.</p>
     </section>
 
-    <BarraGuardar v-if="hayCambios && lista && puedoCambiar" :aceptar="agente ? 'Guardar' : 'Crear'" :ocupado="ocupado" :falta="falta !== ''" @guardar="guardar" @descartar="emit('descartar')">{{ aviso }}</BarraGuardar>
+    <!-- La barra aparece y desaparece: lo que dice se lee desde aquí, que siempre está. -->
+    <p class="fg-solo-lector" data-zona="guardar" role="status">{{ barra ? aviso : '' }}</p>
+    <BarraGuardar v-if="barra" :aceptar="agente ? 'Guardar' : 'Crear'" :ocupado="ocupado" :falta="falta !== ''" @guardar="guardar" @descartar="emit('descartar')"><span aria-hidden="true">{{ aviso }}</span></BarraGuardar>
   </div>
 </template>
 
@@ -260,6 +286,27 @@ async function anadir(): Promise<void> {
   margin: 0;
   padding: 0;
   border: 0;
+}
+.situacion {
+  margin-top: 20px;
+}
+.reintentar {
+  margin-top: 12px;
+}
+.quien {
+  outline: none;
+}
+/* Vacío sigue en el árbol de accesibilidad, pero no abre hueco. */
+.pierde:empty {
+  position: absolute;
+}
+select {
+  transition: opacity var(--t-rapido) ease;
+}
+.campos :deep(input) {
+  transition:
+    border-color var(--t-rapido) ease,
+    opacity var(--t-rapido) ease;
 }
 .campos {
   display: grid;

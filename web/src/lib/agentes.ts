@@ -1,5 +1,4 @@
 import type { AgentRow, ToolGroup, UserRow } from '@/api/types'
-import { enMarcha } from './agentePropio'
 import { dondeEjecuta } from './ejecucion'
 import { enumerar } from './roles'
 
@@ -12,6 +11,13 @@ export const USOS: { id: ToolGroup; texto: string; pista?: string }[] = [
 
 export const nombreDe = (a: AgentRow) => a.name || a.id
 
+/** Del id al nombre; si dos se llaman igual, con el id. Sin la lista, el id. */
+export function nombrador(agentes: AgentRow[]): (id: string) => string {
+  const nombres = agentes.map(nombreDe)
+  const de = new Map(agentes.map((a, i) => [a.id, nombres.filter((n) => n === nombres[i]).length > 1 ? `${nombres[i]} (${a.id})` : nombres[i]!]))
+  return (id) => de.get(id) ?? id
+}
+
 /** Quién tiene acceso, esté o no listo el agente (`people` se vacía mientras se prepara). */
 export const usan = (a: AgentRow, gente: UserRow[]) =>
   a.kind === 'common' ? gente.filter((u) => u.allowed_agents === null || u.allowed_agents.includes(a.id)) : gente.filter((u) => a.people.includes(u.id))
@@ -23,7 +29,7 @@ export function resumen(a: AgentRow, gente: UserRow[]): string {
     return a.default ? `Por defecto · ${donde.toLowerCase()}` : donde
   }
   if (a.kind === 'own' && !a.user_id) return 'Su persona ya no está'
-  if (a.state !== 'ready') return enMarcha(a) ? 'Preparando…' : 'Necesita atención'
+  if (a.state !== 'ready') return a.reason ? 'Necesita atención' : 'Preparando…'
   if (a.kind === 'own') return `Solo ${gente.find((u) => u.id === a.user_id)?.display_name ?? 'su persona'}`
   return `Lo usan ${enumerar([...usan(a, gente).filter((u) => u.is_active).map((u) => u.display_name), 'la casa'])}`
 }

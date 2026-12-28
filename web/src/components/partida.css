@@ -86,6 +86,7 @@ h2 {
 }
 @media (max-width: 1000px) {
   .dos {
+    grid-template-columns: 260px minmax(0, 1fr);
     gap: 28px;
   }
 }

@@ -6,6 +6,7 @@ import FgBoton from '@/components/FgBoton.vue'
 import FichaAgente from '@/components/FichaAgente.vue'
 import { enMarcha } from '@/lib/agentePropio'
 import { nombreDe, resumen } from '@/lib/agentes'
+import { recuperarFoco } from '@/lib/foco'
 import { motivoDe, Yo } from '@/lib/roles'
 import { useSessionStore } from '@/stores/session'
 
@@ -46,6 +47,8 @@ const yo = computed(
       roles.value,
     ),
 )
+const orden = (a: AgentRow, b: AgentRow) =>
+  Number(b.default) - Number(a.default) || nombreDe(a).localeCompare(nombreDe(b), 'es') || a.id.localeCompare(b.id)
 const grupos = computed(() =>
   (
     [
@@ -53,7 +56,7 @@ const grupos = computed(() =>
       ['own', 'De una persona'],
       ['unmanaged', 'De OpenClaw, sin gestionar'],
     ] as const
-  ).map(([kind, titulo]) => ({ kind, titulo, items: agentes.value.filter((a) => a.kind === kind) })),
+  ).map(([kind, titulo]) => ({ kind, titulo, items: agentes.value.filter((a) => a.kind === kind).sort(orden) })),
 )
 
 const elegido = ref<string | null>(null) // null: crear uno
@@ -61,6 +64,7 @@ const vez = ref(0) // cada apertura empieza de cero
 const sucio = ref(false)
 const viendo = ref(false) // en el móvil: la ficha en vez de la lista
 const agente = computed(() => agentes.value.find((a) => a.id === elegido.value))
+const vista = useTemplateRef<HTMLElement>('vista')
 const detalle = useTemplateRef<HTMLElement>('detalle')
 const suelta = () => !sucio.value || window.confirm('Hay cambios sin guardar. ¿Los descarto?')
 function abrir(id: string | null, ver = true): void {
@@ -73,26 +77,38 @@ function abrir(id: string | null, ver = true): void {
   if (ver) void nextTick(() => detalle.value?.querySelector<HTMLElement>('h2')?.focus())
 }
 const abrirPrimero = () => abrir(grupos.value.flatMap((g) => g.items)[0]?.id ?? null, false)
+const enFicha = () => detalle.value?.querySelector('h2')
+const enLista = () => vista.value?.querySelector('.lista [aria-current]') ?? vista.value?.querySelector('.acciones button')
 function descartar(): void {
   sucio.value = false
-  if (elegido.value) abrir(elegido.value)
-  else abrirPrimero()
+  if (elegido.value) return abrir(elegido.value)
+  const pulsado = document.activeElement
+  abrirPrimero()
+  void recuperarFoco(pulsado, enFicha, enLista)
 }
 async function guardado(id: string): Promise<void> {
   sucio.value = false
+  const abierta = vez.value
   await cargar()
-  abrir(id)
+  if (vez.value === abierta) abrir(id) // si no, ya está en otra ficha o en la lista
 }
 function volver(): void {
   if (!suelta()) return
   sucio.value = false
   vez.value += 1
   viendo.value = false
+  void recuperarFoco(document.activeElement, enLista)
 }
+const leyendo = ref(false)
 async function entrar(): Promise<void> {
+  const pulsado = document.activeElement
+  const primera = !agentes.value.length
+  leyendo.value = true
   void cargarModelos()
   await cargar()
-  if (!error.value) abrirPrimero()
+  leyendo.value = false
+  if (!error.value && primera) abrirPrimero()
+  if (pulsado !== document.body) void recuperarFoco(pulsado, error.value ? () => pulsado : enFicha, enLista)
 }
 onMounted(entrar)
 
@@ -109,7 +125,7 @@ onBeforeUnmount(() => window.clearInterval(reloj))
 </script>
 
 <template>
-  <div class="partida" :class="{ viendo }">
+  <div ref="vista" class="partida" :class="{ viendo }">
     <header class="titulo">
       <div class="texto">
         <h1 class="fg-h1">Agentes</h1>
@@ -120,7 +136,7 @@ onBeforeUnmount(() => window.clearInterval(reloj))
       </div>
     </header>
 
-    <p v-if="error" class="fg-suave" role="alert">{{ error }} <FgBoton tam="sm" @click="entrar">Reintentar</FgBoton></p>
+    <p v-if="error" class="fg-suave" role="alert">{{ error }} <FgBoton tam="sm" :ocupado="leyendo" @click="entrar">Reintentar</FgBoton></p>
 
     <div v-if="agentes.length" class="dos">
       <div class="lista">

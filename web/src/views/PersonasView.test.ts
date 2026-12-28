@@ -2,7 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick } from 'vue'
 import { ApiError } from '@/api/http'
-import type { ClientResponse, Home, RolePermission, RoleRow, UserRole, UserRow } from '@/api/types'
+import type { AgentRow, ClientResponse, Home, RolePermission, RoleRow, UserRole, UserRow } from '@/api/types'
 import { toast } from '@/lib/toasts'
 import { type Permission, useSessionStore } from '@/stores/session'
 import PersonasView from './PersonasView.vue'
@@ -24,6 +24,7 @@ vi.mock('@/api/admin', () => ({
   getConversationAgents: vi.fn(),
   getAgentsExecution: vi.fn(),
   getAgentModels: vi.fn(),
+  listAgents: vi.fn(),
   retryAgent: vi.fn(),
 }))
 vi.mock('@/lib/toasts', () => ({ toast: vi.fn() }))
@@ -449,7 +450,46 @@ describe('Personas: el agente propio', () => {
     expect(el.querySelector('.lista')?.textContent).toContain('Su agente necesita atención')
     await abrir(el, 'Joan')
     expect(suyo(el).textContent).toContain('o esta versión de Fogar pide un límite más')
-    await pulsar(el, 'Volver a cerrarlo')
+    await pulsar(el, 'Volver a limitarlo')
     expect(admin.retryAgent).toHaveBeenCalledWith('u1')
   })
+})
+
+describe('Personas: los agentes por su nombre', () => {
+  const fila = (id: string, name: string | null) => ({ id, name }) as AgentRow
+  const ANA = user('u1', 'Ana', { allowed_agents: ['cocina-n', 'dev'], agent: 'cocina-n', effective_agent: 'cocina-n' })
+
+  it('con permiso de agentes sale su nombre, con el id si dos se llaman igual', async () => {
+    admin.listAgents.mockResolvedValue([fila('cocina-n', 'Chef'), fila('dev', 'Otro'), fila('dev2', 'Otro')])
+    const el = await mount('owner', [...TODO, 'agents'], [ANA])
+    expect(el.querySelector('.lista')?.textContent).toContain('Chef, Otro (dev)')
+    await abrir(el, 'Ana')
+    expect(el.querySelector('.detalle')?.textContent).toContain('la atiende «Chef»')
+    expect(opcion(el, 'Chef')).toBeDefined()
+  })
+
+  it('sin permiso no se piden, y si fallan queda el id', async () => {
+    admin.listAgents.mockClear()
+    await mount('owner', TODO, [ANA])
+    expect(admin.listAgents).not.toHaveBeenCalled()
+    quitar?.()
+    admin.listAgents.mockRejectedValue(new Error('caído'))
+    const el = await mount('owner', [...TODO, 'agents'], [ANA])
+    expect(el.querySelector('.lista')?.textContent).toContain('cocina-n, dev')
+  })
+})
+
+it('si mientras se relee se abre otra persona, no devuelve a la guardada', async () => {
+  const gente = [user('u1', 'Ana'), user('u2', 'Leo')]
+  const el = await mount('owner', TODO, gente)
+  await abrir(el, 'Ana')
+  await escribir(campo(el, 'Nombre'), 'Anita')
+  admin.updateUser.mockResolvedValue(gente[0]!)
+  let soltar = (_: UserRow[]) => {}
+  admin.listUsers.mockReturnValueOnce(new Promise((r) => (soltar = r)))
+  await pulsar(el, 'Guardar')
+  await abrir(el, 'Leo')
+  soltar([user('yo', 'Yo', { role: 'owner' }), ...gente])
+  await flush()
+  expect(el.querySelector('.detalle h2')?.textContent).toBe('Leo')
 })

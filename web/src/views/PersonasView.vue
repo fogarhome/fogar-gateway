@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef } from 'vue'
-import { getAgentsExecution, getConversationAgents, getHome, listClients, listRoles, listUsers, updateHome } from '@/api/admin'
+import { getAgentsExecution, getConversationAgents, getHome, listAgents, listClients, listRoles, listUsers, updateHome } from '@/api/admin'
 import type { AgentExecution, ClientResponse, Home, OwnAgent, Roles, UserRow } from '@/api/types'
 import AvisosEn from '@/components/AvisosEn.vue'
 import FgBoton from '@/components/FgBoton.vue'
 import FichaPersona from '@/components/FichaPersona.vue'
 import FichaRol from '@/components/FichaRol.vue'
 import { enMarcha } from '@/lib/agentePropio'
+import { nombrador } from '@/lib/agentes'
 import { opcionAvisos } from '@/lib/notifyDevice'
 import { rolDe, Yo } from '@/lib/roles'
 import { useSessionStore } from '@/stores/session'
@@ -58,6 +59,16 @@ async function cargarEjecucion(): Promise<void> {
     ejecucion.value = []
   }
 }
+// Cómo se llama cada agente. Sin permiso o sin OpenClaw queda su id.
+const nombrar = shallowRef(nombrador([]))
+async function cargarNombres(): Promise<void> {
+  if (!session.can('agents')) return
+  try {
+    nombrar.value = nombrador(await listAgents())
+  } catch {
+    // se queda con lo que hubiera
+  }
+}
 
 const yo = computed(
   () =>
@@ -106,8 +117,10 @@ function descartar(): void {
 }
 async function guardado(que: Eleccion['que'], id: string): Promise<void> {
   sucio.value = false
+  const abierta = vez.value
+  void cargarNombres()
   await Promise.all([cargar(), cargarAparatos()])
-  abrir({ que, id })
+  if (vez.value === abierta) abrir({ que, id }) // si no, ya está en otra ficha o en la lista
 }
 async function quitado(): Promise<void> {
   sucio.value = false
@@ -124,6 +137,7 @@ function volver(): void {
 onMounted(async () => {
   void cargarAgentes()
   void cargarEjecucion()
+  void cargarNombres()
   void cargarAparatos()
   await cargar()
   if (items.value.length) abrirYo()
@@ -154,9 +168,9 @@ const reloj = window.setInterval(async () => {
   }
 }, 2000)
 onBeforeUnmount(() => window.clearInterval(reloj))
-const notaPropio = (a: OwnAgent) => (a.state === 'ready' ? 'Agente propio' : enMarcha(a) ? 'Preparando su agente…' : 'Su agente necesita atención')
+const notaPropio = (a: OwnAgent) => (a.state === 'ready' ? 'Agente propio' : a.reason ? 'Su agente necesita atención' : 'Preparando su agente…')
 const nota = (u: UserRow) =>
-  !u.is_active ? 'Desactivada' : u.own_agent ? notaPropio(u.own_agent) : u.allowed_agents === null ? 'Todos los agentes' : u.allowed_agents.join(', ') || 'Ningún agente'
+  !u.is_active ? 'Desactivada' : u.own_agent ? notaPropio(u.own_agent) : u.allowed_agents === null ? 'Todos los agentes' : u.allowed_agents.map(nombrar.value).join(', ') || 'Ningún agente'
 </script>
 
 <template>
@@ -204,6 +218,7 @@ const nota = (u: UserRow) =>
           :agentes="agentesMios"
           :ejecucion="ejecucion.find((e) => e.agent === persona?.effective_agent)"
           :aparatos="aparatos && aparatos.filter((a) => a.user_id === persona?.id)"
+          :nombrar="nombrar"
           @guardado="guardado('persona', $event)"
           @cambiado="cargar(), cargarAparatos()"
           @borrada="quitado"
@@ -234,7 +249,7 @@ const nota = (u: UserRow) =>
         conversaciones sean privadas, y puede contar en un sitio algo dicho en otro. Para separarlos, dale a cada una su
         agente (<code>fogar-gw users edit REF --agent AGENT</code>).
       </p>
-      <p class="fg-meta">Lo común lo atiende «{{ home.agent ?? 'el agente por defecto' }}».</p>
+      <p class="fg-meta">Lo común lo atiende «{{ home.agent ? nombrar(home.agent) : 'el agente por defecto' }}».</p>
       <template v-if="session.can('settings')">
         <p v-if="aparatosError" class="fg-meta">No pude leer los aparatos del hogar para elegir dónde suenan sus avisos.</p>
         <AvisosEn
@@ -262,6 +277,7 @@ const nota = (u: UserRow) =>
   font-weight: 600;
 }
 .lista small {
+  overflow-wrap: break-word; /* con un nombre muy largo al lado, no parte la nota por la mitad */
   text-align: right;
 }
 .hogar {

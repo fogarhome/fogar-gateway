@@ -32,7 +32,7 @@ const agente = (id: string, extra: Partial<AgentRow> = {}): AgentRow => ({
 })
 const COCINA = agente('cocina', { name: 'Cocina' })
 const JOAN = agente('joan', { name: 'Joan', kind: 'own', user_id: 'joan', household: false })
-const JOTA = agente('jota', { default: true, terminal: 'server', files: 'server', kind: 'unmanaged', state: null, tools: null, people: ['yo'] })
+const JOTA = agente('jota', { name: 'Jota', default: true, terminal: 'server', files: 'server', kind: 'unmanaged', state: null, tools: null, people: ['yo'] })
 const GENTE = [
   user('yo', 'Yo', null, { role: 'owner' }),
   user('ana', 'Ana', ['jota', 'cocina']),
@@ -102,9 +102,18 @@ describe('Agentes: la lista', () => {
     expect([...el.querySelectorAll('.lista section')].map(texto)).toEqual([
       'ComunesCocinaLo usan Yo, Ana y la casa',
       'De una personaJoanSolo Joan',
-      'De OpenClaw, sin gestionarjotaPor defecto · abre la terminal del servidor',
+      'De OpenClaw, sin gestionarJotaPor defecto · abre la terminal del servidor',
     ])
     expect(titulo(el)).toBe('Cocina')
+  })
+
+  it('ordena siempre igual: el de por defecto, luego por nombre y por id', async () => {
+    const de = (id: string, name: string, x = {}) => agente(id, { name, kind: 'unmanaged', state: null, tools: null, ...x })
+    admin.listAgents.mockResolvedValue([de('z', 'Óscar'), de('b', 'Pía'), de('a', 'Pía', { terminal: 'server' }), de('y', 'Zoe', { default: true })])
+    const el = await mount()
+    expect([...el.querySelectorAll('.lista .entrada')].map(texto)).toEqual([
+      'ZoePor defecto · sin terminal', 'ÓscarSin terminal', 'PíaAbre la terminal del servidor', 'PíaSin terminal',
+    ])
   })
 
   it('con OpenClaw sin contestar lo dice y deja reintentar', async () => {
@@ -118,12 +127,33 @@ describe('Agentes: la lista', () => {
   it('los que no creó Fogar y los de alguien borrado solo se enseñan', async () => {
     admin.listAgents.mockResolvedValue([JOTA, agente('eva', { kind: 'own', household: false })])
     const el = await mount()
-    await abrir(el, 'jota')
+    await abrir(el, 'Jota')
     expect(texto(el.querySelector('.detalle'))).toContain('se cambia en OpenClaw')
     expect(el.querySelectorAll('.detalle :is(input, select)')).toHaveLength(0)
     await abrir(el, 'eva')
     expect(texto(el.querySelector('.detalle'))).toMatch(/Su persona ya no está.*Dónde ejecuta.*Quién lo usa.*Nadie ahora mismo/)
     expect(el.querySelectorAll('.detalle :is(input, select)')).toHaveLength(0)
+  })
+})
+
+describe('Agentes: volver a leer', () => {
+  it('con la lista ya cargada, reintentar no abre otro ni pierde lo escrito', async () => {
+    const el = await mount()
+    await abrir(el, 'Joan')
+    await poner(campo(el, 'Nombre'), 'Juan')
+    admin.updateAgent.mockResolvedValue({ id: 'joan', state: 'ready', reason: null })
+    admin.listAgents.mockRejectedValueOnce(new ApiError('not-configured', 503, 'orchestrator_unavailable'))
+    await pulsar(el, 'Guardar')
+    expect(el.querySelector('[role=alert]')).not.toBeNull()
+    await poner(campo(el, 'Nombre'), 'Juanito')
+    let soltar = (_: AgentRow[]) => {}
+    admin.listAgents.mockReturnValueOnce(new Promise((r) => (soltar = r)))
+    await pulsar(el, 'Reintentar')
+    expect(boton(el, 'Reintentar').disabled).toBe(true)
+    soltar([COCINA, JOAN, JOTA])
+    await flush()
+    expect(titulo(el)).toBe('Joan')
+    expect(campo(el, 'Nombre').value).toBe('Juanito')
   })
 })
 
@@ -133,8 +163,13 @@ describe('Agentes: cambiar uno', () => {
     const el = await mount()
     expect([...id(el, 'modelo').options].map((o) => o.value)).toEqual(['uno', 'dos', 'tres'])
     expect(boton(el, 'Guardar')).toBeUndefined()
+    const zona = el.querySelector('.detalle [data-zona=guardar]')!
+    expect(texto(zona)).toBe('')
     await poner(campo(el, 'Nombre'), 'Chef')
     expect(texto(el.querySelector('.guardar'))).not.toContain('segundos')
+    expect(el.querySelector('.detalle [data-zona=guardar]')).toBe(zona)
+    expect(texto(zona)).toBe('Cambios sin guardar.')
+    expect(el.querySelector('.guardar [role=status] > [aria-hidden=true]')).not.toBeNull() // no se lee dos veces
     await pulsar(el, 'Guardar')
     expect(admin.updateAgent).toHaveBeenCalledWith('cocina', { name: 'Chef' })
   })
@@ -173,13 +208,76 @@ describe('Agentes: cambiar uno', () => {
     expect(campo(el, 'Nombre').value).toBe('Chef')
   })
 
-  it('si alguien lo abrió, explica por qué está parado y lo vuelve a cerrar', async () => {
+  it('mientras se prepara dice que seguirá solo si OpenClaw está apagado, en una zona que siempre está', async () => {
+    vi.useFakeTimers()
+    admin.listAgents.mockResolvedValueOnce([{ ...COCINA, state: 'pending' }])
+    const el = await mount()
+    const zona = el.querySelector('.detalle [data-zona=estado]')!
+    expect(zona.getAttribute('aria-live')).toBe('polite')
+    expect(texto(zona)).toContain('Si OpenClaw está apagado, seguirá solo')
+    expect(boton(el, 'Reintentar')).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(2100)
+    await flush()
+    expect(el.querySelector('.detalle [data-zona=estado]')).toBe(zona)
+    expect(texto(zona)).toBe('Listo')
+  })
+
+  it('sin permiso en OpenClaw está parado, no preparándose', async () => {
+    admin.listAgents.mockResolvedValue([{ ...COCINA, state: 'pending', reason: 'no_admin' }])
+    const el = await mount()
+    expect(texto(el.querySelector('.lista section'))).toContain('Necesita atención')
+    expect(texto(el.querySelector('.detalle'))).toContain('Parado')
+    expect(texto(el)).not.toContain('Preparando')
+  })
+
+  it('un guardado que falla devuelve el foco a su botón', async () => {
+    admin.updateAgent.mockImplementation(async () => {
+      ;(document.activeElement as HTMLElement).blur() // el navegador lo suelta al desactivarse
+      throw new ApiError('conflict', 409, 'agent_not_ready')
+    })
+    const el = await mount()
+    await poner(campo(el, 'Nombre'), 'Chef')
+    boton(el, 'Guardar').focus()
+    await pulsar(el, 'Guardar')
+    expect(document.activeElement).toBe(boton(el, 'Guardar'))
+  })
+
+  it('sigue bloqueado hasta releer, y queda libre también si releer falla', async () => {
+    admin.updateAgent.mockResolvedValue({ id: 'cocina', state: 'ready', reason: null })
+    const el = await mount()
+    await poner(campo(el, 'Nombre'), 'Chef')
+    let fallar = (_: Error) => {}
+    admin.listAgents.mockReturnValueOnce(new Promise((_, no) => (fallar = no)))
+    await pulsar(el, 'Guardar')
+    expect(boton(el, 'Guardar').disabled).toBe(true)
+    fallar(new ApiError('not-configured', 503, 'orchestrator_unavailable'))
+    await flush()
+    expect(el.querySelector<HTMLFieldSetElement>('.detalle fieldset')!.disabled).toBe(false)
+    expect(document.activeElement).toBe(el.querySelector('.detalle h2'))
+  })
+
+  it('si mientras se relee se abre otro, no devuelve al guardado', async () => {
+    admin.updateAgent.mockResolvedValue({ id: 'cocina', state: 'ready', reason: null })
+    const el = await mount()
+    await poner(campo(el, 'Nombre'), 'Chef')
+    let soltar = (_: AgentRow[]) => {}
+    admin.listAgents.mockReturnValueOnce(new Promise((r) => (soltar = r)))
+    await pulsar(el, 'Guardar')
+    await abrir(el, 'Joan')
+    soltar([COCINA, JOAN, JOTA])
+    await flush()
+    expect(titulo(el)).toBe('Joan')
+  })
+
+  it('si alguien lo abrió, explica por qué está parado y lo vuelve a limitar', async () => {
     admin.listAgents.mockResolvedValue([{ ...COCINA, state: 'pending', reason: 'agent_changed' }])
     admin.retryManagedAgent.mockResolvedValue({ id: 'cocina', state: 'pending', reason: null })
     const el = await mount()
-    expect(texto(el.querySelector('.detalle'))).toContain('No está cerrado del todo')
-    await pulsar(el, 'Volver a cerrarlo')
+    expect(texto(el.querySelector('.detalle'))).toContain('Puede más de lo que debería')
+    boton(el, 'Volver a limitarlo').focus()
+    await pulsar(el, 'Volver a limitarlo')
     expect(admin.retryManagedAgent).toHaveBeenCalledWith('cocina')
+    expect(document.activeElement).toBe(el.querySelector('.detalle h2'))
   })
 
   it('lo que puede usar mi propio agente no lo cambio yo; con agentes limitados, tampoco un común ajeno', async () => {
@@ -209,7 +307,9 @@ describe('Agentes: quién usa uno común', () => {
     admin.updateUser.mockResolvedValue(GENTE[1]!)
     admin.listUsers.mockResolvedValue([GENTE[0]!, user('ana', 'Ana', ['jota', 'cocina'], { agent: 'cocina' })])
     const el = await mount()
+    boton(el, 'Quitar a Ana').focus()
     await pulsar(el, 'Quitar a Ana')
+    expect(texto(document.activeElement)).toBe('Quién lo usa')
     expect(admin.updateUser).toHaveBeenCalledWith('ana', { allowed_agents: ['jota'], agent: 'jota' })
     expect(boton(el, 'Quitar a Yo')).toBeUndefined()
   })
@@ -242,8 +342,11 @@ describe('Agentes: crear', () => {
     const el = await mount()
     await pulsar(el, 'Crear un agente')
     expect([...id(el, 'persona').options].map((o) => o.value)).toEqual(['', 'ana', 'leo'])
+    const zona = el.querySelector('.detalle [data-zona=pierde]')!
+    expect(texto(zona)).toBe('')
     await poner(id(el, 'persona'), 'leo')
-    expect(texto(el.querySelector('.detalle'))).toContain('Leo dejará de usar «jota»')
+    expect(el.querySelector('.detalle [data-zona=pierde]')).toBe(zona)
+    expect(texto(zona)).toContain('Leo dejará de usar «Jota»')
     expect(campo(el, 'Nombre').value).toBe('Leo')
     admin.listAgents.mockResolvedValue([COCINA, JOAN, agente('leo', { name: 'Leo', kind: 'own', user_id: 'leo', state: 'pending' })])
     await pulsar(el, 'Crear')
@@ -269,10 +372,30 @@ describe('Agentes: crear', () => {
     await pulsar(el, 'Crear')
     expect(admin.createAgent).toHaveBeenCalledWith({ id: 'salon-y-ninos', name: 'Salón y Niños', tools: ['web', 'home', 'tv', 'reminders'] })
     expect(toast).toHaveBeenCalledWith('bad', expect.any(String), expect.stringContaining('Ya hay un agente con ese nombre'))
-    await poner(campo(el, 'Nombre en OpenClaw'), 'salon2')
+    const otro = campo(el, 'Nombre en OpenClaw')
+    expect(document.activeElement).toBe(otro)
+    expect(otro.getAttribute('aria-invalid')).toBe('true')
+    expect(texto(otro.parentElement)).toContain('ya está cogido en OpenClaw')
+    await poner(otro, 'salon2')
+    expect(otro.getAttribute('aria-invalid')).toBeNull()
     admin.createAgent.mockResolvedValueOnce({ id: 'salon2', state: 'pending', reason: null })
     await pulsar(el, 'Crear')
     expect(admin.createAgent).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'salon2' }))
+  })
+
+  it('al descartarlo el foco va a la ficha que queda; al volver en el móvil, a la entrada elegida', async () => {
+    const el = await mount()
+    await pulsar(el, 'Crear un agente')
+    boton(el, 'Descartar').focus()
+    await pulsar(el, 'Descartar')
+    expect(document.activeElement).toBe(el.querySelector('.detalle h2'))
+    boton(el, '‹ Agentes').focus()
+    await pulsar(el, '‹ Agentes')
+    expect(document.activeElement).toBe(el.querySelector('.lista [aria-current=true]'))
+    await pulsar(el, 'Crear un agente')
+    boton(el, '‹ Agentes').focus()
+    await pulsar(el, '‹ Agentes')
+    expect(document.activeElement).toBe(boton(el, 'Crear un agente'))
   })
 
   it('quien tiene los agentes limitados no crea comunes', async () => {
