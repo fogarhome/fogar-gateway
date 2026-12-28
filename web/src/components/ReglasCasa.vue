@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onMounted, ref, shallowRef, useTemplateRef } from 'vue'
 import { createRule, deleteRule, getHouse, getReach, getRules } from '@/api/haControl'
 import type { HaEntity, HaReach, HaRule, HaRuleInput, HaSnapshot, RoleRow, UserRow } from '@/api/types'
 import { tipoLegible } from '@/lib/casa'
@@ -38,6 +38,34 @@ async function cargar(): Promise<void> {
   leido.value = true
 }
 onMounted(cargar)
+
+const titulo = useTemplateRef<HTMLElement>('titulo')
+const selectorCual = useTemplateRef<HTMLElement>('selectorCual')
+/** Lo que se acaba de pulsar se ha ido o está desactivado: el foco sigue en un sitio con sentido. */
+async function recuperarFoco(destino?: () => HTMLElement | null): Promise<void> {
+  await nextTick()
+  const foco = document.activeElement
+  if (!foco || foco === document.body || foco.matches(':disabled')) (destino?.() ?? titulo.value)?.focus({ preventScroll: true })
+}
+/** Hace un cambio y relee, también si lo rechazan: el aviso, la fila y el recuento cambian a la vez. */
+const cambiar = (cambio: () => Promise<unknown>, hecho: string) =>
+  intentar(
+    ocupado,
+    async () => {
+      try {
+        await cambio()
+      } finally {
+        await cargar()
+      }
+    },
+    hecho,
+  )
+async function reintentar(): Promise<void> {
+  ocupado.value = true
+  await cargar()
+  ocupado.value = false
+  await recuperarFoco()
+}
 
 const suyas = computed(() => (reglas.value ?? []).filter((r) => (props.persona ? r.user_id === props.persona.id : r.role === props.rol?.id)))
 const delRol = computed(() => (props.persona && props.rol ? (reglas.value ?? []).filter((r) => r.role === props.rol!.id) : []))
@@ -86,14 +114,17 @@ const sinEfecto = (r: HaRule, e: HaEntity) =>
 /** Un permiso para un aparato que está dentro de algo prohibido. */
 function dentroDe(r: HaRule, e: HaEntity): string | undefined {
   if (r.effect !== 'allow') return undefined
-  const mayor = [...suyas.value, ...delRol.value].find(
-    (x) => x.effect === 'deny' && ((x.target === 'area' && x.area_id === e.area_id) || (x.target === 'domain' && x.domain === e.domain)),
+  const encajan = [...suyas.value, ...delRol.value].filter(
+    (x) =>
+      x.effect === 'deny' &&
+      (x.target === 'all' || (x.target === 'area' && x.area_id === e.area_id) || (x.target === 'domain' && x.domain === e.domain)),
   )
+  const mayor = encajan.find((x) => x.target !== 'all') ?? encajan[0]
   return mayor && `Excepción dentro de «${describir(mayor).titulo}»`
 }
 const filas = computed(() => [
   ...suyas.value.map((r) => ({ r, suya: true, ...describir(r) })),
-  ...delRol.value.map((r) => ({ r, suya: false, ...describir(r), detalle: `Lo dice su rol, ${props.rol!.name}` })),
+  ...delRol.value.map((r) => ({ r, suya: false, ...describir(r), detalle: `Lo dice su rol, ${props.rol!.name}${suyas.value.length ? '; si chocan, manda la suya' : ''}` })),
 ])
 
 // Añadir. «Aparato» es siempre la entidad exacta: es lo único que levanta un enchufe o una escena.
@@ -125,6 +156,7 @@ const nombre = computed(() => props.persona?.display_name ?? `Quien tenga el rol
 const pierdeEscenas = computed(() => !alcance.value?.restricted)
 const pierdeHablar = computed(() => Boolean(alcance.value?.speaks) && !esMiembro.value)
 const avisando = ref(false)
+const anadiendo = ref(false)
 function pedir(): void {
   if (efecto.value === 'deny' && (pierdeEscenas.value || pierdeHablar.value)) avisando.value = true
   else void anadir()
@@ -133,23 +165,25 @@ async function anadir(): Promise<void> {
   avisando.value = false
   const t = objetivo.value
   const body: HaRuleInput = { ...quien, target: t, effect: efecto.value, ...(t !== 'all' && { [t === 'domain' ? 'domain' : `${t}_id`]: cual.value }) }
-  if (await intentar(ocupado, () => createRule(body), 'Regla añadida')) cual.value = ''
-  await cargar()
+  anadiendo.value = true
+  if (await cambiar(() => createRule(body), 'Regla añadida')) cual.value = ''
+  anadiendo.value = false
+  await recuperarFoco(() => selectorCual.value)
 }
 async function quitar(r: HaRule): Promise<void> {
-  await intentar(ocupado, () => deleteRule(r.id), 'Regla quitada')
-  await cargar()
+  await cambiar(() => deleteRule(r.id), 'Regla quitada')
+  await recuperarFoco()
 }
 </script>
 
 <template>
   <section data-testid="reglas-casa">
-    <h3>Qué puede tocar de la casa</h3>
+    <h3 ref="titulo" tabindex="-1">Qué puede tocar de la casa</h3>
     <p v-if="!leido" class="fg-meta">Leyendo las reglas…</p>
-    <p v-else-if="fallo" class="fg-suave" role="alert">No pude leer las reglas de la casa. <FgBoton tam="sm" @click="cargar">Reintentar</FgBoton></p>
+    <p v-else-if="fallo" class="fg-suave" role="alert">No pude leer las reglas de la casa. <FgBoton tam="sm" :disabled="ocupado" @click="reintentar">Reintentar</FgBoton></p>
     <template v-else>
       <p v-if="controla" class="fg-suave">Todo lo que deja {{ persona ? 'su' : 'este' }} rol, menos lo que {{ edita ? 'quites' : 'se quite' }} aquí. Vale igual desde la app o si se lo pide a un agente.</p>
-      <p v-else class="fg-suave">{{ persona ? 'Su' : 'Este' }} rol no deja controlar la casa: no hay nada que quitar.</p>
+      <p v-else class="fg-suave">{{ persona ? 'Su' : 'Este' }} rol no deja controlar la casa: {{ filas.length ? 'estas reglas no cambian nada ahora' : 'no hay nada que quitar' }}.</p>
 
       <ul v-if="filas.length">
         <li v-for="f in filas" :key="f.r.id" class="regla">
@@ -159,11 +193,11 @@ async function quitar(r: HaRule): Promise<void> {
           <FgBoton v-else-if="edita" tam="sm" :disabled="ocupado" :aria-label="`Quitar la regla: ${f.r.effect === 'allow' ? 'sí' : 'no'} puede, ${f.titulo}`" @click="quitar(f.r)">Quitar</FgBoton>
         </li>
       </ul>
+      <p v-else-if="controla" class="fg-meta">Todavía no hay ninguna.</p>
 
-      <p v-if="!casa" class="fg-meta">
-        {{ veCasa ? 'Home Assistant no está disponible ahora: puedes quitar reglas, pero no añadir.' : 'Para añadir reglas hace falta poder ver la casa.' }}
-      </p>
-      <form v-else-if="edita && controla" class="nueva" :class="{ entera: objetivo === 'all' }" @submit.prevent="pedir">
+      <p v-if="veCasa && !casa" class="fg-meta">Home Assistant no está disponible ahora{{ edita && controla ? ': puedes quitar reglas, pero no añadir' : '' }}.</p>
+      <p v-else-if="!veCasa && edita && controla" class="fg-meta">Para añadir reglas hace falta poder ver la casa.</p>
+      <form v-else-if="casa && edita && controla" class="nueva" :class="{ entera: objetivo === 'all' }" @submit.prevent="pedir">
         <select v-model="efecto" aria-label="Puede o no puede">
           <option value="deny">No puede</option>
           <option value="allow">Sí puede</option>
@@ -174,7 +208,7 @@ async function quitar(r: HaRule): Promise<void> {
           <option value="entity">Aparato</option>
           <option value="all">Toda la casa</option>
         </select>
-        <select v-if="objetivo !== 'all'" v-model="cual" aria-label="Cuál">
+        <select v-if="objetivo !== 'all'" ref="selectorCual" v-model="cual" aria-label="Cuál">
           <option value="" disabled>{{ PIDE[objetivo] }}</option>
           <template v-for="g in opciones" :key="g.grupo">
             <optgroup v-if="g.grupo" :label="g.grupo">
@@ -183,40 +217,48 @@ async function quitar(r: HaRule): Promise<void> {
             <option v-for="o in g.lista" v-else :key="o.id" :value="o.id">{{ o.texto }}</option>
           </template>
         </select>
-        <FgBoton type="submit" :ocupado="ocupado" :disabled="objetivo !== 'all' && !cual">Añadir</FgBoton>
+        <FgBoton type="submit" :ocupado="anadiendo" :disabled="ocupado || (objetivo !== 'all' && !cual)">Añadir</FgBoton>
       </form>
       <p v-if="casa && edita && controla && efecto === 'allow'" class="fg-meta">«Sí puede» es la excepción a un «No puede»: no da nada que el rol no deje.</p>
     </template>
   </section>
 
-  <section v-if="leido && !fallo && controla" data-testid="con-reglas">
+  <section v-if="leido && !fallo && controla && (veCasa || filas.length)" data-testid="con-reglas">
     <h3>Con estas reglas</h3>
     <template v-if="alcance">
       <details v-if="noPuede.length">
         <summary>Puede tocar {{ cuantos(puede.length) }} y {{ noPuede.length }} no. <span class="cuales">Ver cuáles</span></summary>
+        <p class="fg-meta">No puede tocar:</p>
         <ul class="lista-no">
           <li v-for="e in noPuede" :key="e.entity_id"><span>{{ nombreDe(e) }}</span><small>{{ area(e.area_id) }}</small></li>
         </ul>
       </details>
       <p v-else>Puede tocar {{ cuantos(puede.length) }}: todos.</p>
-      <p v-if="alcance.restricted" class="fg-meta">Tampoco puede usar escenas, grupos, enchufes ni interruptores: Fogar no sabe qué mueven. Puedes permitir uno en concreto.</p>
+      <p v-if="alcance.restricted" class="fg-meta">Tampoco puede usar escenas, grupos, enchufes ni interruptores: Fogar no sabe qué mueven.<template v-if="edita"> Puedes permitir uno en concreto si su rol lo deja o si está marcado «Cotidiana» en Casa.</template></p>
       <p v-if="!alcance.speaks" class="fg-meta">En las conversaciones de la casa puede leer, pero no escribir. En las suyas, todo igual.</p>
-      <p v-if="alcance.restricted && gestiona" class="fg-meta">Con alguna prohibición no puede gestionar a quien controle la casa.</p>
+      <p v-if="alcance.restricted && gestiona" class="fg-meta">Tampoco puede cambiar a las personas que controlan la casa, ni sus aparatos.</p>
     </template>
-    <p v-if="esMiembro" class="fg-meta">Valen también para los aparatos de la casa y sus conversaciones.</p>
-    <p class="fg-meta">Estas reglas no cubren la tele. Un agente con terminal en el servidor podría saltárselas.</p>
+    <p v-else-if="veCasa" class="fg-suave">Ahora no puedo contar qué puede tocar. <FgBoton tam="sm" :disabled="ocupado" @click="reintentar">Reintentar</FgBoton></p>
+    <p v-if="esMiembro && filas.length" class="fg-meta">Valen también para lo que se pida desde la tele o los altavoces compartidos y en las conversaciones de la casa.</p>
+    <p v-if="filas.length" class="fg-meta">No cubren lo que un agente haga con Fogar TV. Un agente con terminal en el servidor podría saltárselas.</p>
   </section>
 
   <FgConfirmar v-if="avisando" titulo="Esta prohibición quita algo más" aceptar="Añadir" @aceptar="anadir" @cancelar="avisando = false">
-    <template v-if="pierdeEscenas">{{ nombre }} tampoco podrá usar escenas, grupos, enchufes ni interruptores, salvo los que permitas uno a uno. </template>
+    <template v-if="pierdeEscenas">{{ nombre }} tampoco podrá usar escenas, grupos, enchufes ni interruptores. </template>
     <template v-if="pierdeHablar">En las conversaciones de la casa podrá leer, pero no escribir. </template>
-    <template v-if="pierdeEscenas && gestiona">Dejará de poder gestionar a quien controle la casa. </template>
-    <template v-if="esMiembro">Vale también para los aparatos de la casa.</template>
+    <template v-if="pierdeEscenas && gestiona">Tampoco podrá cambiar a las personas que controlan la casa, ni sus aparatos. </template>
+    <template v-if="esMiembro">Vale también para lo que se pida desde la tele o los altavoces compartidos y en las conversaciones de la casa.</template>
   </FgConfirmar>
 </template>
 
 <style scoped src="./ficha.css"></style>
 <style scoped>
+section {
+  container-type: inline-size;
+}
+h3 {
+  outline: none;
+}
 .regla {
   min-height: 56px;
   padding: 8px 0;
@@ -249,6 +291,9 @@ async function quitar(r: HaRule): Promise<void> {
   grid-template-columns: 116px 150px auto;
   justify-content: start;
 }
+.nueva > :last-child {
+  min-width: 108px; /* con el giro dentro no crece */
+}
 summary {
   cursor: pointer;
   list-style: none;
@@ -266,7 +311,14 @@ summary::-webkit-details-marker {
 .lista-no li {
   min-height: 40px;
 }
-@media (max-width: 760px) {
+/* El ancho de la ficha, no el de la ventana: con la lista al lado es estrecha también en un portátil. */
+@container (max-width: 500px) {
+  section button {
+    min-height: 44px;
+  }
+  summary {
+    padding: 11px 0;
+  }
   .nueva,
   .nueva.entera {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

@@ -80,7 +80,9 @@ describe('ReglasCasa: lo que hay', () => {
     expect(el.querySelector('summary')?.textContent).toContain('Puede tocar 3 aparatos y 1 no.')
     expect(el.querySelector('.lista-no')?.textContent).toContain('Cafetera')
     expect(el.textContent).not.toContain('Tampoco puede usar escenas')
-    expect(el.textContent).toContain('Estas reglas no cubren la tele')
+    expect(el.querySelector('details')?.textContent).toContain('No puede tocar:')
+    expect(el.textContent).toContain('Todavía no hay ninguna.')
+    expect(el.textContent).not.toContain('Fogar TV')
   })
 
   it('nombra cada clase de regla, las suyas y las de su rol', async () => {
@@ -102,9 +104,11 @@ describe('ReglasCasa: lo que hay', () => {
       'No puedeLuces · DormitorioSolo los de esa habitación · 1 aparatoQuitar',
       'No puedeCongaTodo lo que lleva · 0 aparatosQuitar',
       'No puedeToda la casa4 aparatosQuitar',
-      'No puedeTermostatos y aireLo dice su rol, MiembroEn el rol',
+      'No puedeTermostatos y aireLo dice su rol, Miembro; si chocan, manda la suyaEn el rol',
     ])
     expect(el.textContent).toContain('Tampoco puede usar escenas')
+    expect(el.textContent).toContain('si su rol lo deja o si está marcado «Cotidiana» en Casa')
+    expect(el.textContent).toContain('No cubren lo que un agente haga con Fogar TV')
     expect(el.textContent).toContain('puede leer, pero no escribir')
   })
 
@@ -116,8 +120,28 @@ describe('ReglasCasa: lo que hay', () => {
     expect(filas(el)[0]).toContain('light.x')
     expect(el.querySelector('form')).toBeNull()
     expect(el.textContent).toContain('puedes quitar reglas, pero no añadir')
+    expect(el.textContent).toContain('Ahora no puedo contar qué puede tocar.')
     await pulsar(boton(el, 'Quitar'))
     expect(ha.deleteRule).toHaveBeenCalledWith('1')
+    ha.getHouse.mockResolvedValue(CASA)
+    ha.getReach.mockResolvedValue(LIBRE)
+    await pulsar(boton(el, 'Reintentar'))
+    expect(el.querySelector('summary')).not.toBeNull()
+  })
+
+  it('con Home Assistant caído, a quien solo lee no le habla de quitar ni de añadir', async () => {
+    ha.getHouse.mockRejectedValue(new ApiError('not-configured', 503, 'ha_unavailable'))
+    const el = await montar({ persona: JOAN, edita: false })
+    expect(el.textContent).toContain('Home Assistant no está disponible ahora.')
+    expect(el.textContent).not.toContain('pero no añadir')
+  })
+
+  it('una excepción dentro de toda la casa', async () => {
+    ha.getRules.mockResolvedValue([
+      regla('1', { user_id: 'u1' }),
+      regla('2', { user_id: 'u1', target: 'entity', entity_id: 'light.salon', effect: 'allow' }),
+    ])
+    expect(filas(await montar())[1]).toContain('Excepción dentro de «Toda la casa»')
   })
 
   it('un permiso que no cambia nada se dice', async () => {
@@ -137,9 +161,17 @@ describe('ReglasCasa: lo que hay', () => {
     expect(el.querySelector('form')).toBeNull()
   })
 
+  it('un rol que no controla la casa pero tiene reglas: hoy no cambian nada', async () => {
+    ha.getRules.mockResolvedValue([regla('1', { role: 'r1' })])
+    const el = await montar({ rol: rol('r1', 'Charla', ['chat']) })
+    expect(el.textContent).toContain('estas reglas no cambian nada ahora')
+  })
+
   it('quien no las puede cambiar solo las lee', async () => {
     ha.getRules.mockResolvedValue([regla('1', { user_id: 'u1' })])
+    ha.getReach.mockResolvedValue({ ...LIBRE, restricted: true })
     const el = await montar({ persona: JOAN, edita: false })
+    expect(el.textContent).not.toContain('Puedes permitir')
     expect(filas(el)).toHaveLength(1)
     expect(el.querySelector('form')).toBeNull()
     expect(boton(el, 'Quitar')).toBeUndefined()
@@ -149,6 +181,9 @@ describe('ReglasCasa: lo que hay', () => {
     const el = await montar({ persona: JOAN }, ['roles', 'people'])
     expect(ha.getHouse).not.toHaveBeenCalled()
     expect(el.textContent).toContain('hace falta poder ver la casa')
+    quitar?.()
+    const otro = await montar({ persona: JOAN, edita: false }, ['roles', 'people'])
+    expect(otro.textContent).not.toContain('hace falta poder ver la casa')
   })
 })
 
@@ -164,7 +199,8 @@ describe('ReglasCasa: poner y quitar', () => {
     const aviso = el.querySelector('[role=alertdialog]')!
     expect(aviso.textContent).toContain('Joan tampoco podrá usar escenas')
     expect(aviso.textContent).toContain('podrá leer, pero no escribir')
-    expect(aviso.textContent).not.toContain('gestionar')
+    expect(aviso.textContent).not.toContain('Tampoco podrá cambiar')
+    expect(aviso.textContent).not.toContain('uno a uno')
     await pulsar(aviso.querySelector<HTMLElement>('[data-testid=aceptar]')!)
     expect(ha.createRule).toHaveBeenCalledWith({ user_id: 'u1', target: 'area', effect: 'deny', area_id: 'dorm' })
     expect(ha.getRules).toHaveBeenCalledTimes(2)
@@ -174,7 +210,7 @@ describe('ReglasCasa: poner y quitar', () => {
     const el = await montar({ persona: JOAN, rol: ADMIN })
     await elegir(el, 'Qué parte de la casa', 'all')
     await pulsar(boton(el, 'Añadir'))
-    expect(el.querySelector('[role=alertdialog]')?.textContent).toContain('Dejará de poder gestionar')
+    expect(el.querySelector('[role=alertdialog]')?.textContent).toContain('Tampoco podrá cambiar a las personas que controlan la casa, ni sus aparatos')
   })
 
   it('en Miembro habla de los aparatos de la casa y no de dejar de escribir', async () => {
@@ -183,7 +219,7 @@ describe('ReglasCasa: poner y quitar', () => {
     await elegir(el, 'Cuál', 'light')
     await pulsar(boton(el, 'Añadir'))
     const aviso = el.querySelector('[role=alertdialog]')!
-    expect(aviso.textContent).toContain('también para los aparatos de la casa')
+    expect(aviso.textContent).toContain('también para lo que se pida desde la tele o los altavoces compartidos')
     expect(aviso.textContent).not.toContain('no escribir')
     await pulsar(aviso.querySelector<HTMLElement>('[data-testid=aceptar]')!)
     expect(ha.createRule).toHaveBeenCalledWith({ role: 'member', target: 'domain', effect: 'deny', domain: 'light' })
@@ -208,5 +244,48 @@ describe('ReglasCasa: poner y quitar', () => {
     await pulsar(boton(el, 'Añadir'))
     expect(toast).toHaveBeenCalledWith('bad', 'No he podido hacerlo', expect.stringContaining('Ya hay una regla'))
     expect(ha.getRules).toHaveBeenCalledTimes(2)
+  })
+
+  it('el aviso, la fila y el recuento cambian a la vez, y nada se puede pulsar hasta entonces', async () => {
+    ha.getRules.mockResolvedValue([regla('1', { user_id: 'u1' })])
+    const el = await montar()
+    let leer!: (r: HaRule[]) => void
+    ha.getRules.mockReturnValue(new Promise((r) => (leer = r)))
+    await pulsar(boton(el, 'Quitar'))
+    expect(ha.deleteRule).toHaveBeenCalled()
+    expect(toast).not.toHaveBeenCalled()
+    expect(boton(el, 'Quitar')?.disabled).toBe(true)
+    expect(boton(el, 'Añadir')?.disabled).toBe(true)
+    expect(el.querySelector('.giro')).toBeNull()
+    leer([])
+    await flush()
+    expect(toast).toHaveBeenCalledWith('ok', 'Regla quitada')
+    expect(filas(el)).toEqual([])
+  })
+
+  it('al quitar, el foco va al título y no al siguiente «Quitar»', async () => {
+    ha.getRules.mockResolvedValue([regla('1', { user_id: 'u1' }), regla('2', { user_id: 'u1', target: 'domain', domain: 'light' })])
+    const el = await montar()
+    ha.getRules.mockResolvedValue([regla('2', { user_id: 'u1', target: 'domain', domain: 'light' })])
+    boton(el, 'Quitar')!.focus()
+    await pulsar(boton(el, 'Quitar'))
+    expect(document.activeElement).toBe(el.querySelector('h3'))
+  })
+
+  it('al añadir, el foco va a «cuál», o al título si no lo hay; y no se le quita a quien ya está en otro sitio', async () => {
+    ha.getReach.mockResolvedValue({ ...LIBRE, restricted: true, speaks: false })
+    const el = await montar()
+    await elegir(el, 'Cuál', 'dorm')
+    boton(el, 'Añadir')!.focus()
+    await pulsar(boton(el, 'Añadir'))
+    expect(document.activeElement).toBe(el.querySelector('select[aria-label="Cuál"]'))
+    await elegir(el, 'Qué parte de la casa', 'all')
+    ;(document.activeElement as HTMLElement).blur()
+    await pulsar(boton(el, 'Añadir'))
+    expect(document.activeElement).toBe(el.querySelector('h3'))
+    const parte = el.querySelector<HTMLElement>('select[aria-label="Qué parte de la casa"]')!
+    parte.focus()
+    await pulsar(boton(el, 'Añadir'))
+    expect(document.activeElement).toBe(parte)
   })
 })
