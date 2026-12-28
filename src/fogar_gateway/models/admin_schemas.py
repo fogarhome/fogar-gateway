@@ -398,6 +398,15 @@ class CurrentPassword(BaseModel):
     current_password: Annotated[str, StringConstraints(min_length=1, max_length=1024)]
 
 
+class OwnPasswordSet(BaseModel):
+    """`PUT /auth/me/password`. Sin la actual, la ruta contesta `current_password_required`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: Annotated[str, StringConstraints(min_length=1, max_length=1024)] | None = None
+    new_password: Password
+
+
 class PasswordSet(BaseModel):
     password: Password
 
