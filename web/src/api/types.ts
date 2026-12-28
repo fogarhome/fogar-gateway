@@ -20,8 +20,9 @@ export interface LiveSession {
   session_id: string
   client_id: string
   client_name: string
-  /** La conversación de la sesión (M19). */
-  conversation?: { id: string; agent: string }
+  /** La conversación de la sesión (M19); `null` y `masked` si es privada de otra persona. */
+  conversation?: { id: string; agent: string } | null
+  masked?: boolean
   input_mode: 'audio' | 'text'
   output_mode: OutputMode[]
   started_at: string | null

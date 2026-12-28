@@ -29,12 +29,14 @@ from typing import Any
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, StrictBool
+from sqlmodel import Session
 from starlette.background import BackgroundTask
 
 from fogar_gateway._version import __version__
 from fogar_gateway.api.deps import confirmation_required, current_actor, gate, require_scope, sees
 from fogar_gateway.core.streaming import ClosingStreamingResponse
-from fogar_gateway.services.audit import audit_required
+from fogar_gateway.db.database import get_engine
+from fogar_gateway.services.audit import audit_required, foreign_conversations
 from fogar_gateway.services.authz import Actor, Decision
 from fogar_gateway.services.authz.registry import SYSTEM_ACCESS_READ, SYSTEM_SESSIONS_READ
 from fogar_gateway.services.openclaw.client import OrchestratorRequestError
@@ -373,14 +375,45 @@ def _service_state(s: ServiceStatus) -> dict[str, Any]:
     return {"state": s.state.value, "last_error": s.last_error}
 
 
-def _build_state(
-    app: FastAPI, with_sessions: bool = True, with_access: bool = True
-) -> dict[str, Any]:
+def _foreign(ids: set[str], viewer: Actor) -> set[str]:
+    with Session(get_engine()) as db:
+        foreign = foreign_conversations(db, viewer, ids)
+    return {cid for cid in ids if foreign(cid)}
+
+
+async def _mask_foreign(sessions: list[dict[str, Any]], viewer: Actor | None) -> None:
+    """La conversación privada de otra persona sale como `conversation: null` + `masked`, como en
+    `/home/audit` (`foreign_conversations`); la máquina (`viewer` None o `system`) las ve todas. La
+    BD, en un hilo: con el pool lleno, el bucle (y con él todo el gateway) no se queda esperando."""
+    ids = {row["conversation"]["id"] for row in sessions if row.get("conversation")}
+    hidden: set[str] = set()
+    if ids and viewer is not None:
+        try:
+            hidden = await asyncio.to_thread(_foreign, ids, viewer)
+        except Exception as e:  # noqa: BLE001 — sin la BD no se sabe: se ocultan todas
+            logger.debug("state masking failed (%s)", type(e).__name__)
+            hidden = ids
+    for row in sessions:
+        conv = row.get("conversation")
+        row["masked"] = conv is not None and conv["id"] in hidden
+        if row["masked"]:
+            row["conversation"] = None
+
+
+async def _state(app: FastAPI, with_sessions: bool, with_access: bool, viewer: Actor) -> dict[str, Any]:
+    """`_build_state` con la conversación privada de otros ya tapada para quien mira."""
+    body = _build_state(app, with_sessions, with_access)
+    await _mask_foreign(body["sessions"], viewer)
+    return body
+
+
+def _build_state(app: FastAPI, with_sessions: bool = True, with_access: bool = True) -> dict[str, Any]:
     """`with_sessions=False` para quien no puede leer las sesiones (`system.sessions.read`): el
     recuento va en `totals`, pero no quién está conectado ni qué hace. `with_access=False` para
     quien no puede leer el acceso (`system.access.read`): el orquestador solo con `state` y
     `last_error` (sin permisos concedidos, token ni emparejamiento) y sin el bloque `mdns`
-    (direcciones de red, lo mismo que `/system/access`)."""
+    (direcciones de red, lo mismo que `/system/access`). Sin tapar la conversación privada de otros
+    (lo que ve la máquina): las rutas pasan por `_state`."""
     speech = app.state.speech
     access = getattr(app.state, "openclaw_access", OrchestratorAccess()).as_dict()
     bridges = app.state.client_registry.bridges()
@@ -460,8 +493,9 @@ async def get_state(
     request: Request,
     with_sessions: bool = Depends(sees(SYSTEM_SESSIONS_READ)),
     with_access: bool = Depends(sees(SYSTEM_ACCESS_READ)),
+    actor: Actor = Depends(current_actor),
 ) -> dict:
-    return _build_state(request.app, with_sessions, with_access)
+    return await _state(request.app, with_sessions, with_access, actor)
 
 
 # The open streams by device: `close_state_streams` cuts them when its role or scopes change (as
@@ -509,7 +543,7 @@ async def get_state_stream(
         try:
             deadline = time.monotonic() + STATE_STREAM_MAX_S
             while not cut.is_set() and time.monotonic() < deadline and not await request.is_disconnected():
-                body = _build_state(request.app, with_sessions, with_access)
+                body = await _state(request.app, with_sessions, with_access, actor)
                 yield f"data: {json.dumps(body)}\n\n"
                 try:  # el corte despierta la espera; sin corte, es el intervalo de siempre
                     await asyncio.wait_for(cut.wait(), STATE_STREAM_INTERVAL_S)

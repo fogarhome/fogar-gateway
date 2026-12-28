@@ -19,6 +19,7 @@ SNAPSHOT_KEYS = {
     "client_id",
     "client_name",
     "conversation",
+    "masked",
     "input_mode",
     "output_mode",
     "started_at",
