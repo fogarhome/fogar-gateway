@@ -47,6 +47,7 @@ class _Handler(BaseHTTPRequestHandler):
 def server():
     _Fake.status, _Fake.body, _Fake.delay, _Fake.last = 200, {"ok": True}, 0.0, {}
     srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    srv.handle_error = lambda *_: None  # a client gone by its timeout: its traceback lands in the next test
     threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
     yield f"http://127.0.0.1:{srv.server_address[1]}"
     srv.shutdown()
@@ -195,6 +196,7 @@ class _Redirect(BaseHTTPRequestHandler):
 def test_redirect_is_an_error_and_never_forwards_the_token(server):
     _Redirect.target = server + "/system/state"
     srv = ThreadingHTTPServer(("127.0.0.1", 0), _Redirect)
+    srv.handle_error = lambda *_: None  # a client gone by its timeout: its traceback lands in the next test
     threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
     try:
         with pytest.raises(api.ApiError) as e:
@@ -258,6 +260,7 @@ def serve():
 
     def _serve(handler):
         srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        srv.handle_error = lambda *_: None  # a client gone by its timeout: its traceback lands in the next test
         threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
         servers.append(srv)
         return f"http://127.0.0.1:{srv.server_address[1]}"
