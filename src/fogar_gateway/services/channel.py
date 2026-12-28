@@ -1290,7 +1290,19 @@ class ConversationChannel:
         """The `chat.send` itself, with the send lock held: its ack registers the run and
         announces its message (`pending` behind an open turn or another run, else
         `delivered`). A stable code if OpenClaw did not take it; None if the channel closed
-        while waiting for the ack (the run is aborted)."""
+        while waiting for the ack (the run is aborted). A message of the household conversation, or
+        of a guest on a device (also in a person's private one: it is not theirs), does not leave
+        while OpenClaw does not keep conversations apart (`ChannelHub.home_refusal`)."""
+        refusal = self._hub.home_refusal
+        if (self.conversation.owner_user_id is None or speaker_role == "guest") and refusal is not None:
+            refused = await refusal()
+            if refused is not None:
+                logger.warning(f"[{self._tag}] hogar sin aislamiento en OpenClaw: no se envía ({refused})")
+                if tracker is not None:
+                    tracker.start_turn()
+                gateway_stats.turn_started("normal")
+                gateway_stats.turn_error(refused)
+                return refused
         recorder = _SenderTracker(self, sender, tracker) if tracker is not None else None
         code: str | None = None
         run_id = ""
@@ -2853,6 +2865,9 @@ class ChannelHub:
         # A person's message (WebSocket, POST or /v1; never an order nor a push) was accepted:
         # an archived conversation returns to the list. Synchronous, it cannot fail the send.
         self.on_person_wrote: Callable[[Conversation], object] = lambda _conversation: None
+        # Whether a message of the household conversation may go to OpenClaw now
+        # (`HomeIsolationGuard.refusal`): a stable code if not. None: always.
+        self.home_refusal: Callable[[], Awaitable[str | None]] | None = None
         self._tasks: set[asyncio.Task] = set()
 
     def __len__(self) -> int:

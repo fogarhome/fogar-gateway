@@ -90,6 +90,8 @@ export const TURN_ERROR: Record<string, string> = {
   orchestrator_rate_limited: 'El modelo está saturado o sin cuota: prueba más tarde',
   orchestrator_timeout: 'El modelo tardó demasiado en responder',
   orchestrator_agent_unavailable: 'Este agente ya no está disponible aquí',
+  orchestrator_not_isolated: 'OpenClaw no separa las conversaciones: la del hogar está parada hasta separarlas',
+  orchestrator_isolation_unknown: 'No sé si OpenClaw separa las conversaciones: la del hogar está parada',
   orchestrator_disconnected: 'OpenClaw se desconectó a mitad',
   turn_timeout: 'OpenClaw dejó de responder',
   turn_overflow: 'OpenClaw dejó de responder',
@@ -106,6 +108,8 @@ export const NOT_IN_OPENCLAW: ReadonlySet<string> = new Set([
   'orchestrator_unavailable',
   'orchestrator_send_failed',
   'orchestrator_agent_unavailable',
+  'orchestrator_not_isolated',
+  'orchestrator_isolation_unknown',
 ])
 
 /** En qué está un turno (`turn_progress`, docs/client-protocol.md §5); la herramienta va aparte. */

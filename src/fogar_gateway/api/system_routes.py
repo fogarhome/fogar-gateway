@@ -229,7 +229,7 @@ async def get_isolation(request: Request) -> dict:
     """Los tres ajustes de todo OpenClaw que separan a los agentes entre sí: el de ahora (`null` = sin
     poner) y el que Fogar propone, y si lo guardado ya está aplicado. No cambia nada."""
     try:
-        return await request.app.state.agent_setup.isolation()
+        return _home_seen(request, await request.app.state.agent_setup.isolation())
     except OrchestratorRequestError as e:
         raise _isolation_error(e) from None
 
@@ -246,9 +246,19 @@ async def set_isolation(
         raise confirmation_required()
     await audit_required(actor, decision, resource_type="orchestrator_isolation")
     try:
-        return await request.app.state.agent_setup.isolate()
+        return _home_seen(request, await request.app.state.agent_setup.isolate())
     except OrchestratorRequestError as e:
         raise _isolation_error(e) from None
+
+
+def _home_seen(request: Request, result: dict) -> dict:
+    """Lo recién leído vale ya para la conversación del hogar: el turno siguiente no espera. `home` pasa a
+    ser lo que vale (lo guardado y aún sin aplicar no aísla una casa que no lo estaba)."""
+    guard, home = getattr(request.app.state, "home_isolation", None), result.get("home")
+    if guard is not None and home is not None:
+        guard.set(home, applied=result.get("applied", True))
+        result["home"] = guard.state
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -441,8 +451,12 @@ def _build_state(app: FastAPI, with_sessions: bool = True, with_access: bool = T
             "orchestrator": {
                 **_service_state(app.state.openclaw.status()),
                 # Permisos concedidos, admin, token en uso y emparejamiento (M19); sin secretos,
-                # pero es la postura de seguridad: solo para quien lee el acceso.
-                **({**access, **access_texts(access)} if with_access else {}),
+                # pero es la postura de seguridad: solo para quien lee el acceso. También si OpenClaw
+                # aísla las conversaciones (sin ello no se atiende la del hogar).
+                **(
+                    {**access, **access_texts(access), "home_isolation": _home_isolation(app)}
+                    if with_access else {}
+                ),
             },
             "stt": {"provider": speech.stt.name, **_service_state(speech.stt.status())},
             "tts": {"provider": speech.tts.name, **_service_state(speech.tts.status())},
@@ -462,6 +476,16 @@ def _build_state(app: FastAPI, with_sessions: bool = True, with_access: bool = T
         # Las herramientas de los aparatos (#480); sin lifespan, sin bloque.
         **({"tools": _tools(app)} if hasattr(app.state, "tool_link") else {}),
     }
+
+
+def _home_isolation(app: FastAPI) -> str | None:
+    """`isolated`, `not_isolated`, `unknown` o None (aún sin leer; se lee ahora en segundo plano)."""
+    guard = getattr(app.state, "home_isolation", None)
+    if guard is None:
+        return None
+    if guard.state is None:
+        guard.changed()
+    return guard.state
 
 
 def _tools(app: FastAPI) -> dict[str, Any]:

@@ -197,7 +197,7 @@ def test_state_skips_bridge_whose_snapshot_fails(client, admin_headers):
 
 ACCESS_KEYS = {"state", "last_error", "scopes", "admin", "auth_method", "pairing",
                "pairing_request_id", "identity_error", "device_id",
-               "approve_command", "identity_error_text"}
+               "approve_command", "identity_error_text", "home_isolation"}
 
 
 def test_state_orchestrator_access_before_connecting(client, admin_headers):

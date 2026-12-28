@@ -86,6 +86,7 @@ from fogar_gateway.services.gateway_identity import load_gateway_id
 from fogar_gateway.services.ha import agent_tools as ha_agent_tools
 from fogar_gateway.services.ha.home import HomeAssistantHome
 from fogar_gateway.services.ha_link import HomeAssistantLink
+from fogar_gateway.services.home_isolation import HomeIsolationGuard
 from fogar_gateway.services.link_preview import LinkPreviews
 from fogar_gateway.services.mdns import (
     Listen,
@@ -385,10 +386,18 @@ async def _lifespan_body(app: FastAPI):
         tool_link.on_reconnected()
         channel_hub.spawn(approvals.backfill(), "approvals-backfill")
         app.state.agent_setup.poke()
+        app.state.home_isolation.reconnected()
+
+    def _openclaw_config_changed() -> None:
+        app.state.agent_setup.poke()
+        app.state.home_isolation.changed()
 
     # El agente propio de cada persona: lo crea cerrado en OpenClaw y vigila que siga así.
     app.state.agent_setup = AgentSetup(openclaw, partial(close_person_events, app))
-    dispatcher.on_config_changed = app.state.agent_setup.poke
+    # La conversación del hogar solo se atiende con OpenClaw aislando las conversaciones.
+    app.state.home_isolation = HomeIsolationGuard(openclaw)
+    channel_hub.home_refusal = app.state.home_isolation.refusal
+    dispatcher.on_config_changed = _openclaw_config_changed
     app.state.agent_setup_task = asyncio.create_task(app.state.agent_setup.run(), name="agent-setup")
     openclaw.on_connected = _openclaw_connected
     # Los encargos programados: lanza los que el reloj deja pendientes y avisa de cómo acaban.
@@ -476,6 +485,7 @@ async def _lifespan_body(app: FastAPI):
             await td.step(app.state.vocabulary_pairing.aclose(), "aprendizaje del vocabulario")
             await td.step(candidates_client.aclose(), "cliente de candidatos del transcriptor")
             await td.cancel(app.state.agent_setup_task, "agentes propios")
+            app.state.home_isolation.close()
             await td.cancel(app.state.plugin_check, "consulta de versiones del plugin")
             await td.step(plugin_updates.aclose(), "instalación del plugin Fogar")
             # Antes que OpenClaw: sus llamadas en vuelo se cierran y se registran.

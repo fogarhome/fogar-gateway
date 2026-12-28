@@ -57,6 +57,8 @@ export interface OpenClawAccess {
   approve_command: string | null
   /** Con `pairing: "identity_required"`: por qué, en una frase del gateway (la misma que la CLI). */
   identity_error_text: string | null
+  /** Si OpenClaw aísla las conversaciones: sin ello no se atiende la del hogar; `null`, aún sin leer (falta en un gateway anterior). */
+  home_isolation?: 'isolated' | 'not_isolated' | 'unknown' | null
 }
 
 export type HomeAssistantBridge =
@@ -490,6 +492,8 @@ export interface Isolation {
   settings: IsolationSetting[]
   /** OpenClaw ya usa lo que tiene guardado. */
   applied: boolean
+  /** Si con esto se atiende la conversación del hogar (falta en un gateway anterior). */
+  home?: 'isolated' | 'not_isolated' | 'unknown'
 }
 
 export interface UserInput {

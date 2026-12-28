@@ -159,6 +159,11 @@ def _make_default_gateway_info() -> GatewayInfo:
     )
 
 
+# `config.get` de un OpenClaw aislado, como debe estar para atender la conversación del hogar
+# (services/home_isolation.py): lo contestan los OpenClaw falsos de los tests que hablan en ella.
+ISOLATED_CONFIG = {"config": {"tools": {"sessions": {"visibility": "self"}}}, "hash": "h0"}
+
+
 def make_mock_orchestrator(tokens: list[str] = None) -> OrchestratorProtocol:
     """Creates a mock orchestrator that yields the given tokens then status:done."""
     if tokens is None:
@@ -177,6 +182,8 @@ def make_mock_orchestrator(tokens: list[str] = None) -> OrchestratorProtocol:
     async def _request(method, *args, **kwargs):
         if method.startswith("fogar."):  # el enlace con el plugin (#480): sin conexión, sin ruido
             raise OrchestratorRequestError("orchestrator_unavailable")
+        if method == "config.get":
+            return ISOLATED_CONFIG
         return {"sessions": [], "hasMore": False}
 
     mock.request = AsyncMock(side_effect=_request)
