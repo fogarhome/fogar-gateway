@@ -44,7 +44,8 @@ const susAgentes = ref<string[] | null | undefined>(antes ? antes.allowed_agents
 const suAgente = ref<string | null>(antes?.agent ?? null)
 const ocupado = ref(false)
 // Al dar de alta: un agente nuevo, cerrado, que crea Fogar (lo recomendado), o de los que ya hay.
-const propio = ref(!antes)
+// Crear uno pide «Crear y cambiar agentes» (el gateway da 403 sin él).
+const propio = ref(!antes && props.yo.tiene('agents'))
 const nombreAgente = ref('')
 const pideNombre = ref(false) // el suyo ya existía en OpenClaw: que elija otro
 const modelos = ref<AgentModels>({ default: null, models: [] })
@@ -196,8 +197,10 @@ async function confirmar(): Promise<void> {
     </section>
     <fieldset v-else-if="!persona && rol !== 'owner'" class="agente">
       <legend>Agente</legend>
-      <label class="opcion"><input v-model="propio" type="radio" name="agente" :value="true" />Uno propio, sin terminal (recomendado)</label>
-      <label class="opcion"><input v-model="propio" type="radio" name="agente" :value="false" />Elegir entre los que hay</label>
+      <template v-if="yo.tiene('agents')">
+        <label class="opcion"><input v-model="propio" type="radio" name="agente" :value="true" />Uno propio, sin terminal (recomendado)</label>
+        <label class="opcion"><input v-model="propio" type="radio" name="agente" :value="false" />Elegir entre los que hay</label>
+      </template>
       <template v-if="propio">
         <p class="fg-meta">Fogar lo crea en OpenClaw solo para esta persona: busca en Internet y usa la casa y los aparatos, pero no ejecuta órdenes ni toca archivos.</p>
         <FgCampo v-if="pideNombre" v-model="nombreAgente" etiqueta="Nombre de su agente" pista="Letras sin acentos, cifras o guiones." />

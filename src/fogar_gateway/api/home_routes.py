@@ -459,6 +459,8 @@ async def create_user(
     (`services/agent_setup.py`) y hasta que esté `ready` no puede hablar."""
     if body.own_agent is None:
         return await asyncio.to_thread(_create, body, actor)
+    # Antes de preguntar a OpenClaw: sin el permiso, ni saber qué nombres o modelos tiene.
+    await asyncio.to_thread(_may_create_agent, body, actor)
     agent_id = (body.own_agent.id or id_for(body.username)).lower()
     setup = request.app.state.agent_setup
     try:
@@ -472,11 +474,18 @@ async def create_user(
     return view
 
 
+def _may_create_agent(body: UserCreate, actor: Actor) -> None:
+    """Crear un agente en OpenClaw al dar de alta pide lo mismo que dárselo a quien ya existe."""
+    check(actor, ACTIONS["home.users.agent.create"], Resource("person", None, owner=body.role == OWNER))
+
+
 def _create(body: UserCreate, actor: Actor, own: str | None = None, free: bool = False) -> UserResponse:
     # Dar el rol de dueño: solo un dueño o la máquina (`owner_required`, 403 `owner_only`).
     decision = check(
         actor, ACTIONS["home.users.create"], Resource("person", None, owner=body.role == OWNER)
     )
+    if own is not None:
+        _may_create_agent(body, actor)
     agent, allowed = (own, [own]) if own is not None else (body.agent, body.allowed_agents)
     _check_person_agents(body.role, agent, allowed)
     if own is None and more_agents(actor, allowed):
