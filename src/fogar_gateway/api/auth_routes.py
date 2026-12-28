@@ -11,10 +11,11 @@ cada petición busca el token en la BD, así que retirar el dispositivo lo corta
                                      `installation_id`, el mismo aparato que la última vez
   POST   /auth/logout              — retira el dispositivo de esta petición
   GET    /auth/me                  — quién soy: usuario, rol, hogar, este dispositivo (con sus
-                                     scopes efectivos), los `levels` que puedo usar y mi
-                                     dispositivo de avisos
+                                     scopes efectivos), los `levels` que puedo usar, mi
+                                     dispositivo de avisos y las `features` de este gateway
   PATCH  /auth/me                  — elige mi dispositivo de avisos: uno de mis aparatos
                                      personales activos (`null` lo quita)
+  PUT    /auth/me/password         — cambia mi contraseña, con la actual; mis aparatos siguen dentro
   GET    /auth/devices             — mis dispositivos con sesión
   DELETE /auth/devices/{id}        — retira uno de los míos; si no es el de esta petición, con
                                      `{"current_password"}` en el cuerpo
@@ -60,12 +61,19 @@ from fogar_gateway.core.logging import fingerprint_key
 from fogar_gateway.core.network import origin_class
 from fogar_gateway.db.database import get_engine, write_lock
 from fogar_gateway.db.models import ClientRecord, HomeRecord, MembershipRecord, UserRecord
-from fogar_gateway.models.admin_schemas import ClientCreate, CurrentPassword, LoginRequest, MeUpdate
+from fogar_gateway.models.admin_schemas import (
+    ClientCreate,
+    CurrentPassword,
+    LoginRequest,
+    MeUpdate,
+    OwnPasswordSet,
+)
 from fogar_gateway.services.audit import add_audit, audit, audit_sync
 from fogar_gateway.services.auth import (
     DUMMY_PASSWORD_HASH,
     LoginLimiter,
     hash_key,
+    hash_password,
     login_transport_ok,
     new_key,
     verify_password,
@@ -93,6 +101,13 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/auth")
 _LOGIN = ACTIONS["auth.login"]
+
+# Lo que admite este gateway y otro más antiguo no (`features` de `/auth/me`), en orden alfabético.
+# Nombres estables: una app los busca para saber si puede ofrecerlo.
+FEATURES = (
+    "own_password",
+)
+
 
 def _user_view(user: UserRecord, membership: MembershipRecord) -> dict[str, Any]:
     return {
@@ -283,6 +298,7 @@ def _me(caller: PersonalCaller, actor: Actor) -> dict[str, Any]:
         # Lo mismo, permiso a permiso: con un rol propio, un nivel solo sale si lo tiene entero.
         "permissions": usable(actor),
         "notify_client_id": notify,
+        "features": list(FEATURES),
     }
 
 
@@ -359,6 +375,42 @@ def update_me(
             target="notify_device",
         )
     return _me(caller, actor)
+
+
+def _set_own_password(caller: PersonalCaller, actor: Actor, decision: Decision, new: str) -> None:
+    password_hash = hash_password(new)  # antes de tomar la escritura: el scrypt tarda
+    with Session(get_engine()) as session:
+        write_lock(session)
+        user = session.get(UserRecord, caller.user.id)
+        if user is None:  # dada de baja entre la auth y aquí
+            raise HTTPException(status_code=401, detail="not_authenticated")
+        if user.password_hash != caller.user.password_hash:
+            # Otro la cambió tras comprobarla (un admin que la restablece): no se pisa la suya.
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail="invalid_current_password"
+            )
+        user.password_hash = password_hash
+        session.add(user)
+        add_audit(
+            session, actor, decision, resource_type="user", resource_id=user.id, outcome="ok"
+        )
+        session.commit()
+
+
+@router.put("/me/password", status_code=status.HTTP_204_NO_CONTENT)
+async def set_my_password(
+    body: OwnPasswordSet,
+    request: Request,
+    actor: Actor = Depends(current_actor),
+    caller: PersonalCaller = Depends(current_caller),
+    decision: Decision = gate("self.password.set"),
+) -> None:
+    """Las sesiones abiertas siguen, como cuando la restablece un admin (`PUT
+    /home/users/{id}/password`): un aparato se retira aparte (`DELETE /auth/devices/{id}`)."""
+    await _check_current_password(
+        request, caller, actor, "self.password.set", body.current_password
+    )
+    await asyncio.to_thread(_set_own_password, caller, actor, decision, body.new_password)
 
 
 @router.get("/devices")

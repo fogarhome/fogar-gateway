@@ -325,7 +325,7 @@ def test_the_current_password_shares_the_login_limiter(http):
 def test_patch_me_does_not_change_the_password(http):
     me = _bearer(_login(http).json()["token"])
     r = http.patch("/auth/me", json={"password": "una frase nueva y larga", "current_password": PASSWORD}, headers=me)
-    assert r.status_code == 422  # el cambio de contraseña propio no es de /auth/me
+    assert r.status_code == 422  # la contraseña tiene su ruta, `PUT /auth/me/password`
     assert _login(http, password=PASSWORD).status_code == 201
     assert http.patch("/auth/me", json={"notify_client_id": None}, headers=me).status_code == 200
 
@@ -397,6 +397,113 @@ def test_a_failed_login_leaves_a_deny_without_what_was_typed(http, db_engine):
 def test_an_admin_token_cannot_use_auth_the_accounts_are_personal(http, admin_headers):
     for method, path in (
         ("get", "/auth/me"), ("get", "/auth/devices"), ("post", "/auth/logout"),
+        ("put", "/auth/me/password"),
     ):
         r = getattr(http, method)(path, headers=admin_headers)
         assert r.status_code == 401 and r.json()["detail"] == "not_authenticated"
+
+
+# --- Mi contraseña (`PUT /auth/me/password`) --------------------------------------------------
+
+NEW = "otra frase nueva y larga"
+
+
+def _change(http, token: str, current: str | None = PASSWORD, new: str = NEW):
+    body = {"new_password": new, **({"current_password": current} if current is not None else {})}
+    return http.put("/auth/me/password", json=body, headers=_bearer(token))
+
+
+def test_changing_my_password_keeps_every_device_signed_in(http, db_engine, caplog):
+    # Un miembro con lo mínimo: es suyo, no pide permiso sobre personas.
+    mine = _login(http, "ana", scopes=["conversations:write"]).json()
+    other = _login(http, "ana", device_name="iPad").json()
+    r = _change(http, mine["token"])
+    assert r.status_code == 204 and not r.content, r.text
+    assert _login(http, "ana").status_code == 401  # la de antes ya no vale
+    assert _login(http, "ana", NEW).status_code == 201
+    assert _login(http, "sito").status_code == 201  # la de otra persona no cambia
+    # Como el restablecimiento de un administrador: ningún aparato pierde la sesión.
+    for token in (mine["token"], other["token"]):
+        assert http.get("/auth/me", headers=_bearer(token)).status_code == 200
+    [row] = _audit(db_engine, "self.password.set")
+    assert (row.effect, row.outcome, row.resource_type, row.resource_id, row.device_id) == (
+        "allow", "ok", "user", mine["user"]["id"], mine["client_id"])
+    text = caplog.text + " ".join(str(v) for r in _audit(db_engine) for v in r.model_dump().values())
+    assert NEW not in text and PASSWORD not in text
+
+
+def test_changing_my_password_needs_the_current_one(http, db_engine):
+    token = _login(http).json()["token"]
+    r = _change(http, token, None)
+    assert r.status_code == 422 and r.json()["detail"] == "current_password_required"
+    r = _change(http, token, "mala y larga")
+    assert r.status_code == 403 and r.json()["detail"] == "invalid_current_password"
+    assert _login(http).status_code == 201  # sigue la de antes
+    rows = _audit(db_engine, "self.password.set")
+    assert [(r.effect, r.reason) for r in rows] == [("deny", "invalid_credential")]
+    assert "mala y larga" not in str([r.model_dump() for r in rows])
+
+
+def test_changing_my_password_shares_the_login_limiter(http):
+    token = _login(http).json()["token"]
+    for _ in range(6):
+        assert _change(http, token, "mala y larga").status_code == 403
+    r = _change(http, token)
+    assert r.status_code == 429 and r.json()["detail"] == "too_many_attempts"
+    assert int(r.headers["retry-after"]) >= 1
+    assert _login(http).status_code == 429
+
+
+def test_my_password_only_travels_over_a_secure_transport(
+    mock_services, mock_registry, monkeypatch, users
+):
+    with _http(mock_registry, monkeypatch) as local:
+        token = _login(local).json()["token"]
+    with _http(mock_registry, monkeypatch, peer="192.168.1.30") as lan:
+        r = _change(lan, token)
+        assert r.status_code == 403 and r.json()["detail"] == "insecure_transport"
+    with _http(mock_registry, monkeypatch) as local:
+        assert _login(local).status_code == 201  # no cambió
+
+
+def test_a_home_device_has_no_password_to_change(http, admin_headers):
+    key = http.post("/home/devices", json={"name": "Tele"}, headers=admin_headers).json()["client_key"]
+    r = _change(http, key)
+    assert r.status_code == 401 and r.json()["detail"] == "not_authenticated"
+
+
+@pytest.mark.parametrize("new", ["corta77", "larguisima" * 103])
+def test_an_invalid_new_password_is_never_echoed(http, new, caplog):
+    token = _login(http).json()["token"]
+    r = _change(http, token, new=new)
+    assert r.status_code == 422 and r.json()["detail"][0]["loc"] == ["body", "new_password"]
+    assert new not in r.text and PASSWORD not in r.text
+    assert new not in caplog.text and PASSWORD not in caplog.text
+    assert _login(http).status_code == 201
+
+
+def test_a_reset_by_an_admin_meanwhile_wins(http, db_engine, users, monkeypatch):
+    """La actual se comprobó contra la de antes: quien la sabía no pisa la que acaba de poner un admin."""
+    token = _login(http).json()["token"]
+    reset = "la que puso un administrador"
+
+    def reset_meanwhile(given, stored):
+        with Session(db_engine) as s:
+            user = s.get(UserRecord, users["sito"])
+            user.password_hash = hash_password(reset)
+            s.add(user)
+            s.commit()
+        return True
+
+    with monkeypatch.context() as m:
+        m.setattr("fogar_gateway.api.auth_routes.verify_password", reset_meanwhile)
+        r = _change(http, token)
+    assert r.status_code == 403 and r.json()["detail"] == "invalid_current_password"
+    assert _login(http, password=reset).status_code == 201
+
+
+def test_me_lists_what_this_gateway_supports(http):
+    me = _bearer(_login(http).json()["token"])
+    features = http.get("/auth/me", headers=me).json()["features"]
+    assert "own_password" in features and features == sorted(set(features))
+    assert http.patch("/auth/me", json={}, headers=me).json()["features"] == features
