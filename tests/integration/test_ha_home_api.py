@@ -305,6 +305,23 @@ async def test_resume_falls_back_to_the_whole_copy(home, monkeypatch):
     assert [e["type"] for _, e in await _open(home, recent)] == ["status", "state", "state", "state"]
 
 
+@pytest.mark.parametrize("gone", ["tunnel_closed", "bridge_detached"])
+async def test_what_was_kept_for_resuming_goes_with_the_copy(home, monkeypatch, gone):
+    monkeypatch.setattr(ha_home_routes, "HA_STREAM_MAX_S", 0.05)
+    fake = await _open_ready(home)
+    last = home.last_id
+    fake.emit_state("light.lampara", _state("off", 1))
+    if gone == "tunnel_closed":
+        home.tunnel_closed(fake.owner, "unavailable")
+    else:
+        home.bridge_detached(fake.owner)
+    # Sin copia no queda nada de HA que reenviar: solo el estado de ahora.
+    assert [e["type"] for _, e in await _open(home, last)] == ["status"]
+    listener = home.listen()
+    assert home.replay(listener, last) is None
+    listener.close()
+
+
 async def test_a_cut_device_gets_the_whole_copy(home, monkeypatch):
     monkeypatch.setattr(ha_home_routes, "HA_STREAM_MAX_S", 0.05)
 

@@ -454,6 +454,7 @@ class HomeAssistantHome:
             logger.info("ha: Túnel de Home Assistant cerrado.")
         self._reassembler.discard()
         self._copy = None
+        self._forget_history()  # lo recordado para reanudar también es de HA: se borra con la copia
         self.synced_at = None
 
     def _cancel_tasks(self) -> None:

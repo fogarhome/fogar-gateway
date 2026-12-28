@@ -34,8 +34,9 @@ from fogar_gateway.services.ha.policy import actor_kind
 from fogar_gateway.services.scopes import HOME_CONTROL, HOME_READ
 
 # Un stream largo: reabrirlo ya no reenvía la casa (se reanuda con `Last-Event-ID`), el apagado no
-# lo espera (`core/server_exit` lo corta) y un cambio de permisos o de política lo corta al momento
-# (`close_client`, `cut_listeners`); el plazo solo acota cuánto vive una autorización sin releerse.
+# lo espera (`core/server_exit` lo corta con `cut_listeners`), un cambio de permisos lo corta al momento
+# (`close_client`) y uno de política manda `controls`; el plazo solo acota cuánto vive una autorización
+# sin releerse.
 HA_STREAM_MAX_S = 600.0
 
 router = APIRouter(
