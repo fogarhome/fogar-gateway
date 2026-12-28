@@ -116,9 +116,13 @@ class ConversationDeletion:
         except Exception as e:  # decide si se reabre; lo inesperado se relanza
             intact = e.intact if isinstance(e, _Failed) else not purging
             if marked and intact and not pending:
-                index.unseal(c.session_key)
-                # shortcut: si esto falla sigue marcada, y al reiniciar se elimina (alguien lo pidió).
-                await self._conversations.set_deleting(c, False)
+                try:  # antes de reabrirla: si se usara con la marca puesta, `resume` la eliminaría
+                    await self._conversations.set_deleting(c, False)
+                    index.unseal(c.session_key)
+                except Exception as mark:  # noqa: BLE001 — la BD falla: sigue cerrada y `resume` la termina
+                    logger.warning("conversation delete: not reopened: id=%s error=%s", c.id, describe_error(mark))
+                    if isinstance(e, _Failed):
+                        e.code = UNCONFIRMED
             logger.warning(
                 "conversation delete failed: id=%s error=%s closed=%s", c.id,
                 e.code if isinstance(e, _Failed) else describe_error(e), c.session_key in index.sealed,

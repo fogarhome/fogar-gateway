@@ -418,7 +418,7 @@ async def test_an_abort_that_did_not_go_out_is_owed(harness, me, monkeypatch):
 
 
 @pytest.mark.parametrize("broken", ["audit", "drain"])
-async def test_a_database_that_fails_never_leaves_it_closed(harness, me, db_engine, monkeypatch, broken):
+async def test_a_database_that_fails_never_reopens_a_marked_one(harness, me, db_engine, monkeypatch, broken):
     conv = await created(harness, me)
     state = harness.app.state
     real = state.conversations.set_deleting
@@ -437,10 +437,18 @@ async def test_a_database_that_fails_never_leaves_it_closed(harness, me, db_engi
         if broken == "drain":
             m.setattr(deletion, "DRAIN_S", 0.05)
             m.setattr(state.openclaw, "writing", lambda key: True)
-        with pytest.raises(RuntimeError):
-            await state.conversation_deletion.delete(await state.conversations.get(conv), record)
-    client = await harness.connect(handshake={"token": me["token"], "conversation": conv})
-    assert of_type(await run_turn(client, "hola"), "turn_end")[0]["reason"] == "done"
+        c = await state.conversations.get(conv)
+        if broken == "audit":
+            with pytest.raises(RuntimeError):
+                await state.conversation_deletion.delete(c, record)
+        else:
+            assert await state.conversation_deletion.delete(c, record) == deletion.UNCONFIRMED
+    if broken == "audit":  # no llegó a marcarse: se sigue usando
+        client = await harness.connect(handshake={"token": me["token"], "conversation": conv})
+        assert of_type(await run_turn(client, "hola"), "turn_end")[0]["reason"] == "done"
+    else:  # sigue marcada: nadie la usa hasta que se elimine
+        assert c.session_key in state.conversations.index.sealed
+        assert await delete(harness, me, conv) == (204, None)
 
 
 async def test_todays_one_is_never_found_closed(harness, me, db_engine, monkeypatch):
