@@ -19,7 +19,12 @@ ALIASES_CHUNK = 200
 # people, trackers and zones, and the phone/watch app and the location integrations (iCloud,
 # Life360, OwnTracks, GPSLogger, Traccar), whatever domain their entities have.
 PERSONAL_DOMAINS = frozenset({"person", "device_tracker", "zone"})
-PERSONAL_PLATFORMS = frozenset({"mobile_app", "icloud", "life360", "owntracks", "gpslogger", "traccar"})
+PERSONAL_PLATFORMS = frozenset({
+    "mobile_app", "icloud", "life360", "owntracks", "gpslogger", "traccar",
+    # Distancia o habitación de una persona, y el trayecto desde su posición.
+    "proximity", "bermuda", "private_ble_device", "ibeacon", "mqtt_room",
+    "waze_travel_time", "google_travel_time", "here_travel_time",
+})
 
 
 def is_personal(entity: dict) -> bool:
