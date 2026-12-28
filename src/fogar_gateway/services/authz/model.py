@@ -35,6 +35,9 @@ DenyReason = Literal[
     "rate_limited",  # solo la auditoría: la fila resumen de los deny descartados
     "burned_by_failures",  # audit only: an open pairing code burned by failed attempts at /pair (#340)
 ]
+# Who speaks on a device, as the device says (`send.speaker_role`, docs/client-protocol.md §4): only
+# "guest" takes anything away; "member" is the home's member role, as with no field.
+SpeakerRole = Literal["guest", "member"]
 Override = Literal["all_delicate", "blocked"]  # el ajuste de una entidad de HA
 # `person`/`device`: tocar a un dueño o su aparato; `conversation`: quién la ve (`visible_to`).
 ResourceType = Literal["ha_entity", "person", "device", "conversation"]
@@ -59,6 +62,22 @@ class Actor:
     actions: frozenset[str] | None = None
     # Las reglas de la casa que le tocan (`services/roles.house_rules_of`); None = ninguna.
     rules: HouseRules | None = None
+    # Quién habla en el aparato del turno, según el aparato (`speaker_role_of`); None = no lo dijo.
+    speaker: SpeakerRole | None = None
+
+
+def speaker_role_of(value: object, *, personal: bool) -> SpeakerRole | None:
+    """El `speaker_role` de un mensaje, tal como cuenta: "guest" (o un texto desconocido: lo más
+    restringido) en cualquier aparato, porque solo quita; "member" y "admin" solo en un aparato sin
+    persona, y los dos son el rol Miembro del hogar (el admin de un aparato no lo es de la casa); en
+    el de una persona manda su rol (None). Sin campo, None. ValueError si no es texto."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("speaker_role")
+    if value in ("member", "admin"):
+        return None if personal else "member"
+    return "guest"
 
 
 @dataclass(frozen=True)

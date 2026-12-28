@@ -18,7 +18,7 @@ import json
 import pytest
 
 from fogar_gateway.models.schemas import Client
-from fogar_gateway.services.channel import ChannelHub
+from fogar_gateway.services.channel import ChannelHub, RunOrigin
 from fogar_gateway.services.conversations import ConversationIndex, SessionConversation
 from fogar_gateway.services.openclaw.client import OpenClawClient
 from fogar_gateway.services.openclaw.dispatcher import FrameDispatcher
@@ -398,6 +398,96 @@ async def test_an_interrupt_from_the_wire_is_a_bool(session, openclaw):
     await settle(tv)
     assert [e["code"] for e in tv_ws.of("error")] == ["INVALID_MESSAGE"]
     assert openclaw.calls == []
+
+
+# ── Who speaks on a device (`speaker_role`) ───────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "personal, sent, role",
+    [
+        (False, {}, None),  # an old TV: the home's member role, as before
+        (False, {"speaker_role": "member"}, "member"),
+        (False, {"speaker_role": "admin"}, "member"),  # the TV's admin is not the home's
+        (False, {"speaker_role": "guest"}, "guest"),
+        (False, {"speaker_role": "niño"}, "guest"),  # unknown: the most restricted
+        (True, {"speaker_role": "admin"}, None),  # a person's device: their role rules
+        (True, {"speaker_role": "member"}, None),
+        (True, {"speaker_role": "guest"}, "guest"),  # a guest only takes away, on any device
+        (True, {"speaker_role": "x"}, "guest"),
+    ],
+)
+async def test_the_speaker_role_of_a_send_reaches_its_turn(session, openclaw, personal, sent, role):
+    tv, tv_ws = session("tv")
+    if personal:
+        tv.client = Client(id="tv", key_hash="k", is_active=True, name=NAMES["tv"], user_id="u-ana")
+    tv_ws.inbox.put_nowait({
+        "type": "websocket.message", "text": json.dumps({"type": "send", "text": "hold-a", **sent}),
+    })  # fmt: skip
+    reader = asyncio.create_task(tv._client_input_loop())
+    run_a = await openclaw.wait_running(SK)
+    channel = tv.channel_hub.get(SK)
+    await wait_until(lambda: channel.current_turn is not None)
+    assert channel.current_turn.speaker_role == role
+    openclaw.release_run(run_a)
+    await turns_ended(tv_ws, 1)
+    tv_ws.inbox.put_nowait({"type": "websocket.disconnect"})
+    await reader
+    await settle(tv)
+
+
+@pytest.mark.parametrize("bad", [3, None, True, ["guest"], {"role": "guest"}])
+async def test_a_speaker_role_from_the_wire_is_text(session, openclaw, bad):
+    tv, tv_ws = session("tv")
+    tv_ws.inbox.put_nowait({
+        "type": "websocket.message", "text": json.dumps({"type": "send", "text": "x", "speaker_role": bad}),
+    })  # fmt: skip
+    tv_ws.inbox.put_nowait({"type": "websocket.disconnect"})
+    await tv._client_input_loop()
+    await settle(tv)
+    assert [e["code"] for e in tv_ws.of("error")] == ["INVALID_MESSAGE"]
+    assert openclaw.calls == []
+
+
+async def test_a_guest_message_that_may_join_a_turn_makes_it_a_guest_turn(session, openclaw):
+    tv, tv_ws = session("tv")
+    mac, mac_ws = session("mac")
+    await tv.turns.start_user_turn("hold-a", speaker_role="member")
+    run_a = await openclaw.wait_running(SK)
+    await wait_until(lambda: tv_ws.of("token"))
+    channel = tv.channel_hub.get(SK)
+    first = channel.current_turn
+    assert first.speaker_role == "member"
+    await mac.turns.start_user_turn("b", speaker_role="guest")
+    await openclaw.wait_queued(SK, 1)
+    assert first.speaker_role == "guest"  # whatever OpenClaw folds into it, the most restricted
+    openclaw.release_run(run_a)
+    await turns_ended(tv_ws, 2), await turns_ended(mac_ws, 2)
+    await settle(tv, mac)
+
+
+async def test_a_guest_message_steered_into_a_cut_turns_run_makes_that_run_a_guests(session, openclaw):
+    """A member's turn is cut (`cancel` ends it before its chat.abort) and a guest's message
+    sent in that window is folded (`steer`) into the run that still goes on: that run is a guest's
+    (`run_origin`), also once it is among the finished ones."""
+    tv, tv_ws = session("tv")
+    await tv.turns.start_user_turn("hold-a", speaker_role="member")
+    run_a = await openclaw.wait_running(SK)
+    channel = tv.channel_hub.get(SK)
+    await wait_until(lambda: channel.current_turn is not None)
+    channel.end_turn(channel.current_turn, "cancelled")
+    await tv.turns.start_user_turn("hold-b", speaker_role="guest")
+    await wait_until(lambda: any(i.speaker_role == "guest" for i in channel._runs.values()))
+    guest = next(i for i in channel._runs.values() if i.speaker_role == "guest")
+    assert channel.run_origin(run_a).speaker_role == "member"
+    channel._absorb(guest, run_a)  # what OpenClaw's `steerTargetRunId` = run_a does
+    assert channel.run_origin(run_a).speaker_role == "guest"
+    channel._done_runs["r-done"] = RunOrigin("tv", "Tele", "member")  # folded into a finished one
+    channel._joined_into("r-done", guest)
+    assert channel.run_origin("r-done") == RunOrigin("tv", "Tele", "guest", frozenset({"tv"}))
+    openclaw.release_run(run_a)
+    await asyncio.sleep(0.3)
+    await settle(tv)
 
 
 # ── Order between devices ─────────────────────────────────────────────────

@@ -360,6 +360,10 @@ async def _lifespan_body(app: FastAPI):
         tool_catalog, events, conversations.index,
         # El turno abierto de la conversación: de quién es la llamada del agente (`Actor`).
         turn_of=lambda key: getattr(channel_hub.get(key), "current_turn", None),
+        # Who sent a run of the conversation whose turn is not the open one (`RunOrigin`).
+        run_of=lambda key, run_id: (
+            channel.run_origin(run_id) if (channel := channel_hub.get(key)) is not None else None
+        ),
         # A `sensitive` call runs only with an approval in Fogar behind it (one use).
         take_grant=approvals.wait_grant,
     )

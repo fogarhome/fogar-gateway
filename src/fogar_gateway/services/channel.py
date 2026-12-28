@@ -98,7 +98,7 @@ import time
 import weakref
 from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 from uuid import uuid4
@@ -107,6 +107,7 @@ from fogar_gateway.core.config import settings
 from fogar_gateway.services import orchestration
 from fogar_gateway.services.authz import ACTIONS
 from fogar_gateway.services.authz.declare import publishes
+from fogar_gateway.services.authz.model import SpeakerRole
 from fogar_gateway.services.openclaw.chat_text import ChatTextTracker, extract_message_text
 from fogar_gateway.services.openclaw.dispatcher import push_route
 from fogar_gateway.services.openclaw.failures import (
@@ -427,6 +428,15 @@ class ChannelTurn:
     # The devices of other messages OpenClaw may have folded into its run (`steer`): any sent
     # while it is open or still waiting when it opens. What the agent does in it counts them all.
     joined: set[str] = field(default_factory=set, init=False, repr=False)
+    # Who speaks in it, as the sender's device said (`send.speaker_role`): the most restricted of its
+    # own message and of those that may have joined it. None: nobody said (the home's member role).
+    speaker_role: SpeakerRole | None = None
+
+    def join(self, client_id: str, speaker_role: SpeakerRole | None) -> None:
+        """A message that OpenClaw may fold into this turn's run counts in it."""
+        self.joined.add(client_id)
+        if speaker_role == "guest":
+            self.speaker_role = "guest"
 
     @property
     def by_session(self) -> ChannelSubscriber | None:
@@ -496,6 +506,19 @@ class _SenderTracker:
             await asyncio.wait({task})
 
 
+@dataclass(frozen=True)
+class RunOrigin:
+    """Who sent one of the channel's own runs, for the agent's calls of that run when its turn is not
+    the open one (it waits behind a push, it was cut): its device, its name and who spoke on it (the
+    most restricted of its message and those that may have joined it). Ids and roles; the name only
+    goes to whoever approves."""
+
+    by_client_id: str
+    by_name: str = field(repr=False)
+    speaker_role: SpeakerRole | None
+    joined: frozenset[str] = frozenset()
+
+
 @dataclass(eq=False)
 class RunInfo:
     """One of the channel's own runs (a `chat.send` it made; decision 5). Ids and states;
@@ -513,6 +536,7 @@ class RunInfo:
     fallback_reason: str | None = None  # the last `fallback_step` failure reason (#397)
     tokens: int = 0
     absorbed_into: str | None = None  # `absorbed`: the run `steer` folded it into
+    speaker_role: SpeakerRole | None = None  # who speaks on its device, as it said (`send`)
     # Tras una caída de OpenClaw, en cola sin confirmar: espera a `pendingInputs` (2b.2).
     unconfirmed: bool = False
     chat_text: ChatTextTracker = field(default_factory=ChatTextTracker, repr=False)
@@ -540,6 +564,7 @@ class SendTicket:
     cut: bool = False
     sending: bool = False
     on_accepted: Callable[[], None] | None = None
+    speaker_role: SpeakerRole | None = None  # who speaks on the device (`send.speaker_role`)
 
 
 class ChannelBusy(RuntimeError):
@@ -596,13 +621,14 @@ class ConversationChannel:
         self._exclusive = 0  # mensajes de /v1 esperando o con su run en marcha (2b.3)
         # Los runs propios sin terminar, en el orden de sus acks (decisión 5).
         self._runs: dict[str, RunInfo] = {}
-        self._done_runs: OrderedDict[str, None] = OrderedDict()
+        # The last finished runs, and who sent each (`run_origin`): a late call of one still counts.
+        self._done_runs: OrderedDict[str, RunOrigin] = OrderedDict()
         # `chat.send` sin ack todavía, y los frames de runs que nadie conoce mientras tanto
         # (decisión 3): el ack dice de quién son.
         self._acks = 0
         self._held: list[tuple[str, dict]] = []
-        # El aparato de cada `chat.send` sin ack: su mensaje ya puede sumarse a un run (`joined`).
-        self._sending_from: list[str] = []
+        # El aparato y quién habla de cada `chat.send` sin ack: ya puede sumarse a un run (`joined`).
+        self._sending_from: list[tuple[str, SpeakerRole | None]] = []
         # Lo que espera a que se cierre el turno abierto (un turno a la vez), en orden.
         self._deferred: deque[tuple[str, Any, str | None]] = deque()
         self._deferred_runs: set[str] = set()
@@ -755,6 +781,7 @@ class ConversationChannel:
         by_name: str | None = None,
         sink: Callable[[ChannelEvent], None] | None = None,
         guests: Sequence[ChannelSubscriber] = (),
+        speaker_role: SpeakerRole | None = None,
     ) -> ChannelTurn:
         """Open the channel's turn and give every subscriber its `on_turn_start`. Raises
         `ChannelBusy` while another turn is open (end it first). `audio_to` (default: the
@@ -779,8 +806,10 @@ class ConversationChannel:
             _sender=weakref.ref(sender) if sender is not None else None,
             _audio=weakref.ref(audio) if audio is not None else None,
             _sink=sink,
+            speaker_role=speaker_role,
         )
-        turn.joined.update(self._joinable(run_id))
+        for client_id, role in self._joinable(run_id):
+            turn.join(client_id, role)
         self.current_turn = turn
         self._started = []
         logger.debug(
@@ -799,11 +828,34 @@ class ConversationChannel:
                 self._start(turn, _Subscription(guest, guest=True))
         return turn
 
-    def _joinable(self, run_id: str | None) -> set[str]:
-        """The devices of the messages OpenClaw may still fold into a run (`steer`): those waiting in
-        its queue (or already folded somewhere) and those whose `chat.send` has no ack yet."""
+    def run_origin(self, run_id: str | None) -> RunOrigin | None:
+        """Who sent run `run_id` of this channel (unfinished, or among the last finished); without a
+        `run_id`, a guest's unfinished run if there is one (towards the most restricted). None: not
+        one of this channel's runs."""
+        if run_id is None:
+            return next(
+                (o for o in map(self._origin, self._runs.values()) if o.speaker_role == "guest"), None
+            )
+        info = self._runs.get(run_id)
+        return self._origin(info) if info is not None else self._done_runs.get(run_id)
+
+    def _origin(self, info: RunInfo) -> RunOrigin:
+        turn = info.turn
+        if turn is not None:
+            return RunOrigin(info.by_client_id, info.by_name, turn.speaker_role, frozenset(turn.joined))
+        joinable = self._joinable(info.run_id)
+        guest = info.speaker_role == "guest" or any(r == "guest" for _, r in joinable)
+        return RunOrigin(
+            info.by_client_id, info.by_name, "guest" if guest else info.speaker_role,
+            frozenset(c for c, _ in joinable),
+        )
+
+    def _joinable(self, run_id: str | None) -> set[tuple[str, SpeakerRole | None]]:
+        """The devices (and who speaks on them) of the messages OpenClaw may still fold into a run
+        (`steer`): those waiting in its queue (or already folded somewhere) and those whose
+        `chat.send` has no ack yet."""
         waiting = {
-            i.by_client_id for i in self._runs.values()
+            (i.by_client_id, i.speaker_role) for i in self._runs.values()
             if i.run_id != run_id and i.state in ("queued", "absorbed")
         }
         return waiting | set(self._sending_from)
@@ -967,6 +1019,7 @@ class ConversationChannel:
         *,
         interrupt: bool = False,
         ticket: SendTicket | None = None,
+        speaker_role: SpeakerRole | None = None,
     ) -> RunInfo | str | None:
         """Send `text` from `sender` to OpenClaw (`chat.send`), never aborting anything first:
         during a turn it waits in OpenClaw's queue. With `interrupt` («send now»), the active
@@ -1002,6 +1055,7 @@ class ConversationChannel:
                     by_name=sender.client.name,
                     tracker=sender.tracker,
                     ticket=ticket,
+                    speaker_role=speaker_role,
                 )
                 if isinstance(sent, RunInfo):
                     self._hub.on_person_wrote(self.conversation)
@@ -1231,6 +1285,7 @@ class ConversationChannel:
         sink: Callable[[ChannelEvent], None] | None = None,
         counts_turn: bool = True,
         ticket: SendTicket | None = None,
+        speaker_role: SpeakerRole | None = None,
     ) -> RunInfo | str | None:
         """The `chat.send` itself, with the send lock held: its ack registers the run and
         announces its message (`pending` behind an open turn or another run, else
@@ -1243,8 +1298,8 @@ class ConversationChannel:
         self._acks += 1
         orphaned = False
         if self.current_turn is not None:
-            self.current_turn.joined.add(by_client_id)
-        self._sending_from.append(by_client_id)
+            self.current_turn.join(by_client_id, speaker_role)
+        self._sending_from.append((by_client_id, speaker_role))
         sending = asyncio.ensure_future(self._send_restoring(text))
         try:
             run_id = await asyncio.shield(sending)
@@ -1264,7 +1319,7 @@ class ConversationChannel:
             logger.debug(f"[{self._tag}] chat.send: {traceback_no_message(e)}")
             code = "internal_error"
         finally:
-            self._sending_from.remove(by_client_id)
+            self._sending_from.remove((by_client_id, speaker_role))
             if not orphaned:
                 self._acks -= 1
                 if not accepted:
@@ -1306,6 +1361,7 @@ class ConversationChannel:
             recorder=recorder,
             sink=sink,
             counts_turn=counts_turn,
+            speaker_role=speaker_role,
             _sender=weakref.ref(sender) if sender is not None else None,
         )
         self._runs[run_id] = info
@@ -1914,6 +1970,7 @@ class ConversationChannel:
             by_client_id=info.by_client_id,
             by_name=info.by_name,
             sink=info.sink,
+            speaker_role=info.speaker_role,
         )
         info.turn = turn
         info.state = "running"
@@ -2034,7 +2091,7 @@ class ConversationChannel:
         self._overflowed.discard(info.run_id)
         # m5: a late frame of it is never a push, even once this channel is dropped.
         self._turn_registry.finish_run(info.run_id)
-        self._done_runs[info.run_id] = None
+        self._done_runs[info.run_id] = self._origin(info)
         while len(self._done_runs) > _DONE_RUNS:
             self._done_runs.popitem(last=False)
         if not info.finished.done():
@@ -2272,6 +2329,7 @@ class ConversationChannel:
         info.state = "absorbed"
         info.absorbed_into = target
         info.unconfirmed = False
+        self._joined_into(target, info)
         logger.debug(f"[{self._tag}] run {info.run_id} absorbido (steer) por {target}")
         if info.message == "pending":
             self._announce(info, "delivered")
@@ -2287,6 +2345,19 @@ class ConversationChannel:
             elif self._push is not None and self._push.run_id == target:
                 self._push_text.new_message()
         self._touch_head()
+
+    def _joined_into(self, target: str, info: RunInfo) -> None:
+        """`info`'s message is now inside own run `target`, also when `target`'s turn was already cut
+        or the run has finished: it counts in who speaks there (`run_origin`)."""
+        owner = self._runs.get(target)
+        if owner is not None and owner.turn is not None:
+            owner.turn.join(info.by_client_id, info.speaker_role)
+        done = self._done_runs.get(target)
+        if done is not None:
+            self._done_runs[target] = replace(
+                done, speaker_role="guest" if info.speaker_role == "guest" else done.speaker_role,
+                joined=done.joined | {info.by_client_id},
+            )
 
     def _settle_absorbed(self, ended_run: str | None) -> None:
         """Al terminar un turno, los runs absorbidos por él (o por uno que ya no es de nadie

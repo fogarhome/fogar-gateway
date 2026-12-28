@@ -475,6 +475,21 @@ El campo `text` puede diferir de la transcripción original si el usuario la edi
 
 `interrupt` es opcional (por defecto `false`); si viene y no es un booleano, recibes `INVALID_MESSAGE` y no se envía nada. Lo que siga en la cola de OpenClaw (mensajes pendientes de otros) sigue en ella, delante del tuyo.
 
+**Quién habla en el aparato (`speaker_role`, opcional, aditivo).** Un aparato por el que hablan varias personas con roles propios del aparato (los mandos de Fogar TV) dice en cada `send` quién habla:
+
+```json
+{ "type": "send", "text": "Pon la serie", "speaker_role": "guest" }
+```
+
+- Valores: `"guest"`, `"member"` o `"admin"`, según el aparato. Va **por mensaje**, no por sesión: por un mismo socket hablan varios mandos.
+- `"guest"` cuenta en **cualquier** aparato y nunca da más que sin el campo: la tarjeta de aprobación dice que pidió un invitado. Un texto desconocido cuenta como `"guest"`.
+- `"member"` y `"admin"` solo cuentan en un aparato **sin persona** (del hogar), y los dos son el rol Miembro del hogar tal como lo ajustó (el admin de un aparato nunca es admin de la casa). En el aparato de una persona se ignoran: manda su rol.
+- Sin el campo, como hasta ahora: un aparato del hogar actúa con el rol Miembro del hogar; el de una persona, con el rol de esa persona.
+- Si viene y no es texto (`null`, un número, un booleano, una lista…), recibes `INVALID_MESSAGE` y no se envía nada (como `interrupt`).
+- Llega a todas las decisiones del turno que lo responde (las herramientas del gateway, las de los aparatos y la casa) y a su fila de auditoría (`detail.speaker_role`, nunca un texto). Si OpenClaw suma tu mensaje al turno de otro (o el de otro al tuyo), en ese turno manda el más restringido.
+- Un gateway anterior ignora el campo en el `send` (lo nuevo se añade, §«Versión del protocolo»): el turno queda como sin él. Por HTTP (§16) un gateway anterior responde `422` a un campo que no conoce.
+- `/v1/chat/completions` no lo tiene: lo usa Home Assistant, que no tiene roles propios; su mensaje va como sin campo.
+
 > **Incompatibilidad de protocolo — 5.0**
 > Un `send` ya no sustituye el turno en curso (antes lo cerraba con `turn_end` `replaced` y abortaba todo lo que corría en la sesión de OpenClaw): espera en la cola. Para cortar y enviar, `"interrupt": true`. Un `send` ya no produce siempre su par `turn_start`/`turn_end`: produce su `message`, y su par llega si su run abre turno (un mensaje que quitas o paras antes de empezar no lo tiene, §5).
 
@@ -1069,7 +1084,7 @@ El cliente escribe; el gateway sintetiza audio con el texto de la respuesta.
 |---------|---------|--------|
 | Handshake | `{"token":"...","protocol":5,"input_mode":"...","output_mode":[...],"agent":"...","conversation":"...","capabilities":[...]}` | Primer mensaje, obligatorio |
 | Fin de audio | `{"type":"end"}` | `input_mode="audio"` — usuario termina de hablar |
-| Enviar texto | `{"type":"send","text":"...","interrupt":true?,"dictation_id":"..."?}` | Envía texto al orquestador: con un turno en curso espera en la cola; `interrupt: true` corta antes el turno en curso (§4) |
+| Enviar texto | `{"type":"send","text":"...","interrupt":true?,"dictation_id":"..."?,"speaker_role":"guest\|member\|admin"?}` | Envía texto al orquestador: con un turno en curso espera en la cola; `interrupt: true` corta antes el turno en curso (§4) |
 | Quitar un mensaje | `{"type":"withdraw","message_id":"..."}` | Quita un mensaje `pending` de la conversación, de quien sea (§4). Nuevo en 5.0 |
 | Cancelar turno | `{"type":"cancel"}` | Para el turno en curso de la conversación, lo iniciara quien lo iniciara (o el push que suena, §10), sin iniciar uno nuevo |
 | Frame de audio | bytes PCM Float32 16 kHz sin header | `input_mode="audio"` |
@@ -1374,8 +1389,8 @@ data: {"type":"turn_start","turn_id":"9f3c…","conversation":"c1","origin":"use
 
 | Petición | Respuesta |
 |---|---|
-| `POST /conversations/{id}/messages {"text", "interrupt"?, "dictation_id"?}` | `202 {"message_id"}` en cuanto OpenClaw lo acepta (el `id` de su `message`). `interrupt: true` es «enviar ahora» (§4). Texto vacío (`""`) → `422` de validación (lista `detail` de FastAPI); solo espacios → `422 empty_message`; agente no permitido → `403 agent_not_permitted`; OpenClaw lo rechaza → `502` con su código (§9); si un `/v1` ocupa la conversación más de `TURN_TIMEOUT_S` → `503 turn_timeout` |
-| `POST /conversations {"agent"?, "message"?}` | `201`, la conversación y, con `message`, su `message_id` |
+| `POST /conversations/{id}/messages {"text", "interrupt"?, "dictation_id"?, "speaker_role"?}` | `202 {"message_id"}` en cuanto OpenClaw lo acepta (el `id` de su `message`). `interrupt: true` es «enviar ahora» (§4). `speaker_role`: quién habla en el aparato, como en el `send` (§4); si no es texto, `422` de validación (`null` = sin campo). Texto vacío (`""`) → `422` de validación (lista `detail` de FastAPI); solo espacios → `422 empty_message`; agente no permitido → `403 agent_not_permitted`; OpenClaw lo rechaza → `502` con su código (§9); si un `/v1` ocupa la conversación más de `TURN_TIMEOUT_S` → `503 turn_timeout` |
+| `POST /conversations {"agent"?, "message"?, "speaker_role"?}` | `201`, la conversación y, con `message`, su `message_id` (`speaker_role`, el de ese mensaje, §4) |
 | `DELETE /conversations/{id}/messages/{message_id}` | `204`; `404 not_pending` si ya no está pendiente (§4, «Quitar») |
 | `POST /conversations/{id}/cancel {"turn_id"?}` | `200 {"cancelled": bool}`: para el turno en curso para todos o, sin turno, el siguiente mensaje que aún no empezó (como `cancel`, §4). Con `turn_id` (el de `/events` y de `GET /conversations/{id}`, no el `t-{n}` del WebSocket) solo para **ese** turno: si ya no es el abierto (acabó, o hay otro), no para nada, tampoco el siguiente pendiente, y responde `200 {"cancelled": false}`. Úsalo para «enviar ahora» un pendiente: si su turno de delante acaba justo antes de que llegue la petición, sin `turn_id` pararías el propio mensaje. Sin cuerpo, como siempre |
 

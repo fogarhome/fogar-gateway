@@ -141,7 +141,9 @@ def _calls(monkeypatch, turn) -> tuple[ToolCalls, FakeHome]:
 
 
 def _turn(origin, joined=()):
-    return SimpleNamespace(id="turno", ended=False, by_client_id=origin, run_id="run-1", joined=set(joined))
+    return SimpleNamespace(
+        id="turno", ended=False, by_client_id=origin, run_id="run-1", joined=set(joined), speaker_role=None
+    )
 
 
 async def _act(calls):
