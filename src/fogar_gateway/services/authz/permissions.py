@@ -68,6 +68,9 @@ PERMISSIONS: Final = (
        "home.users.delete home.roles.read home.devices.read home.devices.personal.read"),
     _p("roles", _PEOPLE, "Crear y asignar roles", "Solo con permisos que ya tenga",
        "home.roles.read home.roles.write home.roles.assign", "people"),
+    _p("agents", _PEOPLE, "Crear y cambiar agentes", "Siempre sin terminal ni archivos del servidor",
+       "home.agents.list home.agents.create home.agents.update home.agents.retry home.users.agent.create",
+       "people"),
     _p("devices", _PEOPLE, "Emparejar y quitar aparatos", "",
        "home.users.list home.devices.read home.devices.personal.read home.devices.create "
        "home.devices.update home.devices.delete home.devices.rotate_key home.devices.profiles.read "

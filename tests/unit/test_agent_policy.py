@@ -24,6 +24,7 @@ class _StubClientConfig:
     default_agent: str | None = None
     allowed_agents: list[str] | None = None
     denied_agents: frozenset[str] = frozenset()
+    waiting_agents: frozenset[str] = frozenset()
     household_agent: str | None = None
 
 

@@ -1,0 +1,336 @@
+"""
+agent_routes.py
+~~~~~~~~~~~~~~~
+Los agentes de OpenClaw vistos desde Fogar.
+
+  GET   /home/agents             — todos: los que creó Fogar (de una persona o comunes) y los demás
+  POST  /home/agents             — uno común, cerrado; nace `pending` y nadie lo usa hasta estar `ready`
+  PATCH /home/agents/{id}        — nombre y modelo (sin parar a nadie) y lo que puede usar (`pending`
+                                   hasta comprobarlo)
+  POST  /home/agents/{id}/retry  — vuelve a intentarlo, o a cerrarlo si alguien lo abrió
+  POST  /home/users/{id}/agent   — uno propio para quien ya existe; deja los que tenía
+
+Los que no creó Fogar solo se enseñan (404 `agent_not_managed` al tocarlos). Quién usa uno común se
+cambia en la persona (`allowed_agents`). Crear uno se lo da a quien tenga «todos»: hace falta tenerlos
+(403 `agents_not_yours`), y poder usarlo para cambiarlo. El propio de alguien, solo quien puede con ella.
+"""
+
+import asyncio
+import json
+from collections.abc import Coroutine
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel
+from sqlmodel import Session, col, select, update
+
+from fogar_gateway.api.deps import check, current_actor, gate, require_scope
+from fogar_gateway.api.home_routes import (
+    UserResponse,
+    _agents_of,
+    _agents_text,
+    _get,
+    _lock_person,
+    _reach_of,
+    _view,
+    beyond,
+    close_person_events,
+    deny,
+    more_agents,
+)
+from fogar_gateway.db.database import get_engine, write_lock
+from fogar_gateway.db.models import (
+    DEFAULT_HOME_ID,
+    ClientRecord,
+    MembershipRecord,
+    PersonalAgentRecord,
+    UserRecord,
+)
+from fogar_gateway.models.admin_schemas import AgentCreate, AgentUpdate, OwnAgent
+from fogar_gateway.services.agent_setup import (
+    AgentSetup,
+    NameTaken,
+    NoAdmin,
+    NotReady,
+    UnknownModel,
+    same,
+)
+from fogar_gateway.services.audit import add_audit, audit_required
+from fogar_gateway.services.authz import ACTIONS, Actor, Decision, Resource
+from fogar_gateway.services.openclaw import closed_agents
+from fogar_gateway.services.openclaw.client import OrchestratorRequestError
+from fogar_gateway.services.openclaw.execution import execution
+from fogar_gateway.services.openclaw.failures import ORCHESTRATOR_ERROR
+from fogar_gateway.services.personal_agents import (
+    PENDING,
+    READY,
+    AgentTaken,
+    common_ids,
+    foreign_and_waiting,
+    groups_of,
+    id_for,
+    of_person,
+    only_a_name,
+    reserve,
+    stored_groups,
+)
+from fogar_gateway.services.scopes import HOME_READ, OWNER
+
+router = APIRouter(prefix="/home", dependencies=[Depends(require_scope(HOME_READ))])
+
+
+class AgentState(BaseModel):
+    id: str
+    state: str  # pending | ready
+    reason: str | None  # por qué está parado (`services/agent_setup.py`)
+
+
+class AgentRow(BaseModel):
+    id: str
+    name: str | None
+    default: bool  # el de OpenClaw
+    model: str | None
+    terminal: str  # none | sandbox | server | node (`openclaw/execution.py`)
+    files: str
+    kind: Literal["own", "common", "unmanaged"]
+    user_id: str | None  # de quién es, si es propio; null también si su persona se borró
+    state: str | None  # null en los que no gestiona Fogar
+    reason: str | None
+    tools: list[str] | None  # sus grupos; null en los que no gestiona Fogar
+    people: list[str]  # quién puede usarlo ahora mismo
+    household: bool  # los aparatos del hogar sin lista propia
+
+
+async def _orchestrator[T](call: Coroutine[Any, Any, T]) -> T:
+    """Lo que se le pide a OpenClaw, con cada fallo en su respuesta."""
+    try:
+        return await call
+    except NameTaken:
+        raise HTTPException(409, "agent_name_taken") from None
+    except UnknownModel:
+        raise HTTPException(422, "model_not_found") from None
+    except NotReady:
+        raise HTTPException(409, "agent_not_ready") from None
+    except NoAdmin:
+        raise HTTPException(503, "no_admin") from None
+    except OrchestratorRequestError as e:
+        code = str(e)  # estable
+        raise HTTPException(502 if code == ORCHESTRATOR_ERROR else 503, code) from None
+
+
+def _state(row: PersonalAgentRecord) -> AgentState:
+    return AgentState(id=row.agent_id, state=row.state, reason=row.reason)
+
+
+def _rows(config: dict, default: str | None, roster: list[str]) -> list[AgentRow]:
+    entries = closed_agents.entries(config)
+    with Session(get_engine()) as session:
+        managed = {r.agent_id: r for r in session.exec(select(PersonalAgentRecord)).all()}
+        people: list[tuple[str, frozenset[str], list[str] | None]] = []
+        names: dict[str, str] = {}
+        for user, m in session.exec(
+            select(UserRecord, MembershipRecord)
+            .join(MembershipRecord, col(MembershipRecord.user_id) == col(UserRecord.id))
+            .where(MembershipRecord.home_id == DEFAULT_HOME_ID).order_by(col(UserRecord.created_at))
+        ).all():
+            names[user.id] = user.display_name
+            if user.is_active:
+                denied, waiting = foreign_and_waiting(session, user.id)
+                people.append((user.id, denied, [] if waiting else _agents_of(m)))
+        household, _ = foreign_and_waiting(session, None)
+    ids = list(dict.fromkeys([*roster, *managed]))
+    out = []
+    for place in execution(config, ids):
+        agent = place["agent"]
+        entry, row = entries.get(agent), managed.get(agent)
+        exists = agent in roster
+        if row is not None and exists and only_a_name(row):
+            row = None  # el que hay en OpenClaw con ese nombre no es el de Fogar
+        out.append(AgentRow(
+            id=agent, default=agent == default,
+            name=(entry or {}).get("name") or (row and (row.name or names.get(row.user_id or ""))) or None,
+            model=closed_agents.model_id((entry or {}).get("model")) or (row and row.model)
+            or closed_agents.default_model(config),
+            terminal=place["terminal"] if exists else "none", files=place["files"] if exists else "none",
+            kind="unmanaged" if row is None else "common" if row.shared else "own",
+            user_id=row.user_id if row else None, state=row.state if row else None,
+            reason=row.reason if row else None, tools=list(groups_of(row)) if row else None,
+            people=[u for u, denied, mine in people
+                    if exists and agent not in denied and (mine is None or agent in mine)],
+            household=exists and agent not in household,
+        ))
+    return out
+
+
+@router.get("/agents", dependencies=[gate("home.agents.list")])
+async def list_agents(request: Request) -> dict[str, list[AgentRow]]:
+    config, default, roster = await _orchestrator(request.app.state.agent_setup.agents())
+    return {"agents": await asyncio.to_thread(_rows, config, default, roster)}
+
+
+async def _free(setup: AgentSetup, agent_id: str, model: str | None) -> None:
+    """Solo con OpenClaw a mano: aquí sí se puede esperar, y un nombre ajeno no se queda reservado."""
+    if not await _orchestrator(setup.check_new(agent_id, model)):
+        raise HTTPException(503, "orchestrator_unavailable")
+
+
+def _create_common(body: AgentCreate, actor: Actor, decision: Decision) -> AgentState:
+    if more_agents(actor, None):
+        raise deny(actor, decision, "agents_not_yours", "agent", body.id)
+    with Session(get_engine()) as session:
+        write_lock(session)
+        try:
+            row = reserve(session, body.id, None, body.model, free=True, name=body.name,
+                          tools=body.tools or closed_agents.ALL_GROUPS)
+        except AgentTaken:
+            session.rollback()
+            raise HTTPException(409, "agent_name_taken") from None
+        add_audit(session, actor, decision, resource_type="agent", resource_id=body.id,
+                  detail={"tools": row.tools})
+        session.commit()
+        return _state(row)
+
+
+@router.post("/agents", response_model=AgentState, status_code=status.HTTP_201_CREATED)
+async def create_agent(
+    body: AgentCreate, request: Request, decision: Decision = gate("home.agents.create"),
+    actor: Actor = Depends(current_actor),
+) -> AgentState:
+    setup = request.app.state.agent_setup
+    await _free(setup, body.id, body.model)
+    view = await asyncio.to_thread(_create_common, body, actor, decision)
+    setup.poke()
+    return view
+
+
+def _for_change(agent_id: str, actor: Actor, decision: Decision) -> PersonalAgentRecord:
+    """El agente, si `actor` puede cambiarlo."""
+    with Session(get_engine()) as session:
+        row = session.get(PersonalAgentRecord, agent_id.lower())
+        if row is None or (row.user_id is None and not row.shared):
+            raise HTTPException(404, "agent_not_managed")
+        if row.user_id is not None:
+            _, m = _get(session, row.user_id)
+            check(actor, ACTIONS[decision.action],
+                  Resource("person", row.user_id, owner=m.role == OWNER, beyond=beyond(actor, _reach_of(session, m))))
+        elif more_agents(actor, [row.agent_id]):
+            raise deny(actor, decision, "agents_not_yours", "agent", row.agent_id)
+        session.expunge(row)
+        return row
+
+
+def _save(row: PersonalAgentRecord, values: dict[str, Any]) -> AgentState:
+    """409 si entre medias dejó de estar como se miró."""
+    with Session(get_engine()) as session:
+        done = session.exec(update(PersonalAgentRecord).where(*same(row)).values(**values)).rowcount
+        session.commit()
+        now = session.get(PersonalAgentRecord, row.agent_id)
+        if not done or now is None:
+            raise HTTPException(409, "agent_not_ready")
+        return _state(now)
+
+
+@router.patch("/agents/{agent_id}", response_model=AgentState)
+async def update_agent(
+    agent_id: str, body: AgentUpdate, request: Request, decision: Decision = gate("home.agents.update"),
+    actor: Actor = Depends(current_actor),
+) -> AgentState:
+    setup = request.app.state.agent_setup
+    row = await asyncio.to_thread(_for_change, agent_id, actor, decision)
+    if body.tools and row.user_id is not None and row.user_id == actor.user_id:
+        raise await asyncio.to_thread(deny, actor, decision, "own_agents", "agent", row.agent_id)
+    if row.state != READY:
+        raise HTTPException(409, "agent_not_ready")
+    change: dict[str, str] = body.model_dump(include={"name", "model"}, exclude_unset=True)
+    values: dict[str, Any] = dict(change)
+    detail = {"changed": ",".join(sorted(body.model_fields_set))}
+    tools = stored_groups(body.tools)
+    if body.tools and tools != stored_groups(groups_of(row)):
+        values |= {"tools": tools, "state": PENDING, "reason": None}
+        detail |= {"was_tools": stored_groups(groups_of(row)), "tools": tools}
+    # Antes de tocar OpenClaw: sin fila no se cambia nada.
+    await audit_required(actor, decision, resource_type="agent", resource_id=row.agent_id, detail=detail)
+    await _orchestrator(setup.edit(row, change))
+    if not values:
+        return _state(row)
+    view = await asyncio.to_thread(_save, row, values)
+    if "tools" in values:
+        await close_person_events(request.app, row.user_id)
+        setup.poke()
+    return view
+
+
+@router.post("/agents/{agent_id}/retry", response_model=AgentState, status_code=status.HTTP_202_ACCEPTED)
+async def retry_agent(
+    agent_id: str, request: Request, decision: Decision = gate("home.agents.retry"),
+    actor: Actor = Depends(current_actor),
+) -> AgentState:
+    setup = request.app.state.agent_setup
+    row = await asyncio.to_thread(_for_change, agent_id, actor, decision)
+    await audit_required(actor, decision, resource_type="agent", resource_id=row.agent_id, outcome=row.reason)
+    if row.state != PENDING:
+        return _state(row)
+    setup.close(row.agent_id)
+    view = await asyncio.to_thread(_save, row, {"reason": None})
+    setup.poke()
+    return view
+
+
+def _give_own(user_id: str, agent_id: str, body: OwnAgent, actor: Actor) -> UserResponse:
+    with Session(get_engine()) as session:
+        user, m = _get(session, user_id)
+        seen = _reach_of(session, m)
+        decision = check(
+            actor, ACTIONS["home.users.agent.create"],
+            Resource("person", user_id, owner=m.role == OWNER, beyond=beyond(actor, seen)),
+        )
+        if actor.user_id == user_id:
+            raise deny(actor, decision, "own_agents", "person", user_id)
+        if m.role == OWNER:
+            raise HTTPException(422, "owner_has_all_agents")
+        _lock_person(session, user_id, seen)
+        if of_person(session, user_id) is not None:
+            raise HTTPException(409, "own_agent_exists")
+        try:
+            row = reserve(session, agent_id, user_id, body.model, free=True, name=body.name,
+                          tools=body.tools or closed_agents.ALL_GROUPS)
+        except AgentTaken:
+            raise HTTPException(409, "agent_name_taken") from None
+        had = _agents_of(m)
+        common = common_ids(session)
+        agents = [agent_id, *(sorted(common) if had is None else (a for a in had if a in common))]
+        m.agent, m.allowed_agents = agent_id, json.dumps(agents)
+        session.add(m)
+        # Un aparato con lista propia se quedaría sin ninguno.
+        for device in session.exec(select(ClientRecord).where(
+            ClientRecord.user_id == user_id, col(ClientRecord.allowed_agents).is_not(None)
+        )).all():
+            try:
+                device.allowed_agents = json.dumps([*json.loads(device.allowed_agents or ""), agent_id])
+            except (ValueError, TypeError):
+                continue  # ilegible: ninguno, como hasta ahora
+            session.add(device)
+        add_audit(session, actor, decision, resource_type="person", resource_id=user_id,
+                  detail={"was_agents": _agents_text(had), "agents": _agents_text(agents), "tools": row.tools})
+        session.commit()
+        return _view(session, user, m)
+
+
+@router.post(
+    "/users/{user_id}/agent", response_model=UserResponse, status_code=status.HTTP_201_CREATED,
+    dependencies=[gate("home.users.agent.create")],
+)
+async def create_own_agent(
+    user_id: str, body: OwnAgent, request: Request, actor: Actor = Depends(current_actor)
+) -> UserResponse:
+    def username() -> str:
+        with Session(get_engine()) as session:
+            return _get(session, user_id)[0].username
+
+    setup = request.app.state.agent_setup
+    agent_id = (body.id or id_for(await asyncio.to_thread(username))).lower()
+    await _free(setup, agent_id, body.model)
+    view = await asyncio.to_thread(_give_own, user_id, agent_id, body, actor)
+    await close_person_events(request.app, user_id)
+    setup.poke()
+    return view

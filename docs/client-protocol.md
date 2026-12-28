@@ -324,6 +324,7 @@ El código es el contrato; el `reason` es un texto en inglés para logs y person
 | No se recibe el handshake JSON en los primeros `HANDSHAKE_TIMEOUT_S` (5s por defecto) | 4900 | `handshake timeout` |
 | `token` inválida, cliente inactivo o retirado, o usuario desactivado (dispositivo con sesión) | 4010 | `invalid or inactive credential` |
 | El agente efectivo no está en la lista permitida para este cliente (`allowed_agents`) | 4020 | `agent not permitted` |
+| El agente efectivo es tuyo, pero Fogar aún lo está comprobando (recién creado, o con otras herramientas) | 4902 | `agent not ready` |
 | El agente pedido no existe en OpenClaw | 4021 | `agent not available` |
 | `conversation` no existe, es de otro cliente o es común con un agente que no puedes usar (no se distingue) | 4100 | `conversation not found` |
 | `agent` distinto del de la conversación pedida | 4101 | `conversation agent mismatch` |
@@ -1154,6 +1155,7 @@ Los códigos estándar se quedan donde el significado es de transporte y el est�
 | 4201 | `ha bridge replaced or already taken` | Solo `/ws/ha` (§17): otra conexión del mismo aparato la sustituyó, o hay ya un puente vivo de otro aparato y esta se rechaza; no reconectes solo | No, hay que arreglar algo: deja la conexión que sobra (una sola instancia de la integración) |
 | 4900 | `handshake timeout` | No mandas el handshake en `HANDSHAKE_TIMEOUT_S` (una red lenta, un cliente que se atascó al conectar) | Con espera |
 | 4901 | `speech unavailable` | Only `/speech/dictation` (§16): the STT is `off`, it did not close a half-said phrase with its final after `end`, the same device opened another dictation, or the STT reported lost or truncated text during the take (the take still ran to its end and its `transcription`s were sent). **Always preceded by one `dictation_incomplete` message that says which (§16): a client MUST explain it to the person and never show an empty or cut box without saying why** | No: the client must **not** reopen the dictation by itself; a new take starts only when the person asks for it (the same for the 1011 of an STT failure there) |
+| 4902 | `agent not ready` | El agente es tuyo, pero Fogar lo está comprobando y mientras no habla con nadie: recién creado, o un administrador cambió lo que puede usar. En el handshake o con la sesión abierta (antes recibes el `turn_end` (`closed`) del turno abierto). Suele durar segundos; si falla, hasta que un administrador lo arregle. Por HTTP, `422 agent_not_ready` al crear una conversación o un encargo y `403` con `reason: "agent_not_ready"` en `/v1` (antes `agent_not_permitted`) | Con espera; no olvides la conversación |
 
 Cierres que no manda el gateway pero verás: **1006** (la conexión se cortó sin close frame: la red, o el abort tras un 1013), **1009** (un frame de más de 1 MiB: lo cierra el servidor WebSocket antes de que llegue al gateway; es un bug del cliente) y **1012** (el gateway se reinicia o se para). Ante 1006 o 1012, reconecta con espera.
 
