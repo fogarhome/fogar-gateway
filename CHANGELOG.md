@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.35.0](https://github.com/fogarhome/fogar-gateway/compare/v5.34.1...v5.35.0) (2026-12-28)
+
+### Features
+
+* **agents:** gestionar los agentes desde Fogar (servidor) ([#646](https://github.com/fogarhome/fogar-gateway/issues/646)) ([8f90edc](https://github.com/fogarhome/fogar-gateway/commit/8f90edc66ed6275a13df04af63888fed011a4876))
+
 ## [5.34.1](https://github.com/fogarhome/fogar-gateway/compare/v5.34.0...v5.34.1) (2026-12-28)
 
 ### Bug Fixes
