@@ -1,5 +1,5 @@
 import { api, ApiError } from './http'
-import type { HaActionRow, HaControls, HaOrder, HaPolicies, HaPolicyMode } from './types'
+import type { HaActionRow, HaControls, HaOrder, HaPolicies, HaPolicyMode, HaReach, HaRule, HaRuleInput, HaSnapshot } from './types'
 
 // Control de la casa (#464): /home/ha de src/fogar_gateway/api/ha_control_routes.py. Los errores
 // llegan como `{detail: {code, …}}` con un código estable; nunca texto de Home Assistant.
@@ -35,6 +35,15 @@ export const deletePolicy = (entityId: string) =>
 /** El registro (`home:admin`), lo más reciente primero; `before` = las de `id` menor. */
 export const getActions = async (before?: number) =>
   (await api<{ actions: HaActionRow[] }>(`/home/ha/actions?limit=${ACTIONS_PAGE}${before ? `&before=${before}` : ''}`)).actions
+
+/** La casa de ahora, una vez (sin seguirla); 503 `ha_unavailable` si la copia no está lista. */
+export const getHouse = () => api<Omit<HaSnapshot, 'type'>>('/home/ha/home')
+/** Las reglas de la casa (permiso «Roles»). */
+export const getRules = async () => (await api<{ rules: HaRule[] }>('/home/ha/rules')).rules
+export const createRule = (body: HaRuleInput) => api<HaRule>('/home/ha/rules', { method: 'POST', body: json(body) })
+export const deleteRule = (id: string) => api<void>(`/home/ha/rules/${enc(id)}`, { method: 'DELETE' })
+export const getReach = (who: { user_id: string } | { role: string }) =>
+  api<HaReach>(`/home/ha/rules/reach?${new URLSearchParams(who)}`)
 
 /**
  * El código estable de un fallo: el de `{detail: {code}}`, `missing_scope` (que sigue llegando

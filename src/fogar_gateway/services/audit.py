@@ -50,6 +50,7 @@ DETAIL_KEYS: Final = frozenset({
     "origin", "fp", "suppressed", "role", "was_role", "active", "scopes_added", "scopes_removed",
     "agents", "was_agents", "role_id", "was_role_id", "permissions_added", "permissions_removed",
     "pairing_id", "stt_provider", "tts_provider", "stt_fallback", "stt_address", "tts_address",
+    "subject",
 })
 SUPPRESSED_ACTION: Final = "audit.deny.suppressed"
 _GATEWAY: Final = Actor("system", "owner", None, None, None, frozenset(), "http", "audit")

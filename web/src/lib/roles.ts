@@ -37,6 +37,12 @@ export const MOTIVOS: Record<string, string> = {
   role_not_found: 'Ese rol ya no existe.',
   role_name_taken: 'Ya hay un rol con ese nombre.',
   role_in_use: 'Hay gente con ese rol: pásala antes a otro.',
+  rule_exists: 'Ya hay una regla para eso. Quítala antes si quieres cambiarla.',
+  too_many_rules: 'Hay demasiadas reglas: quita alguna que no uses.',
+  owner_has_no_rules: 'Un dueño puede con todo: no tiene reglas.',
+  rule_not_found: 'Esa regla ya no estaba.',
+  ha_unavailable: 'Home Assistant no está disponible ahora.',
+  entity_not_found: 'Ese aparato ya no está en Home Assistant.',
   too_many_roles: 'Hay demasiados roles: borra alguno que no uses.',
 }
 export const motivoDe = (e: unknown) => (e instanceof ApiError ? MOTIVOS[e.message] : undefined)

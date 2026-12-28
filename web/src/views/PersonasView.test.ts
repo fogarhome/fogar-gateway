@@ -27,8 +27,16 @@ vi.mock('@/api/admin', () => ({
   listAgents: vi.fn(),
   retryAgent: vi.fn(),
 }))
+vi.mock('@/api/haControl', () => ({
+  getRules: vi.fn(async () => []),
+  getHouse: vi.fn(async () => ({ areas: [], devices: [], entities: [] })),
+  getReach: vi.fn(async () => ({ can: [], cannot: [], restricted: false, speaks: true })),
+  createRule: vi.fn(),
+  deleteRule: vi.fn(),
+}))
 vi.mock('@/lib/toasts', () => ({ toast: vi.fn() }))
 const admin = vi.mocked(await import('@/api/admin'))
+const ha = vi.mocked(await import('@/api/haControl'))
 
 const p = (id: Permission, label: string, requires: Permission | null = null): RolePermission => ({ id, label, requires, group: 'Todo', hint: '' })
 const PERMISOS = [
@@ -452,6 +460,31 @@ describe('Personas: el agente propio', () => {
     expect(suyo(el).textContent).toContain('o esta versión de Fogar pide un límite más')
     await pulsar(el, 'Volver a limitarlo')
     expect(admin.retryAgent).toHaveBeenCalledWith('u1')
+  })
+})
+
+describe('las reglas de la casa', () => {
+  it('salen en una persona y en un rol, no en un dueño, y no tocan lo que hay sin guardar', async () => {
+    const el = await mount()
+    expect(el.querySelector('[data-testid=reglas-casa]')).toBeNull()
+    await abrir(el, 'Ana')
+    expect(ha.getReach).toHaveBeenLastCalledWith({ user_id: 'u1' })
+    await escribir(campo(el, 'Nombre'), 'Ana María')
+    const s = el.querySelector<HTMLSelectElement>('select[aria-label="Qué parte de la casa"]')!
+    await elegir(s, 'all')
+    await pulsar(el, 'Añadir')
+    el.querySelector<HTMLElement>('[role=alertdialog] [data-testid=aceptar]')!.click()
+    await flush()
+    expect(ha.createRule).toHaveBeenCalledWith({ user_id: 'u1', target: 'all', effect: 'deny' })
+    expect(campo(el, 'Nombre').value).toBe('Ana María')
+    expect(guardar(el)).not.toBeNull()
+  })
+
+  it('sin el permiso de roles no se piden', async () => {
+    const el = await mount('admin', TODO.filter((x) => x !== 'roles'))
+    await abrir(el, 'Ana')
+    expect(el.querySelector('[data-testid=reglas-casa]')).toBeNull()
+    expect(ha.getRules).not.toHaveBeenCalled()
   })
 })
 

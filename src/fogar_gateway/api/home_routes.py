@@ -98,7 +98,7 @@ from fogar_gateway.services.agent_setup import AgentSetup, NameTaken, UnknownMod
 from fogar_gateway.services.audit import add_audit, audit, audit_sync, list_events
 from fogar_gateway.services.auth import hash_key, hash_password, new_key
 from fogar_gateway.services.authz import ACTIONS, Actor, Decision, Resource, safe_authorize
-from fogar_gateway.services.authz.permissions import ALL, MEMBER_DEFAULT, held
+from fogar_gateway.services.authz.permissions import ALL, MEMBER_DEFAULT, held, of_role
 from fogar_gateway.services.authz.registry import HOME_DEVICES_PERSONAL_READ, HOME_USERS_LIST
 from fogar_gateway.services.automations import move_to_timezone
 from fogar_gateway.services.db_client import effective_agents, effective_scopes, person_agents
@@ -206,6 +206,7 @@ class Reach(NamedTuple):
     agents: list[str] | None  # None = todos
     permissions: frozenset[str] = frozenset()  # de una persona
     scopes: frozenset[str] = frozenset()  # de un aparato del hogar
+    user_id: str | None = None  # la persona, o la de su aparato
 
 
 def more_agents(actor: Actor, agents: list[str] | None) -> bool:
@@ -236,9 +237,11 @@ def more_scopes(actor: Actor, scopes: frozenset[str]) -> bool:
 
 
 def beyond(actor: Actor, reach: Reach) -> bool:
+    # Nadie está por encima de sí mismo: que una regla de la casa le impida darla no le quita lo suyo.
+    himself = reach.user_id is not None and reach.user_id == actor.user_id
     return (
         more_agents(actor, reach.agents)
-        or not reach.permissions <= held(actor)
+        or not reach.permissions <= (of_role(actor) if himself else held(actor))
         or more_scopes(actor, reach.scopes)
     )
 
@@ -249,7 +252,7 @@ def _reach_of(session: Session, m: MembershipRecord) -> Reach:
     agents, own = _agents_of(m), of_person(session, m.user_id)
     if agents is not None and own is not None:
         agents = [a for a in agents if a.lower() != own.agent_id]
-    return Reach(m.role, m.role_id, agents, permissions_of(session, m))
+    return Reach(m.role, m.role_id, agents, permissions_of(session, m), user_id=m.user_id)
 
 
 def deny(

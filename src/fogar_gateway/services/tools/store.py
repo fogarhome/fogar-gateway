@@ -27,7 +27,8 @@ from fogar_gateway.db.models import (
 from fogar_gateway.services.audit import foreign_conversations
 from fogar_gateway.services.authz import Actor
 from fogar_gateway.services.db_client import effective_scopes
-from fogar_gateway.services.roles import custom_actions, custom_permissions
+from fogar_gateway.services.ha.rules import HouseRules
+from fogar_gateway.services.roles import custom_actions, custom_permissions, house_rules_of
 from fogar_gateway.services.scopes import ADMIN_ROLES, MEMBER, Role
 from fogar_gateway.services.tools.catalog import HOUSEHOLD_FAMILIES, DeviceProfile, GatewayProvider
 
@@ -114,14 +115,16 @@ def actor_now(who: Actor) -> Actor | None:
         if device is None or not device.is_active or device.user_id != who.user_id:
             return None
         if who.user_id is None:
-            return replace(who, scopes=effective_scopes(device, None, None))
+            return replace(
+                who, scopes=effective_scopes(device, None, None), rules=house_rules_of(s, device.home_id, None)
+            )
         user, membership = s.get(UserRecord, who.user_id), s.get(MembershipRecord, (who.user_id, device.home_id))
         if user is None or not user.is_active or membership is None:
             return None
         return replace(
             who, role=membership.role if membership.role in ADMIN_ROLES else MEMBER,
             scopes=effective_scopes(device, membership, custom_permissions(s, membership)),
-            actions=custom_actions(s, membership),
+            actions=custom_actions(s, membership), rules=house_rules_of(s, device.home_id, membership),
         )
 
 
@@ -135,6 +138,13 @@ def speaker_actions(home_id: str, owner_user_id: str | None, origin_client_id: s
             origin = s.get(ClientRecord, origin_client_id)
             user_id = origin.user_id if origin is not None else None
         return custom_actions(s, s.get(MembershipRecord, (user_id, home_id))) if user_id else None
+
+
+def speaker_rules(home_id: str, owner_user_id: str | None) -> HouseRules | None:
+    """Las reglas de la casa que valen en el turno: las del dueño de la conversación, con o sin él delante;
+    en una del hogar, las del rol Miembro, hable quien hable."""
+    with Session(get_engine()) as s:
+        return house_rules_of(s, home_id, s.get(MembershipRecord, (owner_user_id, home_id)) if owner_user_id else None)
 
 
 # --- registro de llamadas ---------------------------------------------------------------

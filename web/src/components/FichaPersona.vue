@@ -13,6 +13,7 @@ import FgBoton from './FgBoton.vue'
 import FgCampo from './FgCampo.vue'
 import FgConfirmar from './FgConfirmar.vue'
 import FgEstado from './FgEstado.vue'
+import ReglasCasa from './ReglasCasa.vue'
 
 // Una persona (sin `persona`, el alta). Nada se guarda hasta «Guardar», que dice antes qué cambia.
 const props = defineProps<{
@@ -216,6 +217,14 @@ async function confirmar(): Promise<void> {
       :disponibles="agentes"
       :previos="antes?.allowed_agents ?? []"
       :nombrar="nombrar"
+    />
+
+    <ReglasCasa
+      v-if="persona && persona.role !== 'owner' && yo.tiene('roles')"
+      :yo="yo"
+      :persona="persona"
+      :rol="yo.rol(rolDe(persona))"
+      :edita="yo.quita(persona)"
     />
 
     <template v-if="persona && toca">
