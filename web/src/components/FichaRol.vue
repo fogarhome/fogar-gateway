@@ -8,6 +8,7 @@ import BarraGuardar from './BarraGuardar.vue'
 import FgBoton from './FgBoton.vue'
 import FgCampo from './FgCampo.vue'
 import FgConfirmar from './FgConfirmar.vue'
+import ReglasCasa from './ReglasCasa.vue'
 
 // Un rol y sus permisos (sin `rol`, uno nuevo que parte de `de`).
 const props = defineProps<{ yo: Yo; rol?: RoleRow; de?: RoleRow; gente: UserRow[] }>()
@@ -124,6 +125,8 @@ async function quitar(): Promise<void> {
         </label>
       </div>
     </section>
+
+    <ReglasCasa v-if="rol && rol.id !== 'owner' && props.yo.tiene('roles')" :yo="props.yo" :rol="rol" :edita="edita" />
 
     <section v-if="rol && props.yo.tiene('roles')">
       <h3>Este rol</h3>

@@ -558,6 +558,8 @@ export interface HaEntity {
   exposed: boolean | null
   hidden: boolean
   entity_category: string | null
+  /** El id interno de HA: no cambia al renombrarla. */
+  registry_id?: string | null
 }
 
 export interface HaSnapshot {
@@ -589,7 +591,7 @@ export interface HaControl {
   action: string
   level: 'everyday' | 'delicate'
   decision: HaDecision
-  /** Solo con `deny`: `not_exposed`, `delicate_requires_admin`, `entity_blocked`, `policy_error`, `missing_scope`. */
+  /** Solo con `deny`: `not_exposed`, `delicate_requires_admin`, `entity_blocked`, `house_rule`, `policy_error`, `missing_scope`. */
   reason: string | null
 }
 
@@ -633,6 +635,31 @@ export interface HaActionRow {
   actor: HaActor
   device: { id: string; name: string } | null
   user: { id: string; name: string } | null
+}
+
+/** Una regla de la casa (`/home/ha/rules`): de una persona o de un rol, sobre qué, y si puede o no. */
+export interface HaRule {
+  id: string
+  user_id: string | null
+  role: string | null
+  target: 'entity' | 'device' | 'area_domain' | 'area' | 'domain' | 'all'
+  entity_id: string | null
+  registry_id: string | null
+  device_id: string | null
+  area_id: string | null
+  domain: string | null
+  effect: 'allow' | 'deny'
+}
+export type HaRuleInput = Pick<HaRule, 'target' | 'effect'> & Partial<Pick<HaRule, 'user_id' | 'role' | 'entity_id' | 'area_id' | 'domain'>>
+
+/** `GET /home/ha/rules/reach`: qué puede tocar hoy una persona o un rol, con todo contado. */
+export interface HaReach {
+  can: string[]
+  cannot: string[]
+  /** Tiene alguna prohibición: tampoco escenas, grupos ni enchufes. */
+  restricted: boolean
+  /** Sus reglas le dejan escribir en las conversaciones del hogar. */
+  speaks: boolean
 }
 
 /** Lo que pide un control: la acción y sus parámetros. */
