@@ -17,7 +17,9 @@ export interface Planta {
 const SIN_PLANTA = 'Sin planta'
 const SIN_AREA = 'Sin área'
 
-const porNombre = (a: string, b: string) => a.localeCompare(b, 'es', { sensitivity: 'base' })
+// One shared collator: same order as localeCompare(b, 'es', { sensitivity: 'base' }) but without building
+// the locale data on every comparison, which was half the JS of each HA state event in the Casa view.
+export const porNombre = new Intl.Collator('es', { sensitivity: 'base' }).compare
 const nombreDe = (e: HaEntity) => e.name || e.entity_id
 
 /** Plantas por nivel y nombre, áreas y entidades por nombre; «Sin planta» y «Sin área» al final; sin ocultas ni vacíos. */

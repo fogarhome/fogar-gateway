@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { HaEntity, HaSnapshot, HaSummary } from '@/api/types'
-import { accionLegible, actionError, agrupar, aplicarEstado, controlsFor, denyLabel, estadoLegible, filtrar, resultadoLegible, statusLabel, textoCabecera } from './casa'
+import { accionLegible, actionError, agrupar, aplicarEstado, controlsFor, denyLabel, estadoLegible, filtrar, porNombre, resultadoLegible, statusLabel, textoCabecera } from './casa'
 
 function ent(entity_id: string, extra: Partial<HaEntity> = {}): HaEntity {
   return {
@@ -72,6 +72,22 @@ describe('agrupar', () => {
       entities: [ent('light.hereda', { device_id: 'd1' })],
     }
     expect(agrupar(s)[0]!.areas[0]!.nombre).toBe('Cocina')
+  })
+})
+
+describe('porNombre', () => {
+  // The shared collator must keep the order of localeCompare(b, 'es', { sensitivity: 'base' }).
+  const nombres = ['Ñandú', 'nube', 'Nube 10', 'Nube 2', 'ático', 'Azul', 'árbol', 'Árbol', 'cocina', 'Cocina', 'Çedilla', 'zeta', 'Zócalo', 'pingüino', 'Pinguino', 'luz_3', 'Luz 3', '', 'sensor.x', '💡 Lámpara']
+
+  it('ordena igual que localeCompare en español sin distinguir mayúsculas ni tildes', () => {
+    const esperado = [...nombres].sort((a, b) => a.localeCompare(b, 'es', { sensitivity: 'base' }))
+    expect([...nombres].sort(porNombre)).toEqual(esperado)
+    for (const a of nombres) for (const b of nombres) expect(Math.sign(porNombre(a, b))).toBe(Math.sign(a.localeCompare(b, 'es', { sensitivity: 'base' })))
+  })
+
+  it('pone la ñ después de la n y trata tildes y mayúsculas como la misma letra', () => {
+    expect(['Ñandú', 'Nube', 'Oso'].sort(porNombre)).toEqual(['Nube', 'Ñandú', 'Oso'])
+    expect(porNombre('Árbol', 'arbol')).toBe(0)
   })
 })
 
