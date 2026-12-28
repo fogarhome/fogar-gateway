@@ -350,3 +350,82 @@ async def test_resuming_never_hands_back_what_is_personal(home, exposed_only):
     finally:
         someone.close()
         machine.close()
+
+
+@pytest.fixture
+def casa_reglas(client, db_engine):
+    """Como `casa`, con un mando que viene del móvil de Ana (personal y con acciones)."""
+    from fogar_gateway.main import app
+
+    luis = _person(db_engine, "luis", "member")
+    heads = {
+        "pablo": _device(db_engine, "movil-pablo", ADMIN, _person(db_engine, "pablo", "admin")),
+        "machine": {"X-Admin-Token": ADMIN_TOKEN},
+        "luis_id": luis,
+    }
+    home = app.state.ha_home
+
+    async def go():
+        fake = FakeHa(home)
+        _with_personal(fake)
+        fake.data["config/entity_registry/list"].append(
+            _ent("switch.telefono_ana_linterna", "mobile_app", "movil"))
+        fake.data["get_states"].append(_st("switch.telefono_ana_linterna", "off"))
+        fake.open()
+        await _until(lambda: home.status == "ready")
+
+    client.portal.call(go)
+    return heads
+
+
+def test_house_rules_do_not_show_what_is_personal(client, casa_reglas):
+    """#648: «qué puede tocar» y crear una regla tratan lo personal como inexistente salvo para la máquina."""
+    mando = "switch.telefono_ana_linterna"
+    url = f"/home/ha/rules/reach?user_id={casa_reglas['luis_id']}"
+    r = client.get(url, headers=casa_reglas["pablo"])
+    assert r.status_code == 200, r.text
+    assert mando not in {*r.json()["can"], *r.json()["cannot"]}
+    r = client.get(url, headers=casa_reglas["machine"])
+    assert mando in {*r.json()["can"], *r.json()["cannot"]}
+    body = {"user_id": casa_reglas["luis_id"], "target": "entity", "effect": "deny"}
+    r = client.post("/home/ha/rules", json={**body, "entity_id": mando}, headers=casa_reglas["pablo"])
+    nobody = client.post("/home/ha/rules", json={**body, "entity_id": "switch.no_existe"},
+                         headers=casa_reglas["pablo"])
+    assert (r.status_code, r.json()) == (nobody.status_code, nobody.json())
+    r = client.post("/home/ha/rules", json={**body, "entity_id": mando}, headers=casa_reglas["machine"])
+    assert r.status_code == 201, r.text
+    rule = r.json()["id"]
+    # La que puso la máquina tampoco se ve ni se quita desde otro sitio.
+    assert rule not in {x["id"] for x in client.get("/home/ha/rules", headers=casa_reglas["pablo"]).json()["rules"]}
+    assert rule in {x["id"] for x in client.get("/home/ha/rules", headers=casa_reglas["machine"]).json()["rules"]}
+    r = client.delete(f"/home/ha/rules/{rule}", headers=casa_reglas["pablo"])
+    nobody = client.delete("/home/ha/rules/no-existe", headers=casa_reglas["pablo"])
+    assert (r.status_code, r.json()) == (nobody.status_code, nobody.json()) == (404, nobody.json())
+    assert client.delete(f"/home/ha/rules/{rule}", headers=casa_reglas["machine"]).status_code == 204
+
+
+def test_a_rule_on_something_personal_stays_hidden_after_a_rename(client, db_engine, casa_mando):
+    """La regla guarda el `entity_id` de cuando se puso y el `registry_id`: si HA renombra la entidad,
+    tampoco se ve ni se quita desde otro sitio que la máquina."""
+    from fogar_gateway.db.models import HaRuleRecord
+
+    users = client.get("/home/users", headers=casa_mando["machine"]).json()
+    luis = next(u["id"] for u in users if u["username"] == "luis")
+    with Session(db_engine) as s:
+        row = HaRuleRecord(user_id=luis, target="entity", entity_id="light.nombre_de_antes",
+                           registry_id=f"reg-{LINTERNA}", effect="deny")
+        s.add(row)
+        s.commit()
+        rule = row.id
+    assert rule not in {r["id"] for r in client.get("/home/ha/rules", headers=casa_mando["pablo"]).json()["rules"]}
+    assert client.delete(f"/home/ha/rules/{rule}", headers=casa_mando["pablo"]).status_code == 404
+    assert rule in {r["id"] for r in client.get("/home/ha/rules", headers=casa_mando["machine"]).json()["rules"]}
+
+
+def test_only_the_machine_puts_a_rule_on_a_personal_device(client, casa_reglas):
+    body = {"user_id": casa_reglas["luis_id"], "target": "device", "effect": "deny"}
+    r = client.post("/home/ha/rules", json={**body, "device_id": "movil"}, headers=casa_reglas["pablo"])
+    nobody = client.post("/home/ha/rules", json={**body, "device_id": "no-existe"}, headers=casa_reglas["pablo"])
+    assert (r.status_code, r.json()) == (nobody.status_code, nobody.json())
+    r = client.post("/home/ha/rules", json={**body, "device_id": "movil"}, headers=casa_reglas["machine"])
+    assert r.status_code == 201, r.text

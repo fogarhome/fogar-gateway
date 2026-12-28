@@ -12,6 +12,8 @@ READERS = {
     "api/ha_control_routes.py::get_controls": "salta is_personal salvo para la máquina",
     "api/ha_control_routes.py::get_policies": "classifiable/unclassified y policies sin lo personal salvo la máquina",
     "services/ha/control.py::visible_entity": "not_found para lo personal salvo la máquina",
+    "api/ha_rules_routes.py::_personal": "solo para saber qué reglas no enseñar a quien no es la máquina",
+    "api/ha_rules_routes.py::get_reach": "salta is_personal salvo para la máquina, como get_controls",
     "services/ha/agent_tools.py::overview": "lee `_View`, que pasa cada entidad por `_visible` (quita lo personal)",
     "services/ha/agent_tools.py::search": "lee `_View`, que pasa cada entidad por `_visible` (quita lo personal)",
     "services/ha/agent_tools.py::_target": "lee `_View`, que pasa cada entidad por `_visible` (quita lo personal)",

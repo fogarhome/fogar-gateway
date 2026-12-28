@@ -40,6 +40,8 @@ TOUCHES = {
     "la clave de la tele": lambda c, w, h: c.post("/home/devices/salon/rotate-key", headers=h),
     "la tele": lambda c, w, h: c.patch("/home/devices/salon", json={"name": "X"}, headers=h),
     "una herramienta de la tele": lambda c, w, h: c.put("/home/devices/salon/tools/x", json={"enabled": False}, headers=h),
+    "sus reglas de la casa": lambda c, w, h: c.post(
+        "/home/ha/rules", json={"user_id": w.ids["ana"], "target": "domain", "domain": "light", "effect": "deny"}, headers=h),
 }
 # La contraseña de Ana y la llave de su aparato solo las fija ella o la máquina (test_credentials_of_others.py).
 HERS = {"su contraseña", "la clave de su aparato"}
@@ -65,7 +67,7 @@ def test_nor_is_anyone_else_stopped(client, db_engine, limited_admin, admin_head
     else:
         assert r.status_code < 300, r.text
     _limit_person(db_engine, w.ids["admi"], None)
-    assert TOUCHES[touch](client, w, admin_headers).status_code in (200, 204, 404)  # 404: ya borrado
+    assert TOUCHES[touch](client, w, admin_headers).status_code in (200, 204, 404, 409)  # ya borrado / ya puesta
 
 
 def test_a_limited_admin_manages_who_has_the_same_or_less(client, db_engine, limited_admin):
