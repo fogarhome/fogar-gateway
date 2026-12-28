@@ -87,7 +87,8 @@ async def _same_view(principal: Principal, exposed_only: bool) -> bool:
         fresh = await caller_of(client)
     except (ClientNotFound, ClientInactive, ValueError, HTTPException):
         return False
-    return bool({HOME_READ, HOME_CONTROL} & client.scopes) and _exposed_only(fresh) == exposed_only
+    # El `Client` entero, como `_still`: scopes, permisos del rol (`actions`) y agentes.
+    return client == principal.device and _exposed_only(fresh) == exposed_only
 
 
 @router.get("/stream")

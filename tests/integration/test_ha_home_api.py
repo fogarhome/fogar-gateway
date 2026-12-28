@@ -343,3 +343,43 @@ async def test_controls_changed_reaches_everyone_and_is_replayed(home):
     assert [e for _, e in home.replay(limited, last)] == [{"type": "controls"}]
     limited.close()
     full.close()
+
+
+async def test_what_a_state_event_cannot_carry_comes_as_a_snapshot(home, monkeypatch):
+    """Without the snapshot of every 25 s nothing else would fix the panel's copy: an entity that
+    disappears and comes back (an integration reloaded), a new one with no registry entry and a new
+    `friendly_name` come as one debounced snapshot. The panel's copy, applied as `lib/casa.ts` does
+    (a `state` of an unknown entity is dropped), ends equal to `GET /home/ha/home`."""
+    monkeypatch.setattr(home_mod, "REGISTRY_DEBOUNCE_S", 0.05)
+    fake = await _open_ready(home)
+    panel = {e["entity_id"]: e for e in home.snapshot()["entities"]}
+    listener = home.listen()
+
+    def apply() -> int:
+        snapshots = 0
+        for event in _drain(listener):
+            if event["type"] == "snapshot":
+                snapshots += 1
+                panel.clear()
+                panel.update({e["entity_id"]: e for e in event["entities"]})
+            elif event["type"] == "state" and event["entity_id"] in panel:
+                if event.get("removed"):
+                    del panel[event["entity_id"]]
+                else:
+                    panel[event["entity_id"]] = {**panel[event["entity_id"]], **{
+                        k: event[k] for k in ("state", "last_changed", "attributes")}}
+        return snapshots
+
+    fake.emit_state("light.lampara", None)  # integration reloaded: gone…
+    fake.emit_state("light.lampara", {**_state("on", 1), "attributes": {"friendly_name": "Lámpara amigable"}})
+    fake.emit_state("sensor.solo_estado", _state("3", 2))  # no registry entry
+    fake.emit_state("light.lampara", {**_state("on", 3), "attributes": {"friendly_name": "Lámpara nueva"}})
+    fake.emit_state("sensor.temperatura", _state("22", 4))  # a plain change: no snapshot for it
+    await asyncio.sleep(0.3)
+    assert apply() == 1  # one for the whole burst
+    assert panel == {e["entity_id"]: e for e in home.snapshot()["entities"]}
+    assert panel["light.lampara"]["name"] == "Lámpara nueva" and "sensor.solo_estado" in panel
+    fake.emit_state("sensor.temperatura", _state("23", 5))
+    await asyncio.sleep(0.2)
+    assert apply() == 0
+    listener.close()

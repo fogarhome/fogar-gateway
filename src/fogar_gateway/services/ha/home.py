@@ -43,7 +43,7 @@ REGISTRY_DEBOUNCE_S = 1.0
 RETRY_BASE_S = 1.0
 RETRY_MAX_S = 60.0
 LISTENER_QUEUE_MAX = 1000
-# Eventos `state`/`status` recordados desde la última foto para que un `/home/ha/stream` que
+# Eventos `state`/`status`/`controls` recordados desde la última foto para que un `/home/ha/stream` que
 # reconecta con `Last-Event-ID` reciba solo lo que se perdió (unos minutos con una casa movida).
 HISTORY_MAX = 1000
 # Cada cuánto se relee la exposición a Assist con la copia lista: un cambio en HA tarda como
@@ -180,6 +180,7 @@ class HomeAssistantHome:
         self._registry_seq = 0
         self._sync_task: asyncio.Task[None] | None = None
         self._refetch_task: asyncio.Task[None] | None = None
+        self._snapshot_task: asyncio.Task[None] | None = None
         self._expose_task: asyncio.Task[None] | None = None
         # Lecturas de la exposición: la que empezó antes nunca pisa a una posterior.
         self._expose_seq = 0
@@ -428,7 +429,9 @@ class HomeAssistantHome:
 
     async def aclose(self) -> None:
         tasks = [
-            t for t in (self._sync_task, self._refetch_task, self._expose_task) if t is not None
+            t
+            for t in (self._sync_task, self._refetch_task, self._expose_task, self._snapshot_task)
+            if t is not None
         ]
         self._stop()
         self._owner = None
@@ -455,12 +458,13 @@ class HomeAssistantHome:
 
     def _cancel_tasks(self) -> None:
         current = asyncio.current_task()
-        for task in (self._sync_task, self._refetch_task, self._expose_task):
+        for task in (self._sync_task, self._refetch_task, self._expose_task, self._snapshot_task):
             if task is not None and task is not current and not task.done():
                 task.cancel()
         self._sync_task = None
         self._refetch_task = None
         self._expose_task = None
+        self._snapshot_task = None
         self._buffer = None
         self._dirty.clear()
 
@@ -750,9 +754,14 @@ class HomeAssistantHome:
             return
         copy.states[entity_id] = model.reduce_state(new)
         entity = copy.build(entity_id)
-        if entity is None or copy.entities.get(entity_id) == entity:
+        before = copy.entities.get(entity_id)
+        if entity is None or before == entity:
             return  # nada cambió de lo que ven los clientes (p. ej. un atributo que no se guarda)
         copy.entities[entity_id] = entity
+        if before is None or _beyond_state(before) != _beyond_state(entity):
+            # Una entidad que aparece (o vuelve) o cambia de nombre o clase no cabe en un `state`:
+            # sin la foto de cada 25 s nadie la arreglaría, así que va una foto (una por ráfaga).
+            self._schedule_snapshot()
         self._emit(
             {
                 "type": "state",
@@ -763,6 +772,15 @@ class HomeAssistantHome:
             },
             entity,
         )
+
+    def _schedule_snapshot(self) -> None:
+        if self._snapshot_task is None or self._snapshot_task.done():
+            self._snapshot_task = self._spawn(self._snapshot_soon(self._gen), "ha-snapshot")
+
+    async def _snapshot_soon(self, gen: int) -> None:
+        await asyncio.sleep(REGISTRY_DEBOUNCE_S)
+        if gen == self._gen:
+            self._emit_snapshot()
 
     def _schedule_refetch(self, gen: int, client: HaClient) -> None:
         if self._refetch_task is None or self._refetch_task.done():
@@ -807,6 +825,11 @@ class HomeAssistantHome:
             copy.rebuild()
             self._set_status("ready")
             self._emit_snapshot()
+
+
+def _beyond_state(entity: dict) -> dict:
+    """Lo de una entidad que un evento `state` no lleva."""
+    return {k: v for k, v in entity.items() if k not in ("state", "last_changed", "attributes")}
 
 
 def _log_task_failure(task: asyncio.Task[None]) -> None:
