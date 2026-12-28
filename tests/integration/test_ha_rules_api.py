@@ -13,6 +13,7 @@ from fogar_gateway.db.models import (
     ClientRecord,
     HaRuleRecord,
     MembershipRecord,
+    PersonalAgentRecord,
     UserRecord,
 )
 from fogar_gateway.services.authz import Actor
@@ -352,3 +353,23 @@ def test_who_is_restricted_still_manages_what_is_theirs(client, h, db_engine):
     # A los demás que pueden con la casa, no: ni a otro con prohibiciones, que serán otras.
     ok(put(client, h.sito, user_id=h.joan_id))
     denied(client.patch(f"/home/users/{h.joan_id}", json={"display_name": "x"}, headers=h.jefe), "beyond_you")
+
+
+def test_who_is_restricted_does_not_touch_the_agent_of_who_controls_the_house(client, h, db_engine, monkeypatch):
+    """Ni darle uno, ni cambiar el suyo; y tampoco uno a sí mismo."""
+
+    async def free(*_):
+        return True
+
+    monkeypatch.setattr(client.app.state.agent_setup, "check_new", free)
+    jefe = h.ids["admi"]
+    ok(put(client, h.sito, user_id=jefe))
+    denied(client.post(f"/home/users/{h.joan_id}/agent", json={}, headers=h.jefe), "beyond_you")
+    denied(client.post(f"/home/users/{jefe}/agent", json={}, headers=h.jefe), "own_agents")
+    with Session(db_engine) as s:
+        s.add(PersonalAgentRecord(agent_id="de-joan", user_id=h.joan_id, state="pending"))
+        s.commit()
+    denied(client.patch("/home/agents/de-joan", json={"tools": ["web"]}, headers=h.jefe), "beyond_you")
+    denied(client.post("/home/agents/de-joan/retry", headers=h.jefe), "beyond_you")
+    client.delete(f"{URL}/{client.get(URL, headers=h.sito).json()['rules'][0]['id']}", headers=h.sito)
+    assert client.post("/home/agents/de-joan/retry", headers=h.jefe).status_code == 202  # sin la regla, sí
