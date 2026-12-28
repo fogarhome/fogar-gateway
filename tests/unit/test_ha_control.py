@@ -120,6 +120,13 @@ async def test_ok_calls_ha_and_records_with_the_requester(seen):
     assert seen.records == [("home", "device", "movil", "u1", "light.salon", "turn_on", "ok", None)]
 
 
+async def test_an_entity_that_took_the_id_meanwhile_is_not_touched(seen):
+    home = _Home({**_light(), "registry_id": "reg-otra"})
+    before = {**_light(), "registry_id": "reg-1"}
+    assert await control.act(home, before, _req(), "turn_on", None, True) == control.Result("not_found")
+    assert home.calls == []
+
+
 async def test_visible_entity_unavailable_and_not_found(seen):
     assert await control.visible_entity(_Home(status="syncing"), "light.salon", "admin", WHO) == (
         control.Result("ha_unavailable")

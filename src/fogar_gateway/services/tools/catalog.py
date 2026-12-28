@@ -128,6 +128,7 @@ class GatewayCall:
     # look for one. A handler that needed an approval and finds None must refuse (`not_approved`).
     approver: Actor | None
     tool_call_id: str | None
+    checked: str | None = None  # the `CheckResult.subject` of this very call's check
 
 
 @dataclass(frozen=True)
@@ -139,6 +140,9 @@ class CheckResult:
     title: str | None = None
     description: str | None = None
     reason: str | None = None
+    # What the arguments pointed at when checked, for the handler to compare (`GatewayCall.checked`).
+    # Never on the wire.
+    subject: str | None = None
 
     def to_plugin(self) -> dict[str, str]:
         """The wire form, bounded: anything odd is a `deny` (fail closed)."""
