@@ -223,6 +223,7 @@ Content-Type: application/json
 
 | Nombre | Qué puedes usar |
 |---|---|
+| `conversation_archive` | `PUT` y `DELETE /conversations/{id}/archive`, `?archived=true` y los eventos `conversation_archived`/`conversation_unarchived` (§14, «Archivar conversaciones») |
 | `own_password` | `PUT /auth/me/password` |
 
 ### Permisos (scopes, 5.0)
@@ -1232,6 +1233,20 @@ Every conversation gets a short title on its own, whatever the client: when the 
 - **When:** once per conversation. A conversation that already has a title (`label`, `displayName` or `autoLabel`) is never retitled or asked again, a first message that is a slash command (`/…`) is skipped (the next normal message is used), and a failed attempt is not retried until the gateway restarts, so a conversation can stay untitled (`title: null`).
 - **Privacy:** the message text only goes to OpenClaw (the model); it is never logged.
 
+### Archivar conversaciones (`conversation_archive`)
+
+Archivar **solo quita la conversación de la lista**. No borra nada, no para el turno en curso y se sigue pudiendo abrir, leer y escribir. Lo guarda el gateway, no OpenClaw. En una de la casa vale para todos.
+
+| Ruta | Permiso | Respuesta |
+|---|---|---|
+| `PUT /conversations/{id}/archive` | el de escribir en ella (`conversations:write`; la máquina, `403 user_required`) | `204`, también si ya lo estaba. La privada de otra persona, o una que no existe: `404` |
+| `DELETE /conversations/{id}/archive` | el mismo | `204`: vuelve a la lista, también si ya estaba |
+| `GET /conversations?archived=true` | `conversations:read` | solo las archivadas. Sin él, `GET /conversations` trae solo las demás |
+
+- **`archived`** (`true`/`false`) viene en cada conversación de la lista y en `GET /conversations/{id}`.
+- **Vuelve sola a la lista** cuando una persona escribe en ella, por WebSocket, por HTTP o por `/v1`, en cuanto se acepta el mensaje. Un aviso, un encargo programado o un mensaje del agente por su cuenta no la sacan. También la del día: el aparato la sigue usando y al escribir vuelve.
+- **Eventos** por `/events`, solo a los aparatos que la ven y solo si algo cambió: `{"type": "conversation_archived", "conversation": "<id>"}` y `{"type": "conversation_unarchived", "conversation": "<id>"}`.
+
 ### Grupos de conversaciones (5.18)
 
 Los grupos son **los de OpenClaw**: el `category` de cada sesión y su catálogo (nombres y orden). El gateway no guarda ninguno; lo que se crea o se mueve en Fogar aparece en la Control UI de OpenClaw y al revés. **El catálogo es de todo el OpenClaw, no de cada persona**: quien puede listarlo ve también los nombres que crearon otros (y los de sesiones que no son de Fogar).
@@ -1321,6 +1336,7 @@ data: {"type":"turn_start","turn_id":"9f3c…","conversation":"c1","origin":"use
 - **Cortar la conexión no para ningún turno** (§14). Para parar, `POST /conversations/{id}/cancel`.
 - **`vocabulary_learned`**: lo que el gateway acaba de aprender del vocabulario de **tu persona**, solo a sus aparatos con `/events` (§16, «Learning»): `{"type":"vocabulary_learned","learned":[{"kind":"term","id":7,"term":"main"},{"kind":"rule","id":9,"from":"mina","to":"main"}],"retired":["r12"]}`. Con id y en el búfer, como los demás.
 - **`conversation_groups`**: `{"type":"conversation_groups"}`, los grupos de conversaciones cambiaron (§14, «Grupos de conversaciones»). Con id y en el búfer.
+- **`conversation_archived`, `conversation_unarchived`**: una conversación salió de la lista o volvió a ella (§14, «Archivar conversaciones»). Con id y en el búfer.
 - **`notice`, `notice_seen`, `automations_changed`**: temporizadores, recordatorios y sus avisos guardados (§21). Con id y en el búfer; tras un `resync`, `GET /notices` y `GET /automations`.
 - **Eventos de aparatos** (`device_added`, `device_updated`, `device_removed`, `device_connected`, `device_disconnected`): solo si el aparato tiene `home:read`; ver §18.
 - Los avisos siguen las reglas de §10 (`push_enabled`, agentes permitidos, privadas solo a su dueña). Un `/events` abierto recibe el texto del aviso, pero no cuenta como «alguien lo ve»: el dispositivo de avisos lo sigue recibiendo igual.

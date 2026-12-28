@@ -72,6 +72,7 @@ from fogar_gateway.services.auth import LoginLimiter
 from fogar_gateway.services.automations import Automations
 from fogar_gateway.services.channel import ChannelHub
 from fogar_gateway.services.conversations import (
+    Conversation,
     ConversationService,
     ConversationTitler,
     TitleCache,
@@ -309,6 +310,12 @@ async def _lifespan_body(app: FastAPI):
     channel_hub.on_user_message = lambda conv, text: titler.note_message(
         conv.session_key, conv.agent, text
     )
+
+    async def unarchive(conversation: Conversation) -> None:
+        if await conversations.set_archived(conversation.id, False):
+            events.publish_archived(conversation, False)
+
+    channel_hub.on_person_wrote = lambda conv: channel_hub.spawn(unarchive(conv), "unarchive")
     # Los cambios de grupos de OpenClaw a /events (5.19), y la caché de grupos al día.
     group_changes = GroupChanges(events, conversations.index, app.state.conversation_titles.forget)
     dispatcher.on_sessions_changed = group_changes.on_sessions_changed
