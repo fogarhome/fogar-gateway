@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.36.0](https://github.com/fogarhome/fogar-gateway/compare/v5.35.0...v5.36.0) (2026-12-28)
+
+### Features
+
+* **web:** pantalla «Agentes» para crear, cambiar y dar agentes ([#647](https://github.com/fogarhome/fogar-gateway/issues/647)) ([5c14c88](https://github.com/fogarhome/fogar-gateway/commit/5c14c880f6428649231f59c7ac27712fe68c0906))
+
 ## [5.35.0](https://github.com/fogarhome/fogar-gateway/compare/v5.34.1...v5.35.0) (2026-12-28)
 
 ### Features
