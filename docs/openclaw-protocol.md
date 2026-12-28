@@ -2259,6 +2259,10 @@ Seen live with a fake model behind `clawd` and the embedded engine.
 - **What the model gets:** `clawd` loses images over 256 KiB **without a word**; OpenClaw recompresses (and may
   grow) those over 1200 px on their longer side; HEIC is lost; a scanned PDF may be too; docx cannot be
   read. Hence the gateway's limits.
+- **PDF needs the bundled plugin `document-extract`.** With a `plugins.allow` that does not list it, the
+  PDF is accepted, stored and downloadable, but the model gets nothing of it and the turn ends `done`
+  **without a word** (seen on `clawd` and the embedded engine); with it, its text arrives. txt, csv and
+  json arrive either way.
 - **Steer:** a message with only an image, absorbed into a running turn (embedded engine), keeps its
   `media` and `idempotencyKey` in the history, next to `steerTargetRunId`, and its image reaches the model.
 - `sessions.list` derives no title from a first message without text.

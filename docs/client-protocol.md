@@ -1386,7 +1386,7 @@ Lee los topes de `attachment_limits`, junto a `features`, en vez de escribirlos 
 
 - **Reduce siempre las fotos** a 1200 px de lado mayor y guárdalas en JPEG bajando la calidad hasta que bajen de 250 000 bytes. No es capricho: por encima, el modelo puede no recibir la imagen **sin que nadie avise**.
 - **Convierte HEIC a JPEG** (las fotos del iPhone) y aplica la orientación a los píxeles.
-- **Un PDF se lee por su texto.** Uno escaneado (fotos de páginas) puede no verse: ofrece mandar las páginas como imágenes.
+- **Un PDF se lee por su texto.** Uno escaneado (fotos de páginas) puede no verse: ofrece mandar las páginas como imágenes. Depende además de un plugin de OpenClaw (`document-extract`): si quien lo administra no lo permite, el agente no ve el PDF y nadie avisa.
 - **Word, Excel y demás no se admiten:** que la persona los exporte a PDF.
 
 **Errores.** No se envía nada, y nunca repiten el nombre ni el contenido. `index` es la posición del archivo en tu lista:
@@ -1396,7 +1396,7 @@ Lee los topes de `attachment_limits`, junto a `features`, en vez de escribirlos 
 | `413 {"detail": {"code": "attachment_too_large", "limit": "image_side", "max": 1200, "index": 0}}` | Pasa de un tope; `limit` es su nombre en `attachment_limits`. `count` y `total_bytes` son de todos: sin `index` |
 | `422 {"detail": {"code": "unsupported_attachment", "index": 0}}` | No es de un tipo admitido, o su cabecera está rota |
 | `422 {"detail": {"code": "invalid_attachment", "index": 0}}` | Base64 mal formado o archivo vacío |
-| `413 {"detail": "request body too large"}` | El cuerpo entero pasa de 9 MiB, o `text` de 1 MiB |
+| `413 {"detail": "request body too large"}` | El cuerpo entero pasa de 9 MiB, o `text` de 1 MiB. Aquí `detail` es un texto, no un objeto: también lo recibes en lugar de `total_bytes` si te pasas por mucho |
 | `413 {"detail": "message_too_large"}` | No cabe en lo que OpenClaw acepta de una vez |
 
 **Cómo se ven después.** El `message` (por `/ws/stream`, `/events` y en `pending` de `GET /conversations/{id}`) y el mensaje de la persona en el historial traen `attachments`; en vivo, el campo solo está si hay archivos, y en el historial es `null` sin ellos:
