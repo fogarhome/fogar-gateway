@@ -2176,7 +2176,7 @@ session it has no answer, so it would say nothing of a new agent.
   agent asks for it. **Seen live** with `multi-clawd` 2.7.4 (`clawd/…`): a closed agent without it kept 19
   native tools and could read its own folder; with it, a forced `Read` or `Write` is «No such tool
   available», in subagents too. `tools.effective` shows neither, so it cannot tell.
-- **Changing one that exists** (2026-12-28, same server, through the gateway, with `claude-cli` and `clawd`):
+- **Changing one that exists** (2026-12-28, 2026.12.18 and 2026.12.22, through the gateway, with `claude-cli` and `clawd`):
   a shorter `tools.allow` reaches the next message of a conversation already open (`claude-cli` logs `cli
   session reset: … prompt-tools`), in 2–6 s. A list where nothing is installed (`["ha_*"]` without the Fogar
   plugin) offers **no** tool, not all of them. `name` and `model` alone are a hot reload too: the open
@@ -2186,7 +2186,8 @@ session it has no answer, so it would say nothing of a new agent.
 
 ## Change log of this file
 
-- **2026-12-28**: a closed agent that exists changes its tools, name or model in place, seen on 2026.12.18.
+- **2026-12-28**: a closed agent that exists changes its tools, name or model in place, seen on 2026.12.18 and 2026.12.22;
+  creating one closed works the same on 2026.12.22.
 - **2026-12-27**: "How the gateway reads it": agents on `multi-clawd` keep Claude Code's file tools.
 - **2026-12-26**: a closed agent also needs `tools.fs.workspaceOnly` for CLI backends other than
   `claude-cli` (seen live with `clawd`).
