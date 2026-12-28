@@ -168,6 +168,8 @@ _PUSH_OPENERS = frozenset({"turn_start", "open", "chat", "tool", "fallback"})
 NOTIFY_DEVICE_READ_TIMEOUT_S = 2.0
 _UNAVAILABLE = "orchestrator_unavailable"
 TURN_TIMEOUT = "turn_timeout"
+# `details.code` of a `chat.send` refused because its session changed while it was authorized.
+_SESSION_CHANGED = "SESSION_MUTATION_AUTHORIZATION_CHANGED"
 # Solo /v1 (2b.3): su run terminó sin abrir turno propio (`steer` lo plegó en otro run).
 TURN_ABSORBED = "turn_absorbed"
 
@@ -1168,13 +1170,16 @@ class ConversationChannel:
         await self._abort_step(info.run_id, "chat.abort de un run de /v1")
 
     async def _send_restoring(self, text: str) -> str:
-        """`orchestrator.send`, and once more if OpenClaw refused it because it had archived the
-        session on its own (30 days unused, `age-retention`): it is restored first. The refusal
-        has no structured field for it, so the session itself is read."""
+        """`orchestrator.send`, and once more if OpenClaw refused it (nothing was accepted, so it
+        cannot be duplicated) because the session changed at the same time (`_SESSION_CHANGED`),
+        or because it had archived it on its own (30 days unused, `age-retention`): it is
+        restored first. That refusal has no structured field, so the session itself is read."""
         try:
             return await self.orchestrator.send(text, self.session_key)
         except orchestration.OrchestratorError as e:
-            if str(e) != ORCHESTRATOR_ERROR or not await self._restore_archived():
+            if e.upstream_code != _SESSION_CHANGED and (
+                str(e) != ORCHESTRATOR_ERROR or not await self._restore_archived()
+            ):
                 raise
         return await self.orchestrator.send(text, self.session_key)
 
@@ -1296,12 +1301,11 @@ class ConversationChannel:
         if overflowed:
             self._overflow_run(run_id)
         self._wake()
-        self._title_message(text)
         return info
 
     def _title_message(self, text: str) -> None:
-        """Tells the hub's title hook (#451) of an accepted message. Never raises and never logs
-        the text: titling must not touch the turn."""
+        """Tells the hub's title hook (#451) of a message whose turn opened. Never raises and never
+        logs the text: titling must not touch the turn."""
         hook = self._hub.on_user_message
         if hook is None:
             return
@@ -1891,6 +1895,9 @@ class ConversationChannel:
         )
         info.turn = turn
         info.state = "running"
+        # Not on the ack: OpenClaw creates a new session between it and the run's first event, and
+        # a `sessions.patch` in between (the title) makes that run fail (2026.12.22).
+        self._title_message(info.text)
         if info.counts_turn:
             self._note_turn()
         gateway_stats.turn_started("normal")
@@ -2747,7 +2754,7 @@ class ChannelHub:
         # Chat UI piece 2: whether that conversation has a pending approval (`Approvals.waiting`);
         # its turn does not expire meanwhile.
         self.approval_waiting: Callable[[str], bool] = lambda _session_key: False
-        # #451: told of every user message OpenClaw accepted (`ConversationTitler.note_message`),
+        # #451: told of every user message once its turn opens (`ConversationTitler.note_message`),
         # which titles an untitled conversation in the background.
         self.on_user_message: Callable[[Conversation, str], None] | None = None
         self._tasks: set[asyncio.Task] = set()

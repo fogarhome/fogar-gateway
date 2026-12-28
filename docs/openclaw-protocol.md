@@ -2072,8 +2072,8 @@ what was read.
 **How the gateway uses them (#451):** `request()` allows `TITLE_METHODS` =
 `sessions.title.prepare` and, for `sessions.patch`, exactly one of three key sets (`PATCH_SHAPES`):
 `{key, category}` (groups), `{key, autoLabel}` (titles) or `{key, archived: false, expectedSessionId}`
-(see "Archived and deleted sessions"); anything else, or two mixed, is a `ValueError`. `ConversationTitler` (`services/conversations.py`) runs after the first accepted
-user message of a conversation: it skips one that already has a title in `sessions.list`
+(see "Archived and deleted sessions"); anything else, or two mixed, is a `ValueError`. `ConversationTitler` (`services/conversations.py`) runs when the
+turn of the first user message of a conversation opens, never on the ack (see "First message of a new session"): it skips one that already has a title in `sessions.list`
 (`session_title` reads `derivedTitle` → `displayName` → `label` → `autoLabel`), asks
 `sessions.title.prepare`, falls back to the message's first sentence (60 characters at most), stores
 it with `sessions.patch {key, autoLabel}` and drops the title cache. Failures are logged by type
@@ -2213,8 +2213,35 @@ session it has no answer, so it would say nothing of a new agent.
   `sessions.changed` with `reason: "delete"`.
 - A `chat.send` to a purged key creates the session again, empty.
 
+## First message of a new session, and `sessions.patch` at the same time (2026-12-28, server 2026.12.22)
+
+**Run** against a throwaway OpenClaw with a scripted model, timing every request.
+
+- **Breaking change:** a `chat.send` to a key with no session is acked before the session exists; it is
+  created between the ack and the run's first event (`agent` lifecycle `start`, 50–300 ms later). A
+  `sessions.patch` to that key in between creates it first and **the accepted run fails**: `chat`
+  `state: "error"`, only prose («The original absent session no longer has its prepared creation source»),
+  and usually the user message is not in the history either.
+- Direct RPC, new keys, `claude-cli`: nothing after the ack 5/5 fine; `sessions.list` 4/4 fine;
+  `sessions.title.prepare` 4/4 fine; `sessions.patch` right after the ack 0/4. Patching before the
+  `chat.send` (already answered), on lifecycle `start` or later is fine (6/6 each; on the first event, also
+  with `clawd`).
+- **Patch and `chat.send` in flight together:** the send itself is refused, without an ack, as one of
+  - `INVALID_REQUEST` with `details: {code: "SESSION_MUTATION_AUTHORIZATION_CHANGED", method, sessionKey}`;
+  - `INVALID_REQUEST` with the same prose and no `details`;
+  - `UNAVAILABLE` (`SessionMutationFactsUnavailableError…`), no `details`.
+
+  Nothing was accepted: sent again, with the same `idempotencyKey` or a new one, it went out and the
+  history had the message once (every time, both ways).
+- **How the gateway reacts:** the automatic title was that patch, so the first message of every new
+  conversation failed. It is now asked for when the run's turn opens (`ConversationChannel._open_run`). As a
+  safety net, a send refused with that `details.code` is sent once more (`_send_restoring`); the two
+  refusals without it, and a run that fails after its ack, are not retried.
+
 ## Change log of this file
 
+- **2026-12-28**: "First message of a new session": a `sessions.patch` between the ack and the run's start
+  makes it fail, on 2026.12.22.
 - **2026-12-28**: "Archived and deleted sessions": automatic archiving, the refused `chat.send`, how to
   restore, and deleting with and without `purge`, on 2026.12.22.
 - **2026-12-28**: a closed agent that exists changes its tools, name or model in place, seen on 2026.12.18 and 2026.12.22;

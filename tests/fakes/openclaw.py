@@ -239,6 +239,7 @@ class FakeOpenClawServer:
         self.fail_titles = False
         self.fail_patches = False  # `sessions.patch` is refused too
         self.stay_archived = False  # a restored session is archived again at once
+        self.refuse_changed = 0  # how many `chat.send` more are refused: session changed meanwhile
         self.title_prepares: list[dict] = []
         self.patches: list[dict] = []
         self.calls: list[tuple[str, str]] = []  # (chat.send | chat.abort, sessionKey), en orden
@@ -594,6 +595,13 @@ class FakeOpenClawServer:
                     if self.sessions.get(params["sessionKey"].lower(), {}).get("archived"):
                         # 2026.12.22: no structured field says why, only the prose.
                         error = {"code": "INVALID_REQUEST", "message": "Session is archived."}
+                        await ws.send(json.dumps({"type": "res", "id": rid, "ok": False, "error": error}))
+                        continue
+                    if self.refuse_changed:
+                        self.refuse_changed -= 1
+                        error = {"code": "INVALID_REQUEST", "message": "session changed before chat.send",
+                                 "details": {"code": "SESSION_MUTATION_AUTHORIZATION_CHANGED",
+                                             "method": "chat.send", "sessionKey": params["sessionKey"]}}
                         await ws.send(json.dumps({"type": "res", "id": rid, "ok": False, "error": error}))
                         continue
                     run_id = self._new_run()

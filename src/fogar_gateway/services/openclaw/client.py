@@ -910,7 +910,8 @@ class OpenClawClient:
             logger.warning(
                 "OpenClaw rejected the turn (code=%s, %s)", _safe_error_code(error), ORCHESTRATOR_ERROR
             )
-            raise OrchestratorError(ORCHESTRATOR_ERROR)
+            details = error.get("details") if isinstance(error, dict) else None
+            raise OrchestratorError(ORCHESTRATOR_ERROR, _safe_error_code(details))
         payload = res.get("payload")
         run_id = payload.get("runId") if isinstance(payload, dict) else None
         if not isinstance(run_id, str) or not run_id:

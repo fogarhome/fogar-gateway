@@ -192,6 +192,39 @@ async def test_a_session_that_stays_archived_is_tried_once_more_and_no_more(sess
     assert [m for m, _ in openclaw.calls] == ["chat.send", "chat.send"]
 
 
+@pytest.mark.parametrize("refusals", [1, 2])
+async def test_a_send_refused_because_the_session_changed_goes_out_once_more(session, openclaw, refusals):
+    """2026.12.22 refuses the send if someone else changes the session at the same time: nothing
+    was accepted, so it is sent again, once, without reading anything."""
+    openclaw.refuse_changed = refusals
+    tv, tv_ws = session("tv")
+    await tv.turns.start_user_turn("hola")
+    await wait_until(lambda: tv_ws.of("turn_end"))
+    await settle(tv)
+    assert [m for m, _ in openclaw.calls] == ["chat.send", "chat.send"]
+    assert openclaw.reads == [] and openclaw.patches == []
+    failed = ["orchestrator_error"] if refusals == 2 else []
+    assert [e["message"] for e in tv_ws.of("error")] == failed
+    assert [text for _, text, _, _ in messages(tv_ws)] == ([] if failed else ["hola"])
+
+
+async def test_the_title_waits_for_the_run_to_start():
+    """2026.12.22: a `sessions.patch` between the ack and the run's start breaks the first
+    message of a new conversation, so the title hook is told when its turn opens."""
+    hub, channel, subscriber, dispatcher = _channel(_Orchestrator())
+    told = []
+    hub.on_user_message = lambda conversation, text: told.append((conversation.session_key, text))
+    await channel.send_user_message(subscriber, "hola")
+    await channel.push_idle()
+    assert told == []
+    for phase in ("start", "end"):
+        data = {"runId": "r1", "stream": "lifecycle", "data": {"phase": phase}}
+        await dispatcher.dispatch(_event("agent", data))
+        await channel.push_idle()
+        assert told == [(SK, "hola")]
+    await hub.aclose(1.0)
+
+
 async def test_message_echo_to_all_with_self_flag(session, openclaw):
     tv, tv_ws = session("tv")
     mac, mac_ws = session("mac")
