@@ -4,10 +4,14 @@ import type {
   AccessInfo,
   AgentExecution,
   AgentModels,
+  AgentRow,
+  AgentState,
   ClientInput,
   Home,
   Me,
   MyDevice,
+  OwnAgentInput,
+  ToolGroup,
   Isolation,
   UserInput,
   UserRow,
@@ -109,6 +113,19 @@ export const listUsers = () => api<UserRow[]>('/home/users')
 export const createUser = (body: UserInput) => api<UserRow>('/home/users', { method: 'POST', body: json(body) })
 export const getAgentModels = () => api<AgentModels>('/home/users/agent-models')
 export const retryAgent = (id: string) => api<UserRow>(`/home/users/${enc(id)}/agent/retry`, { method: 'POST' })
+// Los agentes (permiso «Crear y cambiar agentes»). Crear y cambiar esperan a OpenClaw.
+const ESPERA_OPENCLAW = 60_000
+export const listAgents = async () => (await api<{ agents: AgentRow[] }>('/home/agents', { timeoutMs: 20_000 })).agents
+/** Uno común; nace `pending` y nadie lo usa hasta que esté `ready`. */
+export const createAgent = (body: OwnAgentInput & { id: string; name: string }) =>
+  api<AgentState>('/home/agents', { method: 'POST', body: json(body), timeoutMs: ESPERA_OPENCLAW })
+/** Con `tools` vuelve a `pending` hasta comprobarlo; nombre y modelo no lo paran. */
+export const updateAgent = (id: string, body: { name?: string; model?: string; tools?: ToolGroup[] }) =>
+  api<AgentState>(`/home/agents/${enc(id)}`, { method: 'PATCH', body: json(body), timeoutMs: ESPERA_OPENCLAW })
+export const retryManagedAgent = (id: string) => api<AgentState>(`/home/agents/${enc(id)}/retry`, { method: 'POST' })
+/** Uno propio para quien ya existe: deja los que tenía, salvo los comunes. */
+export const createOwnAgent = (userId: string, body: OwnAgentInput) =>
+  api<UserRow>(`/home/users/${enc(userId)}/agent`, { method: 'POST', body: json(body), timeoutMs: ESPERA_OPENCLAW })
 const ISOLATION = '/system/orchestrator/isolation'
 export const getIsolation = () => api<Isolation>(ISOLATION)
 export const setIsolation = () => api<Isolation>(ISOLATION, { method: 'POST', body: json({ confirm: true }), timeoutMs: 60_000 })

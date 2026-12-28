@@ -160,7 +160,7 @@ const nota = (u: UserRow) =>
 </script>
 
 <template>
-  <div class="personas" :class="{ viendo }">
+  <div class="partida" :class="{ viendo }">
     <header class="titulo">
       <div class="texto">
         <h1 class="fg-h1">Personas</h1>
@@ -178,13 +178,13 @@ const nota = (u: UserRow) =>
       <div class="lista">
         <section v-for="g in grupos" :key="g.rol.id">
           <h2>
-            <button type="button" class="rol" :aria-current="actual('rol', g.rol.id)" @click="abrir({ que: 'rol', id: g.rol.id })">
+            <button type="button" class="entrada rol" :aria-current="actual('rol', g.rol.id)" @click="abrir({ que: 'rol', id: g.rol.id })">
               {{ g.rol.name }}<small>Permisos</small>
             </button>
           </h2>
           <ul>
             <li v-for="u in g.gente" :key="u.id">
-              <button type="button" class="persona" :aria-current="actual('persona', u.id)" @click="abrir({ que: 'persona', id: u.id })">
+              <button type="button" class="entrada persona" :aria-current="actual('persona', u.id)" @click="abrir({ que: 'persona', id: u.id })">
                 <b>{{ u.display_name }}</b><small>{{ nota(u) }}</small>
               </button>
             </li>
@@ -249,102 +249,20 @@ const nota = (u: UserRow) =>
   </div>
 </template>
 
+<style scoped src="../components/partida.css"></style>
 <style scoped>
-.personas {
-  display: flex;
-  flex-direction: column;
-  gap: 32px;
-}
-.titulo {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-}
-.texto {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.acciones {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-.dos {
-  display: grid;
-  grid-template-columns: minmax(260px, 380px) minmax(0, 1fr);
-  gap: 48px;
-  align-items: start;
-}
-.lista {
-  display: flex;
-  flex-direction: column;
-  gap: 26px;
-}
-h2 {
-  margin: 0;
-  font: inherit;
-}
 .lista ul {
-  margin: 0 0 0 12px;
-  padding: 0 0 0 6px;
+  margin-left: 12px;
+  padding-left: 6px;
   border-left: 1px solid var(--veta);
-  list-style: none;
-}
-.rol,
-.persona {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 6px 12px;
-  border: 0;
-  border-radius: var(--radio-nodo);
-  background: none;
-  color: var(--hueso);
-  text-align: left;
-  overflow-wrap: anywhere;
-  cursor: pointer;
 }
 .rol {
   min-height: 44px;
   font-size: 15px;
   font-weight: 600;
 }
-.persona {
-  min-height: 52px;
-}
-.persona b {
-  font-weight: 500;
-}
 .lista small {
-  font-size: 13px;
-  font-weight: 400;
-  color: var(--hueso-tenue);
   text-align: right;
-}
-@media (hover: hover) {
-  .rol:hover,
-  .persona:hover {
-    background: rgb(236 230 220 / 0.04);
-  }
-}
-.lista [aria-current='true'] {
-  background: var(--piedra-alta);
-}
-.vacio {
-  padding: 8px 12px;
-  font-size: 13px;
-  color: var(--hueso-tenue);
-}
-.detalle {
-  min-width: 0;
-}
-.volver {
-  display: none;
 }
 .hogar {
   display: flex;
@@ -361,26 +279,9 @@ h2 {
 .aviso code {
   color: var(--hueso);
 }
-@media (max-width: 1000px) {
-  .dos {
-    gap: 28px;
-  }
-}
-/* Estrecho: o la lista o la ficha. */
 @media (max-width: 760px) {
-  .dos {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .personas.viendo :is(.titulo, .lista, .hogar),
-  .personas:not(.viendo) .detalle {
+  .viendo .hogar {
     display: none;
-  }
-  .volver {
-    display: inline-flex;
-    margin-bottom: 20px;
-  }
-  .acciones > * {
-    flex: 1;
   }
 }
 </style>

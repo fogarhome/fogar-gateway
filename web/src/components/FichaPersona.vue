@@ -55,6 +55,7 @@ onMounted(async () => {
     // Sin OpenClaw no hay entre qué elegir: el agente se creará con el modelo que tenga por defecto.
   }
 })
+const comunes = computed(() => props.persona?.allowed_agents?.filter((a) => a !== props.persona?.own_agent?.id) ?? [])
 const conPropio = computed(() => !antes && propio.value && rol.value !== 'owner')
 
 const cambiaRol = computed(() => !antes || rol.value !== rolDe(antes))
@@ -184,7 +185,7 @@ async function confirmar(): Promise<void> {
 
     <section v-if="persona?.own_agent" data-testid="agente-propio">
       <h3>Su agente</h3>
-      <p>«{{ persona.own_agent.id }}», solo suyo y sin terminal</p>
+      <p>«{{ persona.own_agent.id }}», solo suyo y sin terminal<template v-if="comunes.length">. También usa «{{ enumerar(comunes) }}», común</template></p>
       <p aria-live="polite"><FgEstado v-bind="estadoPropio(persona.own_agent)" /></p>
       <div v-if="toca && !soy && persona.own_agent.reason">
         <FgBoton tam="sm" :ocupado="ocupado" @click="reintentar">{{ persona.own_agent.reason === 'agent_changed' ? 'Volver a cerrarlo' : 'Reintentar' }}</FgBoton>

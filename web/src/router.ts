@@ -20,6 +20,7 @@ export const router = createRouter({
     { path: '/clientes', name: 'clientes', component: () => import('./views/ClientesView.vue'), meta: { permiso: 'devices' } },
     { path: '/clientes/:id', name: 'cliente', component: () => import('./views/ClienteView.vue'), meta: { permiso: 'devices' } },
     { path: '/personas', name: 'personas', component: () => import('./views/PersonasView.vue'), meta: { permiso: 'people' } },
+    { path: '/agentes', name: 'agentes', component: () => import('./views/AgentesView.vue'), meta: { permiso: 'agents' } },
     { path: '/dispositivos', name: 'dispositivos', component: () => import('./views/DispositivosView.vue') },
     // Mi vocabulario: lo de cada persona (basta con poder hablar); lo del hogar lo muestra solo a quien cuida de él.
     { path: '/vocabulario', name: 'vocabulario', component: () => import('./views/VocabularioView.vue'), meta: { permiso: 'chat' } },
