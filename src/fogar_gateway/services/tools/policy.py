@@ -40,7 +40,8 @@ _FALLBACK: Final = TOOLS_CALL["manage"]  # el nivel de lo que no se pudo decidir
 def decide(conversation: Conversation | None, provider: Provider, tool: ToolSpec, actor: Actor) -> Decision:
     """Can `actor` (whoever speaks in the turn) use `tool` of `provider` in `conversation`?
     Fails closed: no conversation, `confirm` or disabled by an admin, another home, a personal
-    device of another person, a level outside the registry or any error → deny. The resource rules
+    device of another person, a guest speaking (`Actor.speaker`) and any tool but those of the device
+    it speaks on, a level outside the registry or any error → deny. The resource rules
     (home, owner) come first; then `authorize` decides (the agent ceiling). A gateway tool has no
     home or owner of its own: it is visible wherever the gateway serves."""
     action = _FALLBACK
@@ -62,6 +63,8 @@ def decide(conversation: Conversation | None, provider: Provider, tool: ToolSpec
                 return deny("not_visible")
             if provider.user_id is not None and conversation.owner_user_id != provider.user_id:
                 return deny("not_visible")
+        if guest_refused(provider, actor):
+            return deny("guest_speaker")
         decision = safe_authorize(actor, action)
         is_house = (
             provider.family not in _NOT_HOUSE if isinstance(provider, GatewayProvider)
@@ -75,6 +78,16 @@ def decide(conversation: Conversation | None, provider: Provider, tool: ToolSpec
     except Exception as e:  # noqa: BLE001 — frontera de permisos: ante un fallo se deniega
         logger.warning("tool policy failed closed: %s", describe_error(e))
         return deny("policy_error")
+
+
+def guest_refused(provider: Provider, speaker: Actor) -> bool:
+    """Un invitado en un aparato (`speaker_role`) solo usa la tele y su música: las herramientas del
+    mismo aparato en que habla. Nada de la casa, de personas ni de otros aparatos; y si en su turno
+    pueden ir mensajes de otro aparato (`joined`), no se sabe cuál es el suyo: ninguna."""
+    return speaker.speaker == "guest" and (
+        isinstance(provider, GatewayProvider) or speaker.device_id is None
+        or provider.id != speaker.device_id or bool(speaker.joined - {speaker.device_id})
+    )
 
 
 def audience_role(actor: Actor) -> Role:

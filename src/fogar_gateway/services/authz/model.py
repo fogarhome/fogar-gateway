@@ -31,6 +31,7 @@ DenyReason = Literal[
     "permissions_not_yours",  # da a un rol, una persona o un aparato algo que quien lo pide no puede
     "beyond_you",  # toca a una persona o un aparato que puede algo que quien lo pide no puede
     "others_credential",  # fija o recibe la contraseña o la llave de otra persona (`registry.CREDENTIAL`)
+    "guest_speaker",  # un invitado del aparato (`Actor.speaker`): solo las herramientas de ese aparato
     "invalid_credential",  # solo la auditoría: una `X-Admin-Token` que no vale
     "rate_limited",  # solo la auditoría: la fila resumen de los deny descartados
     "burned_by_failures",  # audit only: an open pairing code burned by failed attempts at /pair (#340)
@@ -64,6 +65,8 @@ class Actor:
     rules: HouseRules | None = None
     # Quién habla en el aparato del turno, según el aparato (`speaker_role_of`); None = no lo dijo.
     speaker: SpeakerRole | None = None
+    # Los aparatos de otros mensajes que pueden estar en el turno (`ChannelTurn.joined`).
+    joined: frozenset[str] = frozenset()
 
 
 def speaker_role_of(value: object, *, personal: bool) -> SpeakerRole | None:

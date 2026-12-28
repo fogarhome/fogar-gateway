@@ -56,7 +56,7 @@ from fogar_gateway.services.tools.catalog import (
     ToolSpec,
     validate_args,
 )
-from fogar_gateway.services.tools.policy import audience_for, audience_role, decide
+from fogar_gateway.services.tools.policy import audience_for, audience_role, decide, guest_refused
 
 logger = logging.getLogger(__name__)
 
@@ -381,7 +381,7 @@ class ToolCalls:
                 actions = frozenset()
         unknown = Actor(
             "unknown", MEMBER, home, None, origin, frozenset(), "agent", trace[:128],
-            call.agent_id, call.run_id, actions=actions, rules=rules, speaker=speaker,
+            call.agent_id, call.run_id, actions=actions, rules=rules, speaker=speaker, joined=joined,
         )
         if conversation is None or origin is None or conversation.owner_user_id is None:
             return unknown
@@ -397,7 +397,7 @@ class ToolCalls:
         role, scopes = identity
         return Actor(
             "person", role, home, conversation.owner_user_id, origin, scopes, "agent", trace[:128],
-            call.agent_id, call.run_id, actions=actions, rules=rules, speaker=speaker,
+            call.agent_id, call.run_id, actions=actions, rules=rules, speaker=speaker, joined=joined,
         )
 
     def _live_turn(self, call: PluginCall, conversation: Conversation | None) -> _Turn | None:
@@ -466,6 +466,15 @@ class ToolCalls:
         def allowed(d: Decision) -> bool:
             return _allowed(d, approved)
 
+        speaker = audience_actor or actor
+
+        def decide_(provider: Provider, tool: ToolSpec) -> Decision:
+            """`decide` with whoever decides (who approved, if anyone); a guest's turn stays a guest's."""
+            d = decide(conversation, provider, tool, actor)
+            if d.effect != "deny" and guest_refused(provider, speaker):
+                return Decision("deny", "guest_speaker", d.level, d.action)
+            return d
+
         generation = self._generation
         if conversation is None:
             return CallResult(False, error=NOT_ALLOWED), None, _UNRESOLVED
@@ -485,7 +494,7 @@ class ToolCalls:
                 call, conversation, provider, tool, actor,
                 speaker=audience_actor or actor, approved=approved,
             )
-        decision = decide(conversation, provider, tool, actor)
+        decision = decide_(provider, tool)
         if not allowed(decision):
             return CallResult(False, error=NOT_ALLOWED), provider, decision
         if not validate_args(tool.input_schema, call.args):
@@ -497,7 +506,7 @@ class ToolCalls:
         # Tras la espera se vuelve a comprobar siempre: el aparato que vuelve (el mismo u otro
         # que tomó la familia) puede traer otro catálogo.
         provider, tool, _ = found
-        decision = decide(conversation, provider, tool, actor)
+        decision = decide_(provider, tool)
         if not allowed(decision):
             return CallResult(False, error=NOT_ALLOWED), provider, decision
         if not validate_args(tool.input_schema, call.args):
@@ -509,7 +518,7 @@ class ToolCalls:
             lost = Decision("deny", "missing_scope", decision.level, decision.action)
             return CallResult(False, error=NOT_ALLOWED), provider, lost
         provider = fresh
-        decision = decide(conversation, provider, tool, actor)
+        decision = decide_(provider, tool)
         if not allowed(decision):
             return CallResult(False, error=NOT_ALLOWED), provider, decision
 
@@ -530,7 +539,7 @@ class ToolCalls:
         now_found = self._catalog.provider_of(call.tool, self._clock())
         if now_found is None or now_found[0].id != provider.id:
             return CallResult(False, error=DEVICE_OFFLINE), provider, decision
-        decision = decide(conversation, provider, now_found[1], actor)
+        decision = decide_(provider, now_found[1])
         if not allowed(decision):
             return CallResult(False, error=NOT_ALLOWED), provider, decision
         if self._in_flight.get(provider.id, 0) >= MAX_IN_FLIGHT:
@@ -588,6 +597,8 @@ class ToolCalls:
             return CallResult(False, error=DEVICE_OFFLINE), provider, _UNRESOLVED
         by_grant = approved and not tool.check
         decision = decide(conversation, provider, tool, actor if by_grant else speaker)
+        if by_grant and decision.effect != "deny" and guest_refused(provider, speaker):
+            decision = Decision("deny", "guest_speaker", decision.level, decision.action)
         if not _allowed(decision, by_grant):
             return CallResult(False, error=NOT_ALLOWED), provider, decision
         args = call.args
