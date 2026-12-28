@@ -1,9 +1,9 @@
 """Eliminar una conversación del todo: su sesión de OpenClaw (`sessions.delete` con `purge`) y su fila.
 
-Un `chat.send` a una clave purgada crea una sesión vacía, así que lo primero es cerrar la clave
-(`ConversationIndex.sealed`) y esperar a lo que ya había salido. La fila solo se borra cuando OpenClaw
+Un `chat.send` a una clave purgada crea una sesión vacía, así que antes se cierra la clave
+(`ConversationIndex.sealed`) y se espera a lo que ya había salido. La fila solo se borra cuando OpenClaw
 confirma que no queda nada: hasta entonces guarda `deleting_at` y la conversación sigue cerrada, también
-tras un reinicio; repetir el DELETE termina. Solo se reabre si es seguro que no se borró nada."""
+tras un reinicio; termina al volver a conectar con OpenClaw (`resume`) o al repetir el DELETE. Solo se reabre si es seguro que no se borró nada."""
 
 import asyncio
 import logging
@@ -21,10 +21,7 @@ from fogar_gateway.services.openclaw.client import (
     ORCHESTRATOR_UNAVAILABLE_ERROR,
     OrchestratorRequestError,
 )
-from fogar_gateway.services.openclaw.reconnecting import (
-    CONVERSATION_DELETING,
-    ReconnectingOpenClawClient,
-)
+from fogar_gateway.services.openclaw.reconnecting import ReconnectingOpenClawClient
 from fogar_gateway.services.reconnection import ConnectionState, describe_error
 
 logger = logging.getLogger(__name__)
@@ -35,6 +32,8 @@ UNCONFIRMED: Final = "conversation_delete_unconfirmed"
 PURGE_TIMEOUT_S = 240.0
 # Lo que se espera a que OpenClaw responda a lo que ya se le había enviado.
 DRAIN_S = 15.0
+# OpenClaw recién arrancado acepta la conexión, pero aún responde UNAVAILABLE unos segundos.
+RESUME_DELAY_S = 15.0
 _READ_TRIES, _READ_AGAIN_S = 3, 0.5
 _PURGED: Final = frozenset({"purged", "already-absent"})
 
@@ -86,25 +85,40 @@ class ConversationDeletion:
             self._hub.supervise(task)
         return await asyncio.shield(task)
 
+    async def resume(self) -> None:
+        """Termina los que quedaron a medias: una vez por conexión con OpenClaw. Quién lo pidió ya
+        está en la auditoría."""
+
+        async def recorded() -> None: ...
+
+        await asyncio.sleep(RESUME_DELAY_S)
+        await asyncio.gather(
+            *(self.delete(c, recorded) for c in self._conversations.index.unfinished()),
+            return_exceptions=True,  # cada una ya deja su fallo en el log
+        )
+
     async def _run(self, c: Conversation, record: Callable[[], Awaitable[None]]) -> str | None:
         index = self._conversations.index
         pending = c.session_key in index.sealed  # un intento anterior quedó sin confirmar
-        index.seal(c.session_key)
-        purging = False
+        marked = purging = False
         try:
-            await self._drain(c.session_key)
             await self._session_id(c.session_key)  # OpenClaw responde: aún no se ha tocado nada
             await record()
-            await self._conversations.set_deleting(c.id, True)
+            # Antes de cerrarla: quien llegue sin pedir ninguna ya recibe otra del día.
+            await self._conversations.set_deleting(c, True)
+            marked = True
+            index.seal(c.session_key)
+            await self._drain(c.session_key)
             await self._close(c)
             purging = True
             await self._purge(c.session_key)
             await self._conversations.delete(c)
         except Exception as e:  # decide si se reabre; lo inesperado se relanza
             intact = e.intact if isinstance(e, _Failed) else not purging
-            if intact and not pending:
-                await self._conversations.set_deleting(c.id, False)
+            if marked and intact and not pending:
                 index.unseal(c.session_key)
+                # shortcut: si esto falla sigue marcada, y al reiniciar se elimina (alguien lo pidió).
+                await self._conversations.set_deleting(c, False)
             logger.warning(
                 "conversation delete failed: id=%s error=%s closed=%s", c.id,
                 e.code if isinstance(e, _Failed) else describe_error(e), c.session_key in index.sealed,
@@ -113,7 +127,7 @@ class ConversationDeletion:
                 return e.code
             raise
         self._titles.deleted(c.session_key)
-        self._events.publish_deleted(c)
+        self._events.publish_conversation("conversation_deleted", c)
         logger.info("conversation deleted: id=%s", c.id)
         return None
 
@@ -150,7 +164,11 @@ class ConversationDeletion:
             session_id = history.get("sessionId")
             if isinstance(session_id, str) and session_id:
                 return session_id
-            if session_id is None and isinstance(info, dict) and info.get("sessionId", "") is None:
+            if (
+                session_id is None and isinstance(info, dict) and info.get("sessionId") is None
+                # Sin el campo cuando ese agente ya no existe: que al menos hable de esta sesión.
+                and ("sessionId" in info or info.get("key") == key)
+            ):
                 return None
             break  # una respuesta a medias no dice nada
         raise _Failed(ORCHESTRATOR_UNAVAILABLE_ERROR)
@@ -159,7 +177,7 @@ class ConversationDeletion:
         self._approvals.close_conversation(c)
         channel = self._hub.take(c.session_key)
         if channel is not None:
-            await channel.close_deleted(CONVERSATION_DELETING, settings.SESSION_TEARDOWN_S)
+            await channel.close_deleted(settings.SESSION_TEARDOWN_S)
             self._events.forget_channel(channel)
         for result in await asyncio.gather(
             *(bridge.conversation_deleted(c.id) for bridge in self._bridges()), return_exceptions=True

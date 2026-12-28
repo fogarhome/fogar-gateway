@@ -2224,6 +2224,10 @@ session it has no answer, so it would say nothing of a new agent.
   conversation") is stopped by the purge too: it never finished and the session was not back 36 s later.
 - **`chat.history` of a missing key** is `ok`, with `messages: []`, no `sessionId` and
   `sessionInfo.sessionId: null`, and does not create it. Right after a first message's ack it can fail.
+- **A session of an agent that no longer exists** (`agents.delete`, without its files): `chat.history` is `ok`
+  too, but `sessionInfo` has no `sessionId` field at all, and the purge answers `already-absent`. The text is
+  still there: deleting the agent moved it to `session_transcript_archives` in that agent's own
+  `openclaw-agent.sqlite`, out of reach of `sessions.delete`.
 - **`/new` and `sessions.reset`** kept the same `sessionId`; after the purge no live row had the earlier text.
 - **What is left on disk:** the text in free pages and the WAL of `openclaw-agent.sqlite`, and Claude Code's
   own copy in `~/.claude/projects` with the `claude-cli` runtime. Agent memory and `media/inbound` are not

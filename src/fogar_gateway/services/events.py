@@ -706,19 +706,12 @@ class EventHub:
                 device.publish({"type": "conversation_groups"})
 
     @publishes(ACTIONS["conversations.read"])
-    def publish_archived(self, conversation: Conversation, archived: bool) -> None:
-        """`conversation_archived` o `conversation_unarchived`, con su id, a quien la ve."""
-        kind = "conversation_archived" if archived else "conversation_unarchived"
+    def publish_conversation(self, kind: str, conversation: Conversation) -> None:
+        """`conversation_archived`, `conversation_unarchived` o `conversation_deleted`, con su id, a
+        quien la ve (o la veía: lo dice `conversation`, leída antes de borrarla)."""
         for device in list(self._devices.values()):
             if not device.closed and _sees(device, conversation):
                 device.publish({"type": kind, "conversation": conversation.id})
-
-    @publishes(ACTIONS["conversations.read"])
-    def publish_deleted(self, conversation: Conversation) -> None:
-        """`conversation_deleted` a quien la veía: lo dice `conversation`, leída antes de borrarla."""
-        for device in list(self._devices.values()):
-            if not device.closed and _sees(device, conversation):
-                device.publish({"type": "conversation_deleted", "conversation": conversation.id})
 
     def forget_channel(self, channel: ConversationChannel) -> None:
         for device in list(self._devices.values()):

@@ -315,7 +315,7 @@ async def _lifespan_body(app: FastAPI):
 
     async def unarchive(conversation: Conversation) -> None:
         if await conversations.set_archived(conversation.id, False):
-            events.publish_archived(conversation, False)
+            events.publish_conversation("conversation_unarchived", conversation)
 
     channel_hub.on_person_wrote = lambda conv: channel_hub.spawn(unarchive(conv), "unarchive")
     app.state.conversation_deletion = ConversationDeletion(
@@ -368,12 +368,14 @@ async def _lifespan_body(app: FastAPI):
         tool_link.on_reconnected()
         channel_hub.spawn(approvals.backfill(), "approvals-backfill")
         app.state.agent_setup.poke()
+        channel_hub.spawn(app.state.conversation_deletion.resume(), "deletions-resume")
 
     # El agente propio de cada persona: lo crea cerrado en OpenClaw y vigila que siga así.
     app.state.agent_setup = AgentSetup(openclaw, partial(close_person_events, app))
     dispatcher.on_config_changed = app.state.agent_setup.poke
     app.state.agent_setup_task = asyncio.create_task(app.state.agent_setup.run(), name="agent-setup")
     openclaw.on_connected = _openclaw_connected
+    channel_hub.spawn(app.state.conversation_deletion.resume(), "deletions-resume")
     # Los encargos programados: lanza los que el reloj deja pendientes y avisa de cómo acaban.
     app.state.orders = Orders(
         app.state.automations, channel_hub, conversations, approvals,

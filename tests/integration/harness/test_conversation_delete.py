@@ -19,6 +19,7 @@ from fogar_gateway.db.models import (
 from fogar_gateway.services import conversation_deletion as deletion
 from fogar_gateway.services.auth import hash_key
 from fogar_gateway.services.conversations import ConversationService, session_key_for
+from fogar_gateway.services.openclaw.client import OrchestratorRequestError
 from fogar_gateway.services.orchestration import OrchestratorError
 from tests.integration.harness.conftest import assert_turns_paired, of_type
 from tests.integration.harness.test_conversations import _login, closed_by_gateway, run_turn, said
@@ -28,6 +29,7 @@ from tests.integration.harness.test_conversations import _login, closed_by_gatew
 def quick(monkeypatch):
     monkeypatch.setattr(deletion, "_READ_AGAIN_S", 0.01)
     monkeypatch.setattr(deletion, "PURGE_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(deletion, "RESUME_DELAY_S", 0, raising=False)
 
 
 @pytest.fixture
@@ -143,6 +145,22 @@ async def test_an_incomplete_read_deletes_nothing(harness, me, db_engine, monkey
     monkeypatch.setattr(openclaw, "request", request)
     assert await delete(harness, me, conv) == (503, "orchestrator_unavailable")
     assert harness.openclaw.deletes == [] and row(db_engine, conv).deleting_at is None
+
+
+async def test_one_of_an_agent_openclaw_no_longer_has(harness, me, db_engine, monkeypatch):
+    """Entonces su `sessionInfo` no trae `sessionId` (2026.12.22), y la purga dice `already-absent`."""
+    conv = await created(harness, me)
+    openclaw, key = harness.app.state.openclaw, session_key_for("main", conv)
+    real = openclaw.request
+
+    async def request(method, params, timeout=10.0):
+        if method == "chat.history":
+            return {"sessionKey": key, "messages": [], "sessionInfo": {"key": key}}
+        return await real(method, params, timeout)
+
+    monkeypatch.setattr(openclaw, "request", request)
+    assert await delete(harness, me, conv) == (204, None)
+    assert row(db_engine, conv) is None
 
 
 async def test_session_changed_is_read_again_and_retried_once(harness, me, db_engine):
@@ -379,3 +397,152 @@ async def test_what_waited_for_permission_is_closed(harness, me):
     assert len(approvals.pending_for(conv)) == 1
     assert await delete(harness, me, conv) == (204, None)
     assert approvals.pending_for(conv) == []
+
+
+async def test_an_abort_that_did_not_go_out_is_owed(harness, me, monkeypatch):
+    """OpenClaw cae mientras se cierra: al volver restauraría lo que aquí ya salió como retirado."""
+    conv = await created(harness, me)
+    client = await harness.connect(handshake={"token": me["token"], "conversation": conv})
+    await client.send({"type": "send", "text": "hold"})
+    await client.collect(lambda m: bool(of_type(m, "turn_start")))
+    aborted = []
+
+    async def down(key, run_id):
+        aborted.append(run_id)
+        return False
+
+    monkeypatch.setattr(harness.app.state.openclaw, "abort_run", down)
+    assert await delete(harness, me, conv) == (204, None)
+    (run_id,) = aborted  # y una sola vez
+    assert harness.app.state.turn_registry.take_owed_abort(run_id) == session_key_for("main", conv)
+
+
+@pytest.mark.parametrize("broken", ["audit", "drain"])
+async def test_a_database_that_fails_never_leaves_it_closed(harness, me, db_engine, monkeypatch, broken):
+    conv = await created(harness, me)
+    state = harness.app.state
+    real = state.conversations.set_deleting
+
+    async def set_deleting(c, on):
+        if not on:
+            raise RuntimeError("disk")
+        await real(c, on)
+
+    async def record() -> None:
+        if broken == "audit":
+            raise RuntimeError("disk")
+
+    with monkeypatch.context() as m:
+        m.setattr(state.conversations, "set_deleting", set_deleting)
+        if broken == "drain":
+            m.setattr(deletion, "DRAIN_S", 0.05)
+            m.setattr(state.openclaw, "writing", lambda key: True)
+        with pytest.raises(RuntimeError):
+            await state.conversation_deletion.delete(await state.conversations.get(conv), record)
+    client = await harness.connect(handshake={"token": me["token"], "conversation": conv})
+    assert of_type(await run_turn(client, "hola"), "turn_end")[0]["reason"] == "done"
+
+
+async def test_todays_one_is_never_found_closed(harness, me, db_engine, monkeypatch):
+    """Quien no pide conversación llega justo al cerrarse la del día: ni 4100 ni error, a otra."""
+    today = await harness.connect(handshake={"token": me["token"]})
+    conv = today.ready["conversation"]["id"]
+    await run_turn(today, "hola")
+    await today.ws.close()
+    state, arrived, loop = harness.app.state, [], asyncio.get_running_loop()
+    seal = state.conversations.index.seal
+
+    def sealing(key):  # en el loop del gateway: el cliente conecta en el de la prueba
+        seal(key)
+        arrived.append(asyncio.run_coroutine_threadsafe(
+            harness.connect(handshake={"token": me["token"]}), loop))
+
+    async def ask():
+        async with http(harness, me) as c:
+            return await c.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "hola"}]})
+
+    drain = state.conversation_deletion._drain
+
+    async def slow(key):
+        await drain(key)
+        client, answer = await asyncio.wrap_future(arrived[0]), await ask()
+        assert client.ready["conversation"]["id"] != conv and answer.status_code == 200
+
+    monkeypatch.setattr(state.conversations.index, "seal", sealing)
+    monkeypatch.setattr(state.conversation_deletion, "_drain", slow)
+    assert await delete(harness, me, conv) == (204, None)
+
+
+@pytest.mark.parametrize("taken", [False, True])
+async def test_a_refusal_gives_todays_one_its_day_back(harness, me, db_engine, taken):
+    today = await harness.connect(handshake={"token": me["token"]})
+    conv = today.ready["conversation"]["id"]
+    await run_turn(today, "hola")
+    if not taken:  # abierta, pasa a otra del día al cerrarse esta
+        await today.ws.close()
+        await until(lambda: not harness.app.state.client_registry.bridges())
+    day = row(db_engine, conv).day
+    harness.openclaw.delete_mode = "INVALID_REQUEST"
+    assert (await delete(harness, me, conv))[0] == 502
+    left = row(db_engine, conv)
+    assert day is not None and (left.day, left.deleting_at) == (None if taken else day, None)
+
+
+async def test_an_unfinished_one_ends_on_the_next_connection(harness, me, db_engine):
+    conv = await created(harness, me)
+    harness.openclaw.add_session(session_key_for("main", conv))
+    harness.openclaw.delete_mode = "hang"
+    assert (await delete(harness, me, conv))[0] == 503
+    async with http(harness, me) as c:
+        assert [x["deleting"] for x in (await c.get("/conversations")).json() if x["id"] == conv] == [True]
+        assert (await c.get(f"/conversations/{conv}")).json()["deleting"] is True
+        harness.openclaw.delete_mode = None
+        told: list = []
+        publish = harness.app.state.events.publish_conversation
+        harness.app.state.events.publish_conversation = lambda *a: (told.append(a[0]), publish(*a))
+        before = len(harness.openclaw.deletes)
+        for _ in range(2):  # dos conexiones seguidas: un solo borrado
+            harness.app.state.openclaw.on_connected()
+        await until(lambda: row(db_engine, conv) is None)
+        await until(lambda: told == ["conversation_deleted"])
+        assert len(harness.openclaw.deletes) == before + 1
+        assert (await c.get(f"/conversations/{conv}")).status_code == 404
+    with Session(db_engine) as s:  # solo la de quien lo pidió
+        assert len(s.exec(select(AuditEventRecord).where(
+            AuditEventRecord.action == "conversations.delete", AuditEventRecord.effect == "allow",
+        )).all()) == 1
+
+
+async def test_a_title_that_never_answered_still_counts(harness, me, monkeypatch):
+    """Vence su espera, pero OpenClaw aún puede escribirlo: borrar ahora la volvería a crear."""
+    monkeypatch.setattr(deletion, "DRAIN_S", 0.1)
+    conv = await created(harness, me)
+    key, openclaw = session_key_for("main", conv), harness.app.state.openclaw
+    answer: asyncio.Future = asyncio.get_running_loop().create_future()
+    real = openclaw._client.request
+
+    async def request(method, params, timeout=10.0):
+        if method != "sessions.patch":
+            return await real(method, params, timeout)
+        try:
+            return await asyncio.wait_for(answer, timeout)
+        except TimeoutError:
+            raise OrchestratorRequestError("orchestrator_unavailable", timed_out=True) from None
+
+    monkeypatch.setattr(openclaw._client, "request", request)
+    with pytest.raises(OrchestratorRequestError) as late:
+        await openclaw.request("sessions.patch", {"key": key, "autoLabel": "x"}, 0.05)
+    assert late.value.timed_out and openclaw.writing(key)
+    assert await delete(harness, me, conv) == (503, "orchestrator_unavailable")
+    answer.set_result({})
+    assert await delete(harness, me, conv) == (204, None)
+
+
+async def test_no_channel_for_a_closed_one(harness, me):
+    conv = await created(harness, me)
+    state = harness.app.state
+    conversation = await state.conversations.get(conv)
+    state.conversations.index.seal(conversation.session_key)
+    with pytest.raises(OrchestratorError, match="conversation_deleting"):
+        state.channel_hub.get_or_create(conversation)
+    assert state.channel_hub.get(conversation.session_key) is None

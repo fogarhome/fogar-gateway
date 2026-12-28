@@ -60,15 +60,15 @@ Conversations (M19): `session_key_for` (`agent:{agent}:fogar-{id}`), `conversati
 
 ## Deleting a conversation
 
-`services/conversation_deletion.py` (`app.state.conversation_deletion`), behind `DELETE /conversations/{id}`. A `chat.send` to a purged key creates an empty session, so the key is closed first and the row goes last:
+`services/conversation_deletion.py` (`app.state.conversation_deletion`), behind `DELETE /conversations/{id}`. A `chat.send` to a purged key creates an empty session, so the key is closed before the purge and the row goes last:
 
-1. **Seal** the key (`ConversationIndex.sealed`): `index.get` answers None (no channel, no push route), `deps.open_conversation` refuses (409 `conversation_deleting`), and `ReconnectingOpenClawClient._write` refuses `chat.send` and `sessions.patch` to it. That last gate covers whoever still holds the conversation: title, group, restore and retry, orders, reconnection.
-2. **Drain** what was already on its way (`DRAIN_S`), then read `chat.history` for the `sessionId`: missing session and failed read are different answers, and only the first goes on. Nothing has been touched so far.
-3. Audit row, then `conversations.deleting_at` (and `day = NULL`, so the device gets a new daily one). `ConversationService.load` seals the marked ones at startup, before OpenClaw connects.
+1. Read `chat.history` for the `sessionId`: missing session and failed read are different answers, and only the first goes on. Then the audit row, and `conversations.deleting_at` with `day = NULL`: whoever arrives without asking for a conversation already gets a new daily one. `ConversationService.load` seals the marked ones at startup, before OpenClaw connects.
+2. **Seal** the key (`ConversationIndex.sealed`): `index.get` answers None (no push route), `ChannelHub.get_or_create` and `deps.open_conversation` refuse (`conversation_deleting`), and `ReconnectingOpenClawClient._write` refuses `chat.send` and `sessions.patch` to it. That last gate covers whoever still holds the conversation: title, group, restore and retry, orders, reconnection.
+3. **Drain** what was already on its way (`DRAIN_S`). A `sessions.patch` nobody waits for any more still counts until its answer, the drop or `_LATE_PATCH_S`.
 4. **Close**: approvals, the channel (`close_deleted` aborts every run by `runId`), `/events`, and each session: an explicit one gets 4100, a daily one moves (`SessionConversation.refresh`).
 5. **Purge** (`PURGE_TIMEOUT_S`), re-reading once on `session-changed`. The row goes only on `purged` or `already-absent`.
 
-It reopens only if OpenClaw surely deleted nothing and no earlier attempt was left unconfirmed; otherwise it stays sealed and repeating the DELETE ends it. The work is a supervised task: the caller leaving does not stop it, and a second DELETE joins it.
+It reopens only if OpenClaw surely deleted nothing and no earlier attempt was left unconfirmed; otherwise it stays sealed and `resume()` ends it, once per OpenClaw connection (startup included, `RESUME_DELAY_S` after it) and without a second audit row; repeating the DELETE does it at once. Reopening gives back its `day` if it is still free. An abort that could not go out while closing is owed (`TurnRegistry.owe_abort`). The work is a supervised task: the caller leaving does not stop it, and a second DELETE joins it.
 
 **What pointed to it:** `tool_calls` and `audit_events` have no foreign key and stay. `automations`, `automation_runs` and `notices` go to NULL and keep working: the agent is copied to the automation first (so who may not use that agent still does not see it) and `notices.spoken` is cleared. An order that reused the chat gets a new one, with its whole text.
 

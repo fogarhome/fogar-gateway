@@ -115,6 +115,7 @@ from fogar_gateway.services.openclaw.failures import (
     fallback_reason,
 )
 from fogar_gateway.services.openclaw.models import ToolCallEvent
+from fogar_gateway.services.openclaw.reconnecting import CONVERSATION_DELETING
 from fogar_gateway.services.openclaw.registry import TurnRegistry
 from fogar_gateway.services.reconnection import describe_error, traceback_no_message
 from fogar_gateway.services.stats import gateway_stats
@@ -1403,7 +1404,10 @@ class ConversationChannel:
             # Sin conexión no salió: OpenClaw restaurará el run al volver y lo ejecutaría. Se
             # aborta al reconectar (`_on_reconnected`); el canal no queda inactivo mientras.
             logger.info(f"[{self._tag}] OpenClaw caído: chat.abort de {run_id} al reconectar")
-            self._abort_on_reconnect.add(run_id)
+            if self._closed:  # nadie avisará a este canal de la reconexión
+                self._turn_registry.owe_abort(self.session_key, run_id)
+            else:
+                self._abort_on_reconnect.add(run_id)
 
     def _spawn_abort(self, run_id: str | None) -> None:
         if run_id is None:
@@ -2683,27 +2687,22 @@ class ConversationChannel:
     def awaits_ack(self) -> bool:
         return self._acks > 0
 
-    async def close_deleted(self, refusal: str, limit: float | None = None) -> None:
+    async def close_deleted(self, limit: float | None = None) -> None:
         """La conversación se elimina: como `aclose`, pero aborta todos sus runs (también los que
         esperan en la cola de OpenClaw y el del aviso abierto). Quien esperaba para enviar recibe
-        `refusal`."""
-        self._refusal = refusal
+        `conversation_deleting`."""
+        self._refusal = CONVERSATION_DELETING
         runs = list(self._runs)
         if self._push is not None and self._push.run_id is not None:
             runs.append(self._push.run_id)
         for info in list(self._runs.values()):
             if info.message == "pending":
                 self._announce(info, "withdrawn")
-        for run_id in runs:
-            self._abort_run(run_id)
-        async with Teardown(f"[{self._tag}] canal de una conversación eliminada") as td:
-            await td.step(self.aclose(limit), "cierre")
-            for run_id in runs:
-                await td.step(self._abort(run_id), "chat.abort", limit)
+        await self.aclose(limit, runs)
 
-    async def aclose(self, limit: float | None = None) -> None:
+    async def aclose(self, limit: float | None = None, runs: Sequence[str] | None = None) -> None:
         """Cierre del canal (apagado del gateway, o el hub privado de una sesión de tests): su
-        worker se cancela, el run de su turno abierto se aborta (solo ese) y el turno se cierra
+        worker se cancela, el run de su turno abierto (o `runs`) se aborta y el turno se cierra
         (`closed`); sus demás runs se dan por terminados (siguen en la cola de OpenClaw). Cada
         paso termina aunque cancelen a quien cierra (#221)."""
         self._closed = True
@@ -2711,10 +2710,13 @@ class ConversationChannel:
         async with Teardown(f"[{self._tag}] cierre del canal") as td:
             await td.cancel(self._push_worker, "push worker", limit)
             current = self.current_turn
-            if current is not None and current.origin == "user" and current.run_id is not None:
-                self._abort_run(current.run_id)
+            if runs is None:
+                own = current is not None and current.origin == "user" and current.run_id is not None
+                runs = [current.run_id] if own else []  # type: ignore[union-attr,list-item]
+            for run_id in runs:
+                self._abort_run(run_id)
                 if self._hub.orchestrator is not None:
-                    await td.step(self._abort(current.run_id), "chat.abort del turno", limit)
+                    await td.step(self._abort(run_id), "chat.abort del turno", limit)
             backlog = self._backlog
             while not backlog.queue.empty():
                 backlog.queue.get_nowait()
@@ -2796,7 +2798,10 @@ class ChannelHub:
 
     def get_or_create(self, conversation: Conversation) -> ConversationChannel:
         """The channel of `conversation.session_key`. The first `Conversation` object given
-        for a key is the one the channel keeps (same key → same conversation id)."""
+        for a key is the one the channel keeps (same key → same conversation id). One being
+        deleted has none: OrchestratorError `conversation_deleting`."""
+        if self.index is not None and conversation.session_key in self.index.sealed:
+            raise orchestration.OrchestratorError(CONVERSATION_DELETING)
         channel = self._channels.get(conversation.session_key)
         if channel is None:
             channel = ConversationChannel(conversation, self)

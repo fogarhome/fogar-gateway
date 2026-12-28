@@ -101,6 +101,7 @@ from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.openclaw.client import OrchestratorRequestError
 from fogar_gateway.services.openclaw.failures import ORCHESTRATOR_ERROR
 from fogar_gateway.services.openclaw.reconnecting import CONVERSATION_DELETING
+from fogar_gateway.services.orchestration import OrchestratorError
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import CONVERSATIONS_READ, CONVERSATIONS_WRITE
 
@@ -137,6 +138,7 @@ def _response(
         group=group,
         owner_user_id=r.owner_user_id,
         archived=r.archived_at is not None,
+        deleting=r.deleting_at is not None,
     )
 
 
@@ -434,7 +436,9 @@ async def _archive(
     _device(principal)
     conversation = await _conversation(request, actor, _WRITE_ACTION, conversation_id)
     if await request.app.state.conversations.set_archived(conversation.id, archived):
-        request.app.state.events.publish_archived(conversation, archived)
+        request.app.state.events.publish_conversation(
+            "conversation_archived" if archived else "conversation_unarchived", conversation
+        )
 
 
 @router.put(
@@ -512,7 +516,10 @@ async def _send(
     if not ev.agent_allowed(config, conversation.session_key):
         raise HTTPException(status_code=403, detail="agent_not_permitted")
     hub = request.app.state.channel_hub
-    channel = hub.get_or_create(conversation)
+    try:
+        channel = hub.get_or_create(conversation)
+    except OrchestratorError as e:  # se empezó a eliminar durante la petición
+        raise HTTPException(status_code=409, detail=str(e)) from None
     device = request.app.state.events.device(caller.device.id)
     sender: ChannelSubscriber | None = device.attach(channel) if device is not None else None
     transient: ev.TransientSender | None = None

@@ -21,12 +21,15 @@ from fogar_gateway.services.reconnection import (
     reconnect_with_backoff,
     traceback_no_message,
 )
-from fogar_gateway.services.teardown import Teardown
+from fogar_gateway.services.teardown import Teardown, retrieve_outcome
 
 logger = logging.getLogger(__name__)
 
 # La conversación se está eliminando (o ya no existe): escribir en su clave la crearía vacía.
 CONVERSATION_DELETING = "conversation_deleting"
+# Lo que un `sessions.patch` ya enviado sigue contando como en vuelo aunque nadie lo espere.
+# shortcut: pasado esto, uno tan lento podría recrear una sesión purgada; si se ve, purgar otra vez.
+_LATE_PATCH_S = 240.0
 
 
 def _log_task_failure(task: asyncio.Task) -> None:
@@ -165,9 +168,20 @@ class ReconnectingOpenClawClient:
             raise OrchestratorRequestError(ORCHESTRATOR_UNAVAILABLE_ERROR, sent=False)
         if method != "sessions.patch":
             return await self._client.request(method, params, timeout)
-        try:
+
+        async def write() -> dict:
             with self._write(str(params.get("key"))):
-                return await self._client.request(method, params, timeout)
+                return await self._client.request(method, params, _LATE_PATCH_S)
+
+        # Aparte de quien la pide: aunque deje de esperar, cuenta hasta su respuesta o la caída.
+        patch = asyncio.create_task(write(), name="sessions-patch")
+        patch.add_done_callback(retrieve_outcome)
+        try:
+            return await asyncio.wait_for(asyncio.shield(patch), timeout)
+        except TimeoutError:
+            raise OrchestratorRequestError(ORCHESTRATOR_UNAVAILABLE_ERROR, timed_out=True) from None
+        except OrchestratorRequestError:
+            raise
         except OrchestratorError as e:
             raise OrchestratorRequestError(str(e), sent=False) from None
 

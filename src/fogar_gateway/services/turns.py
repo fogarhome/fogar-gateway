@@ -714,7 +714,7 @@ class TurnController:
 
         Síncrono a propósito: claim_conversation lo llama justo antes de encolar `ready`, y un
         await aquí dejaría que un turn_start del canal saliera antes que `ready`."""
-        if self._closing or self._channel is not None:
+        if self._closing or self._channel is not None or self._conversation.sealed:
             return
         self._claimed = True  # antes de subscribe: su on_turn_start lo mira
         conversation = self._conversation.current

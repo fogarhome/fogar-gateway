@@ -161,6 +161,10 @@ class ConversationIndex:
         self.sealed.discard(session_key)
         self._changed()
 
+    def unfinished(self) -> list[Conversation]:
+        """Las cerradas cuya fila sigue: borrados en curso o a medias."""
+        return [c for c in self._by_key.values() if c.session_key in self.sealed]
+
     def remove(self, session_key: str) -> None:
         self._by_key.pop(session_key, None)
 
@@ -349,22 +353,26 @@ class ConversationService:
             s.commit()
         return bool(changed)
 
-    async def set_deleting(self, conversation_id: str, deleting: bool) -> None:
-        """Que un reinicio no la reabra a medias. Suelta también su día: la siguiente del día es otra."""
-        values: dict[str, Any] = (
-            {"deleting_at": datetime.now(UTC), "day": None} if deleting else {"deleting_at": None}
-        )
+    async def set_deleting(self, conversation: Conversation, deleting: bool) -> None:
+        """Que un reinicio no la reabra a medias. Suelta también su día (la siguiente del día es
+        otra); al desmarcarla lo recupera si nadie lo ha cogido."""
 
-        def write() -> None:
+        def write(at: datetime | None, day: date | None) -> None:
             with Session(self._get_engine()) as s:
                 s.execute(
                     update(ConversationRecord)
-                    .where(col(ConversationRecord.id) == conversation_id)
-                    .values(**values)
+                    .where(col(ConversationRecord.id) == conversation.id)
+                    .values(deleting_at=at, day=day)
                 )
                 s.commit()
 
-        await asyncio.to_thread(write)
+        if deleting:
+            await asyncio.to_thread(write, datetime.now(UTC), None)
+            return
+        try:
+            await asyncio.to_thread(write, None, conversation.day)
+        except IntegrityError:
+            await asyncio.to_thread(write, None, None)
 
     async def delete(self, conversation: Conversation) -> None:
         """Borra la fila. Lo programado desde ella sigue sin conversación (`ON DELETE SET NULL`) y
