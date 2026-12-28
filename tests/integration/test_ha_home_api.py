@@ -7,8 +7,9 @@ from types import SimpleNamespace
 import pytest
 
 from fogar_gateway.api import ha_home_routes
-from fogar_gateway.api.deps import Machine
-from fogar_gateway.services import events as ev
+from fogar_gateway.api.deps import Caller, Machine
+from fogar_gateway.models.schemas import Client
+from fogar_gateway.services.ha import home as home_mod
 from fogar_gateway.services.ha.home import HomeAssistantHome
 from tests.fakes.fake_ha import FakeHa
 from tests.integration.conftest import ADMIN_TOKEN
@@ -136,9 +137,9 @@ async def home():
 
 
 async def test_stream_starts_with_status_and_snapshot(home, monkeypatch):
-    monkeypatch.setattr(ev, "STREAM_MAX_S", 0.1)
+    monkeypatch.setattr(ha_home_routes, "HA_STREAM_MAX_S", 0.1)
     await _open_ready(home)
-    resp = await ha_home_routes.get_stream(_request(home), Machine())
+    resp = await ha_home_routes.get_stream(_request(home), Machine(), None)
     assert resp.media_type == "text/event-stream"
     assert resp.headers["cache-control"] == "no-cache"
     chunks = [c async for c in resp.body_iterator]
@@ -151,17 +152,17 @@ async def test_stream_starts_with_status_and_snapshot(home, monkeypatch):
 
 
 async def test_stream_without_copy_sends_only_status(home, monkeypatch):
-    monkeypatch.setattr(ev, "STREAM_MAX_S", 0.05)
-    resp = await ha_home_routes.get_stream(_request(home), Machine())
+    monkeypatch.setattr(ha_home_routes, "HA_STREAM_MAX_S", 0.05)
+    resp = await ha_home_routes.get_stream(_request(home), Machine(), None)
     events = _events([c async for c in resp.body_iterator])
     assert [e["type"] for e in events] == ["status"]
     assert events[0]["status"] == "disconnected"
 
 
 async def test_stream_forwards_state(home, monkeypatch):
-    monkeypatch.setattr(ev, "STREAM_MAX_S", 0.5)
+    monkeypatch.setattr(ha_home_routes, "HA_STREAM_MAX_S", 0.5)
     fake = await _open_ready(home)
-    resp = await ha_home_routes.get_stream(_request(home), Machine())
+    resp = await ha_home_routes.get_stream(_request(home), Machine(), None)
     stream = resp.body_iterator
     await anext(stream)  # retry
     await anext(stream)  # status
@@ -204,14 +205,14 @@ async def test_exposed_only_listener_skips_unexposed_entities(home):
 def _drain(listener) -> list[dict]:
     out = []
     while not listener.queue.empty():
-        out.append(listener.queue.get_nowait())
+        out.append(listener.queue.get_nowait()[1])
     return out
 
 
 async def test_stream_reports_disconnect(home, monkeypatch):
-    monkeypatch.setattr(ev, "STREAM_MAX_S", 0.5)
+    monkeypatch.setattr(ha_home_routes, "HA_STREAM_MAX_S", 0.5)
     fake = await _open_ready(home)
-    resp = await ha_home_routes.get_stream(_request(home), Machine())
+    resp = await ha_home_routes.get_stream(_request(home), Machine(), None)
     stream = resp.body_iterator
     for _ in range(3):
         await anext(stream)
@@ -222,8 +223,8 @@ async def test_stream_reports_disconnect(home, monkeypatch):
 
 
 async def test_stream_closes_when_the_listener_overflows(home, monkeypatch):
-    monkeypatch.setattr(ev, "STREAM_MAX_S", 5.0)
-    resp = await ha_home_routes.get_stream(_request(home), Machine())
+    monkeypatch.setattr(ha_home_routes, "HA_STREAM_MAX_S", 5.0)
+    resp = await ha_home_routes.get_stream(_request(home), Machine(), None)
     stream = resp.body_iterator
     await anext(stream)
     await anext(stream)
@@ -236,3 +237,109 @@ async def test_stream_closes_when_the_listener_overflows(home, monkeypatch):
 
 async def _collect(stream) -> list:
     return [c async for c in stream]
+
+
+# Reanudar con `Last-Event-ID`: solo lo perdido; si no se puede, la foto entera.
+
+
+def _ids_and_events(chunks: list[str]) -> list[tuple[int | None, dict]]:
+    out = []
+    for c in chunks:
+        event_id = None
+        for line in c.splitlines():
+            if line.startswith("id: "):
+                event_id = int(line[len("id: ") :])
+            elif line.startswith("data: "):
+                out.append((event_id, json.loads(line[len("data: ") :])))
+    return out
+
+
+def _state(value: str, minute: int) -> dict:
+    ts = f"2026-11-30T12:{minute:02d}:00+00:00"
+    return {"state": value, "attributes": {}, "last_changed": ts, "last_updated": ts}
+
+
+async def _open(home: HomeAssistantHome, last_id: int | None, principal=None) -> list:
+    resp = await ha_home_routes.get_stream(
+        _request(home), principal or Machine(), None if last_id is None else str(last_id)
+    )
+    return _ids_and_events([c async for c in resp.body_iterator])
+
+
+async def test_resume_sends_only_what_was_missed(home, monkeypatch):
+    monkeypatch.setattr(ha_home_routes, "HA_STREAM_MAX_S", 0.05)
+    fake = await _open_ready(home)
+    first = await _open(home, None)
+    assert [e["type"] for _, e in first] == ["status", "snapshot"]
+    assert first[0][0] is None  # `status` no es un punto de reanudación
+    snap_id = first[1][0]
+    assert snap_id == home.last_id
+    fake.emit_state("light.lampara", _state("off", 1))
+    fake.emit_state("sensor.temperatura", _state("21", 2))
+    again = await _open(home, snap_id)
+    assert [e["type"] for _, e in again] == ["status", "state", "state"]
+    assert [e["entity_id"] for _, e in again[1:]] == ["light.lampara", "sensor.temperatura"]
+    assert [i for i, _ in again[1:]] == [snap_id + 1, snap_id + 2]
+    # Al día: solo `status`; y quien solo ve lo expuesto no recibe la entidad no expuesta.
+    assert [e["type"] for _, e in await _open(home, home.last_id)] == ["status"]
+    limited = home.listen(exposed_only=True)
+    assert [e["entity_id"] for _, e in home.replay(limited, snap_id)] == ["light.lampara"]
+    limited.close()
+
+
+async def test_resume_falls_back_to_the_whole_copy(home, monkeypatch):
+    monkeypatch.setattr(ha_home_routes, "HA_STREAM_MAX_S", 0.05)
+    fake = await _open_ready(home)
+    before = home.last_id
+    home._emit_snapshot()  # una lista cambió: lo de antes ya no se puede reenviar
+    after = home.last_id
+    for last_id in (before, after + 1, before - 10**9, "basura"):
+        events = await _open(home, last_id)
+        assert [e["type"] for _, e in events] == ["status", "snapshot"], last_id
+        assert events[1][0] == home.last_id
+    # El historial es acotado: lo que se salió obliga a la foto; lo reciente se reanuda.
+    for i in range(home_mod.HISTORY_MAX + 5):
+        fake.emit_state("light.lampara", _state(str(i), i % 60))
+    assert [e["type"] for _, e in await _open(home, after)] == ["status", "snapshot"]
+    recent = home.last_id - 3
+    assert [e["type"] for _, e in await _open(home, recent)] == ["status", "state", "state", "state"]
+
+
+async def test_a_cut_device_gets_the_whole_copy(home, monkeypatch):
+    monkeypatch.setattr(ha_home_routes, "HA_STREAM_MAX_S", 0.05)
+
+    async def same(*_):
+        return True
+
+    monkeypatch.setattr(ha_home_routes, "_same_view", same)
+    await _open_ready(home)
+    tele = Caller(Client(id="tele", key_hash="h", is_active=True, scopes=frozenset({"home:read"})))
+    last = home.last_id
+    assert [e["type"] for _, e in await _open(home, last, tele)] == ["status"]
+    home.close_client("tele")  # sus permisos cambiaron mientras no estaba conectado
+    assert [e["type"] for _, e in await _open(home, last, tele)] == ["status", "snapshot"]
+    other = Caller(Client(id="movil", key_hash="h2", is_active=True, scopes=frozenset({"home:read"})))
+    assert [e["type"] for _, e in await _open(home, last, other)] == ["status"]
+
+
+async def test_a_view_that_changed_before_listening_ends_the_stream(home, monkeypatch):
+    async def changed(*_):
+        return False
+
+    monkeypatch.setattr(ha_home_routes, "_same_view", changed)
+    await _open_ready(home)
+    tele = Caller(Client(id="tele", key_hash="h", is_active=True, scopes=frozenset({"home:read"})))
+    resp = await ha_home_routes.get_stream(_request(home), tele, None)
+    assert [c async for c in resp.body_iterator] == ["retry: 1000\n\n"]  # reconecta con lo de ahora
+    assert home._listeners == set()
+
+
+async def test_controls_changed_reaches_everyone_and_is_replayed(home):
+    await _open_ready(home)
+    last = home.last_id
+    limited, full = home.listen(exposed_only=True), home.listen()
+    home.controls_changed()
+    assert _drain(limited) == _drain(full) == [{"type": "controls"}]
+    assert [e for _, e in home.replay(limited, last)] == [{"type": "controls"}]
+    limited.close()
+    full.close()

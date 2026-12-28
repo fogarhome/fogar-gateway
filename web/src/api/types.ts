@@ -558,6 +558,8 @@ export interface HaEntity {
   exposed: boolean | null
   hidden: boolean
   entity_category: string | null
+  platform?: string | null
+  registry_id?: string | null
 }
 
 export interface HaSnapshot {
@@ -579,7 +581,12 @@ export interface HaStateEvent {
   removed?: boolean
 }
 
-export type HaStreamEvent = HaSummary | HaSnapshot | HaStateEvent
+/** El ajuste de una entidad cambió: lo que dicen `/home/ha/controls` y `/home/ha/policies` puede ser otro. */
+export interface HaControlsEvent {
+  type: 'controls'
+}
+
+export type HaStreamEvent = HaSummary | HaSnapshot | HaStateEvent | HaControlsEvent
 
 // Control de la casa (#464): src/fogar_gateway/api/ha_control_routes.py.
 export type HaDecision = 'allow' | 'confirm' | 'deny'

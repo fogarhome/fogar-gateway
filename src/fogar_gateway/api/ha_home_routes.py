@@ -8,26 +8,35 @@ tiene que verla); actuar sobre ella es de `ha_control_routes.py`.
 - `GET /home/ha`: estado y recuentos (siempre 200).
 - `GET /home/ha/home`: la casa entera; 503 `ha_unavailable` si la copia no está `ready`.
 - `GET /home/ha/stream` (SSE): `status`, luego `snapshot` si está lista, y después lo que cambie.
-  Dura como mucho `STREAM_MAX_S` (`retry: 1000`: el navegador reconecta y recibe otra foto).
+  Dura como mucho `HA_STREAM_MAX_S`; al reconectar con `Last-Event-ID` recibe solo lo perdido si
+  sigue en el historial de la copia, y si no, otra foto.
 """
 
 import asyncio
 import time
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from fogar_gateway.api.deps import (
     Caller,
     Principal,
+    caller_of,
     current_principal,
     gate,
     require_any_scope,
 )
+from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
 from fogar_gateway.core.streaming import ClosingStreamingResponse
 from fogar_gateway.services import events as ev
+from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.ha.policy import actor_kind
 from fogar_gateway.services.scopes import HOME_CONTROL, HOME_READ
+
+# Un stream largo: reabrirlo ya no reenvía la casa (se reanuda con `Last-Event-ID`), el apagado no
+# lo espera (`core/server_exit` lo corta) y un cambio de permisos o de política lo corta al momento
+# (`close_client`, `cut_listeners`); el plazo solo acota cuánto vive una autorización sin releerse.
+HA_STREAM_MAX_S = 600.0
 
 router = APIRouter(
     prefix="/home/ha",
@@ -61,34 +70,63 @@ async def get_home(request: Request, principal: Principal = Depends(current_prin
     return snapshot
 
 
+def _last_id(value: str | None) -> int | None:
+    try:
+        return int(value.strip()) if value is not None else None
+    except ValueError:
+        return None  # basura: foto entera
+
+
+async def _same_view(principal: Principal, exposed_only: bool) -> bool:
+    """Lo que ve sigue siendo lo que se decidió al autenticar: un cambio de permisos entre esa
+    lectura y `listen()` no encontró oyente que cortar (como `_still` de `/events`)."""
+    if not isinstance(principal, Caller):
+        return True  # la máquina: nada suyo cambia sin reiniciar
+    try:
+        client, _ = await db_client.revalidate(principal.device.key_hash)
+        fresh = await caller_of(client)
+    except (ClientNotFound, ClientInactive, ValueError, HTTPException):
+        return False
+    return bool({HOME_READ, HOME_CONTROL} & client.scopes) and _exposed_only(fresh) == exposed_only
+
+
 @router.get("/stream")
 async def get_stream(
-    request: Request, principal: Principal = Depends(current_principal)
+    request: Request,
+    principal: Principal = Depends(current_principal),
+    last_event_id: str | None = Header(default=None),
 ) -> StreamingResponse:
     home = request.app.state.ha_home
     exposed_only = _exposed_only(principal)
+    resume = _last_id(last_event_id)
 
     async def stream():
-        # Oyente registrado antes de leer el estado: nada se pierde entre la foto inicial y la
-        # cola. Entre `listen()` y las lecturas hay un `yield`, así que un cambio de ese hueco
-        # puede llegar en la foto y otra vez como evento: repetido e inofensivo.
+        # Sin await entre `listen()` y las lecturas: lo perdido, o la foto con el id de su último
+        # evento, enlaza con la cola sin huecos ni repetidos.
         listener = home.listen(
             exposed_only, principal.device.id if isinstance(principal, Caller) else None
         )
         try:
+            status = ev.sse({"type": "status", **home.summary()})  # sin id: no es un punto de reanudación
+            head = home.replay(listener, resume)
+            if head is None:
+                snapshot = home.snapshot(exposed_only)
+                head = [] if snapshot is None else [(home.last_id, {"type": "snapshot", **snapshot})]
+            if not await _same_view(principal, exposed_only):
+                yield "retry: 1000\n\n"  # reconecta y se autentica con lo de ahora
+                return
             yield "retry: 1000\n\n"
-            yield ev.sse({"type": "status", **home.summary()})
-            snapshot = home.snapshot(exposed_only)
-            if snapshot is not None:
-                yield ev.sse({"type": "snapshot", **snapshot})
-            deadline = time.monotonic() + ev.STREAM_MAX_S
+            yield status
+            for event_id, event in head:
+                yield ev.sse(event, event_id)
+            deadline = time.monotonic() + HA_STREAM_MAX_S
             while (left := deadline - time.monotonic()) > 0:
-                # Lector lento (reconecta y recibe otra foto) o cortado por el gateway: el aparato
-                # se retiró, se desactivó o cambió de permisos.
+                # Lector lento (reconecta y reanuda) o cortado por el gateway: el aparato se
+                # retiró, se desactivó o cambió de permisos (reconecta y recibe la foto entera).
                 if listener.overflowed or listener.closed:
                     return
                 try:
-                    event = await asyncio.wait_for(
+                    event_id, event = await asyncio.wait_for(
                         listener.queue.get(), timeout=min(left, ev.KEEPALIVE_S)
                     )
                 except TimeoutError:
@@ -96,7 +134,7 @@ async def get_stream(
                     continue
                 if listener.closed:
                     return
-                yield ev.sse(event)
+                yield ev.sse(event, event_id)
         finally:
             listener.close()
 
