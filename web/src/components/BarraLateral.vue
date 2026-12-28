@@ -50,6 +50,7 @@ const secciones = computed<{ to: string; texto: string; icono: IconoNombre; cuen
       permiso: 'devices' as const,
     },
     { to: '/personas', texto: 'Personas', icono: 'personas' as const, cuenta: null, activa: route.path.startsWith('/personas'), permiso: 'people' as const },
+    { to: '/agentes', texto: 'Agentes', icono: 'agentes' as const, cuenta: null, activa: route.path.startsWith('/agentes'), permiso: 'agents' as const },
     {
       to: '/dispositivos',
       texto: 'Mis dispositivos',
@@ -72,7 +73,7 @@ const secciones = computed<{ to: string; texto: string; icono: IconoNombre; cuen
 })
 
 // En el móvil caben cuatro abajo; si hay más, las que sobran van al menú de la cabecera, empezando por estas.
-const EN_MENU = ['/ajustes', '/vocabulario', '/dispositivos', '/personas', '/casa']
+const EN_MENU = ['/ajustes', '/vocabulario', '/dispositivos', '/agentes', '/personas', '/casa']
 const inferior = computed(() => {
   const fuera = EN_MENU.filter((to) => secciones.value.some((s) => s.to === to)).slice(0, Math.max(0, secciones.value.length - 4))
   return secciones.value.filter((s) => !fuera.includes(s.to))

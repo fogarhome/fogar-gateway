@@ -435,6 +435,43 @@ export interface OwnAgent {
   model: string | null
 }
 
+/** Lo que un agente creado por Fogar puede usar; siempre al menos uno. */
+export type ToolGroup = 'web' | 'home' | 'tv' | 'reminders'
+
+/** Crear uno propio: sin `id`, el usuario de su persona; sin `model`, el de OpenClaw por defecto. */
+export interface OwnAgentInput {
+  id?: string
+  name?: string
+  model?: string | null
+  tools?: ToolGroup[]
+}
+
+export interface AgentState {
+  id: string
+  state: 'pending' | 'ready'
+  reason: string | null
+}
+
+/** Un agente de OpenClaw visto desde Fogar (`GET /home/agents`). */
+export interface AgentRow extends Omit<AgentExecution, 'agent'> {
+  id: string
+  name: string | null
+  /** El de OpenClaw por defecto. */
+  default: boolean
+  model: string | null
+  /** `unmanaged`: no lo creó Fogar y solo se enseña. */
+  kind: 'own' | 'common' | 'unmanaged'
+  /** De quién es; `null` también si su persona ya no está. */
+  user_id: string | null
+  state: 'pending' | 'ready' | null
+  reason: string | null
+  tools: ToolGroup[] | null
+  /** Quién puede usarlo ahora mismo: nadie mientras no está listo. */
+  people: string[]
+  /** Los aparatos de la casa pueden usarlo ahora mismo. */
+  household: boolean
+}
+
 export interface AgentModels {
   default: string | null
   models: string[]
@@ -461,7 +498,7 @@ export interface UserInput {
   agent?: string | null
   /** Al dar de alta, esto (`null` son todos) o `own_agent`. */
   allowed_agents?: string[] | null
-  own_agent?: { id?: string; model?: string | null }
+  own_agent?: OwnAgentInput
   is_active?: boolean
 }
 
