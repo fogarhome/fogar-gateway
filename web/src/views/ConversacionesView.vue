@@ -99,6 +99,7 @@ const opciones = computed(() => {
 function textoError(e: unknown): string {
   if (e instanceof ApiError) {
     if (e.kind === 'unauthorized') return 'Tu sesión ya no vale: vuelve a entrar.'
+    if (e.message === 'agent_not_ready') return 'Ese agente se está preparando. Vuelve a intentarlo en un momento.'
     if (e.message === 'agent_not_permitted') return 'Ese agente no está permitido para este navegador (sus agentes permitidos, en Clientes).'
     if (e.message === 'agent_not_available') return 'OpenClaw no tiene ese agente ahora.'
   }

@@ -435,6 +435,43 @@ export interface OwnAgent {
   model: string | null
 }
 
+/** Lo que un agente creado por Fogar puede usar; siempre al menos uno. */
+export type ToolGroup = 'web' | 'home' | 'tv' | 'reminders'
+
+/** Crear uno propio: sin `id`, el usuario de su persona; sin `model`, el de OpenClaw por defecto. */
+export interface OwnAgentInput {
+  id?: string
+  name?: string
+  model?: string | null
+  tools?: ToolGroup[]
+}
+
+export interface AgentState {
+  id: string
+  state: 'pending' | 'ready'
+  reason: string | null
+}
+
+/** Un agente de OpenClaw visto desde Fogar (`GET /home/agents`). */
+export interface AgentRow extends Omit<AgentExecution, 'agent'> {
+  id: string
+  name: string | null
+  /** El de OpenClaw por defecto. */
+  default: boolean
+  model: string | null
+  /** `unmanaged`: no lo creó Fogar y solo se enseña. */
+  kind: 'own' | 'common' | 'unmanaged'
+  /** De quién es; `null` también si su persona ya no está. */
+  user_id: string | null
+  state: 'pending' | 'ready' | null
+  reason: string | null
+  tools: ToolGroup[] | null
+  /** Quién puede usarlo ahora mismo: nadie mientras no está listo. */
+  people: string[]
+  /** Los aparatos de la casa pueden usarlo ahora mismo. */
+  household: boolean
+}
+
 export interface AgentModels {
   default: string | null
   models: string[]
@@ -461,7 +498,7 @@ export interface UserInput {
   agent?: string | null
   /** Al dar de alta, esto (`null` son todos) o `own_agent`. */
   allowed_agents?: string[] | null
-  own_agent?: { id?: string; model?: string | null }
+  own_agent?: OwnAgentInput
   is_active?: boolean
 }
 
@@ -559,6 +596,7 @@ export interface HaEntity {
   hidden: boolean
   entity_category: string | null
   platform?: string | null
+  /** El id interno de HA: no cambia al renombrarla. */
   registry_id?: string | null
 }
 
@@ -596,7 +634,7 @@ export interface HaControl {
   action: string
   level: 'everyday' | 'delicate'
   decision: HaDecision
-  /** Solo con `deny`: `not_exposed`, `delicate_requires_admin`, `entity_blocked`, `policy_error`, `missing_scope`. */
+  /** Solo con `deny`: `not_exposed`, `delicate_requires_admin`, `entity_blocked`, `house_rule`, `policy_error`, `missing_scope`. */
   reason: string | null
 }
 
@@ -640,6 +678,31 @@ export interface HaActionRow {
   actor: HaActor
   device: { id: string; name: string } | null
   user: { id: string; name: string } | null
+}
+
+/** Una regla de la casa (`/home/ha/rules`): de una persona o de un rol, sobre qué, y si puede o no. */
+export interface HaRule {
+  id: string
+  user_id: string | null
+  role: string | null
+  target: 'entity' | 'device' | 'area_domain' | 'area' | 'domain' | 'all'
+  entity_id: string | null
+  registry_id: string | null
+  device_id: string | null
+  area_id: string | null
+  domain: string | null
+  effect: 'allow' | 'deny'
+}
+export type HaRuleInput = Pick<HaRule, 'target' | 'effect'> & Partial<Pick<HaRule, 'user_id' | 'role' | 'entity_id' | 'area_id' | 'domain'>>
+
+/** `GET /home/ha/rules/reach`: qué puede tocar hoy una persona o un rol, con todo contado. */
+export interface HaReach {
+  can: string[]
+  cannot: string[]
+  /** Tiene alguna prohibición: tampoco escenas, grupos ni enchufes. */
+  restricted: boolean
+  /** Sus reglas le dejan escribir en las conversaciones del hogar. */
+  speaks: boolean
 }
 
 /** Lo que pide un control: la acción y sus parámetros. */

@@ -4,6 +4,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
 from fogar_gateway.core.session_key import AGENT_ID_PATTERN
+from fogar_gateway.services.ha.rules import HouseRules
 
 # Modos de salida conocidos. Compartido por el handshake WS y la API admin (#122).
 OutputMode = Literal["audio", "text", "status"]
@@ -28,6 +29,8 @@ class Client(BaseModel):
     agents: frozenset[str] | None = None
     # Las acciones que le permite el rol propio de su persona (`Actor.actions`). None = rol de serie.
     actions: frozenset[str] | None = None
+    # Las reglas de la casa de su persona, o las de un miembro si es del hogar. None = ninguna.
+    rules: HouseRules | None = None
 
     model_config = ConfigDict(extra="allow")
 
@@ -51,6 +54,8 @@ class ClientConfig(BaseModel):
     # Los agentes propios de otras personas (`services/personal_agents.py`): ninguno vale, tampoco
     # con `allowed_agents` a None (todos).
     denied_agents: frozenset[str] = frozenset()
+    # De los que no puede usar, los que podrá en cuanto Fogar acabe de comprobar (el suyo o ese): el rechazo dice «vuelve».
+    waiting_agents: frozenset[str] = frozenset()
 
     model_config = ConfigDict(extra="allow")
 

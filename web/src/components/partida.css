@@ -1,0 +1,109 @@
+/* Una lista a la izquierda y la ficha de lo elegido a la derecha (Personas, Agentes). */
+.partida {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+.titulo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+.texto {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.acciones {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.dos {
+  display: grid;
+  grid-template-columns: minmax(260px, 380px) minmax(0, 1fr);
+  gap: 48px;
+  align-items: start;
+}
+.lista {
+  display: flex;
+  flex-direction: column;
+  gap: 26px;
+}
+h2 {
+  margin: 0;
+  font: inherit;
+}
+.lista ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.entrada {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 52px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: var(--radio-nodo);
+  background: none;
+  color: var(--hueso);
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.entrada b {
+  font-weight: 500;
+}
+.lista small {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--hueso-tenue);
+}
+@media (hover: hover) {
+  .entrada:hover {
+    background: rgb(236 230 220 / 0.04);
+  }
+}
+.lista [aria-current='true'] {
+  background: var(--piedra-alta);
+}
+.vacio {
+  padding: 8px 12px;
+  font-size: 13px;
+  color: var(--hueso-tenue);
+}
+.detalle {
+  min-width: 0;
+}
+.volver {
+  display: none;
+}
+@media (max-width: 1000px) {
+  .dos {
+    grid-template-columns: 260px minmax(0, 1fr);
+    gap: 28px;
+  }
+}
+/* Estrecho: o la lista o la ficha. */
+@media (max-width: 760px) {
+  .dos {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .partida.viendo :is(.titulo, .lista),
+  .partida:not(.viendo) .detalle {
+    display: none;
+  }
+  .volver {
+    display: inline-flex;
+    margin-bottom: 20px;
+  }
+  .acciones > * {
+    flex: 1;
+  }
+}

@@ -124,6 +124,9 @@ def authorize(actor: Actor, action: Action, resource: Resource | None = None) ->
         admin_scope and _granted(actor, role, HA_ENTITY_ACT_DELICATE, HA_ENTITY_ACT_DELICATE.level)
     ):
         return decision("deny", "not_exposed")
+    # Antes que el rol: lo prohibido no se arregla pidiendo permiso ni confirmando.
+    if resource is not None and resource.ruled_out and not system:
+        return decision("deny", "house_rule")
     if not _granted(actor, role, action, level):
         return decision("deny", "insufficient_role")
     if _rank(level) <= _rank("operate"):
@@ -144,7 +147,10 @@ def authorize(actor: Actor, action: Action, resource: Resource | None = None) ->
 def speaks_for_home(actor: Actor) -> bool:
     """¿Puede hablar en una conversación del hogar? Allí el agente actúa como un miembro, también
     cuando ya no se sabe quién lo pidió (una tarea programada) o cuando el mensaje se suma al turno de
-    otro: quien no puede tocar la casa la lee, pero no escribe."""
+    otro: quien no puede tocar la casa, o tiene en ella más prohibiciones que un miembro, la lee pero no
+    escribe."""
+    if actor.rules is not None and not actor.rules.speaks:
+        return False
     return actor.actions is None or {"ha.home.read", "ha.entity.act"} <= actor.actions
 
 
@@ -194,7 +200,7 @@ def device_actor(device: Client, channel: Channel, trace_id: str) -> Actor:
     kind: ActorKind = "person" if device.user_id is not None else "unknown"
     return Actor(
         kind, MEMBER, device.home_id, device.user_id, device.id, device.scopes, channel, trace_id,
-        agents=device.agents, actions=device.actions,
+        agents=device.agents, actions=device.actions, rules=device.rules,
     )
 
 
@@ -220,9 +226,9 @@ def actor_from_principal(
         return Actor(
             "person", role if role in _ROLES else MEMBER,  # type: ignore[arg-type]
             device.home_id, device.user_id, device.id, device.scopes, channel, trace_id,
-            agents=device.agents, actions=device.actions,
+            agents=device.agents, actions=device.actions, rules=device.rules,
         )
     return Actor(
         "unknown", MEMBER, device.home_id, None, device.id, device.scopes, channel, trace_id,
-        agents=device.agents, actions=device.actions,
+        agents=device.agents, actions=device.actions, rules=device.rules,
     )

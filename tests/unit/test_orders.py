@@ -504,7 +504,7 @@ async def test_without_access_it_pauses_and_nothing_is_sent(service, orders, age
 
 async def test_an_agent_not_ready_yet_waits_instead_of_pausing(service, orders, agent, db, clock, monkeypatch):  # noqa: F811
     waiting = [True]
-    monkeypatch.setattr(od, "_agent_waiting", lambda user_id: waiting[0])
+    monkeypatch.setattr(od, "_agent_waiting", lambda user_id, agent: waiting[0])
     row = await _order(service, in_s=None, every_h=1)
     with Session(db) as s:
         _agents(s)
@@ -522,7 +522,7 @@ async def test_an_agent_not_ready_yet_waits_instead_of_pausing(service, orders, 
 
 
 async def test_agents_not_ready_do_not_take_the_place_of_others(service, orders, agent, db, clock, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(od, "_agent_waiting", lambda user_id: user_id == "ana")
+    monkeypatch.setattr(od, "_agent_waiting", lambda user_id, agent: user_id == "ana")
     for key in ("k1", "k2"):
         await _order(service, key=key, in_s=30)
     await _order(service, key="k3", owner="bea", client="bea-mac")

@@ -1,5 +1,5 @@
-"""Crea en OpenClaw, ya cerrado, el agente propio de cada persona, comprueba que lo está y vigila que
-siga así. También los tres ajustes de todo OpenClaw que separan a los agentes entre sí.
+"""Crea en OpenClaw, ya cerrados, los agentes de Fogar (el propio de cada persona y los comunes),
+comprueba que lo están y vigila que sigan así. También los tres ajustes de todo OpenClaw que separan a los agentes entre sí.
 
 Un agente es `ready` solo comprobado. Nunca adopta uno ajeno ni vuelve a cerrar solo el que alguien
 abrió: lo dice (`reason`) y espera a que una persona lo pida (`retry`)."""
@@ -11,17 +11,21 @@ from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple
 from uuid import uuid4
 
-from sqlmodel import Session, col, select, update
+from sqlmodel import Session, col, or_, select, update
 
 from fogar_gateway.db.database import get_engine
 from fogar_gateway.db.models import PersonalAgentRecord, UserRecord
 from fogar_gateway.services.audit import AuditUnavailable, audit, audit_required
 from fogar_gateway.services.authz import Actor, Decision
 from fogar_gateway.services.openclaw import closed_agents
-from fogar_gateway.services.openclaw.client import OrchestratorRequestError, check_session_key
+from fogar_gateway.services.openclaw.client import (
+    ORCHESTRATOR_UNAVAILABLE_ERROR,
+    OrchestratorRequestError,
+    check_session_key,
+)
 from fogar_gateway.services.openclaw.execution import execution
 from fogar_gateway.services.openclaw.failures import ORCHESTRATOR_ERROR
-from fogar_gateway.services.personal_agents import NAME_TAKEN, NO_ADMIN, PENDING, READY
+from fogar_gateway.services.personal_agents import NAME_TAKEN, NO_ADMIN, PENDING, READY, groups_of
 from fogar_gateway.services.reconnection import describe_error
 
 logger = logging.getLogger(__name__)
@@ -50,6 +54,14 @@ class UnknownModel(Exception):
     """OpenClaw no usa ese modelo."""
 
 
+class NoAdmin(Exception):
+    """OpenClaw no deja a Fogar cambiar su configuración."""
+
+
+class NotReady(Exception):
+    """El agente no está ahora mismo como Fogar lo dejó: no se le cambia nada."""
+
+
 class _Stop(Exception):
     """No se puede seguir sin una persona. `reason`: el código que verá."""
 
@@ -70,9 +82,10 @@ class _Config(NamedTuple):
 
 
 class AgentSetup:
-    def __init__(self, openclaw: Any, on_change: Callable[[str], Awaitable[None]]) -> None:
+    def __init__(self, openclaw: Any, on_change: Callable[[str | None], Awaitable[None]]) -> None:
         self._openclaw = openclaw
-        self._on_change = on_change  # la persona cuyo agente pasó a estar listo o dejó de estarlo
+        # La persona cuyo agente pasó a estar listo o dejó de estarlo; None = uno común, a todos.
+        self._on_change = on_change
         self._wake = asyncio.Event()
         self._writing = asyncio.Lock()  # una escritura de Fogar en OpenClaw cada vez
         self._close: set[str] = set()  # los que una persona pidió volver a cerrar
@@ -99,6 +112,37 @@ class AgentSetup:
     async def models(self) -> dict[str, Any]:
         config = (await self._read()).config
         return {"default": closed_agents.default_model(config), "models": closed_agents.models(config)}
+
+    async def agents(self) -> tuple[dict, str | None, list[str]]:
+        """La configuración de OpenClaw, su agente por defecto y todos los que tiene."""
+        config = (await self._read()).config
+        roster = await self._roster()
+        return config, self._openclaw.gateway_info.default_agent_id, roster
+
+    async def edit(self, row: PersonalAgentRecord, change: dict[str, str]) -> None:
+        """Pone su nombre o su modelo en OpenClaw, sin parar a nadie. Vacío: solo mira que se le puede
+        cambiar algo. `NotReady` si no es el nuestro o no está cerrado; `UnknownModel`."""
+        if not self._admin():
+            if self._openclaw.gateway_info is None:
+                raise OrchestratorRequestError(ORCHESTRATOR_UNAVAILABLE_ERROR)
+            raise NoAdmin
+        async with self._writing:
+            for _ in range(_TRIES):
+                read = await self._read()
+                entry = closed_agents.entries(read.config).get(row.agent_id)
+                if entry is None or entry.get("workspace") != row.workspace or not _is_closed(read.config, row, entry):
+                    raise NotReady
+                now = {"name": entry.get("name"), "model": closed_agents.model_id(entry.get("model"))}
+                if all(now[k] == v for k, v in change.items()):
+                    return
+                if "model" in change and change["model"] not in closed_agents.models(read.config):
+                    raise UnknownModel
+                try:
+                    await self._patch(closed_agents.edit_patch(row.agent_id, change, read.hash))
+                except OrchestratorRequestError as e:
+                    if (await self._read()).hash == read.hash:
+                        raise e
+        raise OrchestratorRequestError(ORCHESTRATOR_ERROR)
 
     def close(self, agent_id: str) -> None:
         """Una persona pide volver a intentarlo: si está abierto, se cierra. Antes de quitar `reason`, o una
@@ -144,7 +188,7 @@ class AgentSetup:
     async def step(self) -> bool:
         """Una pasada por todos. True si alguno sigue a medias y hay que volver a probar."""
         unfinished = False
-        for row in await asyncio.to_thread(_owned):
+        for row in await asyncio.to_thread(_managed):
             try:
                 if row.state == READY:
                     await self._watch(row)
@@ -172,7 +216,7 @@ class AgentSetup:
             raise _Stop(AGENT_MISSING)
         if entry.get("workspace") != row.workspace:
             raise _Stop(WORKSPACE_CHANGED)
-        if not _is_closed(read.config, row.agent_id, entry):
+        if not _is_closed(read.config, row, entry):
             raise _Stop(AGENT_CHANGED)
 
     async def _finish(self, row: PersonalAgentRecord) -> None:
@@ -182,13 +226,13 @@ class AgentSetup:
             raise _Stop(NO_ADMIN)
         async with self._writing:
             await self._write(row)
-        await self._verify(row.agent_id)
+        await self._verify(row)
         self._close.discard(row.agent_id)
         await self._set(row, READY, None)
 
     async def _write(self, row: PersonalAgentRecord) -> None:
         """Vuelve cuando la entrada guardada es la nuestra y está cerrada."""
-        agent_id = row.agent_id
+        agent_id, groups = row.agent_id, groups_of(row)
         for _ in range(_TRIES):
             read = await self._read()
             entries = closed_agents.entries(read.config)
@@ -206,14 +250,16 @@ class AgentSetup:
                 if name is None:
                     raise _Later("ya no es de esa persona")
                 row.workspace = workspace
-                patch = closed_agents.create_patch(agent_id, name, workspace, model, read.hash)
+                patch = closed_agents.create_patch(agent_id, name, workspace, model, groups, read.hash)
             elif row.workspace is None or entry.get("workspace") != row.workspace:
                 # Una vez listo, lo de dentro es de su persona: nunca se da por ajeno.
                 raise _Stop(WORKSPACE_CHANGED if row.ready_at else NAME_TAKEN)
-            elif closed_agents.is_closed(entry):
+            elif closed_agents.is_closed(entry, groups):
                 return
-            elif agent_id in self._close:
-                patch = closed_agents.close_patch(agent_id, entry, read.hash)
+            # Uno que ya estuvo listo solo vuelve aquí porque alguien lo pidió: cerrarlo otra vez, o
+            # cambiar lo que puede usar. Vale también tras un reinicio, que olvida `_close`.
+            elif row.ready_at or agent_id in self._close:
+                patch = closed_agents.close_patch(agent_id, entry, groups, read.hash)
             else:
                 raise _Stop(AGENT_CHANGED)
             await audit_required(
@@ -230,18 +276,19 @@ class AgentSetup:
                     raise _Stop(CONFIG_REJECTED) from None
         raise _Later("la configuración de OpenClaw no deja de cambiar")
 
-    async def _verify(self, agent_id: str) -> None:
+    async def _verify(self, row: PersonalAgentRecord) -> None:
         """Lo que OpenClaw le ofrece de verdad, sin gastar un mensaje."""
+        agent_id = row.agent_id
         read = await self._read()
         if not read.applied:
             raise _Later("guardado, sin aplicar")
         entry = closed_agents.entries(read.config).get(agent_id)
-        if entry is None or not _is_closed(read.config, agent_id, entry):
+        if entry is None or not _is_closed(read.config, row, entry):
             raise _Stop(NOT_CLOSED)
         key = check_session_key(agent_id)
         await self._openclaw.request("sessions.create", {"agentId": agent_id, "key": key})
         offered = await self._openclaw.request("tools.effective", {"agentId": agent_id, "sessionKey": key})
-        if not closed_agents.offers_only_allowed(offered):
+        if not closed_agents.offers_only_allowed(offered, groups_of(row)):
             raise _Stop(NOT_CLOSED)
         # Sin esto, pedirlo por su nombre daría «no existe» hasta la próxima conexión.
         if agent_id not in await self._roster():
@@ -255,7 +302,7 @@ class AgentSetup:
             _system(), Decision("allow", None, "manage", CHECKED_ACTION),
             resource_type="agent", resource_id=row.agent_id, outcome=reason or state,
         )
-        if row.user_id is not None and READY in (state, row.state):
+        if READY in (state, row.state):
             await self._on_change(row.user_id)
 
     # --- OpenClaw ---
@@ -284,19 +331,20 @@ class AgentSetup:
         await self._openclaw.request("config.patch", params, timeout=WRITE_TIMEOUT_S)
 
 
-def _is_closed(config: dict, agent_id: str, entry: dict) -> bool:
-    [row] = execution(config, [agent_id])
-    return closed_agents.is_closed(entry) and (row["terminal"], row["files"]) == ("none", "none")
+def _is_closed(config: dict, row: PersonalAgentRecord, entry: dict) -> bool:
+    [place] = execution(config, [row.agent_id])
+    return closed_agents.is_closed(entry, groups_of(row)) and (place["terminal"], place["files"]) == ("none", "none")
 
 
 def _system() -> Actor:
     return Actor("system", "owner", None, None, None, frozenset(), "http", str(uuid4()))
 
 
-def _owned() -> list[PersonalAgentRecord]:
+def _managed() -> list[PersonalAgentRecord]:
     with Session(get_engine()) as session:
         rows = session.exec(
-            select(PersonalAgentRecord).where(col(PersonalAgentRecord.user_id).is_not(None))
+            select(PersonalAgentRecord)
+            .where(or_(col(PersonalAgentRecord.user_id).is_not(None), col(PersonalAgentRecord.shared).is_(True)))
             .order_by(col(PersonalAgentRecord.created_at))
         ).all()
         session.expunge_all()
@@ -304,15 +352,16 @@ def _owned() -> list[PersonalAgentRecord]:
 
 
 def _start_write(row: PersonalAgentRecord, workspace: str) -> str | None:
-    """Deja dicho que se va a escribir en OpenClaw, antes de hacerlo; el nombre de su persona, o None si
-    entre medias dejó de ser suyo."""
+    """Deja dicho que se va a escribir en OpenClaw, antes de hacerlo; el suyo (o el de su persona), o None
+    si entre medias dejó de ser de quien era."""
     with Session(get_engine()) as session:
         done = session.exec(
-            update(PersonalAgentRecord).where(*_same(row)).values(workspace=workspace)
+            update(PersonalAgentRecord).where(*same(row)).values(workspace=workspace)
         ).rowcount
-        user = session.get(UserRecord, row.user_id)
+        user = session.get(UserRecord, row.user_id) if row.user_id is not None else None
+        name = row.name or (user.display_name if user is not None else None)
         session.commit()
-        return user.display_name if done and user is not None else None
+        return name if done else None
 
 
 def _save_state(row: PersonalAgentRecord, state: str, reason: str | None) -> bool:
@@ -323,16 +372,17 @@ def _save_state(row: PersonalAgentRecord, state: str, reason: str | None) -> boo
         values["ready_at"] = datetime.now(UTC)
     with Session(get_engine()) as session:
         done = session.exec(
-            update(PersonalAgentRecord).where(*_same(row)).values(**values)
+            update(PersonalAgentRecord).where(*same(row)).values(**values)
         ).rowcount
         session.commit()
         return bool(done)
 
 
-def _same(row: PersonalAgentRecord) -> tuple[Any, ...]:
-    """Sigue siendo de la misma persona y como se leyó."""
+def same(row: PersonalAgentRecord) -> tuple[Any, ...]:
+    """Sigue siendo de la misma persona y como se leyó: con otros grupos, lo comprobado ya no vale."""
     return (
         col(PersonalAgentRecord.agent_id) == row.agent_id,
         col(PersonalAgentRecord.user_id) == row.user_id,
         col(PersonalAgentRecord.state) == row.state,
+        col(PersonalAgentRecord.tools) == row.tools,
     )

@@ -1872,7 +1872,7 @@ Assistant copy, on offer only while it is `ready` (`HomeAssistantHome.on_ready_c
 |---|---|---|---|
 | `ha_overview` | `read` | none | `{as_of, areas: [{area, counts: {domain: n}, notable?: {lights_on?, covers_open?, climate?: [{name, state, temp?, target?}], climate_more?, vacuum?: [{name, state}], vacuum_more?}}]}`; rooms by name, the entities without a room last under `area: null`; at most 8 climates and 8 vacuums listed per room, the rest counted in `climate_more`/`vacuum_more`. About 3.4 KiB for 180 entities |
 | `ha_search` | `read` | `query?` (≤ 100; only its first 8 words count; every word must appear, accents and case ignored, in the name, an entity alias, the `entity_id`, the room or a room alias), `area?` (id, name or alias), `domain?`, `label?` (id or name), `detail?` | `{as_of, total, results: [{entity_id, name, area, state}]}`, at most 20. With `detail`: `attributes` (a closed list per domain, never the whole dump) and `actions: [{action, decision, params?}]`, the catalog actions the entity supports with `allow`, `approval` or `deny` for the speaker |
-| `ha_act` | `operate`, `check` | `entity_id`, `action`, `params?` (object, ≤ 8 keys) | `{ok: true, entity_id, action}`; a failure is `device_error` with `code` `not_found`, `unsupported_action`, `invalid_params`, `ha_unavailable`, `ha_timeout`, `ha_action_failed`, `audit_unavailable`, `confirmation_required` or a policy reason (`entity_blocked`, `not_exposed`, `delicate_requires_admin`), or `not_approved` |
+| `ha_act` | `operate`, `check` | `entity_id`, `action`, `params?` (object, ≤ 8 keys) | `{ok: true, entity_id, action}`; a failure is `device_error` with `code` `not_found`, `unsupported_action`, `invalid_params`, `ha_unavailable`, `ha_timeout`, `ha_action_failed`, `audit_unavailable`, `confirmation_required` or a policy reason (`entity_blocked`, `house_rule`, `not_exposed`, `delicate_requires_admin`), or `not_approved` |
 
 - **One visibility rule** for the three: a speaker who is not admin (a member, the household
   conversation) only sees what is exposed to Assist; a `blocked` entity, a hidden one, the
@@ -2176,11 +2176,19 @@ session it has no answer, so it would say nothing of a new agent.
   agent asks for it. **Seen live** with `multi-clawd` 2.7.4 (`clawd/…`): a closed agent without it kept 19
   native tools and could read its own folder; with it, a forced `Read` or `Write` is «No such tool
   available», in subagents too. `tools.effective` shows neither, so it cannot tell.
+- **Changing one that exists** (2026-12-28, 2026.12.18 and 2026.12.22, through the gateway, with `claude-cli` and `clawd`):
+  a shorter `tools.allow` reaches the next message of a conversation already open (`claude-cli` logs `cli
+  session reset: … prompt-tools`), in 2–6 s. A list where nothing is installed (`["ha_*"]` without the Fogar
+  plugin) offers **no** tool, not all of them. `name` and `model` alone are a hot reload too: the open
+  conversation goes on with the new model, also from one backend to the other.
+  On 2026.12.22 the model change was only seen from `clawd` to `claude-cli`.
 - **Not checked:** the Fogar tools in such an agent, memory with an index, and an
   OpenClaw on another machine.
 
 ## Change log of this file
 
+- **2026-12-28**: a closed agent that exists changes its tools, name or model in place, seen on 2026.12.18 and 2026.12.22;
+  creating one closed works the same on 2026.12.22.
 - **2026-12-27**: "How the gateway reads it": agents on `multi-clawd` keep Claude Code's file tools.
 - **2026-12-26**: a closed agent also needs `tools.fs.workspaceOnly` for CLI backends other than
   `claude-cli` (seen live with `clawd`).

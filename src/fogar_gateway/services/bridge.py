@@ -544,9 +544,14 @@ class FogarBridge:
                 denied = self.turns.denied_agents = config.denied_agents
                 if not agent_permitted(agent, allowed, denied):
                     # C-r6-1: como en el handshake, 4020 y no 4200: la clave sigue valiendo.
-                    logger.warning(f"[{self.client_id}] El agente ya no está permitido; se cierra.")
+                    back = agent in config.waiting_agents  # Fogar lo está comprobando: que vuelva
+                    logger.warning(
+                        f"[{self.client_id}] El agente {'se está comprobando' if back else 'ya no está permitido'}; "
+                        "se cierra."
+                    )
                     task = self._start_policy_close(
-                        Close.AGENT_NOT_PERMITTED, "agent_revoked", "agent_revoked", status="revoked"
+                        Close.WAITING_FOR_AGENT if back else Close.AGENT_NOT_PERMITTED,
+                        "agent_revoked", "agent_revoked", status="revoked",
                     )
                     await asyncio.wait({task})  # como en _revoke_session
                     return

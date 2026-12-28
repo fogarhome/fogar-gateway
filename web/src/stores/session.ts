@@ -10,7 +10,7 @@ export type Role = 'owner' | 'admin' | 'member'
 export type Permission =
   | 'house.view' | 'house.control' | 'house.open' | 'house.announce'
   | 'chat' | 'chat.approve' | 'chat.groups'
-  | 'people' | 'roles' | 'devices'
+  | 'people' | 'roles' | 'agents' | 'devices'
   | 'status' | 'audit' | 'settings'
 
 const POR_DEFECTO: Permission[] = ['chat']

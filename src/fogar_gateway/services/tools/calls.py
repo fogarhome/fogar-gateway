@@ -37,6 +37,7 @@ from fogar_gateway.services.authz import Actor, Decision
 from fogar_gateway.services.authz.registry import TOOLS_CALL
 from fogar_gateway.services.conversations import Conversation
 from fogar_gateway.services.db_client import db_client
+from fogar_gateway.services.ha.rules import DENY_ALL, HouseRules
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import MEMBER, TOOLS_PROVIDE
 from fogar_gateway.services.stats import gateway_stats
@@ -313,17 +314,21 @@ class ToolCalls:
         origin = turn.by_client_id if turn is not None and live else None
         trace = turn.id if turn is not None and live else call.call_label
         actions: frozenset[str] | None = None
+        rules: HouseRules | None = DENY_ALL
         if conversation is not None:
             try:
                 actions = await asyncio.to_thread(
                     store.speaker_actions, conversation.home_id, conversation.owner_user_id, origin
                 )
-            except Exception as e:  # noqa: BLE001 — frontera con la BD: sin saber su rol, no puede nada
+                rules = await asyncio.to_thread(
+                    store.speaker_rules, conversation.home_id, conversation.owner_user_id
+                )
+            except Exception as e:  # noqa: BLE001 — frontera con la BD: sin saber su rol o sus reglas, no puede nada
                 logger.warning("tools: rol del turno no disponible: %s", describe_error(e))
                 actions = frozenset()
         unknown = Actor(
             "unknown", MEMBER, home, None, origin, frozenset(), "agent", trace[:128],
-            call.agent_id, call.run_id, actions=actions,
+            call.agent_id, call.run_id, actions=actions, rules=rules,
         )
         if conversation is None or origin is None or conversation.owner_user_id is None:
             return unknown
@@ -339,7 +344,7 @@ class ToolCalls:
         role, scopes = identity
         return Actor(
             "person", role, home, conversation.owner_user_id, origin, scopes, "agent", trace[:128],
-            call.agent_id, call.run_id, actions=actions,
+            call.agent_id, call.run_id, actions=actions, rules=rules,
         )
 
     async def _provider_now(self, provider: Client) -> Client | None:

@@ -4,6 +4,7 @@
 La lista sale del inventario de rutas: una ruta `manage` de escritura nueva sin su prueba en `PROBES`
 rompe `test_every_manage_write_route_has_a_probe` (hay que escribir su petición válida aquí)."""
 
+import json
 from unittest.mock import AsyncMock
 
 import httpx
@@ -11,8 +12,11 @@ import pytest
 from sqlmodel import Session, select
 
 from fogar_gateway.db.models import AuditEventRecord, DeviceProfileRecord, PersonalAgentRecord
+from fogar_gateway.services.agent_setup import AgentSetup
+from fogar_gateway.services.openclaw.closed_agents import ALL_GROUPS, create_patch
 from fogar_gateway.services.plugin_updates import PluginUpdates
 from fogar_gateway.services.reconnection import ConnectionState, ServiceStatus
+from tests.fakes.openclaw_config import FakeConfigOpenClaw
 from tests.integration.test_auth import PASSWORD, _add_user
 from tests.integration.test_config_voice_api import config_file, probes  # noqa: F401 — fixtures
 from tests.integration.test_ha_control_api import (  # noqa: F401 — fixtures de HA
@@ -39,6 +43,9 @@ PROBES = {
         f"/home/devices/{x['device']}/profiles/tv:ana", headers=h),
     "DELETE /home/ha/policies/{entity_id:path}": lambda c, h, x: c.delete(
         "/home/ha/policies/light.salon", headers=h),
+    "POST /home/ha/rules": lambda c, h, x: c.post(
+        "/home/ha/rules", json={"user_id": x["user"], "target": "all", "effect": "deny"}, headers=h),
+    "DELETE /home/ha/rules/{rule_id}": lambda c, h, x: c.delete(f"/home/ha/rules/{x['ha_rule']}", headers=h),
     "DELETE /home/pairing/{pairing_id}": lambda c, h, x: c.delete(f"/home/pairing/{x['pairing']}", headers=h),
     "DELETE /home/users/{user_id}": lambda c, h, x: c.delete(f"/home/users/{x['user']}", headers=h),
     "DELETE /homes/{home_id}/vocabulary/{term_id}": lambda c, h, x: c.delete(
@@ -72,6 +79,13 @@ PROBES = {
         "/system/orchestrator/isolation", json={"confirm": True}, headers=h),
     "POST /home/users/{user_id}/agent/retry": lambda c, h, x: c.post(
         f"/home/users/{x['with_agent']}/agent/retry", headers=h),
+    "POST /home/users/{user_id}/agent": lambda c, h, x: c.post(
+        f"/home/users/{x['user']}/agent", json={}, headers=h),
+    "POST /home/agents": lambda c, h, x: c.post(
+        "/home/agents", json={"id": "otro", "name": "Otro"}, headers=h),
+    "PATCH /home/agents/{agent_id}": lambda c, h, x: c.patch(
+        "/home/agents/comun", json={"tools": ["web"]}, headers=h),
+    "POST /home/agents/{agent_id}/retry": lambda c, h, x: c.post("/home/agents/suyo/retry", headers=h),
     "PUT /home/devices/{client_id}/profiles/{profile_id}": lambda c, h, x: c.put(
         f"/home/devices/{x['device']}/profiles/tv:ana", json={"user_id": x["user"]}, headers=h),
     "PUT /home/devices/{client_id}/tools/{tool}": lambda c, h, x: c.put(
@@ -141,15 +155,20 @@ def context(client, owner, ready, db_engine, mock_registry, admin_headers, confi
     rule = client.post(
         "/homes/home/vocabulary/replacements", json={"from": "mine", "to": "main"}, headers=owner
     ).json()["id"]
+    ha_rule = client.post(
+        "/home/ha/rules", json={"role": "member", "target": "all", "effect": "deny"}, headers=owner).json()["id"]
     role = client.post("/home/roles", json={"name": "Rol", "permissions": ["chat"]}, headers=owner).json()["id"]
+    entry = json.loads(create_patch("comun", "Común", "/w", "m", ALL_GROUPS, "h")["raw"])["agents"]["entries"]
+    client.app.state.agent_setup = AgentSetup(FakeConfigOpenClaw({"main": {}, **entry}), AsyncMock())
     monkeypatch.setattr(client.app.state.agent_setup, "isolate", AsyncMock(return_value={"settings": []}))
     with_agent = _add_user(db_engine, "con-agente")
     with Session(db_engine) as s:
         s.add(PersonalAgentRecord(agent_id="suyo", user_id=with_agent, reason="agent_changed"))
+        s.add(PersonalAgentRecord(agent_id="comun", shared=True, state="ready", workspace="/w"))
         s.commit()
     return {
         "with_agent": with_agent, "role": role, "device": device, "pairing": pairing, "machine": admin_headers, "etag": etag,
-        "user": _add_user(db_engine, "otra"), "term": term, "rule": rule,
+        "user": _add_user(db_engine, "otra"), "term": term, "rule": rule, "ha_rule": ha_rule,
     }
 
 

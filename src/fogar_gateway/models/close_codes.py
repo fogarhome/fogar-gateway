@@ -83,6 +83,8 @@ class Close:
     HANDSHAKE_TIMEOUT = CloseFrame(4900, "handshake timeout", "backoff")
     # `/speech/dictation` (5c): STT `off`, o sin respuesta tras `end`.
     SPEECH_UNAVAILABLE = CloseFrame(4901, "speech unavailable", "backoff")
+    # Su agente está sin comprobar (recién creado o con otras herramientas): no habla con nadie.
+    WAITING_FOR_AGENT = CloseFrame(4902, "agent not ready", "backoff")
 
 
 # Códigos que el gateway mandó alguna vez y ya no manda: reservados, nunca se reutilizan.

@@ -28,6 +28,7 @@ export const CLOSE_CODES = {
   4201: 'fix', // sustituido por otra conexión de Home Assistant (no reconectar solo)
   4900: 'backoff', // handshake a destiempo
   4901: 'backoff', // voz no disponible (dictado)
+  4902: 'backoff', // su agente se está comprobando
 } as const satisfies Record<number, Reconnect>
 
 /**

@@ -1,9 +1,10 @@
 """Los tipos de la autorización (ADR 2026-12-04): quién actúa, qué acción, sobre qué y qué se decide.
-Solo stdlib y `services/scopes`: nunca importa de `api/`."""
+Solo stdlib, `services/scopes` y `services/ha/rules` (puro): nunca importa de `api/`."""
 
 from dataclasses import dataclass
 from typing import Final, Literal, get_args
 
+from fogar_gateway.services.ha.rules import HouseRules
 from fogar_gateway.services.scopes import Role
 
 Level = Literal["read", "operate", "sensitive", "manage"]
@@ -20,6 +21,7 @@ DenyReason = Literal[
     "not_visible",
     "not_exposed",
     "entity_blocked",
+    "house_rule",  # una regla de la casa se lo prohíbe a quien actúa
     "confirmation_required",
     "agent_ceiling",
     "policy_error",
@@ -54,6 +56,8 @@ class Actor:
     agents: frozenset[str] | None = None  # los que puede usar (`Client.agents`); None = todos
     # Los ids de las acciones que le permite un rol propio; None = lo que da `role`, por nivel.
     actions: frozenset[str] | None = None
+    # Las reglas de la casa que le tocan (`services/roles.house_rules_of`); None = ninguna.
+    rules: HouseRules | None = None
 
 
 @dataclass(frozen=True)
@@ -74,6 +78,7 @@ class Resource:
     id: str | None = None
     exposed: bool | None = None  # ha_entity: `None` = HA no dio la lista
     override: Override | None = None  # ha_entity: el ajuste de un admin
+    ruled_out: bool = False  # ha_entity: una regla de la casa se lo prohíbe a quien actúa
     # ha_entity: seguridad física (abrir una cerradura o el garaje, desarmar la alarma): nunca baja
     # de `sensitive`, diga lo que diga el catálogo (ADR §2.4, suelo no rebajable).
     security_floor: bool = False

@@ -161,6 +161,7 @@ const MOTIVOS: Record<string, string> = {
   delicate_requires_admin: 'Solo admins',
   not_exposed: 'No expuesta a Assist',
   entity_blocked: 'Bloqueada',
+  house_rule: 'Una regla no te deja',
 }
 
 /** Los ajustes de una entidad, como se llaman en pantalla. */
@@ -236,6 +237,28 @@ const ACCIONES_DE: Record<string, string> = { 'scene.turn_on': 'Activar', 'scrip
 export function accionLegible(domain: string, action: string): string {
   return propio(ACCIONES_DE, `${domain}.${action}`) ?? propio(ACCIONES, action) ?? action
 }
+
+const TIPOS: Record<string, string> = {
+  light: 'Luces',
+  switch: 'Enchufes e interruptores',
+  input_boolean: 'Interruptores virtuales',
+  fan: 'Ventiladores',
+  cover: 'Persianas y puertas de garaje',
+  climate: 'Termostatos y aire',
+  media_player: 'Altavoces y reproductores',
+  scene: 'Escenas',
+  script: 'Scripts',
+  button: 'Botones',
+  input_button: 'Botones virtuales',
+  lock: 'Cerraduras',
+  alarm_control_panel: 'Alarma',
+  valve: 'Válvulas',
+  siren: 'Sirenas',
+  vacuum: 'Aspiradoras',
+}
+
+/** Un tipo de aparato («Luces»); uno que esta web no conoce, tal cual. */
+export const tipoLegible = (domain: string): string => propio(TIPOS, domain) ?? domain
 
 const RESULTADOS: Record<string, string> = {
   ok: 'Hecho',

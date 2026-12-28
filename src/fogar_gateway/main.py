@@ -14,6 +14,7 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from fogar_gateway import access, paths
 from fogar_gateway._version import __version__
+from fogar_gateway.api.agent_routes import router as agent_router
 from fogar_gateway.api.announce_routes import router as announce_router
 from fogar_gateway.api.approval_routes import router as approval_router
 from fogar_gateway.api.auth_routes import router as auth_router
@@ -27,6 +28,7 @@ from fogar_gateway.api.ha_control_routes import prune_actions_loop
 from fogar_gateway.api.ha_control_routes import router as ha_control_router
 from fogar_gateway.api.ha_home_routes import router as ha_home_router
 from fogar_gateway.api.ha_routes import router as ha_router
+from fogar_gateway.api.ha_rules_routes import router as ha_rules_router
 from fogar_gateway.api.health_routes import router as health_router
 from fogar_gateway.api.home_routes import close_person_events
 from fogar_gateway.api.home_routes import router as home_router
@@ -568,11 +570,13 @@ app.include_router(auth_router)  # HTTP /auth/* (M20)
 app.include_router(system_router)  # HTTP /system/* (5.0)
 app.include_router(config_router)  # HTTP /system/config/voice, /system/restart (dashboard voice settings)
 app.include_router(home_router)
+app.include_router(agent_router)  # HTTP /home/agents, /home/users/{id}/agent
 app.include_router(role_router)  # HTTP /home, /home/users, /home/devices (5.0)
 app.include_router(announce_router)  # HTTP /home/devices/{id}/say (#471)
 app.include_router(vocabulary_router)  # HTTP /me/vocabulary*, /homes/{id}/vocabulary* (G1)
 app.include_router(ha_home_router)  # HTTP /home/ha (#462, copia de la casa de HA)
 app.include_router(ha_control_router)  # HTTP /home/ha (#464, control, ajustes y registro)
+app.include_router(ha_rules_router)  # HTTP /home/ha/rules (qué no puede tocar cada quien)
 app.include_router(tools_router)  # HTTP /tools/*, /home/tools/calls (#480)
 app.include_router(conversation_router)  # HTTP /conversations
 app.include_router(automation_router)  # HTTP /automations, /notices (recordatorios y avisos)

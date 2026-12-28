@@ -27,6 +27,7 @@ h3 {
 }
 p {
   margin: 0;
+  overflow-wrap: anywhere;
 }
 .agente {
   display: flex;
@@ -131,7 +132,9 @@ small {
   border-radius: 99px;
   background: var(--veta);
   cursor: inherit;
-  transition: background-color var(--t-rapido) ease;
+  transition:
+    background-color var(--t-rapido) ease,
+    opacity var(--t-rapido) ease;
 }
 .permiso input::after {
   content: '';

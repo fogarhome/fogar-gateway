@@ -11,6 +11,7 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     event,
+    false,
     text,
 )
 from sqlmodel import Field, SQLModel
@@ -112,9 +113,10 @@ class MembershipRecord(SQLModel, table=True):
 
 
 class PersonalAgentRecord(SQLModel, table=True):
-    """Un agente de una sola persona (`services/personal_agents.py`): nadie más lo usa, tampoco con
-    «todos» ni desde un aparato del hogar. Sin fila, el agente es de quien digan las listas.
-    `user_id` NULL = su persona se borró: el agente guarda lo suyo, así que no pasa a nadie."""
+    """Un agente que creó Fogar, cerrado (`services/personal_agents.py`). Con `user_id`, de una sola
+    persona: nadie más lo usa, tampoco con «todos» ni desde un aparato del hogar. Con `shared`, común: de
+    quien digan las listas, como uno sin fila, pero solo mientras esté listo. Sin ninguno de los dos, su
+    persona se borró: el agente guarda lo suyo, así que no pasa a nadie."""
 
     __tablename__ = "personal_agents"
     __table_args__ = (CheckConstraint("state IN ('pending', 'ready')", name="ck_personal_agents_state"),)
@@ -123,6 +125,9 @@ class PersonalAgentRecord(SQLModel, table=True):
     user_id: str | None = Field(default=None, foreign_key="users.id", index=True, ondelete="SET NULL")
     # `pending`: reservado, aún sin comprobar en OpenClaw. Mientras no tenga otro listo, su persona no habla.
     state: str = Field(default="pending")
+    shared: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
+    name: str | None = Field(default=None)  # NULL = el de su persona
+    tools: str | None = Field(default=None)  # grupos (`closed_agents.GROUPS`) con comas; NULL = los de siempre
     model: str | None = Field(default=None)  # NULL = el que tenga OpenClaw por defecto al crearlo
     reason: str | None = Field(default=None)  # por qué está parado (`services/agent_setup.py`)
     workspace: str | None = Field(default=None)  # la que lo distingue de uno ajeno; NULL = nunca se escribió
@@ -233,6 +238,40 @@ class HaEntityPolicyRecord(SQLModel, table=True):
         default=None, foreign_key="clients.id", ondelete="SET NULL"
     )
     registry_id: str | None = None  # solo en `everyday`
+
+
+class HaRuleRecord(SQLModel, table=True):
+    """Una regla de la casa (`services/ha/rules.py`): lo que una persona, o quien tiene un rol, no puede
+    tocar (`effect` `deny`) o la excepción (`allow`). `builtin`: `admin` o `member`; un rol propio va en
+    `role_id`. `entity_id` se guarda para enseñarlo y por si HA no da `registry_id`."""
+
+    __tablename__ = "ha_rules"
+    __table_args__ = (
+        CheckConstraint(
+            "(user_id IS NOT NULL) + (role_id IS NOT NULL) + (builtin IS NOT NULL) = 1", name="ck_ha_rules_subject"
+        ),
+        CheckConstraint("builtin IN ('admin', 'member')", name="ck_ha_rules_builtin"),
+        # Los NULL no chocan entre sí en un índice único: por eso `coalesce`.
+        Index(
+            "uq_ha_rules_subject_target", "home_id", text("coalesce(user_id, role_id, builtin)"), "target",
+            text("coalesce(registry_id, entity_id, device_id, area_id, '')"), text("coalesce(domain, '')"),
+            unique=True,
+        ),
+    )
+
+    id: str = Field(default_factory=_gen_uuid, primary_key=True)
+    home_id: str = Field(default=DEFAULT_HOME_ID, foreign_key="homes.id", ondelete="CASCADE")
+    user_id: str | None = Field(default=None, foreign_key="users.id", ondelete="CASCADE")
+    role_id: str | None = Field(default=None, foreign_key="roles.id", ondelete="CASCADE")
+    builtin: str | None = Field(default=None)
+    target: str
+    entity_id: str | None = Field(default=None)
+    registry_id: str | None = Field(default=None)
+    device_id: str | None = Field(default=None)
+    area_id: str | None = Field(default=None)
+    domain: str | None = Field(default=None)
+    effect: str
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
 class HomeActionRecord(SQLModel, table=True):

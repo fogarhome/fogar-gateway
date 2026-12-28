@@ -11,6 +11,8 @@ const props = defineProps<{
   /** Los que la persona ya tenía: se ven aunque hoy no estén disponibles, para no quitárselos sin querer. */
   previos?: string[]
   error?: string | null
+  /** Cómo se llama cada uno; sin él, su id. */
+  nombrar?: (id: string) => string
 }>()
 const id = useId()
 
@@ -41,13 +43,13 @@ function marcar(agente: string, si: boolean): void {
     <template v-if="Array.isArray(agentes)">
       <div class="opciones" role="group" aria-label="Agentes">
         <label v-for="a in lista" :key="a" class="opcion">
-          <input type="checkbox" :checked="agentes.includes(a)" @change="marcar(a, ($event.target as HTMLInputElement).checked)" />{{ a }}
+          <input type="checkbox" :checked="agentes.includes(a)" @change="marcar(a, ($event.target as HTMLInputElement).checked)" />{{ nombrar?.(a) ?? a }}
         </label>
       </div>
       <label v-if="agentes.length > 1" class="atiende">
         <span>La atiende</span>
         <select v-model="atiende">
-          <option v-for="a in agentes" :key="a" :value="a">{{ a }}</option>
+          <option v-for="a in agentes" :key="a" :value="a">{{ nombrar?.(a) ?? a }}</option>
         </select>
       </label>
     </template>

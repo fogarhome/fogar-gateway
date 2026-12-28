@@ -95,4 +95,10 @@ describe('BarraLateral: «Casa» para quien puede verla (#464)', () => {
     expect(enlaces(el)).toEqual(['Clientes', 'Personas', 'Mis dispositivos'])
     expect(useSessionStore().inicio).toBe('/personas')
   })
+  it('«Agentes» sale junto a Personas solo con su permiso', async () => {
+    const el = montar({})
+    useSessionStore().signIn('tok', 'd1', MIEMBRO, false, ['people', 'agents'])
+    await nextTick()
+    expect(enlaces(el)).toEqual(['Personas', 'Agentes', 'Mis dispositivos'])
+  })
 })

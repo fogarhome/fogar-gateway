@@ -68,6 +68,9 @@ PERMISSIONS: Final = (
        "home.users.delete home.roles.read home.devices.read home.devices.personal.read"),
     _p("roles", _PEOPLE, "Crear y asignar roles", "Solo con permisos que ya tenga",
        "home.roles.read home.roles.write home.roles.assign", "people"),
+    _p("agents", _PEOPLE, "Crear y cambiar agentes", "Siempre sin terminal ni archivos del servidor",
+       "home.agents.list home.agents.create home.agents.update home.agents.retry home.users.agent.create",
+       "people"),
     _p("devices", _PEOPLE, "Emparejar y quitar aparatos", "",
        "home.users.list home.devices.read home.devices.personal.read home.devices.create "
        "home.devices.update home.devices.delete home.devices.rotate_key home.devices.profiles.read "
@@ -120,7 +123,16 @@ def scopes_of(permissions: Collection[str]) -> frozenset[str]:
 
 
 def held(actor: Actor) -> frozenset[str]:
-    """Los permisos de su rol, sin mirar los scopes de su aparato: lo que puede dar o tocar."""
+    """Los permisos de su rol, sin mirar los scopes de su aparato: lo que puede dar o tocar. Quien tiene
+    alguna prohibición en la casa no da nada sobre ella: se la quitaría por medio de otro."""
+    mine = of_role(actor)
+    if actor.kind != "system" and actor.rules is not None and actor.rules.restricted:
+        return mine - {"house.control", "house.open"}
+    return mine
+
+
+def of_role(actor: Actor) -> frozenset[str]:
+    """Los de su rol, con o sin prohibiciones en la casa: lo que puede usar."""
     if actor.kind == "system":
         return ALL
     if actor.actions is None:
@@ -130,7 +142,7 @@ def held(actor: Actor) -> frozenset[str]:
 
 def usable(actor: Actor) -> list[str]:
     """Los que puede usar desde este aparato (`/auth/me`): los de su rol que sus scopes no cierran."""
-    mine = held(actor)
+    mine = of_role(actor)
     return [
         p.id for p in PERMISSIONS
         if p.id in mine
