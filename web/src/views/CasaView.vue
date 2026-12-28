@@ -9,7 +9,7 @@ import ControlEntidad from '@/components/ControlEntidad.vue'
 import DecirAlgo from '@/components/DecirAlgo.vue'
 import FgBoton from '@/components/FgBoton.vue'
 import FgCampo from '@/components/FgCampo.vue'
-import { MODOS, accionLegible, actionError, agrupar, aplicarEstado, controlsFor, denyLabel, estadoLegible, filtrar, resultadoLegible, textoCabecera } from '@/lib/casa'
+import { MODOS, accionLegible, actionError, agrupar, aplicarEstado, controlsFor, denyLabel, estadoLegible, filtrar, porNombre, resultadoLegible, textoCabecera } from '@/lib/casa'
 import { formatDateTime, formatRelative } from '@/lib/format'
 import { toast } from '@/lib/toasts'
 import { useLiveStore } from '@/stores/live'
@@ -229,7 +229,7 @@ const huerfanos = computed(() => (snapshot.value ? [...ajustes.value.values()].f
 const sinClasificar = computed(() =>
   (snapshot.value?.entities ?? [])
     .filter((e) => idsSinClasificar.value.has(e.entity_id))
-    .sort((a, b) => (a.name || a.entity_id).localeCompare(b.name || b.entity_id, 'es', { sensitivity: 'base' })),
+    .sort((a, b) => porNombre(a.name || a.entity_id, b.name || b.entity_id)),
 )
 const opcionesDe = (id: string) => (Object.keys(MODOS) as HaPolicyMode[]).filter((m) => m !== 'everyday' || clasificables.value.has(id))
 
