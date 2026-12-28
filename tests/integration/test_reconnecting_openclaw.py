@@ -125,7 +125,9 @@ async def test_backoff_doubles_and_is_capped(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_probes_while_reconnecting_do_not_add_attempts_or_tasks():
+async def test_probes_while_reconnecting_do_not_add_tasks_and_wake_at_most_once():
+    """CI2: plain pings (/ready) add no attempt; device pings and sends wake the loop at most
+    once per DEMAND_WAKE_S, however many there are."""
     inner = _down_inner()
     roc = ReconnectingOpenClawClient(inner, "test", initial_backoff=60.0, max_backoff=60.0)
     await roc.connect()
@@ -135,12 +137,90 @@ async def test_probes_while_reconnecting_do_not_add_attempts_or_tasks():
 
     for _ in range(100):
         await roc.ping()
+    await asyncio.sleep(0.01)
+    assert inner.connect.call_count == calls
+
+    for _ in range(100):
+        await roc.ping(wake=True)
         with pytest.raises(OrchestratorError):
             await roc.send("x", "agent:main:u")
     await asyncio.sleep(0.01)
 
-    assert inner.connect.call_count == calls
+    assert inner.connect.call_count == calls + 1
     assert roc._reconnect_task is task
+    await roc.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via", ["ping", "send"])
+async def test_a_waiting_device_ends_the_backoff_wait(via):
+    """CI2: OpenClaw is back while the loop sleeps 60 s; a device's health check or chat send
+    gets its unavailable as before, but the loop retries now instead of after the wait."""
+    inner = _down_inner()
+    roc = ReconnectingOpenClawClient(inner, "test", initial_backoff=60.0, max_backoff=60.0)
+    await roc.connect()  # fails; the loop now waits 60 s
+    await asyncio.sleep(0.01)
+    inner.connect.side_effect = None
+    inner.connect.return_value = GATEWAY_INFO
+
+    if via == "ping":
+        assert await roc.ping(wake=True) is False
+    else:
+        with pytest.raises(OrchestratorError, match=r"^orchestrator_unavailable$"):
+            await roc.send("x", "agent:main:u")
+    await _until(lambda: roc.state == ConnectionState.CONNECTED)
+    await roc.close()
+
+
+@pytest.mark.asyncio
+async def test_demand_wakes_again_once_the_window_passes(monkeypatch):
+    monkeypatch.setattr("fogar_gateway.services.openclaw.reconnecting.DEMAND_WAKE_S", 0.05)
+    inner = _down_inner()
+    roc = ReconnectingOpenClawClient(inner, "test", initial_backoff=60.0, max_backoff=60.0)
+    await roc.connect()
+    await asyncio.sleep(0.01)
+    calls = inner.connect.call_count
+
+    await roc.ping(wake=True)
+    await roc.ping(wake=True)
+    await _until(lambda: inner.connect.call_count == calls + 1)
+    await asyncio.sleep(0.06)
+    await roc.ping(wake=True)
+    await _until(lambda: inner.connect.call_count == calls + 2)
+    await asyncio.sleep(0.01)
+    assert inner.connect.call_count == calls + 2
+    await roc.close()
+
+
+@pytest.mark.asyncio
+async def test_ready_probe_does_not_wake_the_loop():
+    """CI2: /ready is public, so it must not make the gateway reconnect to OpenClaw."""
+    from types import SimpleNamespace
+
+    from fastapi import Response
+
+    from fogar_gateway.api.health_routes import ready
+
+    inner = _down_inner()
+    roc = ReconnectingOpenClawClient(inner, "test", initial_backoff=60.0, max_backoff=60.0)
+    await roc.connect()
+    await asyncio.sleep(0.01)
+    calls = inner.connect.call_count
+    inner.connect.side_effect = None
+    inner.connect.return_value = GATEWAY_INFO
+    probe = AsyncMock(return_value=True)
+    speech = SimpleNamespace(
+        stt=SimpleNamespace(name="fogar", probe=probe), tts=SimpleNamespace(name="fogar", probe=probe)
+    )
+    state = SimpleNamespace(openclaw=roc, speech=speech)
+    response = Response()
+
+    body = await ready(SimpleNamespace(app=SimpleNamespace(state=state)), response)
+    await asyncio.sleep(0.05)
+
+    assert (response.status_code, body["services"]["orchestrator"]) == (503, "unavailable")
+    assert inner.connect.call_count == calls
+    assert roc.state == ConnectionState.RECONNECTING
     await roc.close()
 
 
