@@ -639,7 +639,7 @@ def test_migration_vocabulary(tmp_path, monkeypatch):
 
     _point_at(monkeypatch, tmp_path / "vocabulary.db")
     cfg = database._alembic_config()
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f00015"]
+    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f00016"]
     command.upgrade(cfg, "50a0e1f0000a")
     engine = database.get_engine()
     new = {"vocabulary_terms", "vocabulary_replacements"}
@@ -922,4 +922,30 @@ def test_migration_everyday_registry_id(tmp_path, monkeypatch):
     with engine.connect() as c:
         assert c.execute(text("SELECT entity_id, mode FROM ha_entity_policies")).all() == [("light.a", "blocked")]
         assert "registry_id" not in {x["name"] for x in inspect(c).get_columns("ha_entity_policies")}
+    database.run_migrations()
+
+
+def test_migration_shared_agents_keeps_the_ones_there_are(tmp_path, monkeypatch):
+    """Los de antes siguen siendo de quien eran y con la lista de siempre. Al bajar, uno común queda sin
+    dueño: la versión de antes no se lo da a nadie."""
+    from alembic import command
+    from sqlalchemy import text
+
+    _point_at(monkeypatch, tmp_path / "agents.db")
+    cfg = database._alembic_config()
+    command.upgrade(cfg, "50a0e1f00015")
+    engine = database.get_engine()
+    insert = "INSERT INTO personal_agents (agent_id, state, created_at) VALUES ('{}', 'ready', '2026-12-28')"
+    with engine.begin() as c:
+        c.execute(text(insert.format("viejo")))
+    database.run_migrations()
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO personal_agents (agent_id, state, created_at, shared, name, tools)"
+                       " VALUES ('comun', 'ready', '2026-12-28', 1, 'Común', 'web')"))
+        assert c.execute(text("SELECT agent_id, shared, name, tools FROM personal_agents ORDER BY 1 DESC")).all() == [
+            ("viejo", 0, None, None), ("comun", 1, "Común", "web")]
+    command.downgrade(cfg, "50a0e1f00015")
+    with engine.connect() as c:
+        assert c.execute(text("SELECT agent_id, user_id FROM personal_agents ORDER BY 1")).all() == [
+            ("comun", None), ("viejo", None)]
     database.run_migrations()

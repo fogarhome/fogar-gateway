@@ -109,12 +109,15 @@ from fogar_gateway.services.notify_device import (
     shown_choice,
 )
 from fogar_gateway.services.openclaw.client import OrchestratorRequestError
+from fogar_gateway.services.openclaw.closed_agents import ALL_GROUPS
 from fogar_gateway.services.openclaw.failures import ORCHESTRATOR_ERROR
 from fogar_gateway.services.personal_agents import (
     PENDING,
     AgentTaken,
+    common_ids,
     foreign_and_waiting,
     id_for,
+    of_others,
     of_person,
     only_a_name,
     reserve,
@@ -315,7 +318,7 @@ def _check_person_agents(role: str, agent: str | None, allowed: list[str] | None
 
 def _not_someone_elses(session: Session, user_id: str | None, *agents: str | None) -> None:
     """422 si alguno es el agente propio de otra persona (`user_id` None = lo pide algo del hogar)."""
-    foreign, _ = foreign_and_waiting(session, user_id)
+    foreign = of_others(session, user_id)
     if any(a is not None and a.lower() in foreign for a in agents):
         raise HTTPException(status_code=422, detail="agent_is_personal")
 
@@ -335,11 +338,16 @@ def _view(session: Session, user: UserRecord, m: MembershipRecord) -> UserRespon
 
 
 def _only_its_own(session: Session, m: MembershipRecord) -> None:
-    """422 si a quien tiene un agente propio, sin terminal, se le daría además otro: «sin terminal» vale
-    para todos los suyos.
-    shortcut: ningún otro, tampoco uno cerrado; para dejar pasar esos habría que vigilarlos también."""
+    """422 si a quien tiene un agente propio, sin terminal, se le daría además uno que no creó Fogar: «sin
+    terminal» vale para todos los suyos. El propio sigue siendo el que le atiende."""
     own = of_person(session, m.user_id)
-    if own is not None and (m.role == OWNER or m.agent != own.agent_id or _agents_of(m) != [own.agent_id]):
+    if own is None:
+        return
+    agents = _agents_of(m)  # None = todos, y un dueño los tiene siempre
+    if (
+        agents is None or m.agent != own.agent_id or own.agent_id not in agents
+        or not set(agents) - {own.agent_id} <= common_ids(session)
+    ):
         raise HTTPException(status_code=422, detail="own_agent_only")
 
 
@@ -480,8 +488,10 @@ def _create(body: UserCreate, actor: Actor, own: str | None = None, free: bool =
             session.rollback()
             raise HTTPException(status_code=409, detail="username_taken") from None
         if own is not None:
+            model = body.own_agent.model if body.own_agent else None
+            tools = (body.own_agent and body.own_agent.tools) or ALL_GROUPS
             try:
-                reserve(session, own, user.id, body.own_agent.model if body.own_agent else None, free=free)
+                reserve(session, own, user.id, model, free=free, tools=tools)
             except AgentTaken:
                 session.rollback()
                 raise HTTPException(status_code=409, detail="agent_name_taken") from None
@@ -1403,11 +1413,14 @@ def close_client_events(app: FastAPI, client_id: str) -> None:
     tools_routes.mark_disconnected(app, client_id)
 
 
-async def close_person_events(app: FastAPI, user_id: str) -> None:
-    """Rehace lo abierto de esa persona: su agente propio está listo, o ha dejado de estarlo."""
+async def close_person_events(app: FastAPI, user_id: str | None) -> None:
+    """Rehace lo abierto de esa persona (None = de todos): un agente de Fogar está listo, o ha dejado de
+    estarlo."""
     def ids() -> list[str]:
         with Session(get_engine()) as session:
-            return _device_ids(session, user_id)
+            if user_id is not None:
+                return _device_ids(session, user_id)
+            return list(session.exec(select(ClientRecord.id).where(col(ClientRecord.retired_at).is_(None))).all())
 
     for device_id in await asyncio.to_thread(ids):
         close_client_events(app, device_id)

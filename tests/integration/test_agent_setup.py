@@ -315,7 +315,7 @@ def test_one_opened_by_hand_stops_and_is_closed_only_when_asked(client, ready):
     assert _retry(client, ready.user).status_code == 202
     ready.step()
     assert _state(client) == ("ready", None)
-    assert closed_agents.is_closed(ready.entries["joan"])
+    assert closed_agents.is_closed(ready.entries["joan"], closed_agents.ALL_GROUPS)
 
 
 def test_renaming_it_or_changing_its_model_is_not_opening_it(client, ready):

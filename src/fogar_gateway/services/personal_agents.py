@@ -1,8 +1,10 @@
-"""Los agentes de una sola persona (`personal_agents`): de quién es cada uno y quién no puede usarlo.
+"""Los agentes que creó Fogar (`personal_agents`), de una persona o comunes: de quién es cada uno, qué
+puede usar y quién no puede usarlo.
 
 La regla se aplica en `db_client._lookup`, por donde pasan todos los aparatos y `/v1`."""
 
 import re
+from collections.abc import Collection
 
 from sqlmodel import Session, col, func, select
 
@@ -15,6 +17,7 @@ from fogar_gateway.db.models import (
     MembershipRecord,
     PersonalAgentRecord,
 )
+from fogar_gateway.services.openclaw.closed_agents import ALL_GROUPS, GROUPS, Groups
 
 PENDING = "pending"
 READY = "ready"
@@ -32,16 +35,49 @@ def only_a_name(row: PersonalAgentRecord) -> bool:
     return row.state == PENDING and (row.workspace is None or row.reason == NAME_TAKEN)
 
 
+def groups_of(row: PersonalAgentRecord) -> Groups:
+    """Lo que puede usar. Uno que este código no conoce no cuenta: no estará cerrado como se espera."""
+    if row.tools is None:
+        return ALL_GROUPS
+    stored = row.tools.split(",")
+    return tuple(g for g in GROUPS if g in stored)
+
+
+def stored_groups(groups: Collection[str]) -> str:
+    return ",".join(g for g in GROUPS if g in groups)
+
+
 def foreign_and_waiting(session: Session, user_id: str | None) -> tuple[frozenset[str], bool]:
-    """Los agentes propios que `user_id` no puede usar (None = un aparato del hogar: ninguno es suyo) y
-    si espera al suyo: tiene alguno reservado y ninguno listo."""
+    """Los agentes de Fogar que `user_id` no puede usar (None = un aparato del hogar), que son los propios
+    de otros y los comunes sin comprobar, y si espera al suyo: tiene alguno reservado y ninguno listo."""
     rows = session.exec(select(PersonalAgentRecord)).all()
     # Comparado aquí y no en SQL: una fila sin dueño es de nadie, no de quien no tiene persona.
     mine = [r for r in rows if user_id is not None and r.user_id == user_id]
+
+    def denied(r: PersonalAgentRecord) -> bool:
+        if r.shared:
+            # Quien tiene uno propio va sin terminal con todos: tampoco uno ajeno que ya tenía ese nombre.
+            return r.state != READY and (bool(mine) or not only_a_name(r))
+        return r not in mine and not only_a_name(r)
+
     return (
-        frozenset(r.agent_id for r in rows if r not in mine and not only_a_name(r)),
+        frozenset(r.agent_id for r in rows if denied(r)),
         bool(mine) and all(r.state != READY for r in mine),
     )
+
+
+def of_others(session: Session, user_id: str | None) -> frozenset[str]:
+    """Los propios de otra persona: no se le pueden asignar a `user_id`."""
+    return frozenset(
+        r.agent_id for r in session.exec(select(PersonalAgentRecord)).all()
+        if not r.shared and not only_a_name(r) and (user_id is None or r.user_id != user_id)
+    )
+
+
+def common_ids(session: Session) -> frozenset[str]:
+    return frozenset(session.exec(
+        select(PersonalAgentRecord.agent_id).where(col(PersonalAgentRecord.shared).is_(True))
+    ).all())
 
 
 def of_person(session: Session, user_id: str) -> PersonalAgentRecord | None:
@@ -57,22 +93,26 @@ def id_for(username: str) -> str:
 
 
 def reserve(
-    session: Session, agent_id: str, user_id: str, model: str | None = None, *, free: bool = False
+    session: Session, agent_id: str, user_id: str | None, model: str | None = None, *, free: bool = False,
+    name: str | None = None, tools: Collection[str] = ALL_GROUPS,
 ) -> PersonalAgentRecord:
-    """Reserva `agent_id` para `user_id`, sin listo aún. Quien llama tiene la escritura tomada, lo hace en
+    """Reserva `agent_id` para `user_id` (None = común), sin listo aún. Quien llama tiene la escritura tomada, lo hace en
     la misma transacción que el alta de la persona, después de ella y antes de su pertenencia (que ya lo
     nombra: contaría como usado), y mira aparte que OpenClaw no lo tenga. `free`: lo ha mirado, y
     entonces se suelta el nombre que dejó una persona borrada."""
     if not re.fullmatch(AGENT_ID_PATTERN, agent_id) or agent_id != agent_id.lower():
         raise ValueError("invalid agent id")
     old = session.get(PersonalAgentRecord, agent_id)
-    if old is not None and old.user_id is None and free:
+    if old is not None and old.user_id is None and free and (not old.shared or old.reason == NAME_TAKEN):
         session.delete(old)
         session.flush()
         old = None
     if old is not None or _in_use(session, agent_id):
         raise AgentTaken(agent_id)
-    row = PersonalAgentRecord(agent_id=agent_id, user_id=user_id, model=model)
+    row = PersonalAgentRecord(
+        agent_id=agent_id, user_id=user_id, shared=user_id is None, model=model, name=name,
+        tools=stored_groups(tools),
+    )
     session.add(row)
     session.flush()
     return row

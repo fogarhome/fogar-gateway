@@ -292,6 +292,11 @@ class RoleUpdate(BaseModel):
     permissions: Permissions | None = None
 
 
+# Lo que puede usar un agente de Fogar (`closed_agents.GROUPS`). Nunca vacía: para OpenClaw sería «todo».
+ToolGroups = Annotated[list[Literal["web", "tv", "home", "reminders"]], Field(min_length=1, max_length=4)]
+ModelName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+
+
 class OwnAgent(BaseModel):
     """Un agente propio, cerrado, que crea Fogar en OpenClaw. `id` null = el nombre de usuario; `model`
     null = el que OpenClaw tenga por defecto al crearlo."""
@@ -299,7 +304,29 @@ class OwnAgent(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: AgentName | None = None
-    model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)] | None = None
+    model: ModelName | None = None
+    tools: ToolGroups | None = None  # null = todos
+
+
+class AgentCreate(BaseModel):
+    """Uno común, cerrado, que crea Fogar en OpenClaw."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: AgentName
+    name: _Name
+    model: ModelName | None = None
+    tools: ToolGroups | None = None
+
+
+class AgentUpdate(BaseModel):
+    """Solo lo que llega cambia; nada admite `null`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: _Name = ""
+    model: ModelName = ""
+    tools: ToolGroups = Field(default_factory=list)
 
 
 class UserCreate(BaseModel):
