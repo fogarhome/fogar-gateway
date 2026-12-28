@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, useId } from 'vue'
 import type { HaControl, HaEntity, HaOrder } from '@/api/types'
 import { accionLegible, denyLabel } from '@/lib/casa'
 import FgBoton from './FgBoton.vue'
@@ -14,6 +14,7 @@ const props = defineProps<{
   ocupado?: boolean
 }>()
 const emit = defineEmits<{ act: [order: HaOrder] }>()
+const idAssist = useId()
 
 const permitidas = computed(() => new Set(props.controls.filter((c) => c.decision === 'allow' || c.decision === 'confirm').map((c) => c.action)))
 const puede = (accion: string) => permitidas.value.has(accion)
@@ -146,7 +147,7 @@ const botones = computed<{ texto: string; orden: HaOrder }[]>(() =>
 
 <template>
   <span v-if="motivo" class="motivo fg-meta" data-testid="motivo">{{ motivo }}</span>
-  <div v-else-if="permitidas.size" class="control" :aria-busy="ocupado || undefined">
+  <div v-else-if="permitidas.size" class="control" role="group" :aria-label="nombre" :aria-describedby="entity.exposed === false ? idAssist : undefined" :aria-busy="ocupado || undefined">
     <button
       v-if="conInterruptor"
       type="button"
@@ -177,6 +178,8 @@ const botones = computed<{ texto: string; orden: HaOrder }[]>(() =>
     </select>
 
     <FgBoton v-for="b in botones" :key="b.orden.action" tam="sm" :disabled="ocupado" @click="emit('act', b.orden)">{{ b.texto }}</FgBoton>
+    <!-- Lo deja el gateway (un admin), pero la integración Fogar de HA solo actúa sobre lo expuesto a Assist. -->
+    <span v-if="entity.exposed === false" :id="idAssist" class="motivo fg-meta" data-testid="sin-assist">No expuesta a Assist: Home Assistant puede rechazar sus órdenes</span>
   </div>
 </template>
 

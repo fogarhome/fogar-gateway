@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { useRouter } from 'vue-router'
-import { ACTIONS_PAGE, deletePolicy, errorCode, errorReason, getActions, getControls, getPolicies, postAction, putPolicy } from '@/api/haControl'
+import { ACTIONS_PAGE, deletePolicy, errorCode, errorHaCode, errorReason, getActions, getControls, getPolicies, postAction, putPolicy } from '@/api/haControl'
 import { followHaStream } from '@/api/haStream'
 import type { StreamConnection } from '@/api/stateStream'
 import type { HaActionRow, HaControls, HaEntity, HaOrder, HaPolicy, HaPolicyMode, HaSnapshot, HaStreamEvent, HaSummary } from '@/api/types'
@@ -9,7 +9,7 @@ import ControlEntidad from '@/components/ControlEntidad.vue'
 import DecirAlgo from '@/components/DecirAlgo.vue'
 import FgBoton from '@/components/FgBoton.vue'
 import FgCampo from '@/components/FgCampo.vue'
-import { MODOS, accionLegible, actionError, agrupar, aplicarEstado, controlsFor, denyLabel, estadoLegible, filtrar, firmaControl, firmaControles, porNombre, resultadoLegible, textoCabecera } from '@/lib/casa'
+import { MODOS, accionLegible, actionError, agrupar, aplicarEstado, controlsFor, denyLabel, estadoLegible, filtrar, firmaControl, firmaControles, haRejection, porNombre, resultadoLegible, textoCabecera } from '@/lib/casa'
 import { formatDateTime, formatRelative } from '@/lib/format'
 import { toast } from '@/lib/toasts'
 import { useLiveStore } from '@/stores/live'
@@ -102,7 +102,8 @@ async function cargarControles(): Promise<void> {
 function avisar(e: unknown): void {
   const code = errorCode(e)
   if (code === 'unauthorized') return salir()
-  toast('bad', actionError(code), code === 'action_not_allowed' ? denyLabel(errorReason(e)) : undefined)
+  const texto = code === 'ha_action_failed' ? haRejection(errorHaCode(e)) : actionError(code)
+  toast('bad', texto, code === 'action_not_allowed' ? denyLabel(errorReason(e)) : undefined)
 }
 
 // Órdenes: una por entidad a la vez; mientras está en vuelo, su control queda ocupado.
@@ -244,7 +245,13 @@ const nombres = computed(() => new Map((snapshot.value?.entities ?? []).map((e) 
 // `device` a null y no es la máquina.
 const quien = (f: HaActionRow) => [f.actor === 'machine' ? 'máquina' : (f.device?.name ?? 'aparato borrado'), f.user?.name].filter(Boolean).join(' · ')
 const que = (f: HaActionRow) => `${accionLegible(f.entity_id.split('.')[0] ?? '', f.action)} · ${nombres.value.get(f.entity_id) ?? f.entity_id}`
-const como = (f: HaActionRow) => (f.outcome === 'denied' ? `${resultadoLegible(f.outcome)} · ${denyLabel(f.reason)}` : resultadoLegible(f.outcome))
+// Lo que la integración de HA no dejó pasar (`reason` = su `ha_code`) dice por dónde mirar.
+const como = (f: HaActionRow) =>
+  f.outcome === 'denied'
+    ? `${resultadoLegible(f.outcome)} · ${denyLabel(f.reason)}`
+    : f.outcome === 'ha_action_failed' && f.reason === 'not_allowed'
+      ? `${resultadoLegible(f.outcome)} · ¿expuesta a Assist?`
+      : resultadoLegible(f.outcome)
 // Ajustes que no se ven en la casa y pueden volver a valer: de entidades ocultas o que ya no están en HA,
 // o una «Cotidiana» que hoy no vale. Se listan aparte para poder quitarlos.
 const ocultas = computed(() => new Set((snapshot.value?.entities ?? []).filter((e) => e.hidden).map((e) => e.entity_id)))
