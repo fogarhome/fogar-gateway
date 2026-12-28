@@ -219,7 +219,7 @@ async def chat_completions(
             {
                 "error": "forbidden",
                 "reason": (
-                    "agent_not_permitted" if e.kind == "not_permitted" else "agent_not_available"
+                    f"agent_{e.kind}"
                 ),
                 "message": str(e),
             },

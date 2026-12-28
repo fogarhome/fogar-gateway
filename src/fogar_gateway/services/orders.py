@@ -48,7 +48,7 @@ from fogar_gateway.services.channel import (
 )
 from fogar_gateway.services.conversations import Conversation, ConversationService, note_turn_safely
 from fogar_gateway.services.db_client import ClientInactive, ClientNotFound
-from fogar_gateway.services.personal_agents import foreign_and_waiting
+from fogar_gateway.services.personal_agents import foreign_and_waiting, not_ready
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import CONVERSATIONS_WRITE
 from fogar_gateway.services.teardown import Teardown
@@ -251,7 +251,7 @@ class Orders:
             if run_id not in self._live:
                 job = await asyncio.to_thread(_job, run_id)
                 # Con su agente sin preparar sigue pendiente, y sin quitarle el sitio a los demás.
-                if job is None or await asyncio.to_thread(_agent_waiting, job.owner_user_id):
+                if job is None or await asyncio.to_thread(_agent_waiting, job.owner_user_id, job.agent):
                     continue
                 task = asyncio.create_task(self._launch(job), name="order-run")
                 self._live[run_id] = (job.automation_id, task)
@@ -303,7 +303,7 @@ class Orders:
         ):
             raise NotAllowed("not_allowed")
         if not agent_permitted(job.agent, config.allowed_agents, config.denied_agents or ()):
-            if await asyncio.to_thread(_agent_waiting, job.owner_user_id):
+            if await asyncio.to_thread(_agent_waiting, job.owner_user_id, job.agent):
                 raise AgentNotReady
             raise NotAllowed("agent_not_allowed")
         return client
@@ -421,9 +421,9 @@ def _ids(status: str, expired_at: object = None) -> Sequence[str]:
         return session.exec(query.order_by(col(AutomationRunRecord.due_at))).all()
 
 
-def _agent_waiting(user_id: str) -> bool:
+def _agent_waiting(user_id: str, agent: str) -> bool:
     with Session(get_engine()) as session:
-        return foreign_and_waiting(session, user_id)[1]
+        return foreign_and_waiting(session, user_id)[1] or agent.lower() in not_ready(session, user_id)
 
 
 def _job(run_id: str) -> _Job | None:

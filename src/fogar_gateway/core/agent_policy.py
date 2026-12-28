@@ -35,7 +35,7 @@ def agent_from_model(model: str | None) -> str | None:
     return name
 
 
-AgentPolicyKind = Literal["not_permitted", "not_available"]
+AgentPolicyKind = Literal["not_permitted", "not_ready", "not_available"]
 
 
 class AgentPolicyError(Exception):
@@ -44,6 +44,7 @@ class AgentPolicyError(Exception):
 
     Attributes:
         kind: "not_permitted" — agent not in client_config.allowed_agents, or someone else's own
+              "not_ready" — theirs, but Fogar is still checking it: worth another try
               "not_available" — agent not in gateway_info.agents
         agent_name: the offending agent, or None if no name is meaningful.
     """
@@ -129,7 +130,7 @@ def resolve_agent(
         effective, client_config.allowed_agents, client_config.denied_agents
     ):
         raise AgentPolicyError(
-            "not_permitted",
+            "not_ready" if effective in client_config.waiting_agents else "not_permitted",
             effective,
             f"Agent '{effective}' not permitted for this client.",
         )

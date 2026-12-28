@@ -47,6 +47,7 @@ _STREAM = ACTIONS["conversations.stream"]
 # Una clave por cada `AgentPolicyKind`: un tipo nuevo sin su cierre lo detectan mypy y los tests.
 AGENT_CLOSE: dict[AgentPolicyKind, CloseFrame] = {
     "not_permitted": Close.AGENT_NOT_PERMITTED,
+    "not_ready": Close.WAITING_FOR_AGENT,
     "not_available": Close.AGENT_NOT_AVAILABLE,
 }
 

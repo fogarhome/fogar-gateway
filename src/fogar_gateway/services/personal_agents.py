@@ -66,6 +66,15 @@ def foreign_and_waiting(session: Session, user_id: str | None) -> tuple[frozense
     )
 
 
+def not_ready(session: Session, user_id: str | None) -> frozenset[str]:
+    """Los que `user_id` tendrá cuando estén listos: el suyo y los comunes sin comprobar. Solo dice si
+    merece la pena volver a intentarlo; no da permiso para nada."""
+    return frozenset(
+        r.agent_id for r in session.exec(select(PersonalAgentRecord)).all()
+        if r.state != READY and r.reason != NAME_TAKEN and (r.shared or (user_id is not None and r.user_id == user_id))
+    )
+
+
 def of_others(session: Session, user_id: str | None) -> frozenset[str]:
     """Los propios de otra persona: no se le pueden asignar a `user_id`."""
     return frozenset(

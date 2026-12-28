@@ -5,7 +5,9 @@ import json
 
 import pytest
 from sqlmodel import Session
+from starlette.websockets import WebSocketDisconnect
 
+from fogar_gateway.core.config import settings
 from fogar_gateway.db.models import (
     ClientRecord,
     HomeRecord,
@@ -22,7 +24,7 @@ from tests.integration.test_agent_setup import (
 )
 from tests.integration.test_agent_setup import oc as oc
 from tests.integration.test_agent_setup import ready as ready
-from tests.integration.test_person_agents import _device, _limit_person
+from tests.integration.test_person_agents import _close_code, _device, _limit_device, _limit_person
 from tests.integration.test_person_agents import world as world
 
 
@@ -167,6 +169,20 @@ def test_someone_who_was_already_here_gets_their_own_and_leaves_the_rest(client,
     assert (again.status_code, again.json()["detail"]) == (409, "own_agent_exists")
 
 
+def test_someone_with_all_agents_keeps_the_common_ones_with_their_own(client, common, world):
+    r = client.post(f"/home/users/{world.ids['ana']}/agent", headers=MACHINE, json={})
+    assert (r.status_code, r.json()["allowed_agents"]) == (201, ["ana", "cocina"])
+    common.step()
+    assert _talks(client, world.ana, "cocina") == 201 and _talks(client, world.ana, "main") == 422
+
+
+def test_nobody_widens_their_own(client, ready, db_engine, world):
+    _set(db_engine, PersonalAgentRecord, "joan", user_id=world.ids["admi"])
+    r = _patch(client, "joan", world.admi, tools=["web", "tv"])
+    assert (r.status_code, r.json()["detail"]) == (403, "own_agents")
+    assert _patch(client, "joan", world.admi, name="Otro").status_code == 200
+
+
 def test_who_cannot_be_given_one(client, oc, db_engine, world):
     def give(who, headers=MACHINE):
         return client.post(f"/home/users/{world.ids[who]}/agent", headers=headers, json={})
@@ -205,6 +221,34 @@ def test_what_it_can_use_changes_only_once_checked(client, common, world):
     common.step()
     assert _agents(client)["cocina"]["state"] == "ready"
     assert common.entries["cocina"]["tools"]["allow"] == ["web_search", "web_fetch"]
+
+
+@pytest.mark.parametrize("listed", [None, ["cocina"]])
+def test_whoever_was_talking_is_told_to_come_back(client, common, db_engine, world, monkeypatch, listed):
+    """Los aparatos de la casa no se quedan fuera por un cambio de segundos: 49xx, también al volver."""
+    monkeypatch.setattr(settings, "SESSION_REVALIDATE_INTERVAL_S", 0.05)
+    _limit_device(db_engine, "salon", listed)
+    chat = client.post("/conversations", headers=world.salon, json={"agent": "cocina"}).json()["id"]
+    with pytest.raises(WebSocketDisconnect) as exc, client.websocket_connect("/ws/stream") as ws:
+        ws.send_json({"token": "key-salon", "protocol": 5, "input_mode": "text", "output_mode": ["text"],
+                      "conversation": chat})
+        assert ws.receive_json()["agent"] == "cocina"
+        _patch(client, "cocina", tools=["web"])
+        while True:
+            ws.receive_text()
+    assert (exc.value.code, exc.value.reason) == (4902, "agent not ready")
+    assert _close_code(client, "key-salon", conversation=chat) == _close_code(client, "key-salon", agent="cocina") == 4902
+    say = {"json": {"text": "hola"}, "headers": world.salon}
+    assert client.post(f"/conversations/{chat}/messages", **say).status_code == 403  # se ve, pero no habla
+    _limit_device(db_engine, "salon", ["main"])
+    assert _close_code(client, "key-salon", agent="cocina") == 4020  # no es suyo: esperar no sirve
+    _limit_device(db_engine, "salon", listed)
+    common.offered = ["web_search"]
+    common.step()
+    with client.websocket_connect("/ws/stream") as ws:
+        ws.send_json({"token": "key-salon", "protocol": 5, "input_mode": "text", "output_mode": ["text"],
+                      "conversation": chat})
+        assert ws.receive_json()["agent"] == "cocina"
 
 
 def test_a_change_asked_before_a_restart_is_not_taken_for_someone_elses(client, common):

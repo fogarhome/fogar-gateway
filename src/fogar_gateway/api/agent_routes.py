@@ -237,6 +237,8 @@ async def update_agent(
 ) -> AgentState:
     setup = request.app.state.agent_setup
     row = await asyncio.to_thread(_for_change, agent_id, actor, decision)
+    if body.tools and row.user_id is not None and row.user_id == actor.user_id:
+        raise await asyncio.to_thread(deny, actor, decision, "own_agents", "agent", row.agent_id)
     if row.state != READY:
         raise HTTPException(409, "agent_not_ready")
     change: dict[str, str] = body.model_dump(include={"name", "model"}, exclude_unset=True)
@@ -296,7 +298,7 @@ def _give_own(user_id: str, agent_id: str, body: OwnAgent, actor: Actor) -> User
             raise HTTPException(409, "agent_name_taken") from None
         had = _agents_of(m)
         common = common_ids(session)
-        agents = [agent_id, *(a for a in had or () if a in common)]
+        agents = [agent_id, *(sorted(common) if had is None else (a for a in had if a in common))]
         m.agent, m.allowed_agents = agent_id, json.dumps(agents)
         session.add(m)
         # Un aparato con lista propia se quedaría sin ninguno.
