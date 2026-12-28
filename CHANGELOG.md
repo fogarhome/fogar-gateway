@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.34.1](https://github.com/fogarhome/fogar-gateway/compare/v5.34.0...v5.34.1) (2026-12-28)
+
+### Bug Fixes
+
+* **ha:** el permiso vale solo para el aparato que se aprobó ([#645](https://github.com/fogarhome/fogar-gateway/issues/645)) ([e296912](https://github.com/fogarhome/fogar-gateway/commit/e29691240b0cf9e75451bc1513b2bac2c76f5f05))
+
 ## [5.34.0](https://github.com/fogarhome/fogar-gateway/compare/v5.33.1...v5.34.0) (2026-12-27)
 
 ### Features

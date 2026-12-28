@@ -1894,7 +1894,8 @@ Assistant copy, on offer only while it is `ready` (`HomeAssistantHome.on_ready_c
   (an entity that stopped being exposed is `not_found`; a call whose check said `allow` but is now
   delicate is `not_approved`). A delicate act runs only with the approver of that very call, as the
   approver (`control.act` with `confirm`; an approver without the right is refused by the policy;
-  a person of another home is `not_approved`); anything else runs as the speaker. An approval
+  a person of another home is `not_approved`, and so is an approval whose `entity_id` belongs by
+  then to another HA entity); anything else runs as the speaker. An approval
   resolved in OpenClaw's own Control UI arrives as the `system` actor (`OPENCLAW_ACTOR`): OpenClaw
   operator access is root for Fogar (Sito, 2026-12-07), so it may run a delicate act, audited and
   recorded as the machine (`system`, trace `openclaw-approval`), never as the speaker. Every act
