@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.37.0](https://github.com/fogarhome/fogar-gateway/compare/v5.36.0...v5.37.0) (2026-12-28)
+
+### Features
+
+* **ha:** qué puede tocar de la casa cada persona y cada rol ([#648](https://github.com/fogarhome/fogar-gateway/issues/648)) ([48a11be](https://github.com/fogarhome/fogar-gateway/commit/48a11be7a69a1115088593a2962edb43c76bc3f9))
+
 ## [5.36.0](https://github.com/fogarhome/fogar-gateway/compare/v5.35.0...v5.36.0) (2026-12-28)
 
 ### Features
