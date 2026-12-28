@@ -2181,6 +2181,7 @@ session it has no answer, so it would say nothing of a new agent.
   session reset: … prompt-tools`), in 2–6 s. A list where nothing is installed (`["ha_*"]` without the Fogar
   plugin) offers **no** tool, not all of them. `name` and `model` alone are a hot reload too: the open
   conversation goes on with the new model, also from one backend to the other.
+  On 2026.12.22 the model change was only seen from `clawd` to `claude-cli`.
 - **Not checked:** the Fogar tools in such an agent, memory with an index, and an
   OpenClaw on another machine.
 
