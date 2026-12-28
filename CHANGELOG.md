@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.38.0](https://github.com/fogarhome/fogar-gateway/compare/v5.37.0...v5.38.0) (2026-12-28)
+
+### Features
+
+* **auth:** cada persona cambia su propia contraseña ([#649](https://github.com/fogarhome/fogar-gateway/issues/649)) ([329b80a](https://github.com/fogarhome/fogar-gateway/commit/329b80ac205dd73b4d0d31dbbad8d33ccee4aacd))
+
 ## [5.37.0](https://github.com/fogarhome/fogar-gateway/compare/v5.36.0...v5.37.0) (2026-12-28)
 
 ### Features

@@ -93,7 +93,7 @@ MEMBER_DEFAULT: Final = frozenset({"house.view", "house.control", "chat"})
 
 # Lo de cualquiera que entra: su cuenta, el nombre del hogar y ofrecer las herramientas de su aparato.
 BASE: Final = frozenset(
-    ["self.me.read", "self.devices.list", "self.me.update", "self.devices.retire", "self.logout", "home.read", "tools.catalog.put", "tools.result.post"]
+    ["self.me.read", "self.devices.list", "self.me.update", "self.password.set", "self.devices.retire", "self.logout", "home.read", "tools.catalog.put", "tools.result.post"]
 )
 
 
