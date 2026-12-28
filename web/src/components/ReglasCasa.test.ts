@@ -120,9 +120,14 @@ describe('ReglasCasa: lo que hay', () => {
     expect(ha.deleteRule).toHaveBeenCalledWith('1')
   })
 
+  it('un permiso que no cambia nada se dice', async () => {
+    ha.getRules.mockResolvedValue([regla('1', { user_id: 'u1', target: 'entity', entity_id: 'switch.cafetera', effect: 'allow' })])
+    expect(filas(await montar())[0]).toContain('Sigue sin poder')
+  })
+
   it('lo que ya no está en Home Assistant se dice', async () => {
     ha.getRules.mockResolvedValue([regla('1', { user_id: 'u1', target: 'area', area_id: 'borrada' })])
-    expect(filas(await montar())[0]).toContain('Ya no está en Home Assistant')
+    expect(filas(await montar())[0]).toContain('Habitación «borrada»Ya no está en Home Assistant')
   })
 
   it('un rol que no controla la casa: se dice, sin ofrecer nada', async () => {

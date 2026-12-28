@@ -66,19 +66,23 @@ function describir(r: HaRule): { titulo: string; detalle: string } {
   if (r.target === 'domain') return { titulo: tipoLegible(r.domain!), detalle: `Todos los de la casa${cuenta((e) => e.domain === r.domain)}` }
   if (r.target === 'entity') {
     const e = entidadDe(r)
-    return { titulo: e ? nombreDe(e) : r.entity_id!, detalle: e ? (dentroDe(r, e) ?? area(e.area_id) ?? '') : ya }
+    return { titulo: e ? nombreDe(e) : r.entity_id!, detalle: e ? (sinEfecto(r, e) ?? dentroDe(r, e) ?? area(e.area_id) ?? '') : ya }
   }
   if (r.target === 'device') {
     const d = casa.value?.devices.find((x) => x.id === r.device_id)
     return { titulo: d?.name || (d ? 'Un aparato sin nombre' : 'Un aparato'), detalle: d ? `Todo lo que lleva${cuenta((e) => e.device_id === r.device_id)}` : ya }
   }
   const sitio = area(r.area_id)
-  if (r.target === 'area') return { titulo: sitio ?? 'Una habitación', detalle: sitio ? `Toda la habitación${cuenta((e) => e.area_id === r.area_id)}` : ya }
+  const suId = `Habitación «${r.area_id}»` // sin Home Assistant no hay nombre: su id al menos la distingue
+  if (r.target === 'area') return { titulo: sitio ?? suId, detalle: sitio ? `Toda la habitación${cuenta((e) => e.area_id === r.area_id)}` : ya }
   return {
-    titulo: `${tipoLegible(r.domain!)} · ${sitio ?? 'una habitación'}`,
+    titulo: `${tipoLegible(r.domain!)} · ${sitio ?? suId}`,
     detalle: sitio ? `Solo los de esa habitación${cuenta((e) => e.area_id === r.area_id && e.domain === r.domain)}` : ya,
   }
 }
+/** Un permiso no da lo que el rol o los ajustes de ese aparato no dejan (un enchufe sin clasificar). */
+const sinEfecto = (r: HaRule, e: HaEntity) =>
+  r.effect === 'allow' && alcance.value?.cannot.includes(e.entity_id) ? 'Sigue sin poder: no lo deja su rol o el ajuste del aparato en Casa' : undefined
 /** Un permiso para un aparato que está dentro de algo prohibido. */
 function dentroDe(r: HaRule, e: HaEntity): string | undefined {
   if (r.effect !== 'allow') return undefined
@@ -144,7 +148,7 @@ async function quitar(r: HaRule): Promise<void> {
     <p v-if="!leido" class="fg-meta">Leyendo las reglas…</p>
     <p v-else-if="fallo" class="fg-suave" role="alert">No pude leer las reglas de la casa. <FgBoton tam="sm" @click="cargar">Reintentar</FgBoton></p>
     <template v-else>
-      <p v-if="controla" class="fg-suave">Todo lo que deja {{ persona ? 'su' : 'este' }} rol, menos lo que quites aquí. Vale igual desde la app o si se lo pide a un agente.</p>
+      <p v-if="controla" class="fg-suave">Todo lo que deja {{ persona ? 'su' : 'este' }} rol, menos lo que {{ edita ? 'quites' : 'se quite' }} aquí. Vale igual desde la app o si se lo pide a un agente.</p>
       <p v-else class="fg-suave">{{ persona ? 'Su' : 'Este' }} rol no deja controlar la casa: no hay nada que quitar.</p>
 
       <ul v-if="filas.length">
@@ -237,12 +241,12 @@ async function quitar(r: HaRule): Promise<void> {
 }
 .nueva {
   display: grid;
-  grid-template-columns: 130px 150px minmax(0, 1fr) auto;
+  grid-template-columns: 116px 132px minmax(0, 1fr) auto;
   gap: 10px;
   align-items: center;
 }
 .nueva.entera {
-  grid-template-columns: 130px 170px auto;
+  grid-template-columns: 116px 150px auto;
   justify-content: start;
 }
 summary {
