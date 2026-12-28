@@ -389,8 +389,10 @@ async def test_check_relays_the_handler_decision(monkeypatch, decision):
 
     env.register(check=check)
     res = await env.calls.check(plugin_call())
+    # An approval also says where it was asked from (here, no turn: no device behind it).
+    about = "Sin aparato detrás (una tarea o un aviso) · Front door" if decision == "approval" else "Front door"
     assert res.to_plugin() == {
-        "decision": decision, "title": "Open lock", "description": "Front door", "reason": "r",
+        "decision": decision, "title": "Open lock", "description": about, "reason": "r",
     }
     assert env.seen == [] and env.records == []  # asking does not run or record anything
 

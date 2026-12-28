@@ -46,7 +46,8 @@ async def test_the_turn_speaker_reaches_the_actor_of_its_calls(monkeypatch, conv
         tools_store, "turn_identity", lambda *a: ("admin", frozenset({"home:admin", "home:control"}))
     )
     turn = SimpleNamespace(
-        id="turno", ended=False, by_client_id="movil", run_id="run-1", joined=set(), speaker_role=role
+        id="turno", ended=False, by_client_id="movil", run_id="run-1", joined=set(), speaker_role=role,
+        by_name="Móvil",
     )
     calls = ToolCalls(
         ToolCatalog(), SimpleNamespace(device=lambda cid: None),

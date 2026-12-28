@@ -134,7 +134,7 @@ class Env:
     ) -> None:
         self.turns[session_key] = SimpleNamespace(
             id="turn-1", ended=ended, by_client_id=by, run_id=run_id, joined=set(),
-            speaker_role=None,
+            speaker_role=None, by_name=None,
         )
 
 

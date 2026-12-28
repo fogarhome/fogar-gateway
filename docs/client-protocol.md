@@ -2001,6 +2001,7 @@ When OpenClaw needs permission to run a command (`exec`) or for a plugin action 
   [{"type":"approval_requested","id":"9f2c…","conversation":"c-1","kind":"exec","title":"Ejecutar un comando","summary":"ls -la /tmp","risk":"high","expires_at":"2026-12-15T18:02:00+00:00"},
    {"type":"approval_requested","id":"41ab…","conversation":"c-7","kind":"plugin","title":"Enviar el correo","summary":"","risk":"normal","expires_at":"2026-12-15T18:05:00+00:00"}]
   ```
+- When it guards an action of the gateway itself (the house, `ha_act`), its `summary` starts with where it was asked from: «Desde «Tele del salón»» (and «, un invitado» if a guest spoke on that device, `speaker_role` §4, whose `title` also starts with «Invitado · »), or «Sin aparato detrás (una tarea o un aviso)».
 - The `id` is the gateway's; OpenClaw's never leaves. `title` and `summary` (the command, for an `exec`) come from OpenClaw already stripped of control, bidi and invisible characters, and truncated (120 and 500 characters). Render them as text, never as Markdown or HTML.
 - `risk: "high"`: **every `exec`** (a command on OpenClaw's machine) and every plugin whose severity is not `info` or `warning` (OpenClaw's default): `critical`, an unknown value or none. Only an admin or owner can approve it (see below).
 - They expire when OpenClaw says so (`expires_at`); the gateway sets no deadline of its own. While the conversation has a pending one, its turn does not expire by `TURN_TIMEOUT_S`.
