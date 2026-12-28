@@ -173,6 +173,8 @@ TURN_TIMEOUT = "turn_timeout"
 _SESSION_CHANGED = "SESSION_MUTATION_AUTHORIZATION_CHANGED"
 # Solo /v1 (2b.3): su run terminó sin abrir turno propio (`steer` lo plegó en otro run).
 TURN_ABSORBED = "turn_absorbed"
+# Un invitado (`speaker_role`) en la conversación privada de la persona del aparato: no es suya.
+GUEST_NOT_ALLOWED = "guest_not_allowed"
 
 MessageState = Literal["pending", "delivered", "withdrawn"]
 # `absorbed`: OpenClaw (`steer`) metió su mensaje en el run activo; no tendrá turno propio.
@@ -1290,11 +1292,19 @@ class ConversationChannel:
         """The `chat.send` itself, with the send lock held: its ack registers the run and
         announces its message (`pending` behind an open turn or another run, else
         `delivered`). A stable code if OpenClaw did not take it; None if the channel closed
-        while waiting for the ack (the run is aborted). A message of the household conversation, or
-        of a guest on a device (also in a person's private one: it is not theirs), does not leave
-        while OpenClaw does not keep conversations apart (`ChannelHub.home_refusal`)."""
+        while waiting for the ack (the run is aborted). A guest's message (`speaker_role`) never
+        leaves in a person's private conversation: it is not theirs (`GUEST_NOT_ALLOWED`). A message
+        of the household conversation does not leave while OpenClaw does not keep conversations
+        apart (`ChannelHub.home_refusal`)."""
+        if speaker_role == "guest" and self.conversation.owner_user_id is not None:
+            logger.warning(f"[{self._tag}] invitado en una conversación privada: no se envía")
+            if tracker is not None:
+                tracker.start_turn()
+            gateway_stats.turn_started("normal")
+            gateway_stats.turn_error(GUEST_NOT_ALLOWED)
+            return GUEST_NOT_ALLOWED
         refusal = self._hub.home_refusal
-        if (self.conversation.owner_user_id is None or speaker_role == "guest") and refusal is not None:
+        if self.conversation.owner_user_id is None and refusal is not None:
             refused = await refusal()
             if refused is not None:
                 logger.warning(f"[{self._tag}] hogar sin aislamiento en OpenClaw: no se envía ({refused})")

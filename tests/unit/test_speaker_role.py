@@ -3,6 +3,7 @@ and the role reaches the actor of every decision of that turn and its audit row,
 "guest" only takes power away, on any device; "member" and "admin" only count on a device with no
 person, and a device's "admin" is never more than the home's member role."""
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -74,3 +75,35 @@ def test_the_audit_row_says_who_spoke_with_ids_only():
         Decision("allow", None, "operate", "tools.call.operate"), now=audit.datetime.now(audit.UTC),
     )
     assert plain.detail is None
+
+
+def test_a_guest_is_never_announced_to_the_device_as_admin():
+    from fogar_gateway.services.tools.policy import audience_role
+
+    admin = Actor("person", "admin", "home", "ana", "tele", frozenset({"home:admin"}), "agent", "t")
+    assert audience_role(admin) == "admin"
+    assert audience_role(_guest(admin)) == "member"
+
+
+def _guest(actor: Actor) -> Actor:
+    from dataclasses import replace
+
+    return replace(actor, speaker="guest")
+
+
+async def test_a_guest_does_not_get_the_person_profile(monkeypatch):
+    """Defensa de más: un invitado no habla en la privada (`guest_not_allowed`), y si un run suyo llegara a
+    llamar ahí, el aparato no recibe el perfil de la persona (§19, `audience.profile`)."""
+    from tests.unit.test_tools_calls import MINE_SK, Env, call, client, until_published
+
+    env = Env(monkeypatch)
+    tv = env.provide(client("tv-ana", user="u1"))
+    env.profiles[("tv-ana", "u1")] = "netflix:ana"
+    env.identity = ("admin", frozenset({"home:admin", "conversations:write"}))
+    env.turn(MINE_SK, by="tv-ana", run_id="r1")
+    env.turns[MINE_SK].speaker_role = "guest"
+    task = asyncio.create_task(env.calls.handle(call(sk=MINE_SK, args={"action": "history"})))
+    ev = await until_published(tv)
+    env.calls.resolve("tv-ana", ev["call_id"], {"ok": True})
+    await task
+    assert ev["audience"]["profile"] is None

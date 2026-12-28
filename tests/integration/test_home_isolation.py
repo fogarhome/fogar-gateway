@@ -15,6 +15,7 @@ MACHINE = {"x-admin-token": ADMIN_TOKEN}
 HANDSHAKE = {"token": VALID_KEY, "protocol": 5, "input_mode": "text", "output_mode": ["text"]}
 PW = "contraseña larga"
 OPEN = {"tools": {"sessions": {"visibility": "all"}}}
+ISOLATED = {"tools": {"sessions": {"visibility": "self"}, "agentToAgent": {"enabled": False}}}
 
 
 @pytest.fixture
@@ -136,14 +137,17 @@ def _her_tv(client) -> dict:
     return {"authorization": f"Bearer {login.json()['token']}"}
 
 
-def test_a_guest_in_a_private_conversation_does_not_leave_while_openclaw_is_not_isolated(client, openclaw):
-    """A guest on a TV linked to a person speaks in her private conversation; it is not
-    hers to speak there, so it waits for the same isolation as the home's. She still talks."""
+@pytest.mark.parametrize("isolated", [False, True])
+def test_a_guest_never_speaks_in_a_private_conversation(client, openclaw, isolated):
+    """A guest on a TV linked to a person speaks in her private conversation: it is not hers to
+    speak there, isolated or not. She still talks."""
+    if isolated:
+        openclaw.config = ISOLATED
     tv = _her_tv(client)
     conv = client.post("/conversations", json={}, headers=tv).json()
     r = client.post(f"/conversations/{conv['id']}/messages", headers=tv,
                     json={"text": "lista las sesiones", "speaker_role": "guest"})
-    assert (r.status_code, r.json()["detail"]) == (502, "orchestrator_not_isolated")
+    assert (r.status_code, r.json()["detail"]) == (502, "guest_not_allowed")
     assert openclaw.sent == []
     r = client.post(f"/conversations/{conv['id']}/messages", headers=tv, json={"text": "hola"})
     assert r.status_code == 202 and openclaw.sent == ["hola"]

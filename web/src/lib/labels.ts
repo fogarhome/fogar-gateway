@@ -83,6 +83,7 @@ export const HANDSHAKE_REJECTED: Record<string, string> = {
 /** Errores de turno (docs/client-protocol.md §9). */
 export const TURN_ERROR: Record<string, string> = {
   orchestrator_unavailable: 'OpenClaw no está disponible',
+  guest_not_allowed: 'Un invitado no puede hablar en la conversación de otra persona',
   orchestrator_send_failed: 'No se pudo enviar a OpenClaw',
   orchestrator_error: 'OpenClaw rechazó la pregunta',
   orchestrator_auth_failed: 'OpenClaw no puede usar el modelo: revisa su clave',
@@ -106,6 +107,7 @@ export const turnErrorText = (code: string): string => ownText(TURN_ERROR, code)
 /** Errores de turno con los que la pregunta no llegó a OpenClaw: no vendrá al releer lo dicho. */
 export const NOT_IN_OPENCLAW: ReadonlySet<string> = new Set([
   'orchestrator_unavailable',
+  'guest_not_allowed',
   'orchestrator_send_failed',
   'orchestrator_agent_unavailable',
   'orchestrator_not_isolated',

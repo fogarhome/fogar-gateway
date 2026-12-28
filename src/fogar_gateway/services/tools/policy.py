@@ -80,8 +80,8 @@ def decide(conversation: Conversation | None, provider: Provider, tool: ToolSpec
 def audience_role(actor: Actor) -> Role:
     """El rol efectivo de quien habla, acotado: admin/owner solo si el aparato que originó el turno
     tiene `home:admin` (lo mismo que exige `authorize`); si no, `member`, igual que con un rol propio
-    o ajustado. Va en la `audience`."""
-    if actor.kind == "person" and actor.actions is None and actor.role in ADMIN_ROLES and HOME_ADMIN in actor.scopes:
+    o ajustado, o si habla un invitado. Va en la `audience`."""
+    if actor.speaker != "guest" and actor.kind == "person" and actor.actions is None and actor.role in ADMIN_ROLES and HOME_ADMIN in actor.scopes:
         return actor.role
     return MEMBER
 

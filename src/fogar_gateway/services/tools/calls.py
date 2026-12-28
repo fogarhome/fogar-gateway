@@ -514,7 +514,7 @@ class ToolCalls:
             return CallResult(False, error=NOT_ALLOWED), provider, decision
 
         profile = None
-        if conversation.owner_user_id is not None:
+        if conversation.owner_user_id is not None and (audience_actor or actor).speaker != "guest":  # no es ella
             profile = await self._profile(provider.id, conversation.owner_user_id)
         audience = audience_for(conversation, profile, audience_role(audience_actor or actor))
 
