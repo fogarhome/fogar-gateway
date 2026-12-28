@@ -91,3 +91,30 @@ def test_the_device_name_is_never_logged(caplog):
     caplog.set_level(logging.DEBUG)
     with_origin(CheckResult("approval", "t", "d"), "Tele de SECRETO", None)
     assert "SECRETO" not in caplog.text
+
+
+async def test_a_persons_run_without_its_turn_still_limits_the_agent_by_its_device(monkeypatch):
+    """A person's run whose turn is not the open one (it waits behind a push, or was cut): it is not who
+    speaks, but its device's role still limits what the agent does in the household conversation."""
+    from fogar_gateway.services.channel import RunOrigin
+    from fogar_gateway.services.tools import store
+    from fogar_gateway.services.tools.calls import PluginCall
+
+    asked: dict = {}
+
+    def speaker_actions(home_id, owner_user_id, origin, joined=()):
+        asked["origin"], asked["joined"] = origin, set(joined)
+        return frozenset()
+
+    monkeypatch.setattr(store, "speaker_actions", speaker_actions)
+    monkeypatch.setattr(store, "speaker_rules", lambda home_id, owner: None)
+    calls = ToolCalls(
+        None, None, None,  # type: ignore[arg-type]
+        turn_of=lambda sk: None,
+        run_of=lambda sk, run_id: RunOrigin("movil-leo", "Móvil de Leo", None),
+    )
+    household = SimpleNamespace(id="c1", home_id="h1", owner_user_id=None)
+    call = PluginCall("p", "ha_act", {}, "agent:main:fogar-h1", "main", "run-1", "tc")
+    actor = await calls._actor(call, household)
+    assert asked["origin"] == "movil-leo"
+    assert actor.device_id is None and actor.speaker is None  # who speaks: still nobody

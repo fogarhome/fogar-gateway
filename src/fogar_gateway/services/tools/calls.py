@@ -127,6 +127,9 @@ class _Who(NamedTuple):
     speaker: SpeakerRole | None
     trace: str
     name: str | None
+    # Whose role limits what the agent may do (`store.speaker_actions`): `origin` and `joined`, or with
+    # no open turn its run's devices (never its identity: only a guest's run counts for that).
+    acting: tuple[str | None, frozenset[str]] = (None, frozenset())
 
 
 # Without a conversation or a resolved tool there is no level: it is recorded as the highest (fails closed).
@@ -361,13 +364,14 @@ class ToolCalls:
         persona detrás, lo que el hogar deja al rol Miembro; con otros mensajes sumados al turno
         (`joined`), lo que puedan todos a la vez (`store.speaker_actions`). `who`: ya leído (`_who`)."""
         home = conversation.home_id if conversation is not None else None
-        origin, joined, speaker, trace, _ = who or self._who(call, conversation)
+        origin, joined, speaker, trace, _, acting = who or self._who(call, conversation)
+        by, by_joined = acting
         actions: frozenset[str] | None = None
         rules: HouseRules | None = DENY_ALL
         if conversation is not None:
             try:
                 actions = await asyncio.to_thread(
-                    store.speaker_actions, conversation.home_id, conversation.owner_user_id, origin, joined
+                    store.speaker_actions, conversation.home_id, conversation.owner_user_id, by, by_joined
                 )
                 rules = await asyncio.to_thread(
                     store.speaker_rules, conversation.home_id, conversation.owner_user_id
@@ -424,15 +428,21 @@ class ToolCalls:
 
     def _who(self, call: PluginCall, conversation: Conversation | None) -> _Who:
         """Who is behind a call, read once: its open turn, or with none its run (`_own_run`), which
-        counts only if a guest's. The name (for whoever approves) is its turn's or its run's device."""
+        counts as who speaks only if a guest's; any run's devices still limit what the agent may do
+        (`acting`). The name (for whoever approves) is its turn's or its run's device."""
         turn = self._live_turn(call, conversation)
         if turn is not None:
-            return _Who(turn.by_client_id, frozenset(turn.joined), turn.speaker_role, turn.id, turn.by_name)
+            joined = frozenset(turn.joined)
+            acting = (turn.by_client_id, joined)
+            return _Who(turn.by_client_id, joined, turn.speaker_role, turn.id, turn.by_name, acting)
         run = self._own_run(call, conversation)
         name = run.by_name if run is not None else None
-        if run is None or run.speaker_role != "guest":
+        if run is None:
             return _Who(None, frozenset(), None, call.call_label, name)
-        return _Who(run.by_client_id, run.joined, "guest", call.call_label, name)
+        acting = (run.by_client_id, run.joined)
+        if run.speaker_role != "guest":
+            return _Who(None, frozenset(), None, call.call_label, name, acting)
+        return _Who(run.by_client_id, run.joined, "guest", call.call_label, name, acting)
 
     async def _provider_now(self, provider: Client) -> Client | None:
         """El aparato como está AHORA (activo, no retirado, con `tools:provide`), no como declaró su
