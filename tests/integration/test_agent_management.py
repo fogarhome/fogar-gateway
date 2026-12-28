@@ -251,6 +251,17 @@ def test_whoever_was_talking_is_told_to_come_back(client, common, db_engine, wor
         assert ws.receive_json()["agent"] == "cocina"
 
 
+def test_with_a_common_one_too_a_change_of_their_own_is_also_a_wait(client, common, db_engine):
+    joan = _new(client).json()["id"]
+    common.step()
+    client.patch(f"/home/users/{joan}", headers=MACHINE, json={"allowed_agents": ["joan", "cocina"]})
+    phone = _device(db_engine, "joan-movil", CHAT, joan)
+    assert _patch(client, "joan", tools=["web"]).status_code == 200
+    assert _talks(client, phone, "cocina") == 422
+    assert _close_code(client, "key-joan-movil", agent="cocina") == 4902
+    assert _close_code(client, "key-joan-movil", agent="main") == 4020
+
+
 def test_a_change_asked_before_a_restart_is_not_taken_for_someone_elses(client, common):
     _patch(client, "cocina", tools=["web"])
     common.setup._close.clear()  # lo que un reinicio olvida

@@ -146,6 +146,9 @@ class DbClient:
             agents=seen,
             actions=None if permissions is None else actions_of(permissions),
         )
+        soon = pending if seen is None else pending & seen
+        if waiting and seen is not None:  # mientras espera al suyo, también los demás que tiene
+            soon |= seen - denied
         if waiting:  # su agente aún no está listo: no habla con ninguno, ni el del hogar (también un
             agents = []  # dueño). `Client.agents` no cambia: sigue administrando lo que administraba.
         # `include` explícito: ClientConfig es extra="allow" y no debe recibir id/client_key.
@@ -154,7 +157,7 @@ class DbClient:
             allowed_agents=agents,
             household_agent=household_agent,
             denied_agents=denied,
-            waiting_agents=pending if seen is None else pending & seen,
+            waiting_agents=soon,
         )
         # El agente fijado al aparato que su persona ya no puede usar no cuenta: le toca el de ella.
         if (

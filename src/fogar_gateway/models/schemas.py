@@ -51,7 +51,7 @@ class ClientConfig(BaseModel):
     # Los agentes propios de otras personas (`services/personal_agents.py`): ninguno vale, tampoco
     # con `allowed_agents` a None (todos).
     denied_agents: frozenset[str] = frozenset()
-    # De los que no puede usar, los que podrá en cuanto Fogar los compruebe: el rechazo dice «vuelve».
+    # De los que no puede usar, los que podrá en cuanto Fogar acabe de comprobar (el suyo o ese): el rechazo dice «vuelve».
     waiting_agents: frozenset[str] = frozenset()
 
     model_config = ConfigDict(extra="allow")
