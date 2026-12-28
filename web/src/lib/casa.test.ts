@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { HaEntity, HaSnapshot, HaSummary } from '@/api/types'
-import { accionLegible, actionError, agrupar, aplicarEstado, controlsFor, denyLabel, estadoLegible, filtrar, porNombre, resultadoLegible, statusLabel, textoCabecera } from './casa'
+import { accionLegible, actionError, agrupar, aplicarEstado, controlsFor, denyLabel, estadoLegible, filtrar, firmaControl, porNombre, resultadoLegible, statusLabel, textoCabecera } from './casa'
 
 function ent(entity_id: string, extra: Partial<HaEntity> = {}): HaEntity {
   return {
@@ -130,6 +130,16 @@ describe('aplicarEstado', () => {
 
   it('una entidad desconocida deja el snapshot como estaba', () => {
     expect(aplicarEstado(snap, { type: 'state', entity_id: 'light.nueva', state: 'on' })).toBe(snap)
+  })
+})
+
+describe('firmaControl', () => {
+  it('cambia con lo que decide los controles, también dónde está (reglas de la casa por habitación o aparato)', () => {
+    const base = ent('light.alfa', { area_id: 'salon', device_id: 'd1' })
+    expect(firmaControl({ ...base, state: 'on', last_changed: 'x' })).toBe(firmaControl(base))
+    for (const cambio of [{ area_id: 'cocina' }, { device_id: 'd2' }, { exposed: true }, { device_class: 'garage' }]) {
+      expect(firmaControl({ ...base, ...cambio })).not.toBe(firmaControl(base))
+    }
   })
 })
 

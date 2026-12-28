@@ -77,10 +77,11 @@ export function filtrar(plantas: Planta[], texto: string, dominio: string): Plan
 }
 
 /** Aplica un evento `state` sin mutar. Una entidad que el snapshot no conoce lo deja igual (llegará en el siguiente). */
-/** Lo de una entidad que cambia lo que dicen `/home/ha/controls` y `/home/ha/policies` (su estado no). */
+/** Lo de una entidad que cambia lo que dicen `/home/ha/controls` y `/home/ha/policies` (su estado no).
+ * `area_id` y `device_id`: una regla de la casa por habitación o por aparato depende de dónde la pone HA. */
 export function firmaControl(e: HaEntity): string {
   const a = e.attributes
-  return JSON.stringify([e.entity_id, e.device_class, e.exposed, e.hidden, e.platform, e.registry_id, a.supported_features, a.code_format, a.code_arm_required])
+  return JSON.stringify([e.entity_id, e.device_class, e.exposed, e.hidden, e.platform, e.registry_id, e.area_id, e.device_id, a.supported_features, a.code_format, a.code_arm_required])
 }
 
 export const firmaControles = (entities: HaEntity[]): string => entities.map(firmaControl).join('\n')
