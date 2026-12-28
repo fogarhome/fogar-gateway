@@ -11,6 +11,10 @@ la exposición a Assist releída cada `EXPOSE_REFRESH_S` (HA no avisa cuando cam
 lectura falla queda `exposed: null`, que la política trata como «no expuesta») y el estado
 `disabled` (la integración cortó el túnel con su interruptor).
 
+Cuando cambia lo expuesto (un `entity_registry_updated` o la lista de exposición) se vuelven a
+pedir los estados, con el mismo rebote que los registros: una integración que solo deja pasar lo
+expuesto no manda el estado de lo que se acaba de exponer ni la baja de lo que se deja de exponer.
+
 Nada de HA cierra el puente: `on_text` es la frontera y nunca lanza. A INFO solo van
 recuentos y duraciones; a DEBUG, tipos, ids y longitudes. Las formas están en `model.py`.
 """
@@ -65,6 +69,8 @@ _EVENTS = ("state_changed", *_REGISTRY_EVENTS)
 _EXPOSE = "homeassistant/expose_entity/list"
 # `config/entity_registry/list` has no aliases (HA only puts them in the extended entry).
 _ENTITY_ENTRIES = "config/entity_registry/get_entries"
+# En `_dirty`, junto a los registros: hay que volver a pedir los estados.
+_STATES = "states"
 
 
 def _now() -> datetime:
@@ -208,6 +214,11 @@ class HomeAssistantHome:
         # Eventos `state_changed` llegados mientras se sincroniza, ya reducidos (`_buffered`);
         # None: no se sincroniza.
         self._buffer: list[dict] | None = None
+        # Los mismos, llegados mientras se vuelven a pedir los estados con la copia lista (`_read_states`).
+        self._states_buffer: list[dict] | None = None
+        # Cuántos había en el búfer activo cuando llegó la respuesta de `get_states`: los de después
+        # son posteriores a ella y van encima sin comparar marcas (una baja puede venir sin estado viejo).
+        self._buffer_cut: int | None = None
         self._dirty: set[str] = set()
         # `entity_id` → el número del último aviso de su registro; sale cuando se aplica una lista
         # pedida después de ese aviso.
@@ -504,6 +515,7 @@ class HomeAssistantHome:
         self._expose_task = None
         self._snapshot_task = None
         self._buffer = None
+        self._states_buffer = None
         self._dirty.clear()
 
     def _start_sync(self, reset_first: bool, wait: float = 0.0) -> None:
@@ -591,12 +603,13 @@ class HomeAssistantHome:
     async def _sync_once(self, gen: int, client: HaClient) -> None:
         started = asyncio.get_running_loop().time()
         self._buffer = []
+        self._buffer_cut = None
         self._dirty.clear()
         self._pending.clear()
         for event_type in _EVENTS:
             await client.subscribe(event_type, functools.partial(self._on_event, gen))
         results = {kind: await client.request({"type": cmd}) for kind, cmd in _REGISTRIES.items()}
-        states = model.states(await client.request({"type": "get_states"}))
+        states = model.states(await client.request({"type": "get_states"}, on_result=self._cut_buffer))
         seq, exposed = await self._read_exposed(client)
         aliases = await self._read_aliases(client, results["entity"])
         copy = _Copy([], [], {}, {}, set(), [], states, exposed, {}, self._pending)
@@ -605,8 +618,7 @@ class HomeAssistantHome:
         copy.set_aliases(aliases)
         if gen != self._gen:
             return
-        for entry in self._buffer or []:
-            self._merge_buffered(copy, entry)
+        self._merge_all(copy.states, self._buffer or [])
         self._buffer = None
         copy.rebuild("entity" in self._dirty)
         self._copy = copy
@@ -703,6 +715,11 @@ class HomeAssistantHome:
             try:
                 if not self._set_exposed(copy, seq, exposed):
                     continue
+                # Una integración que solo deja pasar lo expuesto tampoco dio el registro ni el estado de
+                # lo que se acaba de exponer: se vuelven a pedir, con rebote.
+                if exposed is not None:  # una lectura fallida no dice qué cambió
+                    self._dirty |= {"device", "entity", _STATES}
+                    self._schedule_refetch(gen, client)
                 before = copy.entities
                 copy.rebuild(self._registry_stale())
                 if copy.entities != before:
@@ -731,17 +748,29 @@ class HomeAssistantHome:
             "old_updated": old_updated if isinstance(old_updated, str) else None,
         }
 
+    def _cut_buffer(self) -> None:
+        """Llegó la respuesta de `get_states` (`HaClient.request(on_result=…)`)."""
+        active = self._buffer if self._buffer is not None else self._states_buffer
+        self._buffer_cut = len(active) if active is not None else None
+
+    def _merge_all(self, states: dict[str, dict], entries: list[dict]) -> None:
+        cut = len(entries) if self._buffer_cut is None else self._buffer_cut
+        for i, entry in enumerate(entries):
+            self._merge_buffered(states, entry, after=i >= cut)
+
     @staticmethod
-    def _merge_buffered(copy: _Copy, entry: dict) -> None:
+    def _merge_buffered(states: dict[str, dict], entry: dict, after: bool = False) -> None:
+        """`after`: llegó después de la respuesta de `get_states`, así que es posterior a ella (HA manda
+        en orden). Si no, se compara con las marcas de tiempo."""
         entity_id = entry["entity_id"]
-        fetched = copy.states.get(entity_id)
+        fetched = states.get(entity_id)
         reduced = entry["new"]
         if reduced is not None:
-            if fetched is None or model.is_newer(reduced["last_updated"], fetched["last_updated"]):
-                copy.states[entity_id] = reduced
+            if after or fetched is None or model.is_newer(reduced["last_updated"], fetched["last_updated"]):
+                states[entity_id] = reduced
         elif fetched is not None:
-            if not model.is_newer(fetched["last_updated"], entry["old_updated"]):
-                del copy.states[entity_id]
+            if after or not model.is_newer(fetched["last_updated"], entry["old_updated"]):
+                del states[entity_id]
 
     def _emit_snapshot(self) -> None:
         if (snap := self.snapshot(personal=True)) is not None:
@@ -760,6 +789,8 @@ class HomeAssistantHome:
                 if (entry := self._buffered(data)) is not None:
                     self._buffer.append(entry)
             elif self._copy is not None:
+                if self._states_buffer is not None and (entry := self._buffered(data)) is not None:
+                    self._states_buffer.append(entry)
                 self._apply_state(self._copy, data)
         elif isinstance(event_type, str) and (kind := _REGISTRY_EVENTS.get(event_type)):
             self._dirty.add(kind)
@@ -828,6 +859,23 @@ class HomeAssistantHome:
         if gen == self._gen:
             self._emit_snapshot()
 
+    def _entities_or_exposure_changed(
+        self, entity_result: object, expose: tuple[int, dict[str, bool] | None] | None
+    ) -> bool:
+        copy = self._copy
+        if copy is None:
+            return True
+        registry, disabled = model.entity_registry(entity_result)
+        if registry.keys() | disabled != copy.registry.keys() | copy.disabled:
+            return True
+        return expose is not None and expose[1] != copy.exposed
+
+    async def _read_states(self, client: HaClient) -> dict[str, dict]:
+        """`get_states` otra vez con la copia lista. Los `state_changed` siguen aplicándose a la copia y
+        se guardan también (`_states_buffer`) para ponerlos encima de la respuesta."""
+        self._states_buffer, self._buffer_cut = [], None
+        return model.states(await client.request({"type": "get_states"}, on_result=self._cut_buffer))
+
     def _registry_stale(self) -> bool:
         """A registry change is waiting to be re-read, or being re-read."""
         task = self._refetch_task
@@ -841,6 +889,8 @@ class HomeAssistantHome:
         while self._dirty and gen == self._gen:
             await asyncio.sleep(REGISTRY_DEBOUNCE_S)
             kinds = [kind for kind in _REGISTRIES if kind in self._dirty]
+            # La lista de exposición cambió (`_expose_loop`): los estados también.
+            states_too = _STATES in self._dirty
             self._dirty.clear()
             asked = self._registry_seq
             logger.debug("ha: se recargan %d registros", len(kinds))
@@ -855,6 +905,14 @@ class HomeAssistantHome:
                     if "entity" in kinds
                     else None
                 )
+                # Lo último, para aplicarlo sin otra espera de por medio. Con el registro de entidades,
+                # solo si cambió qué entidades hay o qué está expuesto (lo recién expuesto llega sin
+                # estado; lo que se deja de exponer, sin baja).
+                if "entity" in kinds and not states_too:
+                    states_too = self._entities_or_exposure_changed(results["entity"], expose)
+                if states_too and "device" not in results:  # y el aparato de lo recién expuesto
+                    results["device"] = await client.request({"type": _REGISTRIES["device"]})
+                states = await self._read_states(client) if states_too else None
                 copy = self._copy
                 if gen != self._gen or copy is None:
                     return
@@ -866,6 +924,9 @@ class HomeAssistantHome:
                         del self._pending[entity_id]
                 if expose is not None:
                     self._set_exposed(copy, *expose)
+                if states is not None:
+                    self._merge_all(states, self._states_buffer or [])
+                    copy.states = states
             except Exception as e:  # noqa: BLE001 — boundary of the refetch task: a failed reload leaves the copy unknown, so resync
                 if gen != self._gen:
                     return
@@ -873,6 +934,8 @@ class HomeAssistantHome:
                 logger.warning("ha: no se pudo recargar un registro (%s); se resincroniza.", code)
                 self.resync()
                 return
+            finally:
+                self._states_buffer = None
             copy.rebuild("entity" in self._dirty)  # dirty again: another round follows
             self._set_status("ready")
             self._emit_snapshot()
