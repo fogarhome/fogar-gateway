@@ -351,7 +351,7 @@ async def test_a_new_session_that_fails_its_health_check_leaves_the_live_one_alo
 
     live = await harness.connect()
 
-    async def down() -> bool:
+    async def down(**_) -> bool:
         return False
 
     openclaw = app.state.openclaw
@@ -371,7 +371,7 @@ async def test_a_new_conversation_is_saved_only_if_the_session_opens(harness, db
     una conversación vacía en `/conversations` ni en el índice del push."""
     from fogar_gateway.main import app
 
-    async def down() -> bool:
+    async def down(**_) -> bool:
         return False
 
     openclaw = app.state.openclaw

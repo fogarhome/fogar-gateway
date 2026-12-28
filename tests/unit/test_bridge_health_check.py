@@ -87,3 +87,5 @@ async def test_health_check_returns_none_when_orchestrator_unavailable(make_hc_b
     assert result is None
     msgs = await sent(bridge)
     assert msgs[0] == {"type": "status", "service": "orchestrator", "state": "unavailable"}
+    # CI2: a device is waiting, so a reconnection sleeping its backoff retries now.
+    orch.ping.assert_awaited_once_with(wake=True)
