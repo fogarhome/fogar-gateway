@@ -53,7 +53,7 @@ def _entities(home: HomeAssistantHome) -> dict[str, dict]:
 def _drain(listener) -> list[dict]:
     out = []
     while not listener.queue.empty():
-        out.append(listener.queue.get_nowait())
+        out.append(listener.queue.get_nowait()[1])
     return out
 
 
@@ -270,7 +270,7 @@ async def test_registry_update_refetches_debounced(home, monkeypatch):
     fake.emit_registry_updated("area")
     fake.emit_registry_updated("area")
     fake.emit_registry_updated("entity")
-    await _until(lambda: any(e["type"] == "snapshot" for e in list(listener.queue._queue)))
+    await _until(lambda: any(e["type"] == "snapshot" for _, e in list(listener.queue._queue)))
     assert fake.requests["config/area_registry/list"] == 2
     assert fake.requests["config/entity_registry/list"] == 2
     assert fake.requests["get_states"] == 1
@@ -662,7 +662,7 @@ EXPOSE = "homeassistant/expose_entity/list"
 
 
 def _snapshots(listener) -> list[dict]:
-    return [e for e in list(listener.queue._queue) if e["type"] == "snapshot"]
+    return [e for _, e in list(listener.queue._queue) if e["type"] == "snapshot"]
 
 
 async def test_entity_only_when_ready(home):

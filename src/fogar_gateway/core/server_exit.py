@@ -3,8 +3,8 @@
 uvicorn does not tell the requests in flight that it is stopping: on SIGTERM it stops accepting,
 waits for every open response to finish (up to `--timeout-graceful-shutdown`) and only then runs
 the lifespan shutdown. A long-lived stream (the panel's SSE: `/system/state/stream`, `/events`,
-`/home/ha/stream`) would hold the stop until its own end, 25 s later (D1). `watch` polls the
-serving `Server` and, from the moment it is exiting, calls `on_exit` every `POLL_S` (a stream
+`/home/ha/stream`) would hold the stop until its own end (25 s; `/home/ha/stream` 600 s; D1).
+`watch` polls the serving `Server` and, from the moment it is exiting, calls `on_exit` every `POLL_S` (a stream
 opened in the meantime is cut too) until the lifespan cancels it.
 """
 

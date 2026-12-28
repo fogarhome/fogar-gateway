@@ -409,7 +409,8 @@ async def _lifespan_body(app: FastAPI):
     app.state.mdns.start()
 
     # D1: uvicorn waits for every open response before running the shutdown below, so from the
-    # moment it starts stopping the long-lived streams end now (each one as its own 25 s end).
+    # moment it starts stopping the long-lived streams end now (each one as its own end: 25 s,
+    # `/home/ha/stream` 600 s).
     def _end_streams() -> None:
         close_all_state_streams()
         events.end_streams()
