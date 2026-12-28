@@ -454,6 +454,10 @@ class TitleCache:
     cancela, la lectura sigue para las demás). Un fallo se recuerda TITLES_FAILURE_TTL_S: con
     OpenClaw colgado, las listas salen enseguida sin títulos en vez de esperar cada una su tope.
 
+    Only an empty or forgotten cache (never read, or `forget` after a change) makes `get` wait.
+    One that merely aged past TITLES_TTL_S answers at once with the last good read and refreshes
+    behind (one read at a time); a failed refresh keeps that read.
+
     Abrir una conversación no espera esa lectura (`known`): sale con lo último que se sabe y
     refresca detrás. Por eso un cambio hecho por el gateway se apunta aquí además de olvidar."""
 
@@ -467,7 +471,8 @@ class TitleCache:
         self._generation = 0  # bumped by `forget`: a read that began before it is not kept
 
     async def get(self, orchestrator: _Requester) -> dict[str, str]:
-        if self._within(self._at, TITLES_TTL_S):
+        if self._at is not None:
+            self._refresh(orchestrator)
             return self._titles
         if self._within(self._failed_at, TITLES_FAILURE_TTL_S):
             return {}
@@ -477,11 +482,15 @@ class TitleCache:
         """El título y el grupo de una sesión según la última lectura buena, aunque esté caducada,
         sin esperar nunca: si toca, la lectura siguiente empieza detrás. (None, None) si no se
         sabe (aún no hubo lectura, o la sesión es nueva)."""
+        self._refresh(orchestrator)
+        return self._titles.get(session_key), self._groups.get(session_key)
+
+    def _refresh(self, orchestrator: _Requester) -> None:
+        """Starts a read behind if the last good one aged out (and no failure is remembered)."""
         if not self._within(self._at, TITLES_TTL_S) and not self._within(
             self._failed_at, TITLES_FAILURE_TTL_S
         ):
             self._reading(orchestrator)
-        return self._titles.get(session_key), self._groups.get(session_key)
 
     @staticmethod
     def _within(at: float | None, ttl: float) -> bool:
@@ -513,14 +522,15 @@ class TitleCache:
 
     @property
     def failed(self) -> bool:
-        """The last read failed (OpenClaw down or hung): an empty `get` then means «unknown»,
-        not «no titles»."""
+        """The last read failed (OpenClaw down or hung): `get` then holds nothing newer than the
+        last good read (or nothing), so a title missing from it means «unknown», not «none»."""
         return self._failed_at is not None
 
     @property
     def groups(self) -> dict[str, str]:
-        """El grupo de cada sesión, de la misma lectura que `get` (vacío si la última falló)."""
-        return {} if self._failed_at is not None else self._groups
+        """El grupo de cada sesión, de la misma lectura que `get` (vacío si `get` lo está por un
+        fallo; tras uno de un refresco, los de la última lectura buena, como `get`)."""
+        return {} if self._at is None and self._failed_at is not None else self._groups
 
     def forget(self) -> None:
         """After a group or a title changed: the next list reads `sessions.list` again. A read
@@ -529,6 +539,12 @@ class TitleCache:
         self._at = None
         self._generation += 1
         self._fetch = None
+
+    def reconnected(self) -> None:
+        """OpenClaw is back: changes may have been missed and a failure seen during the drop
+        says nothing now, so the next list waits for a fresh read."""
+        self._failed_at = None
+        self.forget()
 
     def title_set(self, session_key: str, title: str) -> None:
         self._titles = {**self._titles, session_key: title}
