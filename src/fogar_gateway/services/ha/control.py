@@ -228,6 +228,8 @@ async def act(
     fresh = await visible_entity(home, entity_id, req.kind, req.who)
     if isinstance(fresh, Result):
         return fresh
+    if fresh.get("registry_id") != entity.get("registry_id"):
+        return Result("not_found")  # another entity took its id meanwhile: not the one asked for
     resolved = await _resolve(order, fresh, action, params)
     if isinstance(resolved, Result):
         return resolved

@@ -471,6 +471,7 @@ async def check_act(home: HomeAssistantHome, call: GatewayCall) -> CheckResult:
             f"{where} ({entity['entity_id']})" + (f" · {value}" if value else ""),
             MAX_CHECK_DESCRIPTION,
         ),
+        subject=entity["registry_id"],
     )
 
 
@@ -483,6 +484,10 @@ async def act(home: HomeAssistantHome, call: GatewayCall) -> dict:
             raise ToolFailure("not_approved")  # HA is not touched
         # A person of another home never approves an act in this one (the machine has no home).
         if call.approver.home_id is not None and call.approver.home_id != view.req.home_id:
+            raise ToolFailure("not_approved")
+        # The approval was for the entity that had this id then, not for whichever has it now. (HA gives
+        # no registry id to some YAML entities: nothing tells one of those from another.)
+        if call.checked != entity["registry_id"]:
             raise ToolFailure("not_approved")
         # As whoever approved this very call, with their own permissions.
         req, confirm = control.Requester.for_actor(call.approver, view.req.home_id), True

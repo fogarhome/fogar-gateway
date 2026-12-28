@@ -448,6 +448,27 @@ async def test_an_approval_never_covers_other_arguments_under_the_same_call_id(s
     assert home.calls == [("cover", "open_cover", {}, "cover.garaje")]
 
 
+@pytest.mark.parametrize("now", ["reg-otra", None])
+async def test_an_approval_never_covers_another_entity_that_took_the_same_id(seen, monkeypatch, now):
+    home = FakeHome(ent("lock.entrada", "Entrada", registry_id="reg-1"))
+    env = _Env(monkeypatch, home)
+    unlock = {"entity_id": "lock.entrada", "action": "unlock"}
+    asked = await env.calls.check(env.plugin_call(unlock, "tc-1"))
+    assert asked.decision == "approval" and "reg-1" not in str(asked.to_plugin())
+    env.grants["tc-1"] = APPROVER
+    home.ents["lock.entrada"] = ent("lock.entrada", "Entrada", registry_id=now)
+    result = await env.calls.handle(env.plugin_call(unlock, "tc-1"))
+    assert (result.ok, result.error) == (False, NOT_APPROVED)
+    assert home.calls == [] and seen.required == []
+    # The same entity with another name is still the approved one.
+    home.ents["lock.entrada"] = ent("lock.entrada", "Entrada", registry_id="reg-1")
+    assert (await env.calls.check(env.plugin_call(unlock, "tc-2"))).decision == "approval"
+    env.grants["tc-2"] = APPROVER
+    home.ents["lock.entrada"] = ent("lock.entrada", "Puerta", registry_id="reg-1")
+    assert (await env.calls.handle(env.plugin_call(unlock, "tc-2"))).ok
+    assert len(home.calls) == 1
+
+
 # --- C7: decided again at execution --------------------------------------------------------
 
 
