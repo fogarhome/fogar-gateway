@@ -561,10 +561,12 @@ def _same_role(session: Session, role: str, role_id: str | None, given: frozense
 
 def _update(
     user_id: str, body: UserUpdate, actor: Actor
-) -> tuple[UserResponse, list[str], bool]:
-    """La vista y los aparatos a cortar: todo lo vivo si se desactiva a la persona; solo `/events`
-    y `/home/ha/stream` (que se rehacen con los permisos de ahora) si cambia su rol o sus agentes
-    (una sesión abierta con un agente que pierde la cierra su revalidación, 4020)."""
+) -> tuple[UserResponse, list[str], bool, list[str]]:
+    """La vista, los aparatos a cortar y los que se retiran: todo lo vivo si se desactiva a la persona
+    (y sus aparatos personales se retiran, también al reactivarla, por si se desactivó antes de que
+    esto existiera: sus llaves de antes no vuelven a valer);
+    solo `/events` y `/home/ha/stream` (que se rehacen con los permisos de ahora) si cambia su rol o
+    sus agentes (una sesión abierta con un agente que pierde la cierra su revalidación, 4020)."""
     patch = body.model_dump(exclude_unset=True)
     if any(v is None for k, v in patch.items() if k not in ("agent", "allowed_agents", "role_id")):
         raise HTTPException(status_code=422, detail="null_not_allowed")
@@ -601,6 +603,7 @@ def _update(
             _keep_an_owner(session, user, m)
         if "display_name" in patch:
             user.display_name = patch["display_name"]
+        revived = patch.get("is_active") is True and not user.is_active
         if "is_active" in patch:
             user.is_active = patch["is_active"]
         # Un dueño los tenía todos: al dejar de serlo se eligen, como al dar de alta.
@@ -630,15 +633,28 @@ def _update(
             _check_person_agents(m.role, m.agent, _agents_of(m))
         if {"agent", "allowed_agents"} & set(patch) or role_changed:
             _only_its_own(session, m)
+        deactivated = patch.get("is_active") is False
+        retired = _retire_devices_of(session, user_id) if deactivated or revived else []
         session.add(user)
         session.add(m)
         add_audit(session, actor, decision, resource_type="person", resource_id=user_id, detail=delta)
         session.commit()
         session.refresh(user)
         session.refresh(m)
-        deactivated = patch.get("is_active") is False
         cut = _device_ids(session, user_id) if deactivated or role_changed or agents_changed else []
-        return _view(session, user, m), cut, deactivated
+        return _view(session, user, m), cut, deactivated, retired
+
+
+def _retire_devices_of(session: Session, user_id: str) -> list[str]:
+    """Retira, en la transacción de quien llama, los aparatos personales sin retirar de la persona. Como
+    al cerrar sesión (`keep`): conservan su sitio de avisos y sus herramientas, que vuelven si la
+    persona entra otra vez desde la misma instalación."""
+    recs = session.exec(select(ClientRecord).where(
+        ClientRecord.user_id == user_id, ClientRecord.retired_at.is_(None),  # type: ignore[union-attr]
+    )).all()
+    for rec in recs:
+        retire_client(session, rec, keep=True, commit=False)
+    return [rec.id for rec in recs]
 
 
 @router.patch(
@@ -647,9 +663,12 @@ def _update(
 async def update_user(
     user_id: str, body: UserUpdate, request: Request, actor: Actor = Depends(current_actor)
 ) -> UserResponse:
-    view, cut, deactivated = await asyncio.to_thread(_update, user_id, body, actor)
+    view, cut, deactivated, retired = await asyncio.to_thread(_update, user_id, body, actor)
     for device_id in cut:
-        (close_client_sessions if deactivated else close_client_events)(request.app, device_id)
+        if device_id not in retired:
+            (close_client_sessions if deactivated else close_client_events)(request.app, device_id)
+    for device_id in retired:
+        device_retired(request.app, device_id, personal=True, keep=True)
     if deactivated:
         forget_dictations(request.app, user_id=user_id)
     return view

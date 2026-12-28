@@ -325,6 +325,30 @@ describe('Personas: cada persona', () => {
   })
 })
 
+describe('Personas: el mando de la tele', () => {
+  it('con una tele en casa, desactivar o borrar a alguien avisa de que su mando sigue valiendo', async () => {
+    admin.listClients.mockResolvedValue([client('tv', 'Tele', { client_type: 'screen' }), client('m1', 'Móvil', { user_id: 'u1' })])
+    admin.updateUser.mockResolvedValue(user('u1', 'Ana', { is_active: false }))
+    const el = await mount()
+    await abrir(el, 'Ana')
+    await pulsar(el, 'Desactivar')
+    expect(toast).toHaveBeenCalledWith('warn', 'Su mando de la tele sigue valiendo', expect.stringContaining('quítalo desde la tele'))
+    await pulsar(el, 'Borrar')
+    expect(document.body.textContent).toContain('quítalo desde la tele')
+  })
+
+  it('sin tele no dice nada del mando', async () => {
+    admin.listClients.mockResolvedValue([client('m1', 'Móvil', { user_id: 'u1', client_type: 'screen' })])
+    admin.updateUser.mockResolvedValue(user('u1', 'Ana', { is_active: false }))
+    const el = await mount()
+    await abrir(el, 'Ana')
+    await pulsar(el, 'Desactivar')
+    expect(toast).not.toHaveBeenCalledWith('warn', expect.anything(), expect.anything())
+    await pulsar(el, 'Borrar')
+    expect(document.body.textContent).not.toContain('quítalo desde la tele')
+  })
+})
+
 describe('Personas: los roles', () => {
   it('el de dueño no se cambia; los demás dicen a quién afecta', async () => {
     admin.updateRole.mockResolvedValue(ROLES[2]!)

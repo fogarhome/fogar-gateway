@@ -173,6 +173,43 @@ def test_deactivating_cuts_the_users_devices_now(http, admin_headers, owner_id, 
     assert r.status_code == 401
 
 
+def test_reactivating_someone_does_not_bring_back_their_old_keys(http, admin_headers, db_engine, owner_id):
+    """Desactivar (un móvil robado) retira sus aparatos personales, como retirarlos uno a uno: al
+    reactivarla, sus llaves de antes no vuelven a valer y entra otra vez con su contraseña."""
+    member_id = _create(http, admin_headers, "ana").json()["id"]
+    phone, mac = _bearer(http, "ana"), _bearer(http, "ana")
+    tv = http.post("/home/devices", json={"name": "Tele"}, headers=admin_headers).json()["client_key"]
+    for active in (False, True):
+        r = http.patch(f"/home/users/{member_id}", json={"is_active": active}, headers=admin_headers)
+        assert r.status_code == 200, r.text
+    for old in (phone, mac):
+        assert http.get("/auth/me", headers=old).status_code == 401
+        r = http.post("/v1/chat/completions", headers=old, json={"model": "main", "messages": []})
+        assert r.status_code == 401
+    with Session(db_engine) as s:
+        devices = s.exec(select(ClientRecord).where(ClientRecord.user_id == member_id)).all()
+    assert len(devices) == 2 and all(d.retired_at is not None for d in devices)
+    assert http.get("/auth/me", headers=_bearer(http, "ana")).status_code == 200  # entra de nuevo
+    assert http.get("/home", headers={"authorization": f"Bearer {tv}"}).status_code != 401  # los del hogar, igual
+
+
+def test_reactivating_someone_deactivated_by_an_older_version_does_not_bring_back_their_old_keys(
+    http, admin_headers, db_engine, owner_id
+):
+    """Antes, desactivar solo apagaba `is_active`: sus aparatos siguen sin retirar. Reactivarla los retira."""
+    member_id = _create(http, admin_headers, "ana").json()["id"]
+    phone = _bearer(http, "ana")
+    with Session(db_engine) as s:
+        user = s.get(UserRecord, member_id)
+        user.is_active = False
+        s.add(user)
+        s.commit()
+    r = http.patch(f"/home/users/{member_id}", json={"is_active": True}, headers=admin_headers)
+    assert r.status_code == 200, r.text
+    assert http.get("/auth/me", headers=phone).status_code == 401
+    assert http.get("/auth/me", headers=_bearer(http, "ana")).status_code == 200
+
+
 def test_deleting_a_user_takes_their_devices_and_private_conversations(
     http, admin_headers, db_engine, owner_id
 ):

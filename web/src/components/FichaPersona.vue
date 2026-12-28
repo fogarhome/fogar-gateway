@@ -6,6 +6,7 @@ import type { AgentExecution, AgentModels, ClientResponse, UserInput, UserRow } 
 import { estadoPropio } from '@/lib/agentePropio'
 import { dondeEjecuta } from '@/lib/ejecucion'
 import { comoRol, diferencia, enumerar, intentar, puede, rolDe, type Yo } from '@/lib/roles'
+import { toast } from '@/lib/toasts'
 import { useSessionStore } from '@/stores/session'
 import AgentesPersona from './AgentesPersona.vue'
 import BarraGuardar from './BarraGuardar.vue'
@@ -27,6 +28,8 @@ const props = defineProps<{
   aparatos: ClientResponse[] | null
   /** Del id de un agente a su nombre. */
   nombrar: (id: string) => string
+  /** El hogar tiene (o puede tener) una tele: su mando no va con la cuenta de nadie. */
+  hayTele?: boolean
 }>()
 const sucio = defineModel<boolean>('sucio', { required: true })
 const emit = defineEmits<{ guardado: [id: string]; cambiado: []; borrada: []; descartar: []; rol: [id: string] }>()
@@ -140,8 +143,12 @@ const PENDIENTE = {
   at_login: 'Elegirá su contraseña la próxima vez que entre',
   from_device: 'Tiene que cambiar su contraseña desde un aparato donde ya entró',
 } as const
+const MANDO = 'El mando de la tele no va con su cuenta: si tenía uno, quítalo desde la tele.'
 async function activar(si: boolean): Promise<void> {
-  if (await intentar(ocupado, () => updateUser(antes!.id, { is_active: si }), si ? 'Ya puede entrar otra vez' : 'Ya no puede entrar')) emit('cambiado')
+  if (await intentar(ocupado, () => updateUser(antes!.id, { is_active: si }), si ? 'Ya puede entrar otra vez' : 'Ya no puede entrar')) {
+    if (!si && props.hayTele) toast('warn', 'Su mando de la tele sigue valiendo', MANDO)
+    emit('cambiado')
+  }
 }
 async function reintentar(): Promise<void> {
   if (await intentar(ocupado, () => retryAgent(antes!.id), 'En ello')) emit('cambiado')
@@ -270,6 +277,7 @@ async function confirmar(): Promise<void> {
     </FgConfirmar>
     <FgConfirmar v-else-if="pide" :titulo="`¿Borrar a ${antes?.display_name}?`" :aceptar="`Borrar a ${antes?.display_name}`" @aceptar="confirmar" @cancelar="pide = null">
       Se van su cuenta, sus aparatos y sus conversaciones privadas del gateway (en OpenClaw quedan hasta que limpies su agente). No se puede deshacer.
+      <template v-if="hayTele"><br />{{ MANDO }}</template>
     </FgConfirmar>
   </div>
 </template>
