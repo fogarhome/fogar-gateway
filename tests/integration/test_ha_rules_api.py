@@ -260,3 +260,15 @@ def test_a_device_without_a_person_keeps_the_rules_of_a_member(client, h, db_eng
         assert s.get(ClientRecord, "tele").user_id is None
     ok(put(client, h.sito, target="all", role="member"))
     assert light(client, h.tele) == NO
+
+
+def test_who_is_restricted_still_manages_what_is_theirs(client, h, db_engine):
+    """Su rol da la casa y él ya no puede darla: eso no lo pone por debajo de sí mismo."""
+    ok(put(client, h.sito, user_id=h.ids["admi"], domain="lock"))
+    me = f"/home/users/{h.ids['admi']}"
+    assert client.patch(me, json={"display_name": "Jefe"}, headers=h.jefe).status_code == 200
+    assert client.patch("/home/devices/admi", json={"name": "Otro"}, headers=h.jefe).status_code == 200
+    denied(client.patch(me, json={"role": "member"}, headers=h.jefe), "own_role")
+    # A los demás que pueden con la casa, no: ni a otro con prohibiciones, que serán otras.
+    ok(put(client, h.sito, user_id=h.joan_id))
+    denied(client.patch(f"/home/users/{h.joan_id}", json={"display_name": "x"}, headers=h.jefe), "beyond_you")
