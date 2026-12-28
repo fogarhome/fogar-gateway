@@ -108,6 +108,7 @@ from fogar_gateway.services import orchestration
 from fogar_gateway.services.authz import ACTIONS
 from fogar_gateway.services.authz.declare import publishes
 from fogar_gateway.services.authz.model import SpeakerRole
+from fogar_gateway.services.conversations import is_openclaw_command
 from fogar_gateway.services.openclaw.chat_text import ChatTextTracker, extract_message_text
 from fogar_gateway.services.openclaw.dispatcher import push_route
 from fogar_gateway.services.openclaw.failures import (
@@ -173,6 +174,8 @@ TURN_TIMEOUT = "turn_timeout"
 _SESSION_CHANGED = "SESSION_MUTATION_AUTHORIZATION_CHANGED"
 # Solo /v1 (2b.3): su run terminó sin abrir turno propio (`steer` lo plegó en otro run).
 TURN_ABSORBED = "turn_absorbed"
+# Una orden de OpenClaw de quien no puede decidir aprobaciones (`_command_refusal`): no sale.
+COMMAND_NOT_PERMITTED = "command_not_permitted"
 # Un invitado (`speaker_role`) en la conversación privada de la persona del aparato: no es suya.
 GUEST_NOT_ALLOWED = "guest_not_allowed"
 
@@ -1276,6 +1279,25 @@ class ConversationChannel:
             logger.warning(f"[{self._tag}] could not restore the session ({describe_error(e)})")
         return archived
 
+    async def _command_refusal(
+        self, text: str, by_client_id: str, speaker_role: SpeakerRole | None
+    ) -> str | None:
+        """`COMMAND_NOT_PERMITTED` if OpenClaw would take `text` as an order, directive or `!` command
+        (`is_openclaw_command`) and its sender may not send one: a guest, or no
+        `approvals.resolve.sensitive` in this conversation (a household device never has it); also
+        when unknown."""
+        if not is_openclaw_command(text):
+            return None
+        gate = self._hub.command_gate
+        if speaker_role == "guest" or gate is None:
+            return COMMAND_NOT_PERMITTED
+        try:
+            allowed = await gate(by_client_id, self.conversation)
+        except Exception as e:  # noqa: BLE001 — frontera: sin saberlo, no sale
+            logger.warning(f"[{self._tag}] orden de OpenClaw sin poder mirar quién la manda: {describe_error(e)}")
+            return COMMAND_NOT_PERMITTED
+        return None if allowed else COMMAND_NOT_PERMITTED
+
     async def _chat_send(
         self,
         text: str,
@@ -1295,7 +1317,17 @@ class ConversationChannel:
         while waiting for the ack (the run is aborted). A guest's message (`speaker_role`) never
         leaves in a person's private conversation: it is not theirs (`GUEST_NOT_ALLOWED`). A message
         of the household conversation does not leave while OpenClaw does not keep conversations
-        apart (`ChannelHub.home_refusal`)."""
+        apart (`ChannelHub.home_refusal`). A message
+        OpenClaw would take as one of its orders leaves only from whoever may answer a high-risk
+        approval here (`ChannelHub.command_gate`), never from a guest or a household device."""
+        refused_command = await self._command_refusal(text, by_client_id, speaker_role)
+        if refused_command is not None:
+            logger.warning(f"[{self._tag}] orden de OpenClaw de quien no decide aprobaciones: no se envía")
+            if tracker is not None:
+                tracker.start_turn()
+            gateway_stats.turn_started("normal")
+            gateway_stats.turn_error(refused_command)
+            return refused_command
         if speaker_role == "guest" and self.conversation.owner_user_id is not None:
             logger.warning(f"[{self._tag}] invitado en una conversación privada: no se envía")
             if tracker is not None:
@@ -2878,6 +2910,9 @@ class ChannelHub:
         # Whether a message of the household conversation may go to OpenClaw now
         # (`HomeIsolationGuard.refusal`): a stable code if not. None: always.
         self.home_refusal: Callable[[], Awaitable[str | None]] | None = None
+        # Whether that client may send OpenClaw an order (`/…`, `! …`) in that conversation
+        # (`store.may_resolve_sensitive`). None: nobody may.
+        self.command_gate: Callable[[str, Conversation], Awaitable[bool]] | None = None
         self._tasks: set[asyncio.Task] = set()
 
     def __len__(self) -> int:

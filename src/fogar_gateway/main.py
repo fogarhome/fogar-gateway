@@ -71,6 +71,7 @@ from fogar_gateway.services.agent_setup import AgentSetup
 from fogar_gateway.services.approvals import Approvals
 from fogar_gateway.services.audit import AuditUnavailable, prune_audit_loop
 from fogar_gateway.services.auth import LoginLimiter
+from fogar_gateway.services.authz import Resource
 from fogar_gateway.services.automations import Automations
 from fogar_gateway.services.channel import ChannelHub
 from fogar_gateway.services.conversations import (
@@ -119,6 +120,7 @@ from fogar_gateway.services.tools.calls import ToolCalls
 from fogar_gateway.services.tools.catalog import ToolCatalog
 from fogar_gateway.services.tools.plugin_link import PluginLink
 from fogar_gateway.services.tools.store import load_settings as load_tool_settings
+from fogar_gateway.services.tools.store import may_resolve_sensitive
 from fogar_gateway.services.transcriber_candidates import client as candidates_client
 from fogar_gateway.services.vocabulary_learning import Pairing, prune_vocabulary_loop
 
@@ -397,6 +399,15 @@ async def _lifespan_body(app: FastAPI):
     # La conversación del hogar solo se atiende con OpenClaw aislando las conversaciones.
     app.state.home_isolation = HomeIsolationGuard(openclaw)
     channel_hub.home_refusal = app.state.home_isolation.refusal
+
+    async def _command_gate(client_id: str, conversation: Conversation) -> bool:
+        """Una orden de OpenClaw escrita en el chat sale solo de quien puede decidir aprobaciones."""
+        return await asyncio.to_thread(may_resolve_sensitive, client_id, Resource(
+            "conversation", conversation.id, home_id=conversation.home_id,
+            owner_user_id=conversation.owner_user_id, agent=conversation.agent.lower(),
+        ))
+
+    channel_hub.command_gate = _command_gate
     dispatcher.on_config_changed = _openclaw_config_changed
     app.state.agent_setup_task = asyncio.create_task(app.state.agent_setup.run(), name="agent-setup")
     openclaw.on_connected = _openclaw_connected

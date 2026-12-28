@@ -483,6 +483,7 @@ El campo `text` puede diferir de la transcripción original si el usuario la edi
 
 - Valores: `"guest"`, `"member"` o `"admin"`, según el aparato. Va **por mensaje**, no por sesión: por un mismo socket hablan varios mandos.
 - `"guest"` cuenta en **cualquier** aparato y nunca da más que sin el campo: la tarjeta de aprobación dice que pidió un invitado. Un texto desconocido cuenta como `"guest"`.
+- En la conversación privada de una persona (la de una tele enlazada a ella), el mensaje de un invitado no sale: `guest_not_allowed` (§9). Por HTTP, `502` con ese `detail`.
 - `"member"` y `"admin"` solo cuentan en un aparato **sin persona** (del hogar), y los dos son el rol Miembro del hogar tal como lo ajustó (el admin de un aparato nunca es admin de la casa). En el aparato de una persona se ignoran: manda su rol.
 - Sin el campo, como hasta ahora: un aparato del hogar actúa con el rol Miembro del hogar; el de una persona, con el rol de esa persona.
 - Si viene y no es texto (`null`, un número, un booleano, una lista…), recibes `INVALID_MESSAGE` y no se envía nada (como `interrupt`).
@@ -955,6 +956,7 @@ El `message` de un `TURN_ERROR` es siempre uno de estos códigos fijos, nunca el
 | `guest_not_allowed` | El mensaje de un invitado (`speaker_role` §4) en la conversación privada de la persona del aparato: no es suya, así que no se envía nada a OpenClaw. Quien no es invitado sigue hablando ahí; un invitado, en la conversación del hogar |
 | `orchestrator_not_isolated` | Solo en la conversación del hogar: OpenClaw deja que un agente lea o escriba en otras conversaciones (`tools.sessions.visibility` no es `self`; o lo es, pero con `tools.agentToAgent` encendido algún agente tiene su lista `tools.agentToAgent.send`; o `self` está guardado y OpenClaw aún no lo ha aplicado, si antes no aislaba), así que el gateway no envía nada a OpenClaw. Lo arregla un admin («Separar a los agentes entre sí» en el panel, o la configuración de OpenClaw); el siguiente mensaje ya va. Las conversaciones privadas siguen. No reintentar en bucle |
 | `orchestrator_isolation_unknown` | Solo en la conversación del hogar: el gateway no pudo leer la configuración de OpenClaw para saber si aísla las conversaciones (una versión que no la da, una respuesta rara, un fallo al leerla, una lectura que no contesta a tiempo) y no tiene una lectura anterior que lo dijera (o OpenClaw avisó de un cambio después), y ante la duda no envía nada. Lo mira quien administra OpenClaw |
+| `command_not_permitted` | El mensaje es algo que OpenClaw tomaría por una orden suya (las que empiezan por `/` o `!`, como `/new`, `/model …` o `/approve …`, o por la palabra `approve`, también en «Approve the plan»). Solo sale de quien puede decidir aprobaciones de riesgo alto en esa conversación (`approvals.resolve.sensitive`: un admin o el dueño con `home:admin`, como en `POST /approvals/{id}` §20), nunca de un invitado (`speaker_role` §4) ni de un aparato del hogar; el gateway no envía nada a OpenClaw. Para hablar de una orden, escríbela después de alguna palabra («qué hace /new»). No reintentar |
 | `orchestrator_disconnected` | La conexión con el orquestador se cerró con el turno en vuelo |
 | `turn_timeout` | El orquestador no mandó nada durante `TURN_TIMEOUT_S` (§13); también en un push (§10). En `/v1`, también si la conversación no quedó libre para enviar su mensaje en `TURN_TIMEOUT_S` |
 | `turn_overflow` | El gateway no pudo procesar los eventos del turno al ritmo de llegada (§13). Desde 5.0 ya no se envía: ese caso es `internal_error` (trata `turn_overflow` como `turn_timeout` si lo ves) |
@@ -1996,6 +1998,8 @@ El gateway compara la versión del plugin instalada (la que contesta `fogar.hell
 ## 20. Approvals in the chat
 
 When OpenClaw needs permission to run a command (`exec`) or for a plugin action (`plugin`) in a Fogar conversation, the gateway passes it to the chat and lets any device that sees that conversation answer. **An approval is only ever created by code** (OpenClaw), never by the agent: the agent has no tool or method to create or answer them.
+
+A message that OpenClaw would take as one of its orders (`/approve <id> …` among them) leaves only from whoever may answer a high-risk approval in that conversation (an admin or owner with `home:admin`, as `POST /approvals/{id}` decides it), never from a guest (`speaker_role` §4) or a household device; anyone else gets `command_not_permitted` (§9) and nothing reaches OpenClaw.
 
 ### Receiving them
 

@@ -26,7 +26,7 @@ from fogar_gateway.db.models import (
 )
 from fogar_gateway.services import personal_agents
 from fogar_gateway.services.audit import foreign_conversations
-from fogar_gateway.services.authz import Actor
+from fogar_gateway.services.authz import ACTIONS, Actor, Resource, safe_authorize
 from fogar_gateway.services.db_client import effective_scopes
 from fogar_gateway.services.ha.rules import HouseRules
 from fogar_gateway.services.roles import (
@@ -135,6 +135,22 @@ def actor_now(who: Actor) -> Actor | None:
             scopes=effective_scopes(device, membership, custom_permissions(s, membership)),
             actions=custom_actions(s, membership), rules=house_rules_of(s, device.home_id, membership),
         )
+
+
+def may_resolve_sensitive(client_id: str, conversation: Resource) -> bool:
+    """Whether that client's person, with their role of NOW, may answer a high-risk approval in
+    `conversation` (`approvals.resolve.sensitive`, as `POST /approvals/{id}` decides it): only then
+    does an order of OpenClaw written in the chat leave (`ChannelHub.command_gate`). A household
+    device (no person) or a retired client, never."""
+    with Session(get_engine()) as s:
+        device = s.get(ClientRecord, client_id)
+        if device is None or device.user_id is None:
+            return False
+        user_id, home_id = device.user_id, device.home_id
+    who = actor_now(Actor("person", MEMBER, home_id, user_id, client_id, frozenset(), "ws", "command"))
+    return who is not None and safe_authorize(
+        who, ACTIONS["approvals.resolve.sensitive"], conversation
+    ).effect != "deny"
 
 
 def speaker_actions(
