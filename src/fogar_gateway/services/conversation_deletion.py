@@ -156,7 +156,7 @@ class ConversationDeletion:
         raise _Failed(ORCHESTRATOR_UNAVAILABLE_ERROR)
 
     async def _close(self, c: Conversation) -> None:
-        self._approvals.close_conversation(c.id)
+        self._approvals.close_conversation(c)
         channel = self._hub.take(c.session_key)
         if channel is not None:
             await channel.close_deleted(CONVERSATION_DELETING, settings.SESSION_TEARDOWN_S)

@@ -3,6 +3,8 @@ OpenClaw lo confirma y nada vuelve a crear la sesión."""
 
 import asyncio
 import json
+import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -364,3 +366,16 @@ async def test_a_message_waiting_behind_v1_is_answered(harness, me):
         assert (await v1).status_code >= 400
     assert_turns_paired(client.messages)
     assert "conversation_deleting" in json.dumps([m for m in client.messages if isinstance(m, dict)])
+
+
+async def test_what_waited_for_permission_is_closed(harness, me):
+    conv = await created(harness, me)
+    approvals = harness.app.state.approvals
+    fixture = Path(__file__).parents[2] / "fixtures/openclaw_approvals.json"
+    asked = json.loads(fixture.read_text("utf-8"))["exec_requested"]
+    asked["request"]["sessionKey"] = session_key_for("main", conv)
+    asked["expiresAtMs"] = int(time.time() * 1000) + 60_000
+    approvals.on_event("exec.approval.requested", asked)
+    assert len(approvals.pending_for(conv)) == 1
+    assert await delete(harness, me, conv) == (204, None)
+    assert approvals.pending_for(conv) == []
