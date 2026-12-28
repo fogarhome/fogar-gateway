@@ -347,3 +347,10 @@ def test_a_builtin_role_left_as_it_was_is_not_adjusted(client, w):
     r = client.patch("/home/roles/member", json={"permissions": MEMBER}, headers=w.sito)
     assert not r.json()["adjusted"]
     assert "read" in me(client, w.joan)["levels"]
+
+
+def test_a_custom_role_may_change_its_own_password(client, w):
+    joan_with(client, w, "house.view")
+    body = {"current_password": "no es la suya", "new_password": "una frase nueva y larga"}
+    # Pasa la puerta de la acción: lo que falla es el transporte (`testclient` no es local), no el rol.
+    denied(client.put("/auth/me/password", json=body, headers=w.joan), "insecure_transport")

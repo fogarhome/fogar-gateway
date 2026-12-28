@@ -466,7 +466,10 @@ async def test_household_audience_never_looks_up_profile(monkeypatch):
 async def test_external_cancel_cleans_up_and_reraises(monkeypatch):
     env = Env(monkeypatch)
     dev = env.provide(client())
-    tasks = [asyncio.create_task(env.calls.handle(call())) for _ in range(8)]
+    # La que se cancela, primero y sola: si salen a la vez, el orden de llegada no está garantizado.
+    tasks = [asyncio.create_task(env.calls.handle(call()))]
+    await until_published(dev)
+    tasks += [asyncio.create_task(env.calls.handle(call())) for _ in range(7)]
     await until_published(dev, 8)
     tasks[0].cancel()
     with pytest.raises(asyncio.CancelledError):
