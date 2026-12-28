@@ -2,8 +2,10 @@
 
 import base64
 import struct
+import time
 
 import pytest
+from pydantic import ValidationError
 
 from fogar_gateway.models.admin_schemas import AttachmentIn
 from fogar_gateway.services.attachments import (
@@ -97,6 +99,19 @@ def test_each_limit_says_which_and_how_much(data, name, limit):
         413, {"code": "attachment_too_large", "limit": limit, "max": LIMITS[limit], "index": 0})
 
 
+def test_a_big_image_is_too_large_without_reading_its_header():
+    for data in (b"\xff\xd8\xff" + b"\xff" * 5_000_000, webp(b"????", bytes(300_000))):
+        start = time.perf_counter()
+        assert refused(file(data, "a.jpg"))[1]["limit"] == "image_bytes"
+        assert time.perf_counter() - start < 0.2
+
+
+def test_a_name_has_a_maximum():
+    file(b"x", "n" * 1024)
+    with pytest.raises(ValidationError):
+        file(b"x", "n" * 1025)
+
+
 def test_the_limits_themselves_fit():
     side = accept([file(png(1200, 1200, 250_000), "a.png")])
     assert side[0].meta["size"] == 250_000
@@ -154,3 +169,5 @@ def test_find_by_history_id_send_id_or_while_it_waits():
     for message_id, index in (("m1", 0), ("m1", 9), ("m1", -1), ("m0", 1), ("otro", 1)):
         assert find_stored(history, message_id, index) is None
     assert find_stored({}, "m1", 1) is None
+    history["messages"][1]["display"] = False  # not in the history a client reads
+    assert find_stored(history, "m1", 1) is None

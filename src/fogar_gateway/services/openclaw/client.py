@@ -15,7 +15,7 @@ from websockets.exceptions import ConnectionClosed
 
 from fogar_gateway.core.config import settings
 from fogar_gateway.core.logging import fingerprint_key, pin_websockets_logging
-from fogar_gateway.services.attachments import Attachment
+from fogar_gateway.services.attachments import LIMITS, Attachment
 from fogar_gateway.services.openclaw import frames
 from fogar_gateway.services.openclaw.closed_agents import valid_patch
 from fogar_gateway.services.openclaw.device import (
@@ -72,8 +72,9 @@ ORCHESTRATOR_DEVICE_IDENTITY_REQUIRED_ERROR = "orchestrator_device_identity_requ
 READ_METHODS = frozenset({"sessions.list", "chat.history", "config.get", "agents.list"})
 # Una lectura más lenta deja una línea en el log: de ella depende lo que tarda un chat en abrirse.
 SLOW_READ_S = 0.5
-# A file of a message (`media`): the most OpenClaw takes in one frame, and the time to read it whole.
-MEDIA_MAX_BYTES = 26_214_400
+# A file of a message (`media`): the most a client can send, and the time to read it whole.
+# shortcut: a larger one, sent by another client of OpenClaw, is a 502; stream it if anyone needs it.
+MEDIA_MAX_BYTES = LIMITS["total_bytes"]
 _MEDIA_TIMEOUT_S = 20.0
 # Los métodos del plugin «Fogar» de OpenClaw (#480): el enlace de las herramientas de los
 # aparatos (`services/tools/plugin_link.py`). Los registra el plugin, no OpenClaw.
@@ -368,6 +369,8 @@ class OpenClawClient:
         # An IPv6 literal (`::1`) goes in brackets inside the URI, unless it already has them.
         bare_ipv6 = ":" in host and not host.startswith("[")
         scheme = "wss" if tls else "ws"
+        # For `media`: the system's certificates, like the WebSocket (httpx would use certifi's).
+        self._ssl_context = ssl.create_default_context() if tls else None
         self._uri = f"{scheme}://[{host}]:{port}" if bare_ipv6 else f"{scheme}://{host}:{port}"
         self._token = token
         self._turn_registry = turn_registry
@@ -888,8 +891,7 @@ class OpenClawClient:
                 asyncio.timeout(_MEDIA_TIMEOUT_S),
                 httpx.AsyncClient(
                     trust_env=False,
-                    # The system's certificates, like the WebSocket (httpx would use certifi's).
-                    verify=ssl.create_default_context(),
+                    verify=self._ssl_context or False,  # without TLS there is nothing to verify
                 ) as http,
                 http.stream(
                     "GET", f"{base}/__openclaw__/assistant-media",

@@ -1180,15 +1180,14 @@ class ConversationChannel:
         cannot be duplicated) because the session changed at the same time (`_SESSION_CHANGED`),
         or because it had archived it on its own (30 days unused, `age-retention`): it is
         restored first. That refusal has no structured field, so the session itself is read."""
-        files: dict[str, Any] = {"attachments": attachments} if attachments else {}
         try:
-            return await self.orchestrator.send(text, self.session_key, **files)
+            return await self.orchestrator.send(text, self.session_key, attachments=attachments)
         except orchestration.OrchestratorError as e:
             if e.upstream_code != _SESSION_CHANGED and (
                 str(e) != ORCHESTRATOR_ERROR or not await self._restore_archived()
             ):
                 raise
-        return await self.orchestrator.send(text, self.session_key, **files)
+        return await self.orchestrator.send(text, self.session_key, attachments=attachments)
 
     async def _restore_archived(self) -> bool:
         """True if the session was archived; restored or not (someone else may have done it, or

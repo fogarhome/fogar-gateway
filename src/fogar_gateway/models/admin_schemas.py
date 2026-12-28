@@ -502,7 +502,7 @@ class AttachmentIn(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: str
+    name: Annotated[str, StringConstraints(max_length=1024)]
     mime: str
     data: str = Field(repr=False)  # base64
 

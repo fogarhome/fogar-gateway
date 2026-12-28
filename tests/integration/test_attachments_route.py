@@ -1,14 +1,23 @@
 """`POST /conversations/{id}/messages` with files and `GET …/messages/{mid}/attachments/{n}`."""
 
+import asyncio
 import base64
 import json
 import logging
+import threading
+import time
+from contextlib import AsyncExitStack
 from unittest.mock import AsyncMock
 
 import pytest
+from starlette.exceptions import HTTPException
+from starlette.requests import Request
 
+from fogar_gateway.api import conversation_routes as routes
+from fogar_gateway.core.slots import Slots
 from fogar_gateway.services.openclaw.client import OrchestratorRequestError
 from fogar_gateway.services.orchestration import OrchestratorError
+from tests.integration.conftest import ADMIN_TOKEN, CLIENT_ID
 from tests.integration.test_events_route import BEARER, _conversation, _read, _reply, short_streams  # noqa: F401
 from tests.unit.test_attachments import png
 
@@ -55,7 +64,7 @@ def test_a_text_message_is_sent_as_before(client, mock_orchestrator):
     conv = _conversation(client)
     _reply(mock_orchestrator, "ok")
     assert _post(client, conv, text="hola").status_code == 202
-    assert mock_orchestrator.send.await_args.kwargs == {}
+    assert mock_orchestrator.send.await_args.kwargs == {"attachments": []}
     for body in ({}, {"text": ""}, {"text": " ", "attachments": []}):
         r = _post(client, conv, **body)
         assert (r.status_code, r.json()) == (422, {"detail": "empty_message"})
@@ -157,3 +166,119 @@ def test_a_waiting_message_keeps_its_files_in_the_snapshot(client, mock_orchestr
     r = client.get(f"/conversations/{conv['id']}", headers=BEARER)
     assert r.json()["pending"][0]["attachments"] == [meta]
     assert json.loads(r.text)["pending"][0]["text"] == ""
+
+
+@pytest.mark.parametrize("raw", [
+    b'{"attachments":[' + b"0," * 300_000 + b"0]}",
+    b'{"text":"a","attachments":[' + b"{}," * 300_000 + b"{}]}",
+    b"{" + b",".join(b'"k%d":0' % i for i in range(300_000)) + b"}",
+])
+def test_a_body_of_countless_parts_is_a_short_422(client, mock_orchestrator, raw):
+    conv = _conversation(client)
+    start = time.perf_counter()
+    r = client.post(f"/conversations/{conv['id']}/messages", content=raw, headers=BEARER)
+    assert r.status_code == 422 and len(r.content) < 500 and time.perf_counter() - start < 1
+    mock_orchestrator.send.assert_not_awaited()
+
+
+def test_text_with_many_commas_and_a_bom_still_goes_out(client, mock_orchestrator):
+    conv = _conversation(client)
+    _reply(mock_orchestrator, "ok")
+    text = '\\",' * 5000 + "\ud800"  # and half a surrogate pair, which the channel drops
+    raw = b"\xef\xbb\xbf" + json.dumps({"text": text}).encode()
+    r = client.post(f"/conversations/{conv['id']}/messages", content=raw, headers=BEARER)
+    assert r.status_code == 202, r.text
+    assert mock_orchestrator.send.await_args.args[0].rstrip("\ud800") == text[:-1]
+
+
+@pytest.mark.parametrize("raw", [b"[" * 100_000, b'{"text": ' + b"1" * 5000 + b"}", b"\xff\xfe\xff", b"", b"[]"])
+def test_a_body_that_is_not_json_is_422(client, raw):
+    conv = _conversation(client)
+    r = client.post(f"/conversations/{conv['id']}/messages", content=raw, headers=BEARER)
+    assert r.status_code == 422 and r.json()["detail"][0]["loc"][0] == "body"
+
+
+def test_a_device_retired_while_it_uploads_does_not_send(client, mock_orchestrator, monkeypatch):
+    conv = _conversation(client)
+    read = Request.stream
+
+    async def slow(request):
+        async for chunk in read(request):
+            yield chunk
+        if request.method == "POST":
+            r = await asyncio.to_thread(
+                client.delete, f"/home/devices/{CLIENT_ID}", headers={"x-admin-token": ADMIN_TOKEN})
+            assert r.status_code == 204
+
+    monkeypatch.setattr(Request, "stream", slow)
+    assert _post(client, conv, text="hola").status_code == 401
+    mock_orchestrator.send.assert_not_awaited()
+
+
+async def test_the_body_has_a_deadline(monkeypatch):
+    monkeypatch.setattr(routes, "BODY_TIMEOUT_S", 0.05)
+
+    async def receive():
+        await asyncio.sleep(5)
+
+    request = Request({"type": "http", "method": "POST", "headers": []}, receive)
+    async with AsyncExitStack() as held:
+        with pytest.raises(HTTPException) as e:
+            await routes._read_body(request, "ana", held)
+    assert (e.value.status_code, e.value.detail) == (408, "body_timeout")
+
+
+def test_uploads_have_few_slots_and_a_small_message_needs_none(client, mock_orchestrator, monkeypatch):
+    slots = Slots(total=1, each=1, wait_s=0.05)
+    monkeypatch.setattr(routes, "_uploads", slots)
+    conv = _conversation(client)
+    _reply(mock_orchestrator, "ok")
+    pdf = _files(("a.pdf", "", b"%PDF-" + bytes(2 * 1024 * 1024)))
+    hold = slots.hold("otra persona")
+    client.portal.call(hold.__aenter__)
+    r = _post(client, conv, attachments=pdf)
+    assert (r.status_code, r.json(), r.headers["retry-after"]) == (503, {"detail": "transfers_busy"}, "5")
+    assert _post(client, conv, text="hola", attachments=_files(("a.png", "", IMAGE))).status_code == 202
+    client.portal.call(hold.__aexit__, None, None, None)
+    for _ in range(2):  # given back after a refusal and after a send
+        assert _post(client, conv, attachments=pdf).status_code == 202
+
+
+async def test_one_person_never_takes_every_slot():
+    slots = Slots(total=3, each=2, wait_s=0.02)
+    async with slots.hold("ana"), slots.hold("ana"):
+        with pytest.raises(HTTPException) as e:
+            async with slots.hold("ana"):
+                pass
+        assert (e.value.status_code, e.value.detail) == (429, "too_many_transfers")
+        async with slots.hold("bea"):
+            with pytest.raises(HTTPException) as e:
+                async with slots.hold("leo"):
+                    pass
+            assert e.value.status_code == 503
+    async with slots.hold("ana"), slots.hold("ana"), slots.hold("leo"):
+        pass
+
+
+def test_a_download_keeps_its_slot_until_it_is_sent(client, mock_orchestrator, monkeypatch):
+    slots = Slots(total=1, each=1, wait_s=0.05)
+    monkeypatch.setattr(routes, "_downloads", slots)
+    conv = _conversation(client)
+    _history(mock_orchestrator, [{"url": "media://inbound/x", "contentType": "image/png"}])
+    sent, reading = threading.Event(), threading.Event()
+
+    async def media(*_):
+        reading.set()
+        await asyncio.to_thread(sent.wait, 5)
+        return IMAGE
+
+    mock_orchestrator.media = media
+    path = f"/conversations/{conv['id']}/messages/m1/attachments/0"
+    first = []
+    thread = threading.Thread(target=lambda: first.append(client.get(path, headers=BEARER)))
+    thread.start()
+    assert reading.wait(5)
+    assert client.get(path, headers=BEARER).status_code == 429
+    sent.set()
+    thread.join(5)
+    assert first[0].content == IMAGE and client.get(path, headers=BEARER).status_code == 200

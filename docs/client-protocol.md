@@ -1398,6 +1398,11 @@ Lee los topes de `attachment_limits`, junto a `features`, en vez de escribirlos 
 | `422 {"detail": {"code": "invalid_attachment", "index": 0}}` | Base64 mal formado o archivo vacío |
 | `413 {"detail": "request body too large"}` | El cuerpo entero pasa de 9 MiB, o `text` de 1 MiB. Aquí `detail` es un texto, no un objeto: también lo recibes en lugar de `total_bytes` si te pasas por mucho |
 | `413 {"detail": "message_too_large"}` | No cabe en lo que OpenClaw acepta de una vez |
+| `408 {"detail": "body_timeout"}` | El cuerpo tardó más de 120 s en llegar |
+| `429 {"detail": "too_many_transfers"}` + `Retry-After` | Ya tienes 2 subidas (o 2 descargas) en marcha, contando todos tus aparatos. Reintenta pasados esos segundos |
+| `503 {"detail": "transfers_busy"}` + `Retry-After` | El gateway ya tiene ocupados todos sus huecos de subida (4) o de descarga (8). Reintenta igual |
+
+Antes de un `429` o un `503` el gateway espera hasta 10 s a que quede un hueco. Solo cuentan las subidas de más de 1 MiB: un mensaje de texto, o con una foto reducida, nunca espera por ellas. Y si retiran tu aparato o pierdes el permiso mientras subes, el mensaje no se envía (`401`, `403` o `404`, como siempre).
 
 **Cómo se ven después.** El `message` (por `/ws/stream`, `/events` y en `pending` de `GET /conversations/{id}`) y el mensaje de la persona en el historial traen `attachments`; en vivo, el campo solo está si hay archivos, y en el historial es `null` sin ellos:
 
@@ -1405,9 +1410,9 @@ Lee los topes de `attachment_limits`, junto a `features`, en vez de escribirlos 
 {"id": "m1", "role": "user", "text": "", "attachments": [{"index": 0, "name": "nota.jpg", "mime": "image/jpeg", "size": 202312, "width": 1000, "height": 750}]}
 ```
 
-`text` puede ser `""`: **no pintes una burbuja vacía**. `name` llega limpio (sin rutas ni caracteres de control, 100 caracteres como mucho) y puede no ser el que enviaste; un archivo que entró por otra vía puede traer `mime` `application/octet-stream` y `size` 0.
+`text` puede ser `""`: **no pintes una burbuja vacía**. `name` admite hasta 1024 caracteres al enviar y llega limpio (sin rutas ni caracteres de control, 100 caracteres como mucho) y puede no ser el que enviaste; un archivo que entró por otra vía puede traer `mime` `application/octet-stream` y `size` 0.
 
-**Verlos: `GET /conversations/{id}/messages/{message_id}/attachments/{index}`** (`conversations:read`), con el `Bearer` de siempre (un `<img src>` no lo manda: pide los bytes y píntalos tú). `message_id` es el `id` del historial o el que te dio el `POST`, también mientras el mensaje espera su turno. Devuelve los bytes. Las imágenes van `inline`; lo demás, como descarga. `404 attachment_not_found` si no existe, si OpenClaw ya lo limpió o si el mensaje no está entre los últimos 1000; `503 orchestrator_unavailable` / `orchestrator_disconnected` con OpenClaw caído y `502 orchestrator_error` si lo rechaza. Guarda una copia en tu app si quieres enseñarlos siempre: OpenClaw no promete conservarlos.
+**Verlos: `GET /conversations/{id}/messages/{message_id}/attachments/{index}`** (`conversations:read`), con el `Bearer` de siempre (un `<img src>` no lo manda: pide los bytes y píntalos tú). `message_id` es el `id` del historial o el que te dio el `POST`, también mientras el mensaje espera su turno. Devuelve los bytes. Las imágenes van `inline`; lo demás, como descarga. `404 attachment_not_found` si no existe, si OpenClaw ya lo limpió o si el mensaje no está entre los últimos 1000; `503 orchestrator_unavailable` / `orchestrator_disconnected` con OpenClaw caído y `502 orchestrator_error` si lo rechaza o si el archivo pasa de 6 MiB (solo si entró por otra vía). Baja como mucho 2 a la vez: `429` y `503 transfers_busy`, como al enviar. Guarda una copia en tu app si quieres enseñarlos siempre: OpenClaw no promete conservarlos.
 
 **Eliminar no borra los archivos.** Viven en OpenClaw, no en el gateway: quitar un mensaje o eliminar una conversación no garantiza que se borren de su disco.
 

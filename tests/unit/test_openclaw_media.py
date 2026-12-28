@@ -3,14 +3,19 @@
 import asyncio
 import json
 import logging
+import ssl
 from types import SimpleNamespace
 
 import pytest
 
 from fogar_gateway.core.logging import configure_logging
-from fogar_gateway.services.attachments import Attachment
+from fogar_gateway.services.attachments import LIMITS, Attachment
 from fogar_gateway.services.channel import ChannelHub
-from fogar_gateway.services.openclaw.client import OpenClawClient, OrchestratorRequestError
+from fogar_gateway.services.openclaw.client import (
+    MEDIA_MAX_BYTES,
+    OpenClawClient,
+    OrchestratorRequestError,
+)
 from fogar_gateway.services.openclaw.dispatcher import FrameDispatcher
 from fogar_gateway.services.openclaw.registry import TurnRegistry
 from fogar_gateway.services.orchestration import OrchestratorError
@@ -74,6 +79,25 @@ async def test_reads_the_file_with_the_token_in_a_header_and_no_name_in_the_log(
 async def test_answers(answer, got):
     result, asked = await _get(answer)
     assert result == got and len(asked) == 1
+
+
+async def test_certificates_are_loaded_once_and_only_with_tls(monkeypatch):
+    made = []
+    real = ssl.create_default_context
+    monkeypatch.setattr(ssl, "create_default_context", lambda *a, **k: made.append(1) or real(*a, **k))
+    for tls in (False, True):
+        made.clear()
+        client = _client(tls=tls)
+        for _ in range(2):
+            with pytest.raises(OrchestratorRequestError):
+                await client.media(SOURCE, "k", "m")
+        assert len(made) == int(tls)
+
+
+async def test_a_file_over_the_cap_is_an_error():
+    body = bytes(MEDIA_MAX_BYTES + 1)
+    assert (await _get(_answer(200, body)))[0] == "orchestrator_error"
+    assert LIMITS["total_bytes"] == MEDIA_MAX_BYTES
 
 
 async def test_openclaw_down_and_the_scheme_of_the_socket():

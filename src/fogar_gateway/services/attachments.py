@@ -95,10 +95,11 @@ def _accept(index: int, file: AttachmentIn) -> Attachment:
         raise AttachmentError(422, code="invalid_attachment", index=index)
     name = clean_name(file.name)
     meta: dict[str, Any] = {"index": index, "name": name, "mime": "", "size": len(data)}
-    if (image := _image(data)) is not None:
-        mime, width, height = image
-        if len(data) > LIMITS["image_bytes"]:
-            raise _too_large("image_bytes", index=index)
+    image = _image_type(data)
+    if image is not None and len(data) > LIMITS["image_bytes"]:  # before walking its header
+        raise _too_large("image_bytes", index=index)
+    if image is not None and all(sides := _image_size(image, data)):
+        mime, (width, height) = image, sides
         if max(width, height) > LIMITS["image_side"]:
             raise _too_large("image_side", index=index)
         meta |= {"width": width, "height": height}
@@ -132,18 +133,21 @@ def _text_type(name: str, declared: str, data: bytes) -> str | None:
     return mime
 
 
-def _image(data: bytes) -> tuple[str, int, int] | None:
-    """`(mime, width, height)` from the header; None if it is not one of `IMAGE_TYPES` or its header
-    is broken."""
-    if data.startswith(b"\x89PNG\r\n\x1a\n") and data[12:16] == b"IHDR":
-        found = "image/png", _be(data, 16, 4), _be(data, 20, 4)
-    elif data.startswith(b"\xff\xd8\xff"):
-        found = "image/jpeg", *_jpeg_size(data)
-    elif data.startswith(b"RIFF") and data[8:12] == b"WEBP":
-        found = "image/webp", *_webp_size(data)
-    else:
-        return None
-    return found if found[1] and found[2] else None
+def _image_type(data: bytes) -> str | None:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    return "image/webp" if data.startswith(b"RIFF") and data[8:12] == b"WEBP" else None
+
+
+def _image_size(mime: str, data: bytes) -> tuple[int, int]:
+    """`(width, height)` from the header; 0 if it is broken."""
+    if mime == "image/jpeg":
+        return _jpeg_size(data)
+    if mime == "image/webp":
+        return _webp_size(data)
+    return (_be(data, 16, 4), _be(data, 20, 4)) if data[12:16] == b"IHDR" else (0, 0)
 
 
 def _be(data: bytes, at: int, size: int) -> int:
@@ -230,7 +234,9 @@ def find_stored(history: dict, message_id: str, index: int) -> tuple[dict[str, A
         rows += [(i.get("message"), i.get("runId")) for i in items if isinstance(i, dict)]
     for row, run_id in rows:
         meta = row.get("__openclaw") if isinstance(row, dict) else None
-        if not isinstance(meta, dict) or not isinstance(oc_id := meta.get("id"), str):
+        if not isinstance(meta, dict) or row.get("display") is False:
+            continue
+        if not isinstance(oc_id := meta.get("id"), str):
             continue
         keys = (row.get("idempotencyKey"), meta.get("idempotencyKey"))
         if message_id in (oc_id, run_id) or f"{message_id}:user" in keys:

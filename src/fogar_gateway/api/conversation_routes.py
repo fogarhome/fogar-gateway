@@ -42,8 +42,11 @@ registran en el log.
 """
 
 import asyncio
+import json
 import logging
-from collections.abc import Sequence
+import re
+from collections.abc import AsyncIterator, Sequence
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from urllib.parse import quote
 
@@ -58,6 +61,7 @@ from fogar_gateway.api.deps import (
     Caller,
     Principal,
     current_actor,
+    current_principal,
     gate,
     open_conversation,
     require_scope,
@@ -66,6 +70,7 @@ from fogar_gateway.core.agent_policy import AgentPolicyError, agent_permitted, r
 from fogar_gateway.core.body_limit import MAX_BODY_BYTES
 from fogar_gateway.core.config import settings
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
+from fogar_gateway.core.slots import Slots
 from fogar_gateway.core.streaming import ClosingStreamingResponse
 from fogar_gateway.models.admin_schemas import (
     CancelTurn,
@@ -533,21 +538,77 @@ async def get_conversation(
     return ConversationLive(**fields) if messages is None else ConversationOpened(**fields)
 
 
-async def _message_body(request: Request) -> MessageCreate:
-    """The body of a `POST …/messages`, up to MAX_MESSAGE_BODY_BYTES. Read here and not as a
-    parameter of the route: FastAPI would read and parse it before knowing who asks."""
+# A body over MAX_BODY_BYTES (only files make one) needs a slot, from there to OpenClaw's ack; a
+# download, until it is sent. About 70 MiB each at the most (measured) and 6 MiB each.
+_uploads, _downloads = Slots(total=4, each=2), Slots(total=8, each=2)
+BODY_TIMEOUT_S = 120.0  # 9 MiB at under 1 Mbit/s
+MAX_BODY_PARTS = 1000
+_JSON_STRING = re.compile(rb'"[^"\\]*+(?:\\.[^"\\]*+)*+"?', re.DOTALL)
+
+
+def _who(principal: Principal) -> str:
+    if isinstance(principal, Caller):
+        return principal.device.user_id or principal.device.id
+    return "machine"
+
+
+async def _download_slot(
+    principal: Principal = Depends(require_scope(CONVERSATIONS_READ)),
+) -> AsyncIterator[None]:
+    async with _downloads.hold(_who(principal)):  # given back once the response is sent
+        yield
+
+
+async def _read_body(request: Request, who: str, held: AsyncExitStack) -> bytes:
+    """The body, in at most BODY_TIMEOUT_S. Past MAX_BODY_BYTES it goes on with a slot of
+    `_uploads`, left in `held`: a small message never waits for one."""
+    chunks: list[bytes] = []
+    size = 0
+    waited = False
     try:
-        body = MessageCreate.model_validate_json(await request.body())
+        async with asyncio.timeout(BODY_TIMEOUT_S):
+            async for chunk in request.stream():
+                chunks.append(chunk)
+                size += len(chunk)
+                if size > MAX_BODY_BYTES and not waited:
+                    waited = True
+                    await held.enter_async_context(_uploads.hold(who))
     except ClientDisconnect:
         raise HTTPException(status_code=400, detail="client_disconnected") from None
+    except TimeoutError:
+        raise HTTPException(status_code=408, detail="body_timeout") from None
+    return b"".join(chunks)
+
+
+def _invalid(kind: str, message: str) -> RequestValidationError:
+    return RequestValidationError([{"type": kind, "loc": ("body",), "msg": message}])
+
+
+def _parse_message(raw: bytes) -> tuple[MessageCreate, list[Attachment]]:
+    """In a thread: a large body takes a while. Its parts (the commas outside its strings) are
+    counted first: hundreds of thousands of them cost seconds and gigabytes in Pydantic's errors."""
+    if raw.count(b",") > MAX_BODY_PARTS:
+        # A part has two strings at the most, so a body with more strings than these is over anyway.
+        bare = _JSON_STRING.sub(b"", raw, count=3 * MAX_BODY_PARTS)
+        if bare.count(b",") > MAX_BODY_PARTS:
+            raise _invalid("too_many_parts", "Too many items or fields")
+    try:
+        data = json.loads(raw)  # like FastAPI: it takes a BOM, which Pydantic's parser does not
+    except (ValueError, RecursionError):
+        raise _invalid("json_invalid", "JSON decode error") from None
+    try:
+        body = MessageCreate.model_validate(data)
     except ValidationError as e:
         raise RequestValidationError([
             {**error, "loc": ("body", *error["loc"])}
             for error in e.errors(include_url=False, include_input=False)
         ]) from None
-    if len(body.text.encode()) > MAX_BODY_BYTES:  # only the files get the larger cap
+    if len(body.text.encode(errors="surrogatepass")) > MAX_BODY_BYTES:  # only the files get the larger cap
         raise HTTPException(status_code=413, detail="request body too large")
-    return body
+    try:
+        return body, accept(body.attachments)
+    except AttachmentError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail) from None
 
 
 @router.post(
@@ -559,18 +620,25 @@ async def post_message(
     principal: Principal = Depends(require_scope(CONVERSATIONS_WRITE)),
     actor: Actor = Depends(current_actor),
 ) -> JSONResponse:
-    caller = _device(principal)
-    conversation = await _conversation(request, actor, _WRITE_ACTION, conversation_id)
-    config = await _caller_config(caller)
-    body = await _message_body(request)
-    try:
-        attachments = accept(body.attachments)
-    except AttachmentError as e:
-        raise HTTPException(status_code=e.status, detail=e.detail) from None
-    message_id = await _send(
-        request, caller, config, conversation, body.text, interrupt=body.interrupt,
-        speak=body.speak, dictation_id=body.dictation_id, attachments=attachments,
-    )
+    """The body is read here and not as a parameter: FastAPI would read it before knowing who asks."""
+    _device(principal)
+    await _conversation(request, actor, _WRITE_ACTION, conversation_id)
+    async with AsyncExitStack() as held:
+        raw = await _read_body(request, _who(principal), held)
+        body, attachments = await asyncio.to_thread(_parse_message, raw)
+        del raw
+        # Again, as it stands now: the body may have taken minutes to arrive.
+        principal = await require_scope(CONVERSATIONS_WRITE)(
+            request, await current_principal(request, None, request.headers.get("authorization"))
+        )
+        caller = _device(principal)
+        actor = await current_actor(request, principal)
+        conversation = await _conversation(request, actor, _WRITE_ACTION, conversation_id)
+        config = await _caller_config(caller)
+        message_id = await _send(
+            request, caller, config, conversation, body.text, interrupt=body.interrupt,
+            speak=body.speak, dictation_id=body.dictation_id, attachments=attachments,
+        )
     return JSONResponse({"message_id": message_id}, status_code=status.HTTP_202_ACCEPTED)
 
 
@@ -650,7 +718,8 @@ async def message_speech(
 
 
 @router.get(
-    "/{conversation_id}/messages/{message_id}/attachments/{index}", dependencies=[_READ]
+    "/{conversation_id}/messages/{message_id}/attachments/{index}",
+    dependencies=[_READ, Depends(_download_slot)],
 )
 async def message_attachment(
     conversation_id: ConversationIdPath,

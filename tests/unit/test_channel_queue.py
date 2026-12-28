@@ -541,7 +541,7 @@ class _Orchestrator:
         self.sent = 0
         self.aborted: list[str] = []
 
-    async def send(self, text, session_key, *, queue_mode=None):
+    async def send(self, text, session_key, *, queue_mode=None, attachments=()):
         await self.ack.wait()
         self.sent += 1
         return f"r{self.sent}"
