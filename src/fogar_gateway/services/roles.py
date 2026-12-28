@@ -7,9 +7,10 @@ import logging
 
 from sqlmodel import Session, select
 
-from fogar_gateway.db.models import MembershipRecord, RoleRecord
+from fogar_gateway.db.models import HaRuleRecord, MembershipRecord, RoleRecord
 from fogar_gateway.services.authz.permissions import ALL, BY_ID, MEMBER_DEFAULT, actions_of
-from fogar_gateway.services.scopes import ADMIN_ROLES, MEMBER, OWNER
+from fogar_gateway.services.ha.rules import HouseRules, Rule, house_rules
+from fogar_gateway.services.scopes import ADMIN, ADMIN_ROLES, MEMBER, OWNER
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +50,30 @@ def custom_actions(session: Session, m: MembershipRecord | None) -> frozenset[st
     """`Actor.actions` de esa persona."""
     permissions = custom_permissions(session, m)
     return None if permissions is None else actions_of(permissions)
+
+
+def house_rules_of(session: Session, home_id: str, m: MembershipRecord | None) -> HouseRules | None:
+    """Las reglas de la casa de esa persona: las suyas y las de su rol. Sin persona (un aparato del hogar,
+    una conversación del hogar), las del rol Miembro. Un dueño no tiene."""
+    if m is not None and m.role == OWNER:
+        return None
+    rows = session.exec(select(HaRuleRecord).where(HaRuleRecord.home_id == home_id)).all()
+    if not rows:
+        return None
+    builtin = ADMIN if m is not None and m.role == ADMIN else MEMBER
+    member = [_rule(r) for r in rows if r.builtin == MEMBER]
+    if m is not None and m.role_id is not None:
+        role = [_rule(r) for r in rows if r.role_id == m.role_id]
+    else:
+        role = [_rule(r) for r in rows if r.builtin == builtin]
+    own = [_rule(r) for r in rows if m is not None and r.user_id == m.user_id]
+    return house_rules(own, role, member)
+
+
+def _rule(r: HaRuleRecord) -> Rule:
+    if r.effect not in ("allow", "deny"):
+        return Rule("?")  # ilegible: prohíbe todo
+    return Rule(r.target, r.effect == "allow", r.entity_id, r.registry_id, r.device_id, r.area_id, r.domain)
 
 
 def permissions_of(session: Session, m: MembershipRecord) -> frozenset[str]:

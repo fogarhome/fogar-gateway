@@ -235,6 +235,40 @@ class HaEntityPolicyRecord(SQLModel, table=True):
     registry_id: str | None = None  # solo en `everyday`
 
 
+class HaRuleRecord(SQLModel, table=True):
+    """Una regla de la casa (`services/ha/rules.py`): lo que una persona, o quien tiene un rol, no puede
+    tocar (`effect` `deny`) o la excepción (`allow`). `builtin`: `admin` o `member`; un rol propio va en
+    `role_id`. `entity_id` se guarda para enseñarlo y por si HA no da `registry_id`."""
+
+    __tablename__ = "ha_rules"
+    __table_args__ = (
+        CheckConstraint(
+            "(user_id IS NOT NULL) + (role_id IS NOT NULL) + (builtin IS NOT NULL) = 1", name="ck_ha_rules_subject"
+        ),
+        CheckConstraint("builtin IN ('admin', 'member')", name="ck_ha_rules_builtin"),
+        # Los NULL no chocan entre sí en un índice único: por eso `coalesce`.
+        Index(
+            "uq_ha_rules_subject_target", "home_id", text("coalesce(user_id, role_id, builtin)"), "target",
+            text("coalesce(registry_id, entity_id, device_id, area_id, '')"), text("coalesce(domain, '')"),
+            unique=True,
+        ),
+    )
+
+    id: str = Field(default_factory=_gen_uuid, primary_key=True)
+    home_id: str = Field(default=DEFAULT_HOME_ID, foreign_key="homes.id", ondelete="CASCADE")
+    user_id: str | None = Field(default=None, foreign_key="users.id", ondelete="CASCADE")
+    role_id: str | None = Field(default=None, foreign_key="roles.id", ondelete="CASCADE")
+    builtin: str | None = Field(default=None)
+    target: str
+    entity_id: str | None = Field(default=None)
+    registry_id: str | None = Field(default=None)
+    device_id: str | None = Field(default=None)
+    area_id: str | None = Field(default=None)
+    domain: str | None = Field(default=None)
+    effect: str
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
 class HomeActionRecord(SQLModel, table=True):
     """Una orden a la casa que llegó a la política (I3, #464): quién, sobre qué entidad, qué
     acción y cómo acabó (`outcome`, y `reason` si lo hay: siempre códigos, nunca texto de HA).

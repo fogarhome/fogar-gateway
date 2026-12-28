@@ -39,6 +39,9 @@ PROBES = {
         f"/home/devices/{x['device']}/profiles/tv:ana", headers=h),
     "DELETE /home/ha/policies/{entity_id:path}": lambda c, h, x: c.delete(
         "/home/ha/policies/light.salon", headers=h),
+    "POST /home/ha/rules": lambda c, h, x: c.post(
+        "/home/ha/rules", json={"user_id": x["user"], "target": "all", "effect": "deny"}, headers=h),
+    "DELETE /home/ha/rules/{rule_id}": lambda c, h, x: c.delete(f"/home/ha/rules/{x['ha_rule']}", headers=h),
     "DELETE /home/pairing/{pairing_id}": lambda c, h, x: c.delete(f"/home/pairing/{x['pairing']}", headers=h),
     "DELETE /home/users/{user_id}": lambda c, h, x: c.delete(f"/home/users/{x['user']}", headers=h),
     "DELETE /homes/{home_id}/vocabulary/{term_id}": lambda c, h, x: c.delete(
@@ -141,6 +144,8 @@ def context(client, owner, ready, db_engine, mock_registry, admin_headers, confi
     rule = client.post(
         "/homes/home/vocabulary/replacements", json={"from": "mine", "to": "main"}, headers=owner
     ).json()["id"]
+    ha_rule = client.post(
+        "/home/ha/rules", json={"role": "member", "target": "all", "effect": "deny"}, headers=owner).json()["id"]
     role = client.post("/home/roles", json={"name": "Rol", "permissions": ["chat"]}, headers=owner).json()["id"]
     monkeypatch.setattr(client.app.state.agent_setup, "isolate", AsyncMock(return_value={"settings": []}))
     with_agent = _add_user(db_engine, "con-agente")
@@ -149,7 +154,7 @@ def context(client, owner, ready, db_engine, mock_registry, admin_headers, confi
         s.commit()
     return {
         "with_agent": with_agent, "role": role, "device": device, "pairing": pairing, "machine": admin_headers, "etag": etag,
-        "user": _add_user(db_engine, "otra"), "term": term, "rule": rule,
+        "user": _add_user(db_engine, "otra"), "term": term, "rule": rule, "ha_rule": ha_rule,
     }
 
 

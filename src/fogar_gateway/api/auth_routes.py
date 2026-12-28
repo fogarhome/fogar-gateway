@@ -78,7 +78,7 @@ from fogar_gateway.services.notify_device import (
     personal_device_ok,
     shown_choice,
 )
-from fogar_gateway.services.roles import custom_permissions
+from fogar_gateway.services.roles import custom_permissions, house_rules_of
 from fogar_gateway.services.scopes import (
     DEFAULT_SCOPES,
     MEMBER,
@@ -190,12 +190,13 @@ def login(body: LoginRequest, request: Request) -> dict[str, Any]:
         # petición: si mañana puede más, no tiene que volver a entrar.
         stored = asked & scope_cap(user.id, OWNER)
         permissions = custom_permissions(session, membership)
+        rules = house_rules_of(session, membership.home_id, membership)
 
         def person(rec: ClientRecord) -> Actor:  # quien inicia sesión, con lo que puede ahora
             return Actor(
                 "person", membership.role, rec.home_id, user.id, rec.id,
                 effective_scopes(rec, membership, permissions), "http", request_trace_id(request),
-                actions=None if permissions is None else actions_of(permissions),
+                actions=None if permissions is None else actions_of(permissions), rules=rules,
             )
 
         def record(s: Session, rec: ClientRecord) -> None:

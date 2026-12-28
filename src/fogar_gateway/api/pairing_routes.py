@@ -71,7 +71,7 @@ from fogar_gateway.services.auth import hash_key, new_key
 from fogar_gateway.services.authz import ACTIONS, Actor, Decision, safe_authorize
 from fogar_gateway.services.db_client import person_agents
 from fogar_gateway.services.pairing import InvalidCode, Pairing, PairingFull, PairingStore
-from fogar_gateway.services.roles import custom_actions
+from fogar_gateway.services.roles import custom_actions, house_rules_of
 from fogar_gateway.services.scopes import (
     DEFAULT_SCOPES,
     HA,
@@ -170,6 +170,7 @@ def _opener_now(session: Session, opener: Actor) -> Actor | None:
         agents = []
     return replace(
         opener, role=m.role, actions=custom_actions(session, m),
+        rules=house_rules_of(session, m.home_id, m),
         agents=None if agents is None else frozenset(a.lower() for a in agents),
     )
 

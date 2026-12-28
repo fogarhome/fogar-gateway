@@ -81,6 +81,7 @@ class Env:
         self.grants: dict[tuple, Actor] = {}  # (sessionKey, toolCallId) → who approved
         monkeypatch.setattr(store, "record_call", lambda **kw: self.records.append(kw))
         monkeypatch.setattr(store, "speaker_actions", lambda *a: None)  # un rol de serie
+        monkeypatch.setattr(store, "speaker_rules", lambda *a: None)
         monkeypatch.setattr(store, "actor_now", lambda who: who)  # nada ha cambiado desde que aprobó
         monkeypatch.setattr(
             store, "profile_for", lambda cid, uid: self.profiles.get((cid, uid))

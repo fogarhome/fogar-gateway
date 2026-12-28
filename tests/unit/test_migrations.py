@@ -639,7 +639,7 @@ def test_migration_vocabulary(tmp_path, monkeypatch):
 
     _point_at(monkeypatch, tmp_path / "vocabulary.db")
     cfg = database._alembic_config()
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f00015"]
+    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f00016"]
     command.upgrade(cfg, "50a0e1f0000a")
     engine = database.get_engine()
     new = {"vocabulary_terms", "vocabulary_replacements"}
@@ -923,3 +923,38 @@ def test_migration_everyday_registry_id(tmp_path, monkeypatch):
         assert c.execute(text("SELECT entity_id, mode FROM ha_entity_policies")).all() == [("light.a", "blocked")]
         assert "registry_id" not in {x["name"] for x in inspect(c).get_columns("ha_entity_policies")}
     database.run_migrations()
+
+
+def test_migration_house_rules_goes_up_and_down(tmp_path, monkeypatch):
+    """La tabla nace vacía, admite un solo sujeto por regla y ninguna repetida; bajar la quita entera."""
+    from alembic import command
+    from sqlalchemy import text
+    from sqlalchemy.exc import IntegrityError
+
+    _point_at(monkeypatch, tmp_path / "rules.db")
+    cfg = database._alembic_config()
+    command.upgrade(cfg, "50a0e1f00015")
+    engine = database.get_engine()
+    database.run_migrations()
+
+    def add(id, columns, values):
+        with engine.begin() as c:
+            c.execute(text(
+                f"INSERT INTO ha_rules (id, home_id, target, effect, created_at, {columns})"
+                f" VALUES ('{id}', 'home', 'all', 'deny', '2026-12-28', {values})"
+            ))
+
+    add("r1", "builtin", "'member'")
+    for id, columns, values in (
+        ("r2", "builtin", "'member'"), ("r3", "builtin", "'owner'"), ("r4", "builtin", "NULL"),
+        ("r5", "builtin, user_id", "'admin', 'u1'"),
+    ):
+        with pytest.raises(IntegrityError):
+            add(id, columns, values)
+    add("r6", "builtin", "'admin'")
+    command.downgrade(cfg, "50a0e1f00015")
+    with engine.connect() as c:
+        assert "ha_rules" not in inspect(c).get_table_names()
+    database.run_migrations()
+    with engine.connect() as c:
+        assert c.execute(text("SELECT COUNT(*) FROM ha_rules")).scalar() == 0

@@ -63,7 +63,7 @@ Before you change a module, read its entry in the area document: it holds the or
 |---|---|
 | `/ws/stream`, `/conversations`, `/events`, `/v1`; `services/` `bridge`, `channel`, `turns`, `turn_progress`, `conversations`, `events`, `outbound`, `pacing`, `openclaw/` | [`conversations.md`](docs/architecture/conversations.md) |
 | `api/deps.py`, `/auth`, `/pair`, scopes, roles, agents a person may use, `services/authz/`, `audit`, `db_client`, `pairing` | [`identity-and-permissions.md`](docs/architecture/identity-and-permissions.md) |
-| `/ws/ha`, `/home/ha*`, `services/ha_link.py`, `services/ha/` | [`home-assistant.md`](docs/architecture/home-assistant.md) |
+| `/ws/ha`, `/home/ha*`, `services/ha_link.py`, `services/ha/` (house rules included) | [`home-assistant.md`](docs/architecture/home-assistant.md) |
 | `services/speech/`, dictation, voice settings and restart (`config_routes`, `supervisor`), vocabulary and its learning | [`voice.md`](docs/architecture/voice.md) |
 | Notify device, mDNS, presence, `/say`, reminders, timers, notices, home time | [`devices-and-notices.md`](docs/architecture/devices-and-notices.md) |
 | `services/tools/`, `/tools`, the plugin's updates, link previews | [`tools.md`](docs/architecture/tools.md) |

@@ -225,8 +225,8 @@ async def open_conversation(
 
 
 def _wire_error(actor: Actor, decision: Decision, not_found: str) -> HTTPException:
-    if decision.reason == "insufficient_role" and actor.actions is not None:
-        # Un rol propio: volver a entrar con `home:admin` no lo arregla.
+    if decision.reason == "insufficient_role" and (actor.actions is not None or decision.level == "operate"):
+        # Un rol propio, o hablar por el hogar con prohibiciones: volver a entrar con `home:admin` no lo arregla.
         return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="role_not_allowed")
     if decision.reason in ("missing_scope", "insufficient_role"):
         return missing_scope(HOME_ADMIN)  # lo único que falta a un admin es `home:admin`

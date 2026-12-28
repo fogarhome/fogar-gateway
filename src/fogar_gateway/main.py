@@ -27,6 +27,7 @@ from fogar_gateway.api.ha_control_routes import prune_actions_loop
 from fogar_gateway.api.ha_control_routes import router as ha_control_router
 from fogar_gateway.api.ha_home_routes import router as ha_home_router
 from fogar_gateway.api.ha_routes import router as ha_router
+from fogar_gateway.api.ha_rules_routes import router as ha_rules_router
 from fogar_gateway.api.health_routes import router as health_router
 from fogar_gateway.api.home_routes import close_person_events
 from fogar_gateway.api.home_routes import router as home_router
@@ -542,6 +543,7 @@ app.include_router(announce_router)  # HTTP /home/devices/{id}/say (#471)
 app.include_router(vocabulary_router)  # HTTP /me/vocabulary*, /homes/{id}/vocabulary* (G1)
 app.include_router(ha_home_router)  # HTTP /home/ha (#462, copia de la casa de HA)
 app.include_router(ha_control_router)  # HTTP /home/ha (#464, control, ajustes y registro)
+app.include_router(ha_rules_router)  # HTTP /home/ha/rules (qué no puede tocar cada quien)
 app.include_router(tools_router)  # HTTP /tools/*, /home/tools/calls (#480)
 app.include_router(conversation_router)  # HTTP /conversations
 app.include_router(automation_router)  # HTTP /automations, /notices (recordatorios y avisos)

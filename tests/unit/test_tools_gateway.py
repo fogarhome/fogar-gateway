@@ -68,6 +68,7 @@ class Env:
         monkeypatch.setattr(store, "record_call", lambda **kw: self.records.append(kw))
         monkeypatch.setattr(store, "profile_for", lambda cid, uid: None)
         monkeypatch.setattr(store, "speaker_actions", lambda *a: None)  # un rol de serie
+        monkeypatch.setattr(store, "speaker_rules", lambda *a: None)
         monkeypatch.setattr(store, "actor_now", lambda who: who)
         monkeypatch.setattr(store, "turn_identity", lambda *a: ("admin", frozenset({"home:admin"})))
 

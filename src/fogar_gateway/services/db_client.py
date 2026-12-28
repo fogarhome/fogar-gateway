@@ -23,7 +23,7 @@ from fogar_gateway.services.auth import hash_key
 from fogar_gateway.services.authz.permissions import actions_of, scopes_of
 from fogar_gateway.services.notify_device import notify_client_for
 from fogar_gateway.services.personal_agents import foreign_and_waiting
-from fogar_gateway.services.roles import custom_permissions
+from fogar_gateway.services.roles import custom_permissions, house_rules_of
 from fogar_gateway.services.scopes import OWNER, normalize_scopes, scope_cap
 
 logger = logging.getLogger(__name__)
@@ -121,6 +121,7 @@ class DbClient:
             )
             household_agent = _household_agent(session, record) if record is not None else None
             permissions = custom_permissions(session, membership)
+            rules = house_rules_of(session, record.home_id, membership) if record is not None else None
             denied, waiting = foreign_and_waiting(session, record.user_id if record else None)
 
         # Sin argumentos: el mensaje de la excepción no lleva ni el hash.
@@ -142,6 +143,7 @@ class DbClient:
             scopes=effective_scopes(record, membership, permissions),
             agents=None if agents is None else frozenset(agents),
             actions=None if permissions is None else actions_of(permissions),
+            rules=rules,
         )
         if waiting:  # su agente aún no está listo: no habla con ninguno, ni el del hogar (también un
             agents = []  # dueño). `Client.agents` no cambia: sigue administrando lo que administraba.

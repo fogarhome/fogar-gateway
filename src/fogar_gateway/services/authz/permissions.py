@@ -120,7 +120,15 @@ def scopes_of(permissions: Collection[str]) -> frozenset[str]:
 
 
 def held(actor: Actor) -> frozenset[str]:
-    """Los permisos de su rol, sin mirar los scopes de su aparato: lo que puede dar o tocar."""
+    """Los permisos de su rol, sin mirar los scopes de su aparato: lo que puede dar o tocar. Quien tiene
+    alguna prohibición en la casa no da nada sobre ella: se la quitaría por medio de otro."""
+    mine = _of_role(actor)
+    if actor.kind != "system" and actor.rules is not None and actor.rules.restricted:
+        return mine - {"house.control", "house.open"}
+    return mine
+
+
+def _of_role(actor: Actor) -> frozenset[str]:
     if actor.kind == "system":
         return ALL
     if actor.actions is None:
@@ -130,7 +138,7 @@ def held(actor: Actor) -> frozenset[str]:
 
 def usable(actor: Actor) -> list[str]:
     """Los que puede usar desde este aparato (`/auth/me`): los de su rol que sus scopes no cierran."""
-    mine = held(actor)
+    mine = _of_role(actor)
     return [
         p.id for p in PERMISSIONS
         if p.id in mine

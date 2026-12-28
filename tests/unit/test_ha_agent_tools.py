@@ -379,6 +379,7 @@ class _Env:
         self.grants: dict[str, Actor] = {}
         monkeypatch.setattr(tools_store, "record_call", lambda **kw: None)
         monkeypatch.setattr(tools_store, "speaker_actions", lambda *a: None)  # un rol de serie
+        monkeypatch.setattr(tools_store, "speaker_rules", lambda *a: None)
         monkeypatch.setattr(tools_store, "actor_now", lambda who: who)
 
         async def no_audit(*a, **kw):

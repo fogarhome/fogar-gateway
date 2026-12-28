@@ -28,6 +28,7 @@ from fogar_gateway.services.authz import Decision as AuthzDecision
 from fogar_gateway.services.authz.registry import HA_ENTITY_ACT, HA_ENTITY_ACT_DELICATE
 from fogar_gateway.services.ha import actions as catalog
 from fogar_gateway.services.ha.actions import ActionSpec, Level
+from fogar_gateway.services.ha.rules import forbidden
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.stats import gateway_stats
 
@@ -58,7 +59,7 @@ Setting = Override | Everyday
 # Los motivos de un `deny` (los ve el cliente en `reason`). `missing_scope` no sale de `decide`: lo
 # pone `/controls` cuando quien llama no tiene `home:control`.
 DenyReason = Literal[
-    "entity_blocked", "not_exposed", "delicate_requires_admin", "policy_error", "missing_scope"
+    "entity_blocked", "not_exposed", "delicate_requires_admin", "policy_error", "missing_scope", "house_rule"
 ]
 
 
@@ -75,6 +76,7 @@ class Decision:
 # da `insufficient_role` o `missing_scope`, y lo que no esté aquí es `policy_error`.
 _WIRE: Final[dict[str, DenyReason]] = {
     "entity_blocked": "entity_blocked",
+    "house_rule": "house_rule",
     "not_exposed": "not_exposed",
     "insufficient_role": "delicate_requires_admin",
     "missing_scope": "delicate_requires_admin",
@@ -119,13 +121,13 @@ def _plain(who: Actor) -> Actor:
 
 def decide(
     who: Actor, level: Level, exposed: bool | None, override: Override | None,
-    *, security: bool = False,
+    *, security: bool = False, ruled_out: bool = False,
 ) -> Decision:
     """`who` por HTTP, venga por donde venga: el techo del agente lo aplican sus herramientas."""
     if override not in (None, "all_delicate", "blocked"):
         raise ValueError("override")
     # Lo que no es `everyday` a secas es delicado: un nivel desconocido nunca es allow.
-    resource = Resource("ha_entity", None, exposed, override, security_floor=security)
+    resource = Resource("ha_entity", None, exposed, override, ruled_out=ruled_out, security_floor=security)
     d = authorize(_plain(who), action_of(level), resource)
     if d.effect != "deny":
         return Decision(d.effect, fine=d)
@@ -181,17 +183,18 @@ def decide_entity(
                 level = "everyday"
             override = None
         security = security_floor(spec.domain, spec.action, entity.get("device_class"))
+        ruled_out = forbidden(who.rules, spec, entity)
     except Exception as e:  # noqa: BLE001 — frontera: la política falla cerrado
         return _failed(e)
-    return safe_decide(who, level, exposed, override, security=security)
+    return safe_decide(who, level, exposed, override, security=security, ruled_out=ruled_out)
 
 
 def safe_decide(
     who: Actor, level: Level, exposed: bool | None, override: Override | None,
-    *, security: bool = False,
+    *, security: bool = False, ruled_out: bool = False,
 ) -> Decision:
     """`decide` sin que nada salga de aquí: un fallo de la política nunca abre la puerta."""
     try:
-        return decide(who, level, exposed, override, security=security)
+        return decide(who, level, exposed, override, security=security, ruled_out=ruled_out)
     except Exception as e:  # noqa: BLE001 — frontera: la política falla cerrado
         return _failed(e)
