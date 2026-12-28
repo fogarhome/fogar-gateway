@@ -1896,8 +1896,8 @@ Los **perfiles** son del aparato (`profiles` del catálogo); el gateway añade l
 | Petición | Respuesta |
 |---|---|
 | `GET /home/devices/{id}/profiles` | `[{"id", "label", "seen_at", "present", "user": {"id", "name"} \| null}]`; `present` = el último catálogo del aparato lo incluía |
-| `PUT /home/devices/{id}/profiles/{profile_id}` `{"user_id": "…" \| null}` | `204` (`null` lo deja sin enlazar); `404 profile_not_found`, `422 invalid_user` (la persona no existe, está de baja o no es del hogar), `409 profile_conflict` (ya tiene otro perfil de esa familia en el aparato); `403 beyond_you`, `409 user_changed` |
-| `DELETE /home/devices/{id}/profiles/{profile_id}` | `204`; `404 profile_not_found`; `403 beyond_you`, `409 user_changed` |
+| `PUT /home/devices/{id}/profiles/{profile_id}` `{"user_id": "…" \| null}` | `204` (`null` lo deja sin enlazar); `404 profile_not_found`, `422 invalid_user` (la persona no existe, está de baja o no es del hogar), `409 profile_conflict` (ya tiene otro perfil de esa familia en el aparato); `403 beyond_you`, `403 owner_only` (el perfil ya está enlazado a otra persona: cambiarlo es solo de un dueño o la máquina; uno libre, o el tuyo, lo enlaza un admin), `409 user_changed` |
+| `DELETE /home/devices/{id}/profiles/{profile_id}` | `204`; `404 profile_not_found`; `403 beyond_you`, `403 owner_only` (enlazado a otra persona; retirar el aparato con perfiles de otra persona, `DELETE /home/devices/{id}`, también), `409 user_changed` |
 
 Si la persona se borra, su perfil queda sin enlazar; si el aparato se retira, se borran sus perfiles. En ambos casos el `audience` pasa a `profile: null`. `GET /home/devices/{id}` (`home:read`) trae además `tools`: `{"family", "tools": [{"name", "confirm", "level", "enabled"}], "online"}` (`level` es el efectivo; `enabled: false` = un admin la desactivó), o `null` si el aparato no declaró nada o caducó; `online` es si tiene un `/events` abierto.
 

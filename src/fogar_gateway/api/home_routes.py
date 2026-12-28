@@ -1208,7 +1208,12 @@ def _check_profile_people(
     session: Session, actor: Actor, action_id: str, client_id: str, profile_id: str, user_id: str | None = None
 ) -> Callable[[Session], None]:
     """403 `beyond_you` si la persona que recibe el perfil, o la que lo tiene, puede algo que quien lo pide
-    no. Devuelve el cerrojo (409 `user_changed`) para la transacción del cambio."""
+    no, y `owner_required` si el perfil ya es de otra persona (quitárselo o dárselo a otro es solo de un
+    dueño o la máquina: sus datos en el aparato son de ella). Devuelve el cerrojo (409 `user_changed`)
+    para la transacción del cambio."""
+    profile = session.get(DeviceProfileRecord, (client_id, profile_id))
+    holder = profile.user_id if profile is not None else None
+
     def reaches(s: Session) -> dict[str, Reach]:
         profile = s.get(DeviceProfileRecord, (client_id, profile_id))
         ids = (profile.user_id if profile is not None else None, user_id)
@@ -1217,8 +1222,10 @@ def _check_profile_people(
 
     seen = reaches(session)
     for uid, reach in seen.items():
+        # El perfil de un dueño no es su cuenta; el de otra persona, sí es suyo.
+        theirs = uid == holder and uid != actor.user_id and uid != user_id
         check(actor, ACTIONS[action_id], Resource(
-            "person", uid, owner=False, beyond=beyond(actor, reach)  # el perfil de un dueño no es su cuenta
+            "person", uid, owner=theirs, beyond=beyond(actor, reach)
         ))
     return lambda s: _lock_if_same(s, seen, lambda: reaches(s), "user_changed")
 
@@ -1431,10 +1438,22 @@ async def close_person_events(app: FastAPI, user_id: str | None) -> None:
         close_client_events(app, device_id)
 
 
+def _only_an_owner_if_it_holds_others(session: Session, client_id: str, actor: Actor, action: str) -> None:
+    """Un aparato con el perfil enlazado de otra persona: retirarlo o quedarse con su llave, solo un dueño
+    o la máquina (con la llave se reciben las llamadas de herramientas de sus conversaciones)."""
+    holders = set(session.exec(select(DeviceProfileRecord.user_id).where(
+        DeviceProfileRecord.client_id == client_id, col(DeviceProfileRecord.user_id).is_not(None)
+    )).all())
+    for uid in holders - {actor.user_id}:
+        check(actor, ACTIONS[action], Resource("person", uid, owner=True))
+
+
 def _retire_client_record(client_id: str, actor: Actor) -> bool:
     """Retira el aparato; True si era el de una persona."""
     with Session(get_engine()) as session:
         rec, decision, seen = _get_device_for(session, client_id, actor, "home.devices.delete")
+        # Retirarlo borra sus perfiles y, al volver a emparejarlo, el de otra persona saldría libre.
+        _only_an_owner_if_it_holds_others(session, client_id, actor, "home.devices.delete")
         _lock_device(session, client_id, seen)
         personal = rec.user_id is not None
         retire_client(
@@ -1466,6 +1485,8 @@ def rotate_client_key(
     actor: Actor = Depends(current_actor),
 ) -> ClientWithKey:
     rec, decision, seen = _get_device_for(session, client_id, actor, "home.devices.rotate_key")
+    # La pregunta es «¿es dueño?»: con `rotate_key`, de CREDENTIAL, ni un dueño pasaría sobre otra persona.
+    _only_an_owner_if_it_holds_others(session, client_id, actor, "home.devices.update")
     _lock_device(session, client_id, seen)
     for _ in range(_ROTATE_KEY_ATTEMPTS):
         key = new_key()

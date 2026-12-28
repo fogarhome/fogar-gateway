@@ -257,15 +257,15 @@ def test_a_family_moves_between_devices_within_reach(client, db_engine, tools_ho
 def test_a_profile_is_not_linked_to_or_taken_from_someone_with_more(client, db_engine, tools_home):
     w = tools_home
     ana, link = w.ids["ana"], "/home/devices/cocina/profiles/tv:uno"
-    assert _link(client, ana, w.admi).status_code == 204  # Ana solo tiene `a`
     _deny(_link(client, w.ids["sito"], w.admi), "beyond_you")
+    assert _link(client, ana, w.admi).status_code == 204  # Ana solo tiene `a`
     _limit_person(db_engine, ana, None)
     for r in (_link(client, None, w.admi), _link(client, w.ids["admi"], w.admi), client.delete(link, headers=w.admi)):
-        _deny(r, "beyond_you")
+        _deny(r, "owner_only")  # el perfil ya es de Ana: quitárselo es de un dueño
     assert _stored(db_engine)[1] == ana
     with Session(db_engine) as s:
         rows = s.exec(select(AuditEventRecord).where(AuditEventRecord.reason == "beyond_you")).all()
-    assert {(r.resource_type, r.resource_id) for r in rows} == {("person", ana), ("person", w.ids["sito"])}
+    assert {(r.resource_type, r.resource_id) for r in rows} == {("person", w.ids["sito"])}
     assert _link(client, w.ids["sito"], w.sito).status_code == 204
     assert client.delete(link, headers=w.sito).status_code == 204
 
@@ -290,7 +290,7 @@ def test_families_and_profiles_notice_a_change_after_deciding(client, db_engine,
     r = {
         "familia": lambda: _give(client, "patio", w.admi),
         "enlazar": lambda: _link(client, ana, w.admi),
-        "borrar": lambda: client.delete("/home/devices/cocina/profiles/tv:uno", headers=w.admi),
+        "borrar": lambda: client.delete("/home/devices/cocina/profiles/tv:uno", headers=w.sito),  # el de Ana: un dueño
     }[what]()
     assert (r.status_code, r.json()["detail"]) == (409, "device_changed" if what == "familia" else "user_changed")
     assert _stored(db_engine) == ("sala", before)
