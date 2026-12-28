@@ -71,6 +71,7 @@ from fogar_gateway.services.audit import AuditUnavailable, prune_audit_loop
 from fogar_gateway.services.auth import LoginLimiter
 from fogar_gateway.services.automations import Automations
 from fogar_gateway.services.channel import ChannelHub
+from fogar_gateway.services.conversation_deletion import ConversationDeletion
 from fogar_gateway.services.conversations import (
     Conversation,
     ConversationService,
@@ -213,6 +214,7 @@ async def _lifespan_body(app: FastAPI):
         max_backoff=settings.ORCHESTRATOR_RECONNECT_MAX_BACKOFF,
     )
     channel_hub.orchestrator = openclaw
+    openclaw.sealed = conversations.index.sealed  # las que se eliminan: nadie les escribe
     # OpenClaw command and plugin approvals in the chat (chat UI piece 2): wired before connecting
     # so none is missed; the ones from before are recovered with `backfill`.
     approvals = Approvals(conversations.index, channel_hub, openclaw.request)
@@ -316,6 +318,10 @@ async def _lifespan_body(app: FastAPI):
             events.publish_archived(conversation, False)
 
     channel_hub.on_person_wrote = lambda conv: channel_hub.spawn(unarchive(conv), "unarchive")
+    app.state.conversation_deletion = ConversationDeletion(
+        conversations, channel_hub, openclaw, approvals, events, app.state.conversation_titles,
+        bridges=client_registry.bridges, admin=lambda: openclaw_access.admin,
+    )
     # Los cambios de grupos de OpenClaw a /events (5.19), y la caché de grupos al día.
     group_changes = GroupChanges(events, conversations.index, app.state.conversation_titles.forget)
     dispatcher.on_sessions_changed = group_changes.on_sessions_changed

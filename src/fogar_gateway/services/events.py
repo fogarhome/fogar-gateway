@@ -713,6 +713,17 @@ class EventHub:
             if not device.closed and _sees(device, conversation):
                 device.publish({"type": kind, "conversation": conversation.id})
 
+    @publishes(ACTIONS["conversations.read"])
+    def publish_deleted(self, conversation: Conversation) -> None:
+        """`conversation_deleted` a quien la veía: lo dice `conversation`, leída antes de borrarla."""
+        for device in list(self._devices.values()):
+            if not device.closed and _sees(device, conversation):
+                device.publish({"type": "conversation_deleted", "conversation": conversation.id})
+
+    def forget_channel(self, channel: ConversationChannel) -> None:
+        for device in list(self._devices.values()):
+            device.forget(channel)
+
     @publishes(ACTIONS["automations.read"], ACTIONS["notices.read"])
     def publish_seen_by(
         self,

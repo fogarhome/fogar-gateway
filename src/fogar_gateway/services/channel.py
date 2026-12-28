@@ -632,6 +632,7 @@ class ConversationChannel:
         self._quiet_waiters: list[asyncio.Future[None]] = []
         # Una vez puesto no vuelve atrás (el hub lo cierra o lo olvida): ni turnos ni avisos.
         self._closed = False
+        self._refusal: str | None = None  # con qué código responde ya cerrado (se eliminó)
 
     @property
     def orchestrator(self) -> OrchestratorProtocol:
@@ -966,7 +967,7 @@ class ConversationChannel:
         channel is left untouched), or a `cancel` cut its `ticket` (before the `chat.send`,
         or before its ack: then its run is aborted by its runId and never announced)."""
         if self._closed:
-            return None
+            return self._refusal
         if not sender.agent_allowed(self.session_key):
             return None
         self._senders += 1
@@ -975,7 +976,7 @@ class ConversationChannel:
                 if interrupt and not self._closed and self.is_subscribed(sender):
                     await self._interrupt()
                 if self._closed or not self.is_subscribed(sender):
-                    return None  # close_all() pudo empezar durante la espera
+                    return self._refusal  # close_all() pudo empezar durante la espera
                 if ticket is not None:
                     if ticket.cut:
                         return None  # un `cancel` lo cubrió antes de salir
@@ -2678,6 +2679,28 @@ class ConversationChannel:
         if worker is not None and not worker.done() and worker is not asyncio.current_task():
             worker.cancel()
 
+    @property
+    def awaits_ack(self) -> bool:
+        return self._acks > 0
+
+    async def close_deleted(self, refusal: str, limit: float | None = None) -> None:
+        """La conversación se elimina: como `aclose`, pero aborta todos sus runs (también los que
+        esperan en la cola de OpenClaw y el del aviso abierto). Quien esperaba para enviar recibe
+        `refusal`."""
+        self._refusal = refusal
+        runs = list(self._runs)
+        if self._push is not None and self._push.run_id is not None:
+            runs.append(self._push.run_id)
+        for info in list(self._runs.values()):
+            if info.message == "pending":
+                self._announce(info, "withdrawn")
+        for run_id in runs:
+            self._abort_run(run_id)
+        async with Teardown(f"[{self._tag}] canal de una conversación eliminada") as td:
+            await td.step(self.aclose(limit), "cierre")
+            for run_id in runs:
+                await td.step(self._abort(run_id), "chat.abort", limit)
+
     async def aclose(self, limit: float | None = None) -> None:
         """Cierre del canal (apagado del gateway, o el hub privado de una sesión de tests): su
         worker se cancela, el run de su turno abierto se aborta (solo ese) y el turno se cierra
@@ -2781,6 +2804,10 @@ class ChannelHub:
             if self.on_new_channel is not None:
                 self.on_new_channel(channel)
         return channel
+
+    def take(self, session_key: str) -> ConversationChannel | None:
+        """Lo suelta para que quien llama lo cierre (`close_deleted`)."""
+        return self._channels.pop(session_key, None)
 
     def channels(self) -> list[ConversationChannel]:
         """The live channels (a device opening /events attaches to those it may see)."""

@@ -247,6 +247,29 @@ async def test_one_chat_or_one_for_each(service, orders, agent, db, clock, optio
     assert len({chat for chat, *_ in agent.sent}) == chats
 
 
+@pytest.mark.parametrize("resumed", [False, True])
+async def test_a_chat_being_deleted_is_not_used_again(service, orders, agent, db, clock, resumed):  # noqa: F811
+    """Ni para repetirlo ni para continuar uno que esperaba permiso: en otro chat, y con todo el encargo."""
+    row = await _order(service, in_s=None, every_h=1)
+    async with running(orders):
+        await _due(service, clock, hours=1)
+        await _until(db, "done")
+        chat = agent.sent[0][0]
+        index = orders._conversations.index
+        index.seal((await orders._conversations.get(chat)).session_key)
+        if resumed:
+            with Session(db) as s:
+                run = s.exec(select(AutomationRunRecord)).one()
+                run.status = "waiting"
+                s.commit()
+            await orders.resume(ANA, row.id, "ana-mac")
+            await wait_until(lambda: len(agent.sent) == 2, timeout=10)
+        else:
+            await _due(service, clock, hours=1)
+            await _until(db, "done", "done")
+    assert agent.sent[1][0] != chat and SECRET in agent.sent[1][2]
+
+
 @pytest.mark.parametrize(("said", "notices"), [
     ([ChannelToken("Miro el correo. "), ChannelToolCall(None), ChannelToken("Sin novedades.\n")], 0),
     ([ChannelToken("Hay una factura. Lo demás, sin novedades.")], 1),

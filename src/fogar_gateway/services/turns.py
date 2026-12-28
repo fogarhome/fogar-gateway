@@ -740,6 +740,13 @@ class TurnController:
                 f"{self._conversation.id}."
             )
 
+    async def follow_conversation(self) -> None:
+        """El cambio de día, sin esperar al siguiente envío (se elimina la conversación)."""
+        async with self._send_lock:
+            if not self._closing:
+                await self._conversation.refresh()
+                await self._follow_conversation()
+
     async def _follow_conversation(self) -> None:
         """Decisión 6 (cambio de día): la sesión cierra su turno del canal de ayer (`replaced`,
         sin esperar a su TTS), lo deja (el turno sigue para los demás) y se adjunta al de hoy."""

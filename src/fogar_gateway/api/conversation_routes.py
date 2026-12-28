@@ -26,6 +26,7 @@ fuente de verdad; el gateway no guarda ninguno. El catálogo es de todo OpenClaw
   DELETE /conversations/groups/{name}   — lo borra; sus sesiones quedan sin grupo (manage)
   PUT    /conversations/{id}/group      — `{group}` (null = sin grupo) de una que se ve
 
+  DELETE /conversations/{id}            — la elimina, también en OpenClaw (204; 502/503 si no)
   PUT, DELETE /conversations/{id}/archive — la saca de la lista o la devuelve (204, solo en Fogar)
 
 Chat por HTTP (5.0, #412; lo que pasa después llega por `GET /events`):
@@ -56,6 +57,8 @@ from fogar_gateway.api.deps import (
     Caller,
     Principal,
     current_actor,
+    declares,
+    enforce,
     gate,
     open_conversation,
     require_scope,
@@ -86,7 +89,7 @@ from fogar_gateway.models.admin_schemas import (
 from fogar_gateway.models.schemas import ClientConfig
 from fogar_gateway.services import events as ev
 from fogar_gateway.services.audit import audit_required
-from fogar_gateway.services.authz import ACTIONS, Action, Actor, Decision
+from fogar_gateway.services.authz import ACTIONS, Action, Actor, Decision, Resource
 from fogar_gateway.services.channel import ChannelSubscriber, RunInfo
 from fogar_gateway.services.conversations import (
     Conversation,
@@ -97,6 +100,7 @@ from fogar_gateway.services.conversations import (
 from fogar_gateway.services.db_client import db_client
 from fogar_gateway.services.openclaw.client import OrchestratorRequestError
 from fogar_gateway.services.openclaw.failures import ORCHESTRATOR_ERROR
+from fogar_gateway.services.openclaw.reconnecting import CONVERSATION_DELETING
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import CONVERSATIONS_READ, CONVERSATIONS_WRITE
 
@@ -104,6 +108,9 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/conversations")
 _READ_ACTION, _WRITE_ACTION = ACTIONS["conversations.read"], ACTIONS["conversations.write"]
+_DELETE_ACTION, _DELETE_HOME_ACTION = (
+    ACTIONS["conversations.delete"], ACTIONS["conversations.home.delete"]
+)
 _READ, _WRITE = gate(_READ_ACTION), gate(_WRITE_ACTION)
 
 
@@ -455,6 +462,36 @@ async def unarchive_conversation(
     await _archive(request, principal, actor, conversation_id, False)
 
 
+@router.delete(
+    "/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(declares(_DELETE_ACTION, _DELETE_HOME_ACTION))],
+)
+async def delete_conversation(
+    conversation_id: ConversationIdPath,
+    request: Request,
+    principal: Principal = Depends(require_scope(CONVERSATIONS_WRITE)),
+    actor: Actor = Depends(current_actor),
+) -> None:
+    """Definitivo, también en OpenClaw (`services/conversation_deletion.py`). Una privada, solo su
+    dueño; una de la casa, quien tenga el permiso. La acción apuntada dice cuál era."""
+    _device(principal)
+    conversation = await _conversation(request, actor, _DELETE_ACTION, conversation_id)
+    action = _DELETE_ACTION if conversation.owner_user_id is not None else _DELETE_HOME_ACTION
+    decision = await enforce(actor, action, Resource(
+        "conversation", conversation.id, home_id=conversation.home_id,
+        owner_user_id=conversation.owner_user_id, agent=conversation.agent,
+    ))
+    failure = await request.app.state.conversation_deletion.delete(
+        conversation,
+        lambda: audit_required(
+            actor, decision, resource_type="conversation", resource_id=conversation.id,
+            conversation_id=conversation.id,
+        ),
+    )
+    if failure is not None:
+        raise HTTPException(status_code=502 if failure == ORCHESTRATOR_ERROR else 503, detail=failure)
+
+
 async def _send(
     request: Request,
     caller: Caller,
@@ -502,6 +539,8 @@ async def _send(
         if speak and device is not None:
             device.mark_speak(result.run_id, channel)  # 5c: su respuesta suena por su /events
         return result.run_id
+    if result == CONVERSATION_DELETING:
+        raise HTTPException(status_code=409, detail=result)
     if isinstance(result, str):  # OpenClaw no lo aceptó: su código estable
         raise HTTPException(status_code=502, detail=result)
     raise HTTPException(status_code=503, detail="not_sent")  # el canal se cerraba

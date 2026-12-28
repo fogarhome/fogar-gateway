@@ -307,7 +307,10 @@ async def gateway_websocket(websocket: WebSocket):
                 logger.debug(f"[{client.id}] conversación: {traceback_no_message(e)}")
                 await send_close(websocket, Close.SETUP_FAILED)
                 return
-        await bridge.claim_conversation()
+        if not await bridge.claim_conversation():
+            bridge.note_close_reason("conversation_deleted")
+            await send_close(websocket, Close.CONVERSATION_NOT_FOUND)
+            return
 
         # 3.6 SEND READY — confirms session is established and announces capabilities
         # resolved_agent comes from the policy helper above.

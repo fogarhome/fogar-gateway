@@ -487,7 +487,10 @@ def live_run(session: Session, automation_id: str) -> AutomationRunRecord | None
 
 def _automation_rows(session: Session, *where: Any) -> list[AutomationRow]:
     found = session.exec(
-        select(AutomationRecord, ClientRecord.name, ConversationRecord.agent)
+        select(  # la conversación pudo eliminarse: queda su agente en la automatización
+            AutomationRecord, ClientRecord.name,
+            func.coalesce(ConversationRecord.agent, AutomationRecord.agent),
+        )
         .join(
             ClientRecord,
             (col(ClientRecord.id) == AutomationRecord.client_id)
@@ -516,7 +519,10 @@ def _automation_rows(session: Session, *where: Any) -> list[AutomationRow]:
 
 def _notice_rows(session: Session, *where: Any) -> list[NoticeRow]:
     found = session.exec(
-        select(NoticeRecord, ConversationRecord.agent)
+        select(NoticeRecord, func.coalesce(ConversationRecord.agent, AutomationRecord.agent))
+        .join(
+            AutomationRecord, col(AutomationRecord.id) == NoticeRecord.automation_id, isouter=True,
+        )
         .join(
             ConversationRecord,
             col(ConversationRecord.id) == NoticeRecord.conversation_id,
@@ -847,6 +853,7 @@ class Automations:
                     home_id=notice.home_id, owner_user_id=notice.owner_user_id,
                     created_by_user_id=user_id, client_id=client_id,
                     conversation_id=notice.conversation_id, request_key=request_key,
+                    agent=rows[0].agent,
                 )
             loop.call_soon_threadsafe(self._seen, rows[0])
             loop.call_soon_threadsafe(self._changed, row, *closed)

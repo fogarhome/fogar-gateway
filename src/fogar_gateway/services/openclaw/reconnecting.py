@@ -1,6 +1,8 @@
 import asyncio
 import logging
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 from fogar_gateway.services.openclaw.client import (
     ORCHESTRATOR_ERROR,
@@ -22,6 +24,9 @@ from fogar_gateway.services.reconnection import (
 from fogar_gateway.services.teardown import Teardown
 
 logger = logging.getLogger(__name__)
+
+# La conversación se está eliminando (o ya no existe): escribir en su clave la crearía vacía.
+CONVERSATION_DELETING = "conversation_deleting"
 
 
 def _log_task_failure(task: asyncio.Task) -> None:
@@ -73,6 +78,27 @@ class ReconnectingOpenClawClient:
         # 5.0 PR 2b.2: called (synchronously, it must not block) after every successful
         # connect once wired; main.py hooks the channels' `pendingInputs` re-read to it.
         self.on_connected: Callable[[], None] | None = None
+        # Las sessionKey a las que no se escribe (`ConversationIndex.sealed`, el mismo conjunto) y las
+        # escrituras en vuelo de cada una: quien elimina espera a que no quede ninguna.
+        self.sealed: set[str] = set()
+        self._writing: Counter[str] = Counter()
+
+    def writing(self, session_key: str) -> bool:
+        return self._writing[session_key.lower()] > 0
+
+    @contextmanager
+    def _write(self, session_key: str) -> Iterator[None]:
+        """Todo lo que puede crear o cambiar una sesión pasa por aquí. Sin `await` entre mirar y contar."""
+        key = session_key.lower()
+        if key in self.sealed:
+            raise OrchestratorError(CONVERSATION_DELETING)
+        self._writing[key] += 1
+        try:
+            yield
+        finally:
+            self._writing[key] -= 1
+            if not self._writing[key]:
+                del self._writing[key]
 
     def get_name(self) -> str:
         return self._name
@@ -115,7 +141,8 @@ class ReconnectingOpenClawClient:
             self._ensure_loop()
             raise OrchestratorError(ORCHESTRATOR_UNAVAILABLE_ERROR)
         try:
-            return await self._client.send(text, session_key, queue_mode=queue_mode)
+            with self._write(session_key):
+                return await self._client.send(text, session_key, queue_mode=queue_mode)
         except OrchestratorError:
             raise
         except Exception as e:  # noqa: BLE001 — frontera: el envío cede orchestrator_error
@@ -135,8 +162,14 @@ class ReconnectingOpenClawClient:
         """Petición de lectura, del plugin Fogar, de aprobaciones o de grupos (`OpenClawClient.request`); sin conexión,
         `orchestrator_unavailable`."""
         if self.state != ConnectionState.CONNECTED:
-            raise OrchestratorRequestError(ORCHESTRATOR_UNAVAILABLE_ERROR)
-        return await self._client.request(method, params, timeout)
+            raise OrchestratorRequestError(ORCHESTRATOR_UNAVAILABLE_ERROR, sent=False)
+        if method != "sessions.patch":
+            return await self._client.request(method, params, timeout)
+        try:
+            with self._write(str(params.get("key"))):
+                return await self._client.request(method, params, timeout)
+        except OrchestratorError as e:
+            raise OrchestratorRequestError(str(e), sent=False) from None
 
     def status(self) -> ServiceStatus:
         return self._health.status()

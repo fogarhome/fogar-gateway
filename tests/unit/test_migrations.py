@@ -639,7 +639,7 @@ def test_migration_vocabulary(tmp_path, monkeypatch):
 
     _point_at(monkeypatch, tmp_path / "vocabulary.db")
     cfg = database._alembic_config()
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f00018"]
+    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f00019"]
     command.upgrade(cfg, "50a0e1f0000a")
     engine = database.get_engine()
     new = {"vocabulary_terms", "vocabulary_replacements"}
@@ -1010,4 +1010,31 @@ def test_migration_archived_conversations_goes_up_and_down(tmp_path, monkeypatch
         assert "archived_at" not in {x["name"] for x in inspect(c).get_columns("conversations")}
         assert c.execute(text("SELECT id, turn_count FROM conversations")).all() == [("a", 3)]
         assert "uq_conversations_default_day" in {i["name"] for i in inspect(c).get_indexes("conversations")}
+    database.run_migrations()
+
+
+def test_migration_deleting_conversations_goes_up_and_down(tmp_path, monkeypatch):
+    """Al subir, ninguna eliminándose; bajar quita la columna y conserva las conversaciones."""
+    from alembic import command
+    from sqlalchemy import text
+
+    _point_at(monkeypatch, tmp_path / "deleting.db")
+    cfg = database._alembic_config()
+    command.upgrade(cfg, "50a0e1f00018")
+    engine = database.get_engine()
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO clients (id, home_id, name, key_hash, is_active, created_at, stt_language,"
+                       " stt_vad_thold, tts_voice, tts_speed, silence_timeout_s, push_enabled, tool_calls_enabled)"
+                       " VALUES ('c', 'home', 'X', 'h', 1, '2026-12-28', 'es', 0, 'v', 1, 2, 1, 0)"))
+        c.execute(text("INSERT INTO conversations (id, home_id, client_id, agent, session_key, kind, created_at,"
+                       " turn_count, archived_at) VALUES ('a', 'home', 'c', 'main', 'k', 'created', '2026-12-28',"
+                       " 3, '2026-12-28')"))
+    command.upgrade(cfg, "50a0e1f00019")
+    with engine.begin() as c:
+        assert c.execute(text("SELECT id, deleting_at FROM conversations")).all() == [("a", None)]
+        c.execute(text("UPDATE conversations SET deleting_at = '2026-12-28'"))
+    command.downgrade(cfg, "50a0e1f00018")
+    with engine.connect() as c:
+        assert "deleting_at" not in {x["name"] for x in inspect(c).get_columns("conversations")}
+        assert c.execute(text("SELECT id, turn_count, archived_at IS NULL FROM conversations")).all() == [("a", 3, 0)]
     database.run_migrations()
