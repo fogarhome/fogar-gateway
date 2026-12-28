@@ -122,6 +122,27 @@ configure_logging(settings.LOG_FORMAT)
 logger = logging.getLogger(__name__)
 
 
+async def start_speech_providers(*providers) -> None:
+    """Start the speech providers at once (CI1): with ElevenLabs each start() is a network
+    probe, and uvicorn only listens once the lifespan is done.
+
+    Only the orchestrator is fatal: a provider whose start() fails degrades, it must not abort
+    startup with OpenClaw already connected and never closed (#110). Anything else (a
+    cancellation) is re-raised once every start() has finished, the first provider's first."""
+
+    async def start(provider) -> None:
+        try:
+            await provider.start()
+        except Exception as e:  # noqa: BLE001 — frontera: solo OpenClaw es fatal (#110)
+            logger.error("Speech provider %s failed to start (%s)", provider.name, describe_error(e))
+
+    # return_exceptions: a child's cancellation must neither be lost nor leave the other one
+    # running unawaited; a cancellation of this task still cancels both (gather does).
+    for outcome in await asyncio.gather(*map(start, providers), return_exceptions=True):
+        if isinstance(outcome, BaseException):
+            raise outcome
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # M6f (#218): un solo proceso por base de datos. El estado vivo (sesiones, cachés,
@@ -256,13 +277,7 @@ async def _lifespan_body(app: FastAPI):
     stt = build_stt_provider(settings)
     tts = build_tts_provider(settings)
 
-    # Only the orchestrator is fatal: a provider whose start() fails degrades, it must
-    # not abort startup with OpenClaw already connected and never closed (#110).
-    for provider in (stt, tts):
-        try:
-            await provider.start()
-        except Exception as e:  # noqa: BLE001 — frontera: solo OpenClaw es fatal (#110)
-            logger.error("Speech provider %s failed to start (%s)", provider.name, describe_error(e))
+    await start_speech_providers(stt, tts)
     # Wired after start() on purpose (same reason as the orchestrator): a first-time
     # success must not broadcast a spurious "restored".
     stt.on_state_change = _broadcaster("transcriber")
