@@ -30,10 +30,18 @@ defineEmits<{ guardar: []; descartar: [] }>()
   border-radius: var(--radio-vidrio);
   background: var(--piedra-alta);
   box-shadow: var(--sombra-vidrio);
+  animation: entra var(--t-rapido) var(--ease-out);
+}
+@keyframes entra {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
 }
 p {
   margin: 0;
   flex: 1 1 260px;
+  overflow-wrap: anywhere;
   font-size: 14px;
 }
 .botones {

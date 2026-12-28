@@ -25,6 +25,8 @@ const props = defineProps<{
   /** Dónde ejecuta el agente que la atiende; sin él, no se sabe. */
   ejecucion?: AgentExecution
   aparatos: ClientResponse[] | null
+  /** Del id de un agente a su nombre. */
+  nombrar: (id: string) => string
 }>()
 const sucio = defineModel<boolean>('sucio', { required: true })
 const emit = defineEmits<{ guardado: [id: string]; cambiado: []; borrada: []; descartar: []; rol: [id: string] }>()
@@ -56,6 +58,7 @@ onMounted(async () => {
     // Sin OpenClaw no hay entre qué elegir: el agente se creará con el modelo que tenga por defecto.
   }
 })
+const comunes = computed(() => props.persona?.allowed_agents?.filter((a) => a !== props.persona?.own_agent?.id) ?? [])
 const conPropio = computed(() => !antes && propio.value && rol.value !== 'owner')
 
 const cambiaRol = computed(() => !antes || rol.value !== rolDe(antes))
@@ -157,9 +160,9 @@ async function confirmar(): Promise<void> {
     <div>
       <h2 class="nombre" tabindex="-1">{{ persona ? persona.display_name : 'Añadir una persona' }}</h2>
       <p v-if="persona" class="fg-meta">
-        Entra como «{{ persona.username }}»<template v-if="persona.effective_agent"> · la atiende «{{ persona.effective_agent }}»{{ persona.agent_shared ? ', compartido' : '' }}</template><template v-if="!persona.is_active"> · Desactivada, no puede entrar</template>
+        Entra como «{{ persona.username }}»<template v-if="persona.effective_agent"> · la atiende «{{ nombrar(persona.effective_agent) }}»{{ persona.agent_shared ? ', compartido' : '' }}</template><template v-if="!persona.is_active"> · Desactivada, no puede entrar</template>
       </p>
-      <p v-if="ejecucion" class="fg-meta" data-testid="ejecucion">Dónde ejecuta «{{ ejecucion.agent }}»: {{ dondeEjecuta(ejecucion).toLowerCase() }}</p>
+      <p v-if="ejecucion" class="fg-meta" data-testid="ejecucion">Dónde ejecuta «{{ nombrar(ejecucion.agent) }}»: {{ dondeEjecuta(ejecucion).toLowerCase() }}</p>
     </div>
 
     <template v-if="!persona">
@@ -185,10 +188,10 @@ async function confirmar(): Promise<void> {
 
     <section v-if="persona?.own_agent" data-testid="agente-propio">
       <h3>Su agente</h3>
-      <p>«{{ persona.own_agent.id }}», solo suyo y sin terminal</p>
+      <p>«{{ nombrar(persona.own_agent.id) }}», solo suyo y sin terminal<template v-if="comunes.length">. También usa «{{ enumerar(comunes.map(nombrar)) }}», común</template></p>
       <p aria-live="polite"><FgEstado v-bind="estadoPropio(persona.own_agent)" /></p>
       <div v-if="toca && !soy && persona.own_agent.reason">
-        <FgBoton tam="sm" :ocupado="ocupado" @click="reintentar">{{ persona.own_agent.reason === 'agent_changed' ? 'Volver a cerrarlo' : 'Reintentar' }}</FgBoton>
+        <FgBoton tam="sm" :ocupado="ocupado" @click="reintentar">{{ persona.own_agent.reason === 'agent_changed' ? 'Volver a limitarlo' : 'Reintentar' }}</FgBoton>
       </div>
     </section>
     <fieldset v-else-if="!persona && rol !== 'owner'" class="agente">
@@ -213,6 +216,7 @@ async function confirmar(): Promise<void> {
       v-model:atiende="suAgente"
       :disponibles="agentes"
       :previos="antes?.allowed_agents ?? []"
+      :nombrar="nombrar"
     />
 
     <ReglasCasa
