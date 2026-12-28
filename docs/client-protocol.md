@@ -2033,7 +2033,7 @@ Needs `conversations:write`. Strict body: `{"decision": "approve" | "deny"}`. Th
 
 Each applied answer is recorded in the audit log (`approvals.resolve` or `approvals.resolve.sensitive`, with its outcome). Neither the command nor the title go to the logs.
 
-**Limits:** at most 8 pending per conversation and 64 in the gateway (the rest are only visible in OpenClaw). No push: an approval only reaches a device that has the chat or `/events` open (or asks `GET /approvals`).
+**Limits:** at most 8 pending per conversation, 16 per requester (a person across their private conversations; a household device across the conversations it opened) and 64 in the gateway (the rest are only visible in OpenClaw). The 30 s grants of approved Fogar tool calls have the same 16 per requester: past it, that requester's oldest goes. No push: an approval only reaches a device that has the chat or `/events` open (or asks `GET /approvals`).
 
 ---
 
