@@ -238,6 +238,7 @@ class FakeOpenClawServer:
         self.prepared_title: str | None = None
         self.fail_titles = False
         self.fail_patches = False  # `sessions.patch` is refused too
+        self.stay_archived = False  # a restored session is archived again at once
         self.title_prepares: list[dict] = []
         self.patches: list[dict] = []
         self.calls: list[tuple[str, str]] = []  # (chat.send | chat.abort, sessionKey), en orden
@@ -336,6 +337,10 @@ class FakeOpenClawServer:
         row["messages"].extend(messages or [])
         return row
 
+    def archive(self, key):
+        """OpenClaw archives a session on its own (`age-retention`)."""
+        self.add_session(key).update(archived=True, sessionId="sid-1")
+
     def _record(self, sk, role, text):
         content = text if role == "user" else [{"type": "text", "text": text}]
         row = self.add_session(sk)
@@ -366,6 +371,9 @@ class FakeOpenClawServer:
             limit = params.get("limit", 200)
             payload = {"sessionKey": params["sessionKey"], "messages": messages[-limit:],
                        "hasMore": len(messages) > limit, "totalMessages": len(messages)}
+            row = self.sessions.get(params["sessionKey"].lower(), {})
+            if row.get("archived"):
+                payload |= {"sessionId": row["sessionId"], "sessionInfo": {"archived": True}}
             if self.queue:
                 sk = params["sessionKey"].lower()
                 items = [
@@ -389,16 +397,22 @@ class FakeOpenClawServer:
             await ws.send(self._res(rid, {"title": self.prepared_title}))
 
     async def _patch(self, ws, rid, params):
-        """`sessions.patch`: only `autoLabel` and `category` are modelled, as the gateway sends
-        them; any other field is a test failure (the gateway must never send it)."""
+        """`sessions.patch`: only `autoLabel`, `category` and restoring an archived session are
+        modelled, as the gateway sends them; any other field is a test failure (the gateway must
+        never send it)."""
         self.patches.append(params)
-        assert set(params) in ({"key", "autoLabel"}, {"key", "category"}), params
+        restore = {"key", "archived", "expectedSessionId"}
+        assert set(params) in ({"key", "autoLabel"}, {"key", "category"}, restore), params
         if self.fail_patches:
             error = {"code": "UNAVAILABLE", "message": "store busy"}
             await ws.send(json.dumps({"type": "res", "id": rid, "ok": False, "error": error}))
             return
         row = self.add_session(params["key"].lower())
-        row.update({k: v for k, v in params.items() if k != "key"})
+        if "archived" in params:
+            assert params["expectedSessionId"] == row["sessionId"]
+            row["archived"] = self.stay_archived
+        else:
+            row.update({k: v for k, v in params.items() if k != "key"})
         await ws.send(self._res(rid, {"ok": True, "key": params["key"]}))
 
     async def push(self, sk, text, end=True, progress=False):
@@ -577,6 +591,11 @@ class FakeOpenClawServer:
                     await self._chat_abort(ws, rid, params["sessionKey"].lower(), params.get("runId"))
                 elif method == "chat.send":
                     self.calls.append((method, params["sessionKey"]))
+                    if self.sessions.get(params["sessionKey"].lower(), {}).get("archived"):
+                        # 2026.12.22: no structured field says why, only the prose.
+                        error = {"code": "INVALID_REQUEST", "message": "Session is archived."}
+                        await ws.send(json.dumps({"type": "res", "id": rid, "ok": False, "error": error}))
+                        continue
                     run_id = self._new_run()
                     sender = self._queued_send if self.queue else self._chat_send
                     task = asyncio.create_task(sender(ws, rid, params, run_id))

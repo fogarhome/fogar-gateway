@@ -109,7 +109,11 @@ from fogar_gateway.services.authz import ACTIONS
 from fogar_gateway.services.authz.declare import publishes
 from fogar_gateway.services.openclaw.chat_text import ChatTextTracker, extract_message_text
 from fogar_gateway.services.openclaw.dispatcher import push_route
-from fogar_gateway.services.openclaw.failures import classify_failure, fallback_reason
+from fogar_gateway.services.openclaw.failures import (
+    ORCHESTRATOR_ERROR,
+    classify_failure,
+    fallback_reason,
+)
 from fogar_gateway.services.openclaw.models import ToolCallEvent
 from fogar_gateway.services.openclaw.registry import TurnRegistry
 from fogar_gateway.services.reconnection import describe_error, traceback_no_message
@@ -1163,6 +1167,36 @@ class ConversationChannel:
         self._finish(info, cut=True)
         await self._abort_step(info.run_id, "chat.abort de un run de /v1")
 
+    async def _send_restoring(self, text: str) -> str:
+        """`orchestrator.send`, and once more if OpenClaw refused it because it had archived the
+        session on its own (30 days unused, `age-retention`): it is restored first. The refusal
+        has no structured field for it, so the session itself is read."""
+        try:
+            return await self.orchestrator.send(text, self.session_key)
+        except orchestration.OrchestratorError as e:
+            if str(e) != ORCHESTRATOR_ERROR or not await self._restore_archived():
+                raise
+        return await self.orchestrator.send(text, self.session_key)
+
+    async def _restore_archived(self) -> bool:
+        """True if the session was archived; restored or not (someone else may have done it, or
+        replaced the session), the message deserves its one retry."""
+        archived = False
+        try:
+            history = await self.orchestrator.request(
+                "chat.history", {"sessionKey": self.session_key, "limit": 1}
+            )
+            archived = (history.get("sessionInfo") or {}).get("archived") is True
+            if archived:
+                await self.orchestrator.request("sessions.patch", {
+                    "key": self.session_key, "archived": False,
+                    "expectedSessionId": history.get("sessionId"),
+                })
+                logger.info(f"[{self._tag}] archived session restored")
+        except Exception as e:  # noqa: BLE001 — boundary: the send's own stable code is what counts
+            logger.warning(f"[{self._tag}] could not restore the session ({describe_error(e)})")
+        return archived
+
     async def _chat_send(
         self,
         text: str,
@@ -1185,7 +1219,7 @@ class ConversationChannel:
         accepted = False
         self._acks += 1
         orphaned = False
-        sending = asyncio.ensure_future(self.orchestrator.send(text, self.session_key))
+        sending = asyncio.ensure_future(self._send_restoring(text))
         try:
             run_id = await asyncio.shield(sending)
             accepted = True

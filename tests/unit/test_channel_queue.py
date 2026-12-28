@@ -152,6 +152,46 @@ async def test_send_during_turn_does_not_abort(session, openclaw):
     assert openclaw.aborts == []
 
 
+# ── A session OpenClaw archived on its own (2026.12.22, `age-retention`) ──
+
+
+RESTORE = {"key": SK, "archived": False, "expectedSessionId": "sid-1"}
+
+
+async def test_a_message_to_an_archived_session_restores_it_and_goes_out(session, openclaw):
+    openclaw.archive(SK)
+    tv, tv_ws = session("tv")
+    await tv.turns.start_user_turn("hola")
+    await turns_ended(tv_ws, 1)
+    await settle(tv)
+    assert openclaw.patches == [RESTORE]
+    assert [m for m, _ in openclaw.calls] == ["chat.send", "chat.send"]
+    assert [(text, state) for _, text, state, _ in messages(tv_ws)] == [("hola", "delivered")]
+    assert texts(tv_ws, "t-1") == "reply-hola"
+    assert tv_ws.of("error") == []
+
+
+async def test_v1_to_an_archived_session_restores_it_and_goes_out(hub, openclaw):
+    openclaw.archive(SK)
+    outcome = await hub.get_or_create(CONVERSATION).send_exclusive(
+        "hola", by_client_id="ha", by_name="HA", sink=lambda e: None
+    )
+    assert outcome.error is None
+    assert openclaw.patches == [RESTORE]
+
+
+@pytest.mark.parametrize("broken", ["stay_archived", "fail_patches"])
+async def test_a_session_that_stays_archived_is_tried_once_more_and_no_more(session, openclaw, broken):
+    setattr(openclaw, broken, True)
+    openclaw.archive(SK)
+    tv, tv_ws = session("tv")
+    await tv.turns.start_user_turn("hola")
+    await wait_until(lambda: tv_ws.of("error"))
+    assert [e["message"] for e in tv_ws.of("error")] == ["orchestrator_error"]
+    assert len(openclaw.patches) == 1
+    assert [m for m, _ in openclaw.calls] == ["chat.send", "chat.send"]
+
+
 async def test_message_echo_to_all_with_self_flag(session, openclaw):
     tv, tv_ws = session("tv")
     mac, mac_ws = session("mac")

@@ -53,19 +53,26 @@ async def test_request_allows_plugin_methods_only():
     assert exc.value.upstream_code is None
 
 
-async def test_sessions_patch_only_ever_carries_the_group_or_the_auto_title():
+async def test_sessions_patch_only_ever_carries_the_group_the_auto_title_or_a_restore():
     """`sessions.patch` also changes the model, archive and admin fields: only the group
-    (`category`) and the automatic title (`autoLabel`) go, and never both at once (#451, C4)."""
+    (`category`), the automatic title (`autoLabel`) and restoring an archived session go, and
+    never two at once (#451, C4)."""
     assert "sessions.groups.put" not in GROUP_METHODS  # replaces the whole catalog: never
     client = _client()
     for params in ({"key": "k", "category": "x", "model": "m"}, {"key": "k", "archived": True},
                    {"key": "k"}, {"category": "x"}, {"key": "k", "category": None, "label": "y"},
                    {"key": "k", "autoLabel": "t", "model": "m"}, {"key": "k", "label": "t"},
                    {"key": "k", "displayName": "t"}, {"key": "k", "autoLabel": "t", "category": "x"},
-                   {"autoLabel": "t"}):
+                   {"autoLabel": "t"}, {"key": "k", "archived": False},
+                   {"key": "k", "archived": True, "expectedSessionId": "s"},
+                   {"key": "k", "archived": None, "expectedSessionId": "s"},
+                   {"key": "k", "archived": 0, "expectedSessionId": "s"},
+                   {"key": "k", "expectedSessionId": "s"},
+                   {"key": "k", "archived": False, "expectedSessionId": "s", "model": "m"}):
         with pytest.raises(ValueError):
             await client.request("sessions.patch", params)
-    for params in ({"key": "k", "category": None}, {"key": "k", "autoLabel": "Title"}):
+    for params in ({"key": "k", "category": None}, {"key": "k", "autoLabel": "Title"},
+                   {"key": "k", "archived": False, "expectedSessionId": "s"}):
         with pytest.raises(OrchestratorRequestError):  # allowed: only the missing connection stops it
             await client.request("sessions.patch", params)
 

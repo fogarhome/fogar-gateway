@@ -1043,8 +1043,8 @@ also allows the four `PLUGIN_METHODS` (`fogar.*`, `operator.write`; see "The Fog
   `main`. The gateway validates `DEFAULT_AGENT` and a client's `default_agent`/`allowed_agents`
   with the same pattern (`core/session_key.AGENT_ID_PATTERN`): a `:` or a space would also break
   the `agent:{agent}:fogar-{id}` key.
-- Not checked live: an archived session's history (OpenClaw's docs say requesting history restores
-  it from cold storage) and the `deltaCursor` catch-up. The gateway does not use the cursor.
+- An archived session's history is served and leaves it archived (seen live 2026-12-28, 2026.12.22; see
+  "Archived and deleted sessions"). Not checked live: one moved to cold storage, and the `deltaCursor` catch-up. The gateway does not use the cursor.
 
 ## C3 queue behaviour and failure fields (2026-11-23, server 2026.11.7)
 
@@ -2070,9 +2070,9 @@ what was read.
   The gateway never writes `label`.
 
 **How the gateway uses them (#451):** `request()` allows `TITLE_METHODS` =
-`sessions.title.prepare` and, for `sessions.patch`, exactly one of two key sets (`PATCH_SHAPES`):
-`{key, category}` (groups) or `{key, autoLabel}` (titles); anything else, or both mixed, is a
-`ValueError`. `ConversationTitler` (`services/conversations.py`) runs after the first accepted
+`sessions.title.prepare` and, for `sessions.patch`, exactly one of three key sets (`PATCH_SHAPES`):
+`{key, category}` (groups), `{key, autoLabel}` (titles) or `{key, archived: false, expectedSessionId}`
+(see "Archived and deleted sessions"); anything else, or two mixed, is a `ValueError`. `ConversationTitler` (`services/conversations.py`) runs after the first accepted
 user message of a conversation: it skips one that already has a title in `sessions.list`
 (`session_title` reads `derivedTitle` → `displayName` → `label` → `autoLabel`), asks
 `sessions.title.prepare`, falls back to the message's first sentence (60 characters at most), stores
@@ -2185,8 +2185,38 @@ session it has no answer, so it would say nothing of a new agent.
 - **Not checked:** the Fogar tools in such an agent, memory with an index, and an
   OpenClaw on another machine.
 
+## Archived and deleted sessions (2026-12-28, server 2026.12.22)
+
+**Run** against a throwaway OpenClaw with a scripted model; the automatic archiving was provoked with
+`session.maintenance.pruneAfter: "15s"`.
+
+- **OpenClaw archives on its own** a session unused for `session.maintenance.pruneAfter` (30 days by
+  default): the row gets `archived: true`, `archivedAt` and `archiveReason: "age-retention"`, without
+  `archivedBy`. By hand it is `"manual"`; over `maxEntries`, `"active-session-cap"` (read, not run).
+- **`chat.send` to it is refused**, whatever the reason, and OpenClaw does not restore it:
+  `{"code": "INVALID_REQUEST", "message": "Session \"<key>\" is archived. Restore it before starting new work."}`.
+  No `details`: only the prose says why. The refusal is not stored: the same `idempotencyKey` is accepted
+  once the session is restored.
+- **`chat.history` still works** and leaves it archived: `sessionInfo.archived` is `true` and `sessionId` is
+  the one the restore needs.
+- **Restore:** `sessions.patch {key, archived: false, expectedSessionId}`. Without the id, `INVALID_REQUEST`
+  («expectedSessionId required…»); with another one, `INVALID_REQUEST` and
+  `details.reason: "session-changed"`. On an active session it is `ok`. The history is kept.
+- **How the gateway reacts:** on `orchestrator_error` from a `chat.send`, the channel reads `chat.history`
+  (`limit: 1`); if the session is archived it restores it and sends once more, with a new
+  `idempotencyKey` (`ConversationChannel._send_restoring`). Whatever fails, the client gets the usual
+  stable code.
+- **`sessions.delete {key}`** removes the session but keeps a copy of its transcript on disk. With
+  `purge: true` nothing is kept: it needs the exact `expectedSessionId`, refuses `deleteTranscript`, and
+  answers `purgeStatus` `purged`, or `already-absent` if repeated.
+- Deleting with a turn running stops it: `chat` `aborted` with `stopReason: "delete"`, then
+  `sessions.changed` with `reason: "delete"`.
+- A `chat.send` to a purged key creates the session again, empty.
+
 ## Change log of this file
 
+- **2026-12-28**: "Archived and deleted sessions": automatic archiving, the refused `chat.send`, how to
+  restore, and deleting with and without `purge`, on 2026.12.22.
 - **2026-12-28**: a closed agent that exists changes its tools, name or model in place, seen on 2026.12.18 and 2026.12.22;
   creating one closed works the same on 2026.12.22.
 - **2026-12-27**: "How the gateway reads it": agents on `multi-clawd` keep Claude Code's file tools.
