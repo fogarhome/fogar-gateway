@@ -69,6 +69,7 @@ class Env:
         monkeypatch.setattr(store, "profile_for", lambda cid, uid: None)
         monkeypatch.setattr(store, "speaker_actions", lambda *a: None)  # un rol de serie
         monkeypatch.setattr(store, "speaker_rules", lambda *a: None)
+        monkeypatch.setattr(store, "agent_may_use", lambda agent, tool: True)  # sin agente de Fogar
         monkeypatch.setattr(store, "actor_now", lambda who: who)
         monkeypatch.setattr(store, "turn_identity", lambda *a: ("admin", frozenset({"home:admin"})))
 

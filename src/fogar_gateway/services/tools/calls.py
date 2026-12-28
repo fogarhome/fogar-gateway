@@ -372,6 +372,13 @@ class ToolCalls:
         generation = self._generation
         if conversation is None:
             return CallResult(False, error=NOT_ALLOWED), None, _UNRESOLVED
+        try:
+            may = await asyncio.to_thread(store.agent_may_use, conversation.agent, call.tool)
+        except Exception as e:  # noqa: BLE001 — frontera con la BD: sin saberlo, no
+            logger.warning("tools: agente no comprobable: %s", describe_error(e))
+            may = False
+        if not may:
+            return CallResult(False, error=NOT_ALLOWED), None, _UNRESOLVED
         found = self._catalog.provider_of(call.tool, self._clock())
         if found is None:
             return CallResult(False, error=DEVICE_OFFLINE), None, _UNRESOLVED
@@ -559,6 +566,9 @@ class ToolCalls:
             return CheckResult("deny", reason="busy")
         self._gateway_in_flight += 1
         try:
+            # Como en `_run`: lo que el agente no puede usar ni se consulta (un fallo aquí, deny arriba).
+            if not await asyncio.to_thread(store.agent_may_use, conversation.agent, call.tool):
+                return CheckResult("deny", reason="not_allowed")
             actor = await self._actor(call, conversation)
             if decide(conversation, provider, tool, actor).effect != "allow":
                 return CheckResult("deny", reason="not_allowed")

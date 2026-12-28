@@ -24,6 +24,7 @@ from fogar_gateway.db.models import (
     ToolFamilyRecord,
     UserRecord,
 )
+from fogar_gateway.services import personal_agents
 from fogar_gateway.services.audit import foreign_conversations
 from fogar_gateway.services.authz import Actor
 from fogar_gateway.services.db_client import effective_scopes
@@ -448,3 +449,9 @@ def profile_for(client_id: str, user_id: str) -> str | None:
             )
             .order_by(col(DeviceProfileRecord.profile_id))
         ).first()
+
+
+def agent_may_use(agent: str, tool: str) -> bool:
+    """`personal_agents.may_use_tool` con su propia sesión."""
+    with Session(get_engine()) as session:
+        return personal_agents.may_use_tool(session, agent, tool)

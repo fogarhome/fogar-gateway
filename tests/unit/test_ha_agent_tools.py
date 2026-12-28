@@ -380,6 +380,7 @@ class _Env:
         monkeypatch.setattr(tools_store, "record_call", lambda **kw: None)
         monkeypatch.setattr(tools_store, "speaker_actions", lambda *a: None)  # un rol de serie
         monkeypatch.setattr(tools_store, "speaker_rules", lambda *a: None)
+        monkeypatch.setattr(tools_store, "agent_may_use", lambda agent, tool: True)  # sin agente de Fogar
         monkeypatch.setattr(tools_store, "actor_now", lambda who: who)
 
         async def no_audit(*a, **kw):

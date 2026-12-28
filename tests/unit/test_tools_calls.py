@@ -82,6 +82,7 @@ class Env:
         monkeypatch.setattr(store, "record_call", lambda **kw: self.records.append(kw))
         monkeypatch.setattr(store, "speaker_actions", lambda *a: None)  # un rol de serie
         monkeypatch.setattr(store, "speaker_rules", lambda *a: None)
+        monkeypatch.setattr(store, "agent_may_use", lambda agent, tool: True)  # sin agente de Fogar
         monkeypatch.setattr(store, "actor_now", lambda who: who)  # nada ha cambiado desde que aprobó
         monkeypatch.setattr(
             store, "profile_for", lambda cid, uid: self.profiles.get((cid, uid))
@@ -980,6 +981,7 @@ async def test_a_failing_audit_does_not_change_the_call(monkeypatch):
     env = Env(monkeypatch)
     monkeypatch.undo()  # deshace los parches de Env
     monkeypatch.setattr(store, "record_call", lambda **kw: env.records.append(kw))
+    monkeypatch.setattr(store, "agent_may_use", lambda agent, tool: True)
 
     def boom(*a, **k):
         raise RuntimeError("db down")
