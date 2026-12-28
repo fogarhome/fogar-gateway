@@ -225,6 +225,33 @@ async def test_the_title_waits_for_the_run_to_start():
     await hub.aclose(1.0)
 
 
+async def test_a_message_that_may_be_folded_into_a_turn_joins_it(session, openclaw):
+    """Who may be in a turn: any message queued while it is open, or still queued when it
+    opens, may be steered into its run; the tool calls of that turn count them all."""
+    tv, tv_ws = session("tv")
+    mac, mac_ws = session("mac")
+    await tv.turns.start_user_turn("hold-a")
+    run_a = await openclaw.wait_running(SK)
+    await wait_until(lambda: tv_ws.of("token"))
+    channel = tv.channel_hub.get(SK)
+    first = channel.current_turn
+    assert first.joined == set()
+
+    await mac.turns.start_user_turn("hold-b")
+    await tv.turns.start_user_turn("c")
+    await openclaw.wait_queued(SK, 2)
+    assert first.joined == {"mac", "tv"}
+
+    openclaw.release_run(run_a)
+    await wait_until(lambda: channel.current_turn is not None and channel.current_turn is not first)
+    second = channel.current_turn
+    assert second.by_client_id == "mac"
+    assert second.joined == {"tv"}  # «c» still waits behind it
+    openclaw.release_run(second.run_id)
+    await turns_ended(tv_ws, 3), await turns_ended(mac_ws, 3)
+    await settle(tv, mac)
+
+
 async def test_message_echo_to_all_with_self_flag(session, openclaw):
     tv, tv_ws = session("tv")
     mac, mac_ws = session("mac")

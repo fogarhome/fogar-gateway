@@ -97,6 +97,7 @@ class _Turn(Protocol):
     ended: bool
     by_client_id: str | None  # el aparato que lo originó; None en un push
     run_id: str | None  # el run de OpenClaw del turno, cuando ya se conoce
+    joined: set[str]  # los aparatos de otros mensajes que OpenClaw puede haber sumado a su run
 
 
 # Without a conversation or a resolved tool there is no level: it is recorded as the highest (fails closed).
@@ -299,7 +300,9 @@ class ToolCalls:
         conversación del hogar, `unknown` (member); en una privada con un turno abierto por un
         aparato, su dueño con el rol de AHORA y los scopes del aparato que originó el turno. Sin
         turno (una tarea programada, un push) o si algo falla, `unknown`: nunca más privilegio. Con un
-        rol propio, además, solo lo que ese rol permite, también en una conversación del hogar."""
+        rol propio, además, solo lo que ese rol permite, también en una conversación del hogar; sin
+        persona detrás, lo que el hogar deja al rol Miembro; con otros mensajes sumados al turno
+        (`joined`), lo que puedan todos a la vez (`store.speaker_actions`)."""
         home = conversation.home_id if conversation is not None else None
         turn: _Turn | None = None
         try:
@@ -312,13 +315,14 @@ class ToolCalls:
         other_run = turn is not None and turn.run_id and call.run_id and turn.run_id != call.run_id
         live = turn is not None and not turn.ended and not other_run
         origin = turn.by_client_id if turn is not None and live else None
+        joined = frozenset(turn.joined) if turn is not None and live else frozenset()
         trace = turn.id if turn is not None and live else call.call_label
         actions: frozenset[str] | None = None
         rules: HouseRules | None = DENY_ALL
         if conversation is not None:
             try:
                 actions = await asyncio.to_thread(
-                    store.speaker_actions, conversation.home_id, conversation.owner_user_id, origin
+                    store.speaker_actions, conversation.home_id, conversation.owner_user_id, origin, joined
                 )
                 rules = await asyncio.to_thread(
                     store.speaker_rules, conversation.home_id, conversation.owner_user_id

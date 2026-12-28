@@ -424,6 +424,9 @@ class ChannelTurn:
     # Its steps (`turn_step`, 5.9): one log for every subscriber, so durations match and a late
     # subscriber gets the steps so far.
     steps: TurnSteps = field(default_factory=TurnSteps, init=False, repr=False)
+    # The devices of other messages OpenClaw may have folded into its run (`steer`): any sent
+    # while it is open or still waiting when it opens. What the agent does in it counts them all.
+    joined: set[str] = field(default_factory=set, init=False, repr=False)
 
     @property
     def by_session(self) -> ChannelSubscriber | None:
@@ -598,6 +601,8 @@ class ConversationChannel:
         # (decisión 3): el ack dice de quién son.
         self._acks = 0
         self._held: list[tuple[str, dict]] = []
+        # El aparato de cada `chat.send` sin ack: su mensaje ya puede sumarse a un run (`joined`).
+        self._sending_from: list[str] = []
         # Lo que espera a que se cierre el turno abierto (un turno a la vez), en orden.
         self._deferred: deque[tuple[str, Any, str | None]] = deque()
         self._deferred_runs: set[str] = set()
@@ -775,6 +780,7 @@ class ConversationChannel:
             _audio=weakref.ref(audio) if audio is not None else None,
             _sink=sink,
         )
+        turn.joined.update(self._joinable(run_id))
         self.current_turn = turn
         self._started = []
         logger.debug(
@@ -792,6 +798,15 @@ class ConversationChannel:
             if self._subscription(guest) is None:
                 self._start(turn, _Subscription(guest, guest=True))
         return turn
+
+    def _joinable(self, run_id: str | None) -> set[str]:
+        """The devices of the messages OpenClaw may still fold into a run (`steer`): those waiting in
+        its queue (or already folded somewhere) and those whose `chat.send` has no ack yet."""
+        waiting = {
+            i.by_client_id for i in self._runs.values()
+            if i.run_id != run_id and i.state in ("queued", "absorbed")
+        }
+        return waiting | set(self._sending_from)
 
     def _start(self, turn: ChannelTurn, subscription: _Subscription) -> None:
         # Marked before the call: from here on its `on_turn_end` is owed, even if a callback
@@ -1227,6 +1242,9 @@ class ConversationChannel:
         accepted = False
         self._acks += 1
         orphaned = False
+        if self.current_turn is not None:
+            self.current_turn.joined.add(by_client_id)
+        self._sending_from.append(by_client_id)
         sending = asyncio.ensure_future(self._send_restoring(text))
         try:
             run_id = await asyncio.shield(sending)
@@ -1246,6 +1264,7 @@ class ConversationChannel:
             logger.debug(f"[{self._tag}] chat.send: {traceback_no_message(e)}")
             code = "internal_error"
         finally:
+            self._sending_from.remove(by_client_id)
             if not orphaned:
                 self._acks -= 1
                 if not accepted:

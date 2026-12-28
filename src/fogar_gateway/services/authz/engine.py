@@ -103,7 +103,10 @@ def authorize(actor: Actor, action: Action, resource: Resource | None = None) ->
         elif resource.type == "conversation":
             if not system and not _sees_conversation(actor, resource):
                 return decision("deny", "not_visible")
-            if not system and action.id in _SPEAKS and resource.owner_user_id is None and not speaks_for_home(actor):
+            if (
+                not system and action.id in _SPEAKS and resource.owner_user_id is None
+                and not speaks_for_home(actor, action.id)
+            ):
                 return decision("deny", "insufficient_role")
         elif resource.type != "ha_entity":
             return decision("deny", "policy_error")
@@ -157,14 +160,18 @@ def authorize(actor: Actor, action: Action, resource: Resource | None = None) ->
     return decision("confirm")  # un acto sensible: el mismo llamante repite con `confirm: true`
 
 
-def speaks_for_home(actor: Actor) -> bool:
+def speaks_for_home(actor: Actor, action_id: str = "conversations.write") -> bool:
     """¿Puede hablar en una conversación del hogar? Allí el agente actúa como un miembro, también
     cuando ya no se sabe quién lo pidió (una tarea programada) o cuando el mensaje se suma al turno de
     otro: quien no puede tocar la casa, o tiene en ella más prohibiciones que un miembro, la lee pero no
-    escribe."""
+    escribe. Un aparato del hogar (sin persona) sí escribe aunque el hogar no deje a un miembro tocar la
+    casa: es el rol Miembro mismo, y lo que pide el agente en un turno con su mensaje vale lo de todos los
+    que hablan en él (`store.speaker_actions`). Decidir lo que pide el agente (`approvals.*`), no."""
     if actor.rules is not None and not actor.rules.speaks:
         return False
-    return actor.actions is None or {"ha.home.read", "ha.entity.act"} <= actor.actions
+    if actor.actions is None or {"ha.home.read", "ha.entity.act"} <= actor.actions:
+        return True
+    return actor.kind == "unknown" and actor.user_id is None and not action_id.startswith("approvals.")
 
 
 def _sees_conversation(actor: Actor, resource: Resource) -> bool:

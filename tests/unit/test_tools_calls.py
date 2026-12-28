@@ -133,7 +133,7 @@ class Env:
         run_id: str | None = None,
     ) -> None:
         self.turns[session_key] = SimpleNamespace(
-            id="turn-1", ended=ended, by_client_id=by, run_id=run_id
+            id="turn-1", ended=ended, by_client_id=by, run_id=run_id, joined=set()
         )
 
 
