@@ -491,7 +491,8 @@ def _create(body: UserCreate, actor: Actor, own: str | None = None, free: bool =
             model = body.own_agent.model if body.own_agent else None
             tools = (body.own_agent and body.own_agent.tools) or ALL_GROUPS
             try:
-                reserve(session, own, user.id, model, free=free, tools=tools)
+                reserve(session, own, user.id, model, free=free, tools=tools,
+                        name=body.own_agent.name if body.own_agent else None)
             except AgentTaken:
                 session.rollback()
                 raise HTTPException(status_code=409, detail="agent_name_taken") from None

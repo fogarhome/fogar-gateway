@@ -290,7 +290,7 @@ def _give_own(user_id: str, agent_id: str, body: OwnAgent, actor: Actor) -> User
         if of_person(session, user_id) is not None:
             raise HTTPException(409, "own_agent_exists")
         try:
-            row = reserve(session, agent_id, user_id, body.model, free=True,
+            row = reserve(session, agent_id, user_id, body.model, free=True, name=body.name,
                           tools=body.tools or closed_agents.ALL_GROUPS)
         except AgentTaken:
             raise HTTPException(409, "agent_name_taken") from None

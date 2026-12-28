@@ -298,12 +298,13 @@ ModelName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1
 
 
 class OwnAgent(BaseModel):
-    """Un agente propio, cerrado, que crea Fogar en OpenClaw. `id` null = el nombre de usuario; `model`
-    null = el que OpenClaw tenga por defecto al crearlo."""
+    """Un agente propio, cerrado, que crea Fogar en OpenClaw. `id` null = el nombre de usuario; `name`
+    null = el de su persona; `model` null = el que OpenClaw tenga por defecto al crearlo."""
 
     model_config = ConfigDict(extra="forbid")
 
     id: AgentName | None = None
+    name: _Name | None = None
     model: ModelName | None = None
     tools: ToolGroups | None = None  # null = todos
 

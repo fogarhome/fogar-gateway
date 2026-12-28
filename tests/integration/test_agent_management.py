@@ -153,13 +153,13 @@ def test_someone_who_was_already_here_gets_their_own_and_leaves_the_rest(client,
     ana = world.ids["ana"]
     _limit_person(db_engine, ana, ["main", "cocina"])
     _set(db_engine, ClientRecord, "ana", allowed_agents=json.dumps(["main"]), default_agent="main")
-    r = client.post(f"/home/users/{ana}/agent", headers=MACHINE, json={"tools": ["reminders"]})
+    r = client.post(f"/home/users/{ana}/agent", headers=MACHINE, json={"tools": ["reminders"], "name": "Duna"})
     assert r.status_code == 201, r.text
     assert (r.json()["agent"], r.json()["allowed_agents"]) == ("ana", ["ana", "cocina"])
     assert _talks(client, world.ana) == 422  # el suyo aún no está
     common.offered = ["reminder_create"]
     common.step()
-    assert common.entries["ana"]["tools"]["allow"] == ["reminder_*"]
+    assert common.entries["ana"]["tools"]["allow"] == ["reminder_*"] and common.entries["ana"]["name"] == "Duna"
     r = client.post("/conversations", headers=world.ana, json={})
     assert (r.status_code, r.json()["agent"]) == (201, "ana")
     assert _talks(client, world.ana, "main") == 422
