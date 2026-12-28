@@ -1385,7 +1385,7 @@ With no audio for 10 s, or past 310 s (120 s until 5.19), the take ends as with 
 ```
 
 - Llegan al ritmo de reproducción y siempre **antes de su `turn_end`**.
-- No llevan `id` ni se reenvían al reanudar: en un corte se pierde el audio, nunca el texto.
+- No llevan `id` ni se reenvían al reanudar. Mientras tu stream se reabre (cada ~25 s) el gateway los guarda, en orden, hasta que vuelve (como mucho 3 s desde que se cerró): llegan enteros, con el retraso de tu reconexión y luego algo más deprisa hasta recuperar el adelanto. No vacíes lo que estás reproduciendo al reconectar. En un corte más largo se pierde ese audio, nunca el texto; también lo pierde un stream que se reabre mientras otro del mismo aparato sigue abierto.
 - Sin `/events` abierto no hay voz. Sin `speak`, el turno es solo texto.
 - Como el `turn_end` de un turno con voz espera a su audio, el `turn_start` del siguiente turno de la misma conversación puede llegar antes. Separa por `turn_id` (por WebSocket esto nunca pasa).
 - **Avisos con voz:** abre el stream con **`/events?audio=1`**. Si tu aparato es el dispositivo de avisos de una conversación (§10), su aviso suena ahí. También suenan ahí las frases de `POST /home/devices/{id}/say` (§18), con `conversation: null`. `audio` vale para el aparato: si abre dos streams, manda el último.
