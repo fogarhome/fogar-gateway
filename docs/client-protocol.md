@@ -1545,7 +1545,7 @@ Desde la I3 (#464) Fogar también **actúa** sobre Home Assistant: el panel (vis
 | `switch`, `input_boolean` | `turn_on`, `turn_off`, `toggle` | — | **delicada**, clasificable |
 | `fan` | `set_percentage` | `percentage` entero 0–100 | cotidiana |
 | `cover` | `close_cover`, `stop_cover` | — | cotidiana |
-| `cover` | `open_cover`, `set_cover_position` | `position` entero 0–100 (solo `set_cover_position`) | según su `device_class`: cotidiana con `blind`, `curtain`, `shade`, `shutter` o `awning`; **delicada** con `garage`, `gate` o `door`; **delicada**, clasificable, con cualquier otra (`window`, `damper`…) o sin ninguna |
+| `cover` | `open_cover`, `set_cover_position` | `position` entero 0–100 (solo `set_cover_position`) | según su `device_class`: cotidiana con `blind`, `curtain`, `shade` o `awning`; **delicada** con `garage`, `gate` o `door`; **delicada**, clasificable, con cualquier otra (`shutter`, que puede ser un garaje, `window`, `damper`…) o sin ninguna |
 | `climate` | `set_temperature` | `temperature` número entre `min_temp` y `max_temp` de la entidad (sin ellos, 5–35) | cotidiana |
 | `climate` | `set_hvac_mode` | `hvac_mode`, uno de los `hvac_modes` de la entidad | cotidiana |
 | `climate` | `turn_on`, `turn_off` | — | cotidiana |
@@ -1563,6 +1563,8 @@ Desde la I3 (#464) Fogar también **actúa** sobre Home Assistant: el panel (vis
 | `siren` | `turn_off` | — | cotidiana |
 | `siren` | `turn_on` | — | **delicada** |
 | `vacuum` | `start`, `pause`, `stop`, `return_to_base` (cada una solo si la entidad tiene su bit de `supported_features`: 8192, 4, 8 y 16) | — | cotidiana |
+
+Una entidad de la integración `switch_as_x` de HA (un interruptor que HA enseña como luz, ventilador, persiana, cerradura, sirena o válvula: puede ser el relé de un portón) no tiene el nivel de su dominio: **todas** sus acciones son **delicadas** y clasificables, como un `switch`. El suelo de seguridad (abrir una cerradura, un garaje, una cancela o una puerta) sigue sin poder rebajarse.
 
 - **Lo que la entidad soporta lo decide el gateway, no HA:** una acción que pide un bit de `supported_features` que la entidad no tiene (posición de una persiana, volumen de un reproductor, `lock.open`…) no existe para esa entidad. Sin `code`: armar una alarma con `code_arm_required: true` o desarmar una con `code_format` tampoco existe. Una cerradura que pide código no se sabe de antemano: HA la rechaza y sale `ha_action_failed`.
 - **Parámetros:** salvo en `light.turn_on`, el parámetro de una acción es obligatorio. Los tipos son estrictos: un entero es un entero JSON (`40`, no `"40"` ni `40.0` ni `true`); un número, entero o decimal finito. Uno desconocido, de más, fuera de rango o que la entidad no admite es `invalid_params`; a HA solo llegan los parámetros validados.

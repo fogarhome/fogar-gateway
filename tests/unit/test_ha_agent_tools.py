@@ -243,12 +243,25 @@ async def test_every_delicate_row_of_the_catalog_asks_for_approval(seen, entity,
 
 async def test_a_normal_cover_opens_without_asking_a_garage_does_not(seen):
     home = FakeHome(
-        ent("cover.persiana", device_class="shutter", attributes={"supported_features": 3}),
+        ent("cover.persiana", device_class="blind", attributes={"supported_features": 3}),
         ent("cover.garaje", device_class="garage", attributes={"supported_features": 3}),
+        # `shutter` también puede ser un garaje: se abre con permiso, se cierra como siempre.
+        ent("cover.shutter", device_class="shutter", attributes={"supported_features": 3}),
     )
     assert (await check(home, "cover.persiana", "open_cover", HOUSEHOLD)).decision == "allow"
     assert (await check(home, "cover.garaje", "open_cover", HOUSEHOLD)).decision == "approval"
     assert (await check(home, "cover.garaje", "close_cover", HOUSEHOLD)).decision == "allow"
+    assert (await check(home, "cover.shutter", "open_cover", HOUSEHOLD)).decision == "approval"
+    assert (await check(home, "cover.shutter", "close_cover", HOUSEHOLD)).decision == "allow"
+
+
+async def test_a_relay_shown_as_a_light_asks_like_a_switch(seen):
+    """`switch_as_x`: el relé de un portón que HA enseña como luz."""
+    home = FakeHome(ent("light.porton", "Portón", platform="switch_as_x"), ent("light.salon"))
+    for speaker in SPEAKERS.values():
+        for action in ("turn_on", "turn_off", "toggle"):
+            assert (await check(home, "light.porton", action, speaker)).decision == "approval"
+        assert (await check(home, "light.salon", "turn_on", speaker)).decision == "allow"
 
 
 async def test_the_unknown_asks_the_agent_until_marked_everyday(seen):
