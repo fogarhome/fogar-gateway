@@ -71,6 +71,7 @@ _ALL: Final = (
     Action("self.me.read", "read"),
     Action("self.devices.list", "read"),
     Action("self.me.update", "operate"),
+    Action("self.password.set", "operate"),
     Action("self.devices.retire", "operate"),
     Action("self.logout", "operate"),
     # The person's own speech vocabulary (`/me/vocabulary`): a write leaves a row (ids only).
