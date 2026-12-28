@@ -352,6 +352,7 @@ async def _lifespan_body(app: FastAPI):
 
     def _openclaw_connected() -> None:
         channel_hub.reconnected()
+        app.state.conversation_titles.reconnected()
         tool_link.on_reconnected()
         channel_hub.spawn(approvals.backfill(), "approvals-backfill")
         app.state.agent_setup.poke()
