@@ -17,7 +17,8 @@ from fogar_gateway.db.models import (
 )
 from fogar_gateway.services.authz import Actor
 from fogar_gateway.services.tools import store
-from tests.integration.test_ha_control_api import _act, house, ready  # noqa: F401 — fixtures
+from tests.integration.test_ha_control_api import _act, _state, house, ready  # noqa: F401 — fixtures
+from tests.integration.test_ha_home_api import _until
 from tests.integration.test_person_agents import _device, world  # noqa: F401
 from tests.integration.test_roles import FULL, denied, give, role, w  # noqa: F401
 
@@ -32,6 +33,17 @@ def h(client, w, db_engine, ready):  # noqa: F811
     w["duena"] = _device(db_engine, "duena", FULL, w.ids["sito"])
     w["house"] = ready
     return w
+
+
+def _again(fake):
+    """La copia, otra vez entera con los datos de ahora."""
+
+    async def go():
+        fake.home.tunnel_closed(fake.owner, "prueba")
+        fake.open()
+        await _until(lambda: fake.home.status == "ready")
+
+    return go
 
 
 def put(client, headers, effect="deny", target="domain", **fields):
@@ -247,6 +259,74 @@ def test_a_change_of_who_it_reaches_meanwhile_is_a_conflict(client, h, db_engine
 
     monkeypatch.setattr(ha_rules_routes, "write_lock", lock)
     denied(put(client, h.sito, role="member"), "role_changed", 409)
+
+
+def reach(client, headers, **who):
+    r = client.get(f"{URL}/reach", params=who, headers=headers)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_reach_says_what_someone_can_touch(client, h, db_engine):
+    h["house"].data["get_states"] += [_state("light.lampara", "on"), _state("switch.cafetera", "off")]
+    h["house"].data["homeassistant/expose_entity/list"]["exposed_entities"] |= {
+        "light.lampara": {"conversation": True}, "switch.cafetera": {"conversation": True}}
+    h["house"].data["config/entity_registry/list"].append({"entity_id": "switch.cafetera", "id": "r1", "area_id": "cocina"})
+    h["house"].run(_again(h["house"]))
+    assert client.put("/home/ha/policies/switch.cafetera", json={"mode": "everyday"}, headers=h.sito).status_code == 200
+    assert client.put("/home/ha/policies/lock.entrada", json={"mode": "blocked"}, headers=h.sito).status_code == 200
+    # Lo mismo que ve ella en sus controles: un garaje se cierra sin ser admin; lo bloqueado y lo no expuesto, no.
+    mine = client.get("/home/ha/controls", headers=h.joan).json()["entities"]
+    can = sorted(e for e, rows in mine.items() if any(r["decision"] != "deny" for r in rows))
+    everything = sorted(client.get("/home/ha/controls", headers=h.sito).json()["entities"])
+    assert reach(client, h.sito, user_id=h.joan_id) == {
+        "can": can, "cannot": [e for e in everything if e not in can], "restricted": False, "speaks": True}
+    assert "light.taller" not in can and "lock.entrada" not in can and "switch.cafetera" in can
+    # Prohibida la habitación menos una luz; y con una prohibición tampoco un enchufe.
+    ok(put(client, h.sito, target="area", area_id="salon", user_id=h.joan_id))
+    r = reach(client, h.sito, user_id=h.joan_id)
+    assert "light.lampara" in r["cannot"] and "switch.cafetera" in r["cannot"] and "light.salon" in r["can"]
+    assert (r["restricted"], r["speaks"]) == (True, False)
+    ok(put(client, h.sito, "allow", target="entity", entity_id="light.lampara", user_id=h.joan_id))
+    assert "light.lampara" in reach(client, h.sito, user_id=h.joan_id)["can"]
+
+
+def test_reach_of_a_role(client, h):
+    ok(put(client, h.sito, role="member"))
+    r = reach(client, h.sito, role="member")
+    assert "light.salon" in r["cannot"] and (r["restricted"], r["speaks"]) == (True, True)
+    assert "light.salon" in reach(client, h.sito, role="admin")["can"]
+    assert reach(client, h.sito, user_id=h.ids["sito"])["restricted"] is False
+    assert "lock.entrada" in reach(client, h.sito, role="owner")["can"]
+    chat = role(client, h.sito, "Solo hablar", "chat")
+    assert reach(client, h.sito, role=chat)["can"] == []
+
+
+def test_reach_shows_only_what_the_viewer_sees(client, h):
+    rid = role(client, h.sito, "Encargado", "house.view", "house.control", "people", "roles")
+    give(client, h, rid)
+    r = reach(client, h.joan, role="member")
+    assert "light.taller" not in r["can"] + r["cannot"] and "light.salon" in r["can"]
+    assert "light.taller" in reach(client, h.sito, role="member")["cannot"]
+    blind = role(client, h.sito, "Sin casa", "people", "roles")
+    give(client, h, blind)
+    assert client.get(f"{URL}/reach", params={"role": "member"}, headers=h.joan).status_code == 403
+
+
+def test_reach_refuses_what_it_cannot_answer(client, h):
+    for who in ({}, {"user_id": h.joan_id, "role": "member"}):
+        r = client.get(f"{URL}/reach", params=who, headers=h.sito)
+        assert (r.status_code, r.json()["detail"]["field"]) == (422, "subject")
+    assert client.get(f"{URL}/reach", params={"user_id": "nadie"}, headers=h.sito).status_code == 404
+    assert client.get(f"{URL}/reach", params={"role": "nadie"}, headers=h.sito).status_code == 404
+    assert client.get(f"{URL}/reach", params={"role": "member"}, headers=h.tele).status_code == 403
+
+    async def close():
+        h["house"].home.tunnel_closed(h["house"].owner, "prueba")
+
+    h["house"].run(close)
+    r = client.get(f"{URL}/reach", params={"role": "member"}, headers=h.sito)
+    assert (r.status_code, r.json()["detail"]["code"]) == (503, "ha_unavailable")
 
 
 def test_there_is_a_limit(client, h, monkeypatch):

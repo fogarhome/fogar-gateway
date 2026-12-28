@@ -4,6 +4,7 @@ ha_rules_routes.py
 Las reglas de la casa: qué no puede tocar en Home Assistant cada persona o cada rol.
 
   GET    /home/ha/rules       — todas, con a quién alcanza hoy cada una
+  GET    /home/ha/rules/reach — qué puede tocar hoy una persona o un rol (y además pide ver la casa)
   POST   /home/ha/rules       — una nueva: de una persona (`user_id`) o de un rol (`role`)
   DELETE /home/ha/rules/{id}
 
@@ -30,11 +31,14 @@ from fogar_gateway.db.database import get_engine, write_lock
 from fogar_gateway.db.models import DEFAULT_HOME_ID, ClientRecord, HaRuleRecord, MembershipRecord
 from fogar_gateway.services.audit import add_audit
 from fogar_gateway.services.authz import ACTIONS, Actor, Decision, Resource
-from fogar_gateway.services.authz.permissions import held
-from fogar_gateway.services.ha.actions import CATALOG
+from fogar_gateway.services.authz.permissions import held, scopes_of
+from fogar_gateway.services.ha import control, store
+from fogar_gateway.services.ha.actions import CATALOG, available
 from fogar_gateway.services.ha.home import HomeAssistantHome
+from fogar_gateway.services.ha.policy import decide_entity, kind_of
 from fogar_gateway.services.ha.rules import TARGETS
-from fogar_gateway.services.scopes import ADMIN, HOME_READ, MEMBER, OWNER
+from fogar_gateway.services.roles import custom_actions, house_rules_of, permissions_of
+from fogar_gateway.services.scopes import ADMIN, ADMIN_ROLES, HOME_READ, MEMBER, OWNER
 
 router = APIRouter(prefix="/home/ha/rules", tags=["home-assistant"], dependencies=[Depends(require_scope(HOME_READ))])
 
@@ -202,6 +206,58 @@ def _delete(actor: Actor, rule_id: str) -> list[str]:
         session.delete(row)
         _finish(session, actor, decision, row, "-")
         return _devices(session, who)
+
+
+class ReachResponse(BaseModel):
+    can: list[str]  # alguna de sus acciones, aunque pida confirmar
+    cannot: list[str]
+    restricted: bool  # tiene alguna prohibición: tampoco escenas, grupos ni enchufes
+    speaks: bool  # sus reglas le dejan escribir en las conversaciones del hogar
+
+
+def _someone(who: _Subject) -> Actor:
+    """La persona, o cualquiera con ese rol, desde un aparato que no le recorta nada."""
+    with Session(get_engine()) as session:
+        if who.user_id is not None:
+            m = _get(session, who.user_id)[1]
+        else:
+            assert who.role is not None
+            _row(session, who.role)
+            builtin = who.role in BUILTIN_NAMES
+            m = MembershipRecord(user_id="", home_id=DEFAULT_HOME_ID, role=who.role if builtin else MEMBER,  # type: ignore[arg-type]
+                                 role_id=None if builtin else who.role)
+        return Actor(
+            "person", m.role if m.role in ADMIN_ROLES else MEMBER,
+            DEFAULT_HOME_ID, who.user_id, None, scopes_of(permissions_of(session, m)), "http", "",
+            actions=custom_actions(session, m), rules=house_rules_of(session, DEFAULT_HOME_ID, m),
+        )
+
+
+@router.get("/reach", dependencies=[gate("home.roles.read"), gate("ha.home.read")])
+async def get_reach(
+    request: Request, user_id: str | None = None, role: str | None = None, viewer: Actor = Depends(current_actor)
+) -> ReachResponse:
+    if (user_id is None) == (role is None):
+        raise _invalid("subject", "choice")
+    home: HomeAssistantHome = request.app.state.ha_home
+    who = await asyncio.to_thread(_someone, _Subject(user_id, role))
+    overrides = await asyncio.to_thread(store.overrides, DEFAULT_HOME_ID)
+    if home.status != "ready":
+        raise _unavailable(home)
+    limited = kind_of(viewer) == "limited"
+    can: list[str] = []
+    cannot: list[str] = []
+    for entity in home.entities():
+        entity_id, exposed = entity["entity_id"], control.exposed(entity)
+        specs = available(entity)
+        if not specs or (limited and exposed is not True):  # como en `/controls`
+            continue
+        allowed = any(decide_entity(who, s, entity, exposed, overrides.get(entity_id)).kind != "deny" for s in specs)
+        (can if allowed else cannot).append(entity_id)
+    return ReachResponse(
+        can=sorted(can), cannot=sorted(cannot), restricted=who.rules is not None and who.rules.restricted,
+        speaks=who.rules is None or who.rules.speaks,
+    )
 
 
 def _wanted(home: HomeAssistantHome, body: RuleRequest) -> HaRuleRecord:
