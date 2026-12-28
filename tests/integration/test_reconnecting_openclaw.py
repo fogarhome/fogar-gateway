@@ -48,7 +48,7 @@ async def test_send_delegates():
     roc = ReconnectingOpenClawClient(inner, "test")
     await roc.connect()
     assert await roc.send("hello", "agent:main:u") == "run-1"
-    inner.send.assert_awaited_once_with("hello", "agent:main:u", queue_mode=None)
+    inner.send.assert_awaited_once_with("hello", "agent:main:u", queue_mode=None, attachments=())
 
 
 @pytest.mark.asyncio

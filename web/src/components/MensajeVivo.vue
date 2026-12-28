@@ -39,6 +39,7 @@ const hora = computed(() => (props.linea.at ? formatClock(props.linea.at, props.
     :quien="linea.role === 'user' ? (linea.from && !linea.from.self ? linea.from.name || 'Otro aparato' : 'Tú') : 'Fogar'"
     :propio="linea.role === 'user'"
     :texto="linea.text"
+    :adjuntos="linea.attachments?.length"
     :hora="hora"
     :push="linea.origin === 'push'"
     :escribiendo="linea.state === 'streaming'"

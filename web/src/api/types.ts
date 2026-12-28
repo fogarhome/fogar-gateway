@@ -344,6 +344,16 @@ export interface Conversation {
   owner_user_id?: string | null
 }
 
+/** Un archivo de un mensaje de una persona. */
+export interface Attachment {
+  index: number
+  name: string
+  mime: string
+  size: number
+  width?: number
+  height?: number
+}
+
 export interface ConversationMessage {
   /** El de OpenClaw (5.0): estable, también para la voz bajo demanda. */
   id?: string | null
@@ -352,6 +362,8 @@ export interface ConversationMessage {
   timestamp: string | null
   /** Solo en las del asistente (5.9): las herramientas que usó, sin duraciones (la pila reabierta). */
   steps?: Array<{ name: string | null; state: 'done' | 'failed'; detail?: string | null; input?: string | null; output?: string | null; at?: number }>
+  /** Solo en los de una persona que mandó archivos. */
+  attachments?: Attachment[] | null
 }
 
 /** `GET /conversations/{id}` (5.0): la conversación con su estado en vivo. */

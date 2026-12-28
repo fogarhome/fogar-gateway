@@ -1,0 +1,240 @@
+"""Files a client sends with a message, and how they read back from OpenClaw's history.
+
+The gateway keeps no file: the base64 goes on to `chat.send` and OpenClaw stores it. Here: what is
+accepted (by content, never by what the client says it is), the limits, and the public shape
+`{index, name, mime, size, width?, height?}`. A file's name and bytes never go to a log or an error."""
+
+import base64
+import binascii
+import os.path
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from fogar_gateway.models.admin_schemas import AttachmentIn
+from fogar_gateway.services.text import clean_display
+
+# Published as they are in `/auth/me` (`attachment_limits`); each key is also the `limit` of its 413.
+# The image ones are OpenClaw's: `clawd` loses images over 256 KiB without a word, and anything over
+# 1200 px is recompressed and may grow past that (docs/openclaw-protocol.md, 2026-12-28).
+LIMITS = {
+    "count": 4,
+    "total_bytes": 6 * 1024 * 1024,
+    "image_bytes": 250_000,
+    "image_side": 1200,
+    "pdf_bytes": 5 * 1024 * 1024,
+    "text_bytes": 256 * 1024,
+}
+IMAGE_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
+_TEXT_BY_EXTENSION = {
+    ".txt": "text/plain", ".md": "text/markdown", ".csv": "text/csv", ".json": "application/json",
+}
+_SERVED_TYPES = IMAGE_TYPES | {"application/pdf"} | set(_TEXT_BY_EXTENSION.values())
+_INBOUND = "media://inbound/"
+_NAME_MAX = 100
+
+
+class AttachmentError(ValueError):
+    """`detail` is the body of the refusal: a stable code, never a name or a byte of the file."""
+
+    def __init__(self, status: int, **detail: Any) -> None:
+        super().__init__(detail["code"])
+        self.status, self.detail = status, detail
+
+
+@dataclass(frozen=True)
+class Attachment:
+    meta: dict[str, Any] = field(repr=False)  # the public shape
+    content: str = field(repr=False)  # base64, as it came
+
+    def frame(self) -> dict[str, str]:
+        """Its entry in `chat.send`: OpenClaw drops a misspelled field without an error."""
+        mime = self.meta["mime"]
+        return {
+            "type": "image" if mime in IMAGE_TYPES else "file",
+            "mimeType": mime, "fileName": self.meta["name"], "content": self.content,
+        }
+
+
+def clean_name(value: object) -> str:
+    """A file name safe to show and to pass on: no folders, controls, bidi or markup characters,
+    at most `_NAME_MAX` characters with its extension kept."""
+    text = value if isinstance(value, str) else ""
+    name = re.sub(r'[<>"|:*?]', "_", clean_display(re.split(r"[/\\]", text)[-1], 4096)).strip(". ")
+    root, extension = os.path.splitext(name)
+    if len(extension) > 10:
+        root, extension = name, ""
+    return root[: _NAME_MAX - len(extension)] + extension or "file"
+
+
+def accept(files: list[AttachmentIn]) -> list[Attachment]:
+    """The files of one message, checked. Raises `AttachmentError`."""
+    if len(files) > LIMITS["count"]:
+        raise _too_large("count")
+    # The size is known from the base64's length: nothing is decoded over the total.
+    if sum(len(f.data) * 3 // 4 - 2 for f in files) > LIMITS["total_bytes"]:
+        raise _too_large("total_bytes")
+    accepted = [_accept(index, f) for index, f in enumerate(files)]
+    if sum(a.meta["size"] for a in accepted) > LIMITS["total_bytes"]:
+        raise _too_large("total_bytes")
+    return accepted
+
+
+def _too_large(limit: str, **where: int) -> AttachmentError:
+    return AttachmentError(
+        413, code="attachment_too_large", limit=limit, max=LIMITS[limit], **where
+    )
+
+
+def _accept(index: int, file: AttachmentIn) -> Attachment:
+    try:
+        data = base64.b64decode(file.data, validate=True)
+    except (binascii.Error, ValueError):  # ValueError: characters outside ASCII
+        data = b""
+    if not data:
+        raise AttachmentError(422, code="invalid_attachment", index=index)
+    name = clean_name(file.name)
+    meta: dict[str, Any] = {"index": index, "name": name, "mime": "", "size": len(data)}
+    if (image := _image(data)) is not None:
+        mime, width, height = image
+        if len(data) > LIMITS["image_bytes"]:
+            raise _too_large("image_bytes", index=index)
+        if max(width, height) > LIMITS["image_side"]:
+            raise _too_large("image_side", index=index)
+        meta |= {"width": width, "height": height}
+    elif data.startswith(b"%PDF-"):
+        mime = "application/pdf"
+        if len(data) > LIMITS["pdf_bytes"]:
+            raise _too_large("pdf_bytes", index=index)
+    elif (text := _text_type(name, file.mime, data)) is not None:
+        mime = text
+        if len(data) > LIMITS["text_bytes"]:
+            raise _too_large("text_bytes", index=index)
+    else:
+        raise AttachmentError(422, code="unsupported_attachment", index=index)
+    return Attachment({**meta, "mime": mime}, file.data)
+
+
+def _text_type(name: str, declared: str, data: bytes) -> str | None:
+    """Text has no signature: it must be UTF-8 and called one of the four kinds (by its extension or,
+    with none, its declared type), so an SVG or a web page is not taken for plain text."""
+    extension = os.path.splitext(name)[1].lower()
+    declared = declared.partition(";")[0].strip().lower()
+    mime = _TEXT_BY_EXTENSION.get(extension)
+    if mime is None and not extension and declared in _TEXT_BY_EXTENSION.values():
+        mime = declared
+    if mime is None or b"\0" in data:
+        return None
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return mime
+
+
+def _image(data: bytes) -> tuple[str, int, int] | None:
+    """`(mime, width, height)` from the header; None if it is not one of `IMAGE_TYPES` or its header
+    is broken."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n") and data[12:16] == b"IHDR":
+        found = "image/png", _be(data, 16, 4), _be(data, 20, 4)
+    elif data.startswith(b"\xff\xd8\xff"):
+        found = "image/jpeg", *_jpeg_size(data)
+    elif data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        found = "image/webp", *_webp_size(data)
+    else:
+        return None
+    return found if found[1] and found[2] else None
+
+
+def _be(data: bytes, at: int, size: int) -> int:
+    return int.from_bytes(data[at : at + size], "big")
+
+
+def _le(data: bytes, at: int, size: int) -> int:
+    return int.from_bytes(data[at : at + size], "little")
+
+
+def _jpeg_size(data: bytes) -> tuple[int, int]:
+    at = 2
+    while at + 9 <= len(data) and data[at] == 0xFF:
+        marker = data[at + 1]
+        if marker == 0xFF:  # fill byte
+            at += 1
+        elif 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):  # SOFn
+            return _be(data, at + 7, 2), _be(data, at + 5, 2)
+        else:
+            at += 2 + max(_be(data, at + 2, 2), 2)
+    return 0, 0
+
+
+def _webp_size(data: bytes) -> tuple[int, int]:
+    kind = data[12:16]
+    if len(data) < 30:
+        return 0, 0
+    if kind == b"VP8X":
+        return _le(data, 24, 3) + 1, _le(data, 27, 3) + 1
+    if kind == b"VP8L" and data[20] == 0x2F:
+        bits = _le(data, 21, 4)
+        return (bits & 0x3FFF) + 1, (bits >> 14 & 0x3FFF) + 1
+    if kind == b"VP8 " and data[23:26] == b"\x9d\x01\x2a":
+        return _le(data, 26, 2) & 0x3FFF, _le(data, 28, 2) & 0x3FFF
+    return 0, 0
+
+
+# -- reading back (`chat.history`) -------------------------------------------------------
+
+
+def _stored(message: object) -> list[tuple[dict[str, Any], str]]:
+    """The files of a history row as `(public shape, OpenClaw's source)`. `index` is the place in
+    OpenClaw's own list, which keeps the order they were sent in."""
+    meta = message.get("__openclaw") if isinstance(message, dict) else None
+    media = meta.get("media") if isinstance(meta, dict) else None
+    if not isinstance(message, dict) or message.get("role") != "user" or not isinstance(media, list):
+        return []
+    out = []
+    for index, item in enumerate(media):
+        source = item.get("url") if isinstance(item, dict) else None
+        if not isinstance(source, str) or not source.startswith(_INBOUND):
+            continue
+        mime, size = item.get("contentType"), item.get("sizeBytes")
+        shape: dict[str, Any] = {
+            "index": index,
+            "name": clean_name(item.get("fileName")),
+            # Another client of OpenClaw may have sent an SVG or a page: never named as such, since
+            # the panel's own origin serves it.
+            "mime": mime if mime in _SERVED_TYPES else "application/octet-stream",
+            "size": size if _natural(size) else 0,
+        }
+        if _natural(item.get("width")) and _natural(item.get("height")):
+            shape |= {"width": item["width"], "height": item["height"]}
+        out.append((shape, source))
+    return out
+
+
+def _natural(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def stored_attachments(message: object) -> list[dict[str, Any]]:
+    return [shape for shape, _ in _stored(message)]
+
+
+def find_stored(history: dict, message_id: str, index: int) -> tuple[dict[str, Any], str, str] | None:
+    """`(public shape, source, OpenClaw's message id)` of file `index` of a user message still in
+    `history` (said, or waiting in `pendingInputs`). `message_id`: its history id or its send's
+    (`idempotencyKey` `"<runId>:user"`)."""
+    said, pending = history.get("messages"), history.get("pendingInputs")
+    items = pending.get("items") if isinstance(pending, dict) else None
+    rows = [(row, None) for row in said] if isinstance(said, list) else []
+    if isinstance(items, list):
+        rows += [(i.get("message"), i.get("runId")) for i in items if isinstance(i, dict)]
+    for row, run_id in rows:
+        meta = row.get("__openclaw") if isinstance(row, dict) else None
+        if not isinstance(meta, dict) or not isinstance(oc_id := meta.get("id"), str):
+            continue
+        keys = (row.get("idempotencyKey"), meta.get("idempotencyKey"))
+        if message_id in (oc_id, run_id) or f"{message_id}:user" in keys:
+            for shape, source in _stored(row):
+                if shape["index"] == index:
+                    return shape, source, oc_id
+    return None

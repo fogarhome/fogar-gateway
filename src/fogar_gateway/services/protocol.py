@@ -1,4 +1,7 @@
+from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
+
+from fogar_gateway.services.attachments import Attachment
 
 
 @runtime_checkable
@@ -12,7 +15,10 @@ class OrchestratorProtocol(Protocol):
     async def close(self) -> None: ...
     async def ping(self) -> bool: ...
 
-    async def send(self, text: str, session_key: str, *, queue_mode: str | None = None) -> str:
+    async def send(
+        self, text: str, session_key: str, *, queue_mode: str | None = None,
+        attachments: Sequence[Attachment] = (),
+    ) -> str:
         """`chat.send` without waiting for the reply: the ack's `runId`. Raises
         `OrchestratorError` with a stable code (services/orchestration.py) if it fails."""
         ...
@@ -23,3 +29,8 @@ class OrchestratorProtocol(Protocol):
         ...
 
     async def request(self, method: str, params: dict, timeout: float = ...) -> dict: ...
+
+    async def media(self, source: str, session_key: str, message_id: str) -> bytes | None:
+        """A file of a message of that session; None if OpenClaw no longer has it. Raises
+        `OrchestratorRequestError` with a stable code."""
+        ...

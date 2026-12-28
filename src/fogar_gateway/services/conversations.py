@@ -40,6 +40,7 @@ from fogar_gateway.db.models import (
     ConversationRecord,
     HomeRecord,
 )
+from fogar_gateway.services.attachments import stored_attachments
 from fogar_gateway.services.openclaw.chat_text import extract_message_text
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.schedule import load_zone
@@ -742,7 +743,7 @@ def _result_text(content: object) -> str | None:
 
 def history_messages(raw: object) -> list[dict]:
     """The messages of `chat.history` normalised to `{id, role, text, timestamp}`: only `user` and
-    `assistant` with text (no notices or empty rows), oldest first.
+    `assistant` with text, or a `user` one with `attachments` (no notices or empty rows), oldest first.
     `id` is OpenClaw's (`__openclaw.id`, the same as its `session.message`; 5.0).
 
     Each assistant reply also carries `steps`: the tools used since the previous message (assistant
@@ -793,7 +794,8 @@ def history_messages(raw: object) -> list[dict]:
                     row.append(step)
                     if (call_id := _tool_id(part)) is not None:
                         by_call[call_id] = step
-        if not text:
+        files = stored_attachments(message)  # only a `user` row has them
+        if not text and not files:
             for step in row:
                 step["at"] = 0
             steps += row
@@ -809,6 +811,8 @@ def history_messages(raw: object) -> list[dict]:
             for step in steps:
                 step["at"] = 0
             item["steps"], steps = steps + row, []
+        elif files:
+            item["attachments"] = files
         out.append(item)
     return out
 

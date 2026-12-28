@@ -2,17 +2,20 @@ import asyncio
 import json
 import logging
 import re
+import ssl
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
+import httpx
 import websockets
 from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import ConnectionClosed
 
 from fogar_gateway.core.config import settings
 from fogar_gateway.core.logging import fingerprint_key, pin_websockets_logging
+from fogar_gateway.services.attachments import Attachment
 from fogar_gateway.services.openclaw import frames
 from fogar_gateway.services.openclaw.closed_agents import valid_patch
 from fogar_gateway.services.openclaw.device import (
@@ -52,6 +55,7 @@ ORCHESTRATOR_DISCONNECTED_ERROR = "orchestrator_disconnected"
 # text. They reach WS clients as `TURN_ERROR.message` and /v1 callers as the error body.
 ORCHESTRATOR_SEND_FAILED_ERROR = "orchestrator_send_failed"  # chat.send could not be written
 ORCHESTRATOR_UNAVAILABLE_ERROR = "orchestrator_unavailable"  # not connected / reconnecting
+MESSAGE_TOO_LARGE_ERROR = "message_too_large"  # its frame is over OpenClaw's `maxPayload`: not sent
 # ORCHESTRATOR_ERROR and the specific failure codes (#397) live in services/openclaw/failures.py
 # (stdlib, imported here: defining them here would be a circular import).
 ORCHESTRATOR_HANDSHAKE_FAILED_ERROR = "orchestrator_handshake_failed"  # connect() handshake
@@ -68,6 +72,9 @@ ORCHESTRATOR_DEVICE_IDENTITY_REQUIRED_ERROR = "orchestrator_device_identity_requ
 READ_METHODS = frozenset({"sessions.list", "chat.history", "config.get", "agents.list"})
 # Una lectura más lenta deja una línea en el log: de ella depende lo que tarda un chat en abrirse.
 SLOW_READ_S = 0.5
+# A file of a message (`media`): the most OpenClaw takes in one frame, and the time to read it whole.
+MEDIA_MAX_BYTES = 26_214_400
+_MEDIA_TIMEOUT_S = 20.0
 # Los métodos del plugin «Fogar» de OpenClaw (#480): el enlace de las herramientas de los
 # aparatos (`services/tools/plugin_link.py`). Los registra el plugin, no OpenClaw.
 PLUGIN_METHODS = frozenset({"fogar.hello", "fogar.catalog", "fogar.nextCall", "fogar.result"})
@@ -867,7 +874,50 @@ class OpenClawClient:
         payload = res.get("payload")
         return payload if isinstance(payload, dict) else {}
 
-    async def send(self, text: str, session_key: str, *, queue_mode: str | None = None) -> str:
+    async def media(self, source: str, session_key: str, message_id: str) -> bytes | None:
+        """The file OpenClaw keeps as `source` (`media://inbound/…`, always from its own history);
+        None if it is gone. OpenClaw does not check who asks: the route does. Read whole, up to
+        MEDIA_MAX_BYTES.
+
+        Raises:
+            OrchestratorRequestError: a stable code; never the source (it carries the file's name).
+        """
+        base = self._uri.replace("ws", "http", 1)  # ws:// → http://, wss:// → https://
+        try:
+            async with (
+                asyncio.timeout(_MEDIA_TIMEOUT_S),
+                httpx.AsyncClient(
+                    trust_env=False,
+                    # The system's certificates, like the WebSocket (httpx would use certifi's).
+                    verify=ssl.create_default_context(),
+                ) as http,
+                http.stream(
+                    "GET", f"{base}/__openclaw__/assistant-media",
+                    params={"source": source, "sessionKey": session_key, "messageId": message_id},
+                    headers={"Authorization": f"Bearer {self._token}"},
+                ) as response,
+            ):
+                if response.status_code in (404, 410):
+                    return None
+                # HTML: the Control UI's page, not the file (a `basePath` of its own).
+                if response.status_code != 200 or "text/html" in response.headers.get("content-type", ""):
+                    logger.warning("OpenClaw refused a file (status=%s)", response.status_code)
+                    raise OrchestratorRequestError(ORCHESTRATOR_ERROR)
+                body = bytearray()
+                async for chunk in response.aiter_bytes():
+                    body += chunk
+                    if len(body) > MEDIA_MAX_BYTES:
+                        logger.warning("OpenClaw file over %d bytes", MEDIA_MAX_BYTES)
+                        raise OrchestratorRequestError(ORCHESTRATOR_ERROR)
+                return bytes(body)
+        except (TimeoutError, httpx.HTTPError, OSError) as e:
+            logger.warning("OpenClaw file not read (%s)", type(e).__name__)
+            raise OrchestratorRequestError(ORCHESTRATOR_UNAVAILABLE_ERROR) from None
+
+    async def send(
+        self, text: str, session_key: str, *, queue_mode: str | None = None,
+        attachments: Sequence[Attachment] = (),
+    ) -> str:
         """`chat.send` and its ack: the run's `runId` (5.0, #406). The run's frames reach the
         conversation's channel through the dispatcher; this only waits for the ack, never for
         the reply. `queue_mode` goes as `queueMode` only when given (no caller passes it).
@@ -875,6 +925,7 @@ class OpenClawClient:
         Raises:
             OrchestratorError: a stable code: `orchestrator_unavailable` (not connected),
                 `orchestrator_send_failed` (the frame could not be written),
+                `message_too_large` (over OpenClaw's `maxPayload`, not sent),
                 `orchestrator_disconnected` (the connection dropped before the ack),
                 `turn_timeout` (no ack in TURN_TIMEOUT_S) or `orchestrator_error` (OpenClaw
                 refused it, or acked without a runId). Never OpenClaw's own text.
@@ -887,9 +938,17 @@ class OpenClawClient:
         self._send_futures[req_id] = ack
         idempotency_key = str(uuid.uuid4())
         try:
-            frame = frames.chat_send(req_id, session_key, text, idempotency_key, queue_mode=queue_mode)
+            raw = json.dumps(frames.chat_send(
+                req_id, session_key, text, idempotency_key, queue_mode=queue_mode,
+                attachments=attachments,
+            ))  # ASCII: its length is its size
+            limit = self.gateway_info.max_payload if self.gateway_info else _DEFAULT_MAX_PAYLOAD
+            if isinstance(limit, int) and len(raw) > limit:
+                # OpenClaw would close the socket every conversation shares (1009).
+                logger.warning("chat.send not sent: %d bytes, OpenClaw takes %s", len(raw), limit)
+                raise OrchestratorError(MESSAGE_TOO_LARGE_ERROR)
             try:
-                await ws.send(json.dumps(frame))
+                await ws.send(raw)
             except Exception as e:  # noqa: BLE001 — frontera: el envío cede orchestrator_send_failed
                 logger.warning("chat.send failed (%s)", type(e).__name__)
                 logger.debug("chat.send traceback (no message): %s", _traceback_no_message(e))

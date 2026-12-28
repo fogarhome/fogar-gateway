@@ -68,6 +68,7 @@ from fogar_gateway.models.admin_schemas import (
     MeUpdate,
     OwnPasswordSet,
 )
+from fogar_gateway.services.attachments import LIMITS
 from fogar_gateway.services.audit import add_audit, audit, audit_sync
 from fogar_gateway.services.auth import (
     DUMMY_PASSWORD_HASH,
@@ -105,6 +106,7 @@ _LOGIN = ACTIONS["auth.login"]
 # Lo que admite este gateway y otro más antiguo no (`features` de `/auth/me`), en orden alfabético.
 # Nombres estables: una app los busca para saber si puede ofrecerlo.
 FEATURES = (
+    "attachments",
     "own_password",
 )
 
@@ -299,6 +301,7 @@ def _me(caller: PersonalCaller, actor: Actor) -> dict[str, Any]:
         "permissions": usable(actor),
         "notify_client_id": notify,
         "features": list(FEATURES),
+        "attachment_limits": LIMITS,
     }
 
 

@@ -25,6 +25,14 @@ describe('ChatLog', () => {
     ])
   })
 
+  it('un mensaje sin texto conserva sus archivos', () => {
+    const log = new ChatLog('c1')
+    const attachments = [{ index: 0, name: 'a.png', mime: 'image/png', size: 9 }]
+    log.apply(msg('m1', 'pending', true, { text: '', attachments }))
+    log.apply(msg('m1', 'delivered', true, { text: '', attachments }))
+    expect(log.lines.map((l) => [l.text, l.attachments])).toEqual([['', attachments]])
+  })
+
   it('un mensaje absorbido por el turno abierto (steer) queda entre las dos respuestas', () => {
     const log = new ChatLog('c1')
     log.apply(msg('a', 'delivered'))

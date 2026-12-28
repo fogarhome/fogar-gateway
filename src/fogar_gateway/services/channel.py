@@ -105,6 +105,7 @@ from uuid import uuid4
 
 from fogar_gateway.core.config import settings
 from fogar_gateway.services import orchestration
+from fogar_gateway.services.attachments import Attachment
 from fogar_gateway.services.authz import ACTIONS
 from fogar_gateway.services.authz.declare import publishes
 from fogar_gateway.services.openclaw.chat_text import ChatTextTracker, extract_message_text
@@ -341,6 +342,7 @@ class ChannelMessage:
     by_client_id: str
     by_name: str = field(repr=False)
     state: MessageState
+    attachments: tuple[dict, ...] = field(default=(), repr=False)  # public shape, never the bytes
 
 
 @dataclass(frozen=True)
@@ -503,6 +505,7 @@ class RunInfo:
     by_name: str = field(repr=False)
     text: str = field(repr=False)
     finished: asyncio.Future[None] = field(repr=False)  # done once the run is `done`
+    attachments: tuple[dict, ...] = field(default=(), repr=False)  # public shape, never the bytes
     state: RunState = "queued"
     message: MessageState = "pending"
     turn: ChannelTurn | None = None  # its channel turn, once its first event opened it
@@ -914,6 +917,7 @@ class ConversationChannel:
             by_client_id=info.by_client_id,
             by_name=info.by_name,
             state=info.message,
+            attachments=info.attachments,
         )
 
     def _announce(self, info: RunInfo, state: MessageState) -> None:
@@ -952,6 +956,7 @@ class ConversationChannel:
         *,
         interrupt: bool = False,
         ticket: SendTicket | None = None,
+        attachments: Sequence[Attachment] = (),
     ) -> RunInfo | str | None:
         """Send `text` from `sender` to OpenClaw (`chat.send`), never aborting anything first:
         during a turn it waits in OpenClaw's queue. With `interrupt` («send now»), the active
@@ -987,6 +992,7 @@ class ConversationChannel:
                     by_name=sender.client.name,
                     tracker=sender.tracker,
                     ticket=ticket,
+                    attachments=attachments,
                 )
         finally:
             self._senders -= 1
@@ -1169,19 +1175,20 @@ class ConversationChannel:
         self._finish(info, cut=True)
         await self._abort_step(info.run_id, "chat.abort de un run de /v1")
 
-    async def _send_restoring(self, text: str) -> str:
+    async def _send_restoring(self, text: str, attachments: Sequence[Attachment] = ()) -> str:
         """`orchestrator.send`, and once more if OpenClaw refused it (nothing was accepted, so it
         cannot be duplicated) because the session changed at the same time (`_SESSION_CHANGED`),
         or because it had archived it on its own (30 days unused, `age-retention`): it is
         restored first. That refusal has no structured field, so the session itself is read."""
+        files: dict[str, Any] = {"attachments": attachments} if attachments else {}
         try:
-            return await self.orchestrator.send(text, self.session_key)
+            return await self.orchestrator.send(text, self.session_key, **files)
         except orchestration.OrchestratorError as e:
             if e.upstream_code != _SESSION_CHANGED and (
                 str(e) != ORCHESTRATOR_ERROR or not await self._restore_archived()
             ):
                 raise
-        return await self.orchestrator.send(text, self.session_key)
+        return await self.orchestrator.send(text, self.session_key, **files)
 
     async def _restore_archived(self) -> bool:
         """True if the session was archived; restored or not (someone else may have done it, or
@@ -1213,6 +1220,7 @@ class ConversationChannel:
         sink: Callable[[ChannelEvent], None] | None = None,
         counts_turn: bool = True,
         ticket: SendTicket | None = None,
+        attachments: Sequence[Attachment] = (),
     ) -> RunInfo | str | None:
         """The `chat.send` itself, with the send lock held: its ack registers the run and
         announces its message (`pending` behind an open turn or another run, else
@@ -1224,7 +1232,7 @@ class ConversationChannel:
         accepted = False
         self._acks += 1
         orphaned = False
-        sending = asyncio.ensure_future(self._send_restoring(text))
+        sending = asyncio.ensure_future(self._send_restoring(text, attachments))
         try:
             run_id = await asyncio.shield(sending)
             accepted = True
@@ -1281,6 +1289,7 @@ class ConversationChannel:
             by_name=by_name,
             text=text,
             finished=asyncio.get_running_loop().create_future(),
+            attachments=tuple(a.meta for a in attachments),
             recorder=recorder,
             sink=sink,
             counts_turn=counts_turn,
@@ -1289,7 +1298,7 @@ class ConversationChannel:
         self._runs[run_id] = info
         logger.debug(
             f"[{self._tag}] mensaje aceptado: run={run_id} "
-            f"{'pendiente' if ahead else 'entregado'} text_len={len(text)}"
+            f"{'pendiente' if ahead else 'entregado'} text_len={len(text)} files={len(attachments)}"
         )
         overflowed = run_id in self._held_dropped
         if overflowed:

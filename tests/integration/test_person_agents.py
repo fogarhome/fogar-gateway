@@ -81,6 +81,7 @@ CALLS = {
     "aprobaciones": lambda c, cid, h: c.get(f"/conversations/{cid}/approvals", headers=h),
     "grupo": lambda c, cid, h: c.put(f"/conversations/{cid}/group", json={"group": None}, headers=h),
     "escribir": lambda c, cid, h: c.post(f"/conversations/{cid}/messages", json={"text": "x"}, headers=h),
+    "adjunto": lambda c, cid, h: c.get(f"/conversations/{cid}/messages/m1/attachments/0", headers=h),
     "retirar": lambda c, cid, h: c.delete(f"/conversations/{cid}/messages/m1", headers=h),
     "parar": lambda c, cid, h: c.post(f"/conversations/{cid}/cancel", headers=h),
     "voz": lambda c, cid, h: c.post(f"/conversations/{cid}/messages/m1/speech", headers=h),

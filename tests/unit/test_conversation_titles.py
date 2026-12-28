@@ -119,6 +119,17 @@ async def test_the_prepared_title_is_stored_as_auto_label():
     ]
 
 
+async def test_a_first_message_of_only_files_leaves_the_title_to_the_next_one():
+    oc = _Orchestrator()
+    titler, tasks, _ = _titler(oc)
+    titler.note_message(KEY, "main", "")
+    await tasks.drain()
+    assert oc.calls == []
+    titler.note_message(KEY, "main", "what is in the photo?")
+    await tasks.drain()
+    assert oc.calls[-1] == ("sessions.patch", {"key": KEY, "autoLabel": "Prepared title"})
+
+
 async def test_the_model_gets_at_most_1000_characters():
     oc = _Orchestrator()
     titler, tasks, _ = _titler(oc)

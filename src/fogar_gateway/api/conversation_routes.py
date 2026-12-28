@@ -43,11 +43,16 @@ registran en el log.
 
 import asyncio
 import logging
+from collections.abc import Sequence
 from datetime import UTC, datetime
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import ValidationError
 from starlette.background import BackgroundTask
+from starlette.requests import ClientDisconnect
 
 from fogar_gateway.api.deps import (
     Caller,
@@ -58,6 +63,7 @@ from fogar_gateway.api.deps import (
     require_scope,
 )
 from fogar_gateway.core.agent_policy import AgentPolicyError, agent_permitted, resolve_agent
+from fogar_gateway.core.body_limit import MAX_BODY_BYTES
 from fogar_gateway.core.config import settings
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
 from fogar_gateway.core.streaming import ClosingStreamingResponse
@@ -82,6 +88,13 @@ from fogar_gateway.models.admin_schemas import (
 )
 from fogar_gateway.models.schemas import ClientConfig
 from fogar_gateway.services import events as ev
+from fogar_gateway.services.attachments import (
+    IMAGE_TYPES,
+    Attachment,
+    AttachmentError,
+    accept,
+    find_stored,
+)
 from fogar_gateway.services.audit import audit_required
 from fogar_gateway.services.authz import ACTIONS, Action, Actor, Decision
 from fogar_gateway.services.channel import ChannelSubscriber, RunInfo
@@ -92,7 +105,10 @@ from fogar_gateway.services.conversations import (
     history_messages,
 )
 from fogar_gateway.services.db_client import db_client
-from fogar_gateway.services.openclaw.client import OrchestratorRequestError
+from fogar_gateway.services.openclaw.client import (
+    MESSAGE_TOO_LARGE_ERROR,
+    OrchestratorRequestError,
+)
 from fogar_gateway.services.openclaw.failures import ORCHESTRATOR_ERROR
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import CONVERSATIONS_READ, CONVERSATIONS_WRITE
@@ -425,11 +441,12 @@ async def _send(
     interrupt: bool = False,
     speak: bool = False,
     dictation_id: str | None = None,
+    attachments: Sequence[Attachment] = (),
 ) -> str:
     """Manda `text` al canal de la conversación como un `send` del WebSocket y devuelve su
     `message_id` (el `runId` del ack). El emisor es el adaptador del `/events` del aparato, o
     uno transitorio suscrito hasta el ack. Sin `await` entre crear el canal y suscribirse."""
-    if not text.strip():
+    if not text.strip() and not attachments:
         raise HTTPException(status_code=422, detail="empty_message")
     # Con la configuración de esta petición: la del `/events` abierto puede ser la de antes.
     if not ev.agent_allowed(config, conversation.session_key):
@@ -448,7 +465,9 @@ async def _send(
         try:
             # Detrás de un /v1 en marcha (`send_exclusive`) espera su turno: con tope.
             async with asyncio.timeout(settings.TURN_TIMEOUT_S):
-                result = await channel.send_user_message(sender, text, interrupt=interrupt)
+                result = await channel.send_user_message(
+                    sender, text, interrupt=interrupt, attachments=attachments
+                )
         except TimeoutError:
             raise HTTPException(status_code=503, detail="turn_timeout") from None
     finally:
@@ -457,13 +476,13 @@ async def _send(
             hub.drop_if_idle(channel.session_key, channel)
     if isinstance(result, RunInfo):
         pairing = getattr(request.app.state, "vocabulary_pairing", None)
-        if pairing is not None:  # G2: the dictation this answers, learned from in the background
+        if pairing is not None and text.strip():  # G2: the dictation this answers, learned from in the background
             pairing.message_sent(caller.device, text, dictation_id)
         if speak and device is not None:
             device.mark_speak(result.run_id, channel)  # 5c: su respuesta suena por su /events
         return result.run_id
     if isinstance(result, str):  # OpenClaw no lo aceptó: su código estable
-        raise HTTPException(status_code=502, detail=result)
+        raise HTTPException(status_code=413 if result == MESSAGE_TOO_LARGE_ERROR else 502, detail=result)
     raise HTTPException(status_code=503, detail="not_sent")  # el canal se cerraba
 
 
@@ -514,12 +533,28 @@ async def get_conversation(
     return ConversationLive(**fields) if messages is None else ConversationOpened(**fields)
 
 
+async def _message_body(request: Request) -> MessageCreate:
+    """The body of a `POST …/messages`, up to MAX_MESSAGE_BODY_BYTES. Read here and not as a
+    parameter of the route: FastAPI would read and parse it before knowing who asks."""
+    try:
+        body = MessageCreate.model_validate_json(await request.body())
+    except ClientDisconnect:
+        raise HTTPException(status_code=400, detail="client_disconnected") from None
+    except ValidationError as e:
+        raise RequestValidationError([
+            {**error, "loc": ("body", *error["loc"])}
+            for error in e.errors(include_url=False, include_input=False)
+        ]) from None
+    if len(body.text.encode()) > MAX_BODY_BYTES:  # only the files get the larger cap
+        raise HTTPException(status_code=413, detail="request body too large")
+    return body
+
+
 @router.post(
     "/{conversation_id}/messages", status_code=status.HTTP_202_ACCEPTED, dependencies=[_WRITE]
 )
 async def post_message(
     conversation_id: ConversationIdPath,
-    body: MessageCreate,
     request: Request,
     principal: Principal = Depends(require_scope(CONVERSATIONS_WRITE)),
     actor: Actor = Depends(current_actor),
@@ -527,9 +562,14 @@ async def post_message(
     caller = _device(principal)
     conversation = await _conversation(request, actor, _WRITE_ACTION, conversation_id)
     config = await _caller_config(caller)
+    body = await _message_body(request)
+    try:
+        attachments = accept(body.attachments)
+    except AttachmentError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail) from None
     message_id = await _send(
         request, caller, config, conversation, body.text, interrupt=body.interrupt,
-        speak=body.speak, dictation_id=body.dictation_id,
+        speak=body.speak, dictation_id=body.dictation_id, attachments=attachments,
     )
     return JSONResponse({"message_id": message_id}, status_code=status.HTTP_202_ACCEPTED)
 
@@ -607,6 +647,43 @@ async def message_speech(
     if message is None or message["role"] != "assistant":
         raise HTTPException(status_code=404, detail="message_not_found")
     return await speech_response(request, caller, message["text"])
+
+
+@router.get(
+    "/{conversation_id}/messages/{message_id}/attachments/{index}", dependencies=[_READ]
+)
+async def message_attachment(
+    conversation_id: ConversationIdPath,
+    message_id: ConversationIdPath,
+    index: int,
+    request: Request,
+    principal: Principal = Depends(require_scope(CONVERSATIONS_READ)),
+    actor: Actor = Depends(current_actor),
+) -> Response:
+    """A file of a user message, said or still waiting. OpenClaw hands any file to the gateway's
+    token, so the permission is this route's: only what the history of a conversation the caller
+    sees names, never a source of theirs."""
+    conversation = await _conversation(request, actor, _READ_ACTION, conversation_id)
+    history = await _openclaw(
+        request, "chat.history",
+        {"sessionKey": conversation.session_key, "limit": _HISTORY_WINDOW},
+    )
+    found = find_stored(history, message_id, index)
+    if found is None:
+        raise HTTPException(status_code=404, detail="attachment_not_found")
+    file, source, oc_id = found
+    try:
+        data = await request.app.state.openclaw.media(source, conversation.session_key, oc_id)
+    except OrchestratorRequestError as e:
+        raise _orchestrator_failure(e) from None
+    if data is None:
+        raise HTTPException(status_code=404, detail="attachment_not_found")
+    shown = "inline" if file["mime"] in IMAGE_TYPES else "attachment"
+    return Response(data, media_type=file["mime"], headers={
+        "Content-Disposition": f"{shown}; filename*=UTF-8''{quote(file['name'], safe='')}",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private",
+    })
 
 
 async def speech_response(request: Request, caller: Caller, text: str) -> StreamingResponse:

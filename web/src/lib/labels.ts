@@ -84,6 +84,7 @@ export const HANDSHAKE_REJECTED: Record<string, string> = {
 export const TURN_ERROR: Record<string, string> = {
   orchestrator_unavailable: 'OpenClaw no está disponible',
   orchestrator_send_failed: 'No se pudo enviar a OpenClaw',
+  message_too_large: 'El mensaje es demasiado grande para OpenClaw',
   orchestrator_error: 'OpenClaw rechazó la pregunta',
   orchestrator_auth_failed: 'OpenClaw no puede usar el modelo: revisa su clave',
   orchestrator_model_unavailable: 'El modelo del agente no está disponible',
@@ -105,6 +106,7 @@ export const turnErrorText = (code: string): string => ownText(TURN_ERROR, code)
 export const NOT_IN_OPENCLAW: ReadonlySet<string> = new Set([
   'orchestrator_unavailable',
   'orchestrator_send_failed',
+  'message_too_large',
   'orchestrator_agent_unavailable',
 ])
 
