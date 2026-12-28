@@ -2220,6 +2220,8 @@ session it has no answer, so it would say nothing of a new agent.
 - **A running run and a queued one** stop with the purge and did not come back in 8 s. A purge right after a
   first `chat.send`'s ack is `session-changed` (the session is created in between); aborting that run first
   gives `already-absent`.
+- **A command the agent left in the background** (`exec` answers "still running… its exit wakes this
+  conversation") is stopped by the purge too: it never finished and the session was not back 36 s later.
 - **`chat.history` of a missing key** is `ok`, with `messages: []`, no `sessionId` and
   `sessionInfo.sessionId: null`, and does not create it. Right after a first message's ack it can fail.
 - **`/new` and `sessions.reset`** kept the same `sessionId`; after the purge no live row had the earlier text.
