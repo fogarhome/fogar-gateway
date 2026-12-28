@@ -58,12 +58,13 @@ def _v1(client, headers, **extra):
                        json={"messages": [{"role": "user", "content": "x"}], **extra})
 
 
-def _refused(client, headers, token: str, agent: str | None) -> None:
+def _refused(client, headers, token: str, agent: str | None, why="agent_not_permitted", code=4020) -> None:
     """Ninguna de las tres puertas deja hablar con él (`None` = el que toque por defecto)."""
     r = client.post("/conversations", json={"agent": agent} if agent else {}, headers=headers)
-    assert (r.status_code, r.json()["detail"]) == (422, "agent_not_permitted")
-    assert _v1(client, headers, **({"model": agent} if agent else {})).status_code == 403
-    assert _close_code(client, token, **({"agent": agent} if agent else {})) == 4020
+    assert (r.status_code, r.json()["detail"]) == (422, why)
+    r = _v1(client, headers, **({"model": agent} if agent else {}))
+    assert (r.status_code, r.json()["reason"]) == (403, why)
+    assert _close_code(client, token, **({"agent": agent} if agent else {})) == code
 
 
 # --- nadie más ---
@@ -147,8 +148,9 @@ def test_someone_waiting_for_theirs_never_falls_to_the_house(client, db_engine, 
     mock_orchestrator.gateway_info.agents = (*ROSTER, "casa-sito")
     _own(db_engine, f"casa-{who}", world.ids[who], "pending")
     _change(db_engine, HomeRecord, "home", agent="main")
-    for agent in (None, "main", f"casa-{who}"):
+    for agent in (None, "main"):
         _refused(client, world[who], f"key-{who}", agent)
+    _refused(client, world[who], f"key-{who}", f"casa-{who}", "agent_not_ready", 4902)
     _change(db_engine, ClientRecord, who, default_agent="main")
     _refused(client, world[who], f"key-{who}", None)
     assert client.get("/conversations/agents", headers=world[who]).json() == {"agents": [], "default": None}

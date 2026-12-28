@@ -14,6 +14,7 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from fogar_gateway import access, paths
 from fogar_gateway._version import __version__
+from fogar_gateway.api.agent_routes import router as agent_router
 from fogar_gateway.api.announce_routes import router as announce_router
 from fogar_gateway.api.approval_routes import router as approval_router
 from fogar_gateway.api.auth_routes import router as auth_router
@@ -538,6 +539,7 @@ app.include_router(auth_router)  # HTTP /auth/* (M20)
 app.include_router(system_router)  # HTTP /system/* (5.0)
 app.include_router(config_router)  # HTTP /system/config/voice, /system/restart (dashboard voice settings)
 app.include_router(home_router)
+app.include_router(agent_router)  # HTTP /home/agents, /home/users/{id}/agent
 app.include_router(role_router)  # HTTP /home, /home/users, /home/devices (5.0)
 app.include_router(announce_router)  # HTTP /home/devices/{id}/say (#471)
 app.include_router(vocabulary_router)  # HTTP /me/vocabulary*, /homes/{id}/vocabulary* (G1)

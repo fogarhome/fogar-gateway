@@ -2,8 +2,8 @@
 
 Empieza vacía: nadie pierde nada al subir. Bajar quita la tabla y, con ella, todas las prohibiciones.
 
-Revision ID: 50a0e1f00016
-Revises: 50a0e1f00015
+Revision ID: 50a0e1f00017
+Revises: 50a0e1f00016
 Create Date: 2026-12-28
 """
 from typing import Sequence, Union
@@ -12,8 +12,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlmodel.sql.sqltypes import AutoString, UTCDateTime
 
-revision: str = '50a0e1f00016'
-down_revision: Union[str, None] = '50a0e1f00015'
+revision: str = '50a0e1f00017'
+down_revision: Union[str, None] = '50a0e1f00016'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

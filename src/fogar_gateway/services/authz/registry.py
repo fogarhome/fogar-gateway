@@ -102,6 +102,12 @@ _ALL: Final = (
     # El agente propio de una persona: con qué modelos puede ir y volver a intentarlo (o a cerrarlo).
     Action("home.users.agent.models", "manage", read_only=True),
     Action("home.users.agent.retry", "manage"),
+    Action("home.users.agent.create", "manage"),  # a quien ya existe
+    # Los agentes de OpenClaw: verlos todos; crear uno común y cambiar los que creó Fogar.
+    Action("home.agents.list", "manage", read_only=True),
+    Action("home.agents.create", "manage"),
+    Action("home.agents.update", "manage"),
+    Action("home.agents.retry", "manage"),
     Action("home.users.delete", "manage"),
     # Roles propios y ajustes de los de serie; asignar uno es `home.roles.assign`.
     Action("home.roles.read", "manage", read_only=True),

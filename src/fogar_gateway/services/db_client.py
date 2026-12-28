@@ -22,7 +22,7 @@ from fogar_gateway.models.schemas import Client, ClientConfig
 from fogar_gateway.services.auth import hash_key
 from fogar_gateway.services.authz.permissions import actions_of, scopes_of
 from fogar_gateway.services.notify_device import notify_client_for
-from fogar_gateway.services.personal_agents import foreign_and_waiting
+from fogar_gateway.services.personal_agents import foreign_and_waiting, not_ready
 from fogar_gateway.services.roles import custom_permissions, house_rules_of
 from fogar_gateway.services.scopes import OWNER, normalize_scopes, scope_cap
 
@@ -123,6 +123,7 @@ class DbClient:
             permissions = custom_permissions(session, membership)
             rules = house_rules_of(session, record.home_id, membership) if record is not None else None
             denied, waiting = foreign_and_waiting(session, record.user_id if record else None)
+            pending = not_ready(session, record.user_id if record else None)
 
         # Sin argumentos: el mensaje de la excepción no lleva ni el hash.
         if record is None:
@@ -131,6 +132,8 @@ class DbClient:
             raise ClientInactive()
 
         agents = effective_agents(record, membership)
+        # Lo que ve y administra no cambia mientras Fogar comprueba un agente; hablar con él, no puede.
+        seen = None if agents is None else frozenset(a for a in agents if a not in denied or a in pending)
         if agents is not None:
             agents = [a for a in agents if a not in denied]
         client = Client(
@@ -141,10 +144,13 @@ class DbClient:
             is_active=record.is_active,
             name=record.name,
             scopes=effective_scopes(record, membership, permissions),
-            agents=None if agents is None else frozenset(agents),
+            agents=seen,
             actions=None if permissions is None else actions_of(permissions),
             rules=rules,
         )
+        soon = pending if seen is None else pending & seen
+        if waiting and seen is not None:  # mientras espera al suyo, también los demás que tiene
+            soon |= seen - denied
         if waiting:  # su agente aún no está listo: no habla con ninguno, ni el del hogar (también un
             agents = []  # dueño). `Client.agents` no cambia: sigue administrando lo que administraba.
         # `include` explícito: ClientConfig es extra="allow" y no debe recibir id/client_key.
@@ -153,6 +159,7 @@ class DbClient:
             allowed_agents=agents,
             household_agent=household_agent,
             denied_agents=denied,
+            waiting_agents=soon,
         )
         # El agente fijado al aparato que su persona ya no puede usar no cuenta: le toca el de ella.
         if (
@@ -164,7 +171,9 @@ class DbClient:
         return client, config
 
 
-_CONFIG_COLUMNS = set(ClientConfig.model_fields) - {"allowed_agents", "household_agent", "denied_agents"}
+_CONFIG_COLUMNS = set(ClientConfig.model_fields) - {
+    "allowed_agents", "household_agent", "denied_agents", "waiting_agents"
+}
 
 
 def effective_scopes(
