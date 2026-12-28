@@ -145,7 +145,8 @@ def speaker_actions(
     aparato que originó el turno; sin persona (un aparato del hogar, o nadie: una tarea, un push), el
     rol Miembro tal como lo ajustó el hogar (`roles.household_actions`). `joined`: los aparatos de los
     mensajes que pueden haberse sumado a ese turno; vale lo que puedan todos a la vez. None = un rol de
-    serie sin ajustar: lo de siempre."""
+    serie sin ajustar: lo de siempre. Una persona desactivada o borrada no puede nada (sus tareas siguen
+    en OpenClaw)."""
     with Session(get_engine()) as s:
         def of(client_id: str | None) -> frozenset[str] | None:
             user_id = owner_user_id
@@ -154,6 +155,9 @@ def speaker_actions(
                 user_id = origin.user_id if origin is not None else None
             if user_id is None:
                 return household_actions(s, home_id)
+            user = s.get(UserRecord, user_id)
+            if user is None or not user.is_active:
+                return frozenset()
             return custom_actions(s, s.get(MembershipRecord, (user_id, home_id)))
 
         actions = of(origin_client_id)

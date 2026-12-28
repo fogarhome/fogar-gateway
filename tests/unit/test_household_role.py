@@ -171,3 +171,14 @@ async def test_a_household_message_joined_to_an_admin_turn_does_not_inherit_its_
     check, result = await _act(calls)
     assert check.decision == "deny" and not result.ok
     assert home.calls == []
+
+
+def test_a_deactivated_persons_tasks_can_do_nothing(adjusted):
+    """An OpenClaw task in the private conversation of someone deactivated (no turn behind it)."""
+    active = tools_store.speaker_actions("home", "u-mem", None)  # active: the Member role as adjusted
+    assert active and "ha.home.read" in active and "ha.entity.act" not in active
+    with Session(adjusted) as s:
+        s.get(UserRecord, "u-mem").is_active = False
+        s.commit()
+    assert tools_store.speaker_actions("home", "u-mem", None) == frozenset()
+    assert tools_store.speaker_actions("home", "gone", None) == frozenset()
