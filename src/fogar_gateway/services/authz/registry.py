@@ -146,6 +146,12 @@ NEVER: Final = frozenset(
     ["system.admin_token.use", "auth.login", "pairing.redeem", "pairing.burn", "ha.bridge.connect", "tools.call.manage"]
 )
 
+# Fijan o devuelven una credencial (una contraseña, la llave de un aparato): sobre la de otra persona,
+# solo la máquina (`authorize`, deny `others_credential`); una contraseña, ni la propia (se cambia con
+# la actual, `self.password.set`). `tests/unit/test_credential_actions.py`
+# vigila que no aparezca otra sin estar aquí.
+CREDENTIAL: Final = frozenset(["home.users.password.set", "home.devices.rotate_key"])
+
 HA_HOME_READ: Final = ACTIONS["ha.home.read"]
 HA_ENTITY_ACT: Final = ACTIONS["ha.entity.act"]
 HA_ENTITY_ACT_DELICATE: Final = ACTIONS["ha.entity.act.delicate"]

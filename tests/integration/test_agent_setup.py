@@ -383,7 +383,7 @@ def test_looking_at_the_settings_changes_nothing(client, oc):
         {"key": "tools.sessions.visibility", "current": "agent", "proposed": "self"},
         {"key": "tools.agentToAgent.enabled", "current": None, "proposed": False},
         {"key": "tools.elevated.enabled", "current": True, "proposed": False},
-    ], "applied": True}
+    ], "applied": True, "home": "not_isolated"}
     for body in ({}, {"confirm": False}):
         r = client.post(ISOLATION, headers=MACHINE, json=body)
         assert (r.status_code, r.json()["detail"]) == (409, {"code": "confirmation_required"})

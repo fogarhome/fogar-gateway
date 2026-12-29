@@ -2101,8 +2101,19 @@ conversation. "Reached" = the secret, the other session's row or the message got
   `enabled: false`.
 - The session settings do not bind a tool that reads the disk. An agent with a terminal or file
   access needs a sandbox, or none of those tools.
-- **How the gateway uses it:** it does not. It neither reads nor sets these settings; the README
-  tells the admin to.
+- **How the gateway uses it:** it shows and sets the three settings on request (`/system/orchestrator/isolation`),
+  and it serves the household conversation only while `config.get` shows `tools.sessions.visibility: "self"`
+  (`services/home_isolation.py`; `self` is stricter than `agent`, which already closed every row about another
+  agent). Unset counts as open; a configuration it cannot read stops the house too, unless an earlier read
+  said isolated or not (a failed read keeps that answer and reads again on the next turn), and no
+  `config.changed` came after the last good read. Two more cases count as
+  open, read in the code of 2026.12.5: with `tools.agentToAgent.enabled` not `false`, an agent's own
+  `agents.entries.<id>.tools.agentToAgent.send` (or the same in `agents.list`) lets `sessions_send` reach
+  other agents' sessions despite `self`; and a `self` saved but not applied yet (`configRevisionHash` ≠
+  `appliedConfigHash`, both present in 2026.12.5; `config.changed` fires when the file is committed, before
+  the reload) when the house was not isolated already: that only holds back the step to isolated, and an
+  isolated house whose saved file still says `self` stays served. It is read again 2 s later (one pending
+  read at a time).
 - **Not checked:** the `claude-cli` runtime (the run used OpenClaw's own), a sandboxed agent,
   `memory_search` with a working index (it returned nothing in every configuration) and the
   `openclaw` tool, still offered in the last column.

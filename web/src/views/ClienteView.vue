@@ -79,8 +79,11 @@ const dueno = computed(() => {
   return personas.value.find((u) => u.id === uid && u.role === 'owner') ?? null
 })
 const SOLO_DUENO = 'Es un aparato de un dueño: solo lo cambia él.'
+// Su llave es la de esa persona: no la recibe nadie más (se le quita o se desactiva, eso sí).
+const ajeno = computed(() => Boolean(cliente.value?.user_id) && cliente.value?.user_id !== session.user?.id)
 const NO_PUEDES: Record<string, string> = {
   owner_only: SOLO_DUENO,
+  others_credential: 'Es un aparato de otra persona: su clave no la recibe nadie más. Puedes desactivarlo o borrarlo.',
   beyond_you: 'Da acceso a agentes que tú no tienes: que lo cambie un dueño u otro administrador.',
   device_changed: 'Alguien acaba de cambiar este aparato. Mira cómo ha quedado y prueba otra vez.',
   agents_not_yours: 'Solo puedes dar agentes que tú tengas.',
@@ -343,7 +346,7 @@ frenarRecarga(() => rotando.value)
 
         <section v-if="!dueno" aria-labelledby="h-acceso" class="acceso">
           <h2 id="h-acceso" class="fg-h2">Acceso</h2>
-          <div class="accion">
+          <div v-if="!ajeno" class="accion">
             <div><b>Rotar la clave</b><p class="fg-meta">Crea una clave nueva y desconecta el aparato hasta que la use.</p></div>
             <div v-if="confirmar === 'rotar'" class="confirmar">
               <FgBoton variante="principal" :ocupado="trabajando" @click="rotar">Rotar ahora</FgBoton>

@@ -62,3 +62,9 @@ export function errorReason(e: unknown): string | null {
   const reason = e instanceof ApiError ? e.detail?.reason : null
   return typeof reason === 'string' ? reason : null
 }
+
+/** El `ha_code` de un 502 `ha_action_failed` (el código de Home Assistant, si tiene forma segura). */
+export function errorHaCode(e: unknown): string | null {
+  const code = e instanceof ApiError ? e.detail?.ha_code : null
+  return typeof code === 'string' ? code : null
+}

@@ -20,6 +20,7 @@ from fogar_gateway.services.authz import (
     device_actor,
     speaks_for_home,
 )
+from fogar_gateway.services.authz.model import speaker_role_of
 from fogar_gateway.services.channel import ChannelHub, ConversationChannel
 from fogar_gateway.services.conversations import Conversation, SessionConversation
 from fogar_gateway.services.db_client import db_client
@@ -800,7 +801,15 @@ class FogarBridge:
                         dictation_id = json_msg.get("dictation_id")  # optional (G2)
                         if not (isinstance(dictation_id, str) and DICTATION_ID.fullmatch(dictation_id)):
                             dictation_id = None  # anything but a well-formed id is ignored
-                        if not isinstance(raw_text, str) or not isinstance(interrupt, bool):
+                        # Quién habla en este aparato, según el aparato (§4): por mensaje, no por
+                        # sesión (por un socket hablan varios mandos). Si no es texto, inválido.
+                        raw_role = json_msg.get("speaker_role")
+                        try:
+                            speaker_role = speaker_role_of(raw_role, personal=self.client.user_id is not None)
+                            role_ok = raw_role is not None or "speaker_role" not in json_msg
+                        except ValueError:
+                            speaker_role, role_ok = None, False
+                        if not isinstance(raw_text, str) or not isinstance(interrupt, bool) or not role_ok:
                             await self._send_invalid_message()
                         else:
                             # G-r3-1: sin surrogates sueltos, que OpenClaw guardaría tal cual.
@@ -823,6 +832,7 @@ class FogarBridge:
                                     on_accepted=None if pairing is None else functools.partial(
                                         pairing.message_sent, self.client, text, dictation_id
                                     ),
+                                    speaker_role=speaker_role,
                                 )
 
                     elif json_msg.get("type") == "withdraw":

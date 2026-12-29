@@ -97,7 +97,7 @@ async def ping_ready(url: str) -> bool:
     if not url:
         return False
     try:
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(trust_env=False) as client:
             r = await client.get(f"http://{url}/ready", timeout=5.0)
             return r.is_success
     except Exception as e:  # noqa: BLE001 — sonda de salud: cualquier fallo es «no listo»

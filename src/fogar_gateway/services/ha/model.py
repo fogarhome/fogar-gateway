@@ -15,6 +15,23 @@ MAX_ALIASES = 10
 MAX_ALIAS_CHARS = 64
 # `config/entity_registry/get_entries` is asked in chunks, so no reply grows with the house.
 ALIASES_CHUNK = 200
+# Where people are, never shown to anyone but the machine (the panel copy) and never to the agent:
+# people, trackers and zones, and the phone/watch app and the location integrations (iCloud,
+# Life360, OwnTracks, GPSLogger, Traccar), whatever domain their entities have.
+PERSONAL_DOMAINS = frozenset({"person", "device_tracker", "zone"})
+PERSONAL_PLATFORMS = frozenset({
+    "mobile_app", "icloud", "life360", "owntracks", "gpslogger", "traccar",
+    # Distancia o habitación de una persona, y el trayecto desde su posición.
+    "proximity", "bermuda", "private_ble_device", "ibeacon", "mqtt_room",
+    "waze_travel_time", "google_travel_time", "here_travel_time",
+})
+
+
+def is_personal(entity: dict) -> bool:
+    """A public entity (`build_entity`) that says where a person is or comes from their phone."""
+    return entity.get("domain") in PERSONAL_DOMAINS or entity.get("platform") in PERSONAL_PLATFORMS
+
+
 # An integration domain (`mobile_app`, `hue`...): anything else is "unknown".
 _PLATFORM = re.compile(r"[a-z0-9_]{1,64}")
 

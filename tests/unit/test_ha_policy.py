@@ -278,11 +278,22 @@ UNKNOWN_ACTS = [
     ("input_boolean.modo", "turn_on"), ("button.timbre", "press"), ("input_button.x", "press"),
     ("cover.sin_clase", "open_cover"), ("cover.sin_clase", "set_cover_position"),
 ]
+# Un relé que HA enseña como otro dominio (`switch_as_x`) y una persiana `shutter` (puede ser un garaje).
+RELAY = {"platform": "switch_as_x"}
+SHUTTER = {"device_class": "shutter"}
+UNKNOWN_BY_LOOKS = [
+    ("light.porton", "turn_on", RELAY), ("light.porton", "toggle", RELAY), ("fan.x", "turn_on", RELAY),
+    ("lock.x", "lock", RELAY), ("cover.x", "close_cover", RELAY),
+    ("cover.garaje", "open_cover", SHUTTER), ("cover.garaje", "set_cover_position", SHUTTER),
+]
 
 
-@pytest.mark.parametrize(("entity_id", "action"), UNKNOWN_ACTS)
-def test_the_unknown_asks_until_marked_everyday(entity_id, action):
-    ent = _entity(entity_id)
+@pytest.mark.parametrize(
+    ("entity_id", "action", "extra"),
+    [*((e, a, {}) for e, a in UNKNOWN_ACTS), *UNKNOWN_BY_LOOKS],
+)
+def test_the_unknown_asks_until_marked_everyday(entity_id, action, extra):
+    ent = _entity(entity_id, **extra)
     for actor in ("machine", "admin"):
         assert _on(actor, ent, action, None) == Decision("confirm")
         assert _on(actor, ent, action, MARKED) == Decision("allow")
@@ -324,6 +335,9 @@ def test_what_was_everyday_stays_everyday():
         for setting in (None, MARKED):
             assert _on("limited", _entity(entity_id), action, setting) == Decision("allow")
     assert _on("limited", _entity("cover.x", device_class="blind"), "open_cover", None) == Decision("allow")
+    # Una persiana `shutter` se sigue cerrando y parando sin pedir nada.
+    for action in ("close_cover", "stop_cover"):
+        assert _on("limited", _entity("cover.x", **SHUTTER), action, None) == Decision("allow")
 
 
 def test_the_integration_own_switch_is_always_blocked():

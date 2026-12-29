@@ -18,6 +18,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictStr,
     StringConstraints,
     model_validator,
 )
@@ -423,6 +424,9 @@ class LoginRequest(BaseModel):
     # Sin la lista, `conversations:write`.
     scopes: Scopes | None = None
     installation_id: InstallationId | None = None
+    # La que elige si `password` la puso otra persona (403 `password_change_required` sin ella). Si no,
+    # no cuenta: un cliente que no la conoce entra como siempre.
+    new_password: Password | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -495,6 +499,8 @@ class ConversationCreate(BaseModel):
     agent: AgentName | None = None
     # 5.0 (#412): el primer mensaje, enviado nada más crearla (su `message_id` en la respuesta).
     message: Annotated[str, StringConstraints(min_length=1)] | None = None
+    # Quién dice ese primer mensaje en el aparato (como `speaker_role` de `MessageCreate`).
+    speaker_role: StrictStr | None = None
 
 
 class MessageCreate(BaseModel):
@@ -510,6 +516,9 @@ class MessageCreate(BaseModel):
     # gateway pairs it without guessing. Opaque; one that is not this person's or has expired
     # just pairs nothing.
     dictation_id: Annotated[str, StringConstraints(min_length=1, max_length=64)] | None = None
+    # Quién habla en el aparato, según el aparato (docs/client-protocol.md §4): "guest" | "member" |
+    # "admin"; un texto desconocido es "guest". Lo decide `authz.model.speaker_role_of`.
+    speaker_role: StrictStr | None = None
 
 
 class CancelTurn(BaseModel):

@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { createUser, deleteClient, deleteUser, getAgentModels, retryAgent, setUserPassword, updateUser } from '@/api/admin'
+import { createUser, deleteClient, deleteUser, getAgentModels, retryAgent, updateUser } from '@/api/admin'
 import { ApiError } from '@/api/http'
 import type { AgentExecution, AgentModels, ClientResponse, UserInput, UserRow } from '@/api/types'
 import { estadoPropio } from '@/lib/agentePropio'
 import { dondeEjecuta } from '@/lib/ejecucion'
 import { comoRol, diferencia, enumerar, intentar, puede, rolDe, type Yo } from '@/lib/roles'
+import { toast } from '@/lib/toasts'
 import { useSessionStore } from '@/stores/session'
 import AgentesPersona from './AgentesPersona.vue'
 import BarraGuardar from './BarraGuardar.vue'
@@ -27,6 +28,8 @@ const props = defineProps<{
   aparatos: ClientResponse[] | null
   /** Del id de un agente a su nombre. */
   nombrar: (id: string) => string
+  /** El hogar tiene (o puede tener) una tele: su mando no va con la cuenta de nadie. */
+  hayTele?: boolean
 }>()
 const sucio = defineModel<boolean>('sucio', { required: true })
 const emit = defineEmits<{ guardado: [id: string]; cambiado: []; borrada: []; descartar: []; rol: [id: string] }>()
@@ -44,7 +47,8 @@ const susAgentes = ref<string[] | null | undefined>(antes ? antes.allowed_agents
 const suAgente = ref<string | null>(antes?.agent ?? null)
 const ocupado = ref(false)
 // Al dar de alta: un agente nuevo, cerrado, que crea Fogar (lo recomendado), o de los que ya hay.
-const propio = ref(!antes)
+// Crear uno pide «Crear y cambiar agentes» (el gateway da 403 sin él).
+const propio = ref(!antes && props.yo.tiene('agents'))
 const nombreAgente = ref('')
 const pideNombre = ref(false) // el suyo ya existía en OpenClaw: que elija otro
 const modelos = ref<AgentModels>({ default: null, models: [] })
@@ -111,7 +115,7 @@ watch(
 const aviso = computed(() => {
   if (falta.value) return `Falta ${falta.value}.`
   const r = props.yo.rol(rol.value)
-  if (!antes) return `${nombre.value.trim()} entrará como «${r?.name}». Dile la contraseña en persona.`
+  if (!antes) return `${nombre.value.trim()} entrará como «${r?.name}». Dile la contraseña en persona: solo sirve para entrar la primera vez, y entonces elegirá la suya.`
   if (!cambiaRol.value) return 'Cambios sin guardar.'
   const como = diferencia(props.yo.rol(rolDe(antes))?.permissions ?? [], r?.permissions ?? [], props.yo.datos.permissions)
   return `${antes.display_name} pasa a «${r?.name}». ${como}`
@@ -135,12 +139,16 @@ async function guardar(): Promise<void> {
 }
 
 // Lo que se hace al momento, sin pasar por «Guardar».
-const nuevaClave = ref<string | null>(null)
-async function cambiarClave(): Promise<void> {
-  if (await intentar(ocupado, () => setUserPassword(antes!.id, nuevaClave.value!), 'Contraseña cambiada')) nuevaClave.value = null
-}
+const PENDIENTE = {
+  at_login: 'Elegirá su contraseña la próxima vez que entre',
+  from_device: 'Tiene que cambiar su contraseña desde un aparato donde ya entró',
+} as const
+const MANDO = 'El mando de la tele no va con su cuenta: si tenía uno, quítalo desde la tele.'
 async function activar(si: boolean): Promise<void> {
-  if (await intentar(ocupado, () => updateUser(antes!.id, { is_active: si }), si ? 'Ya puede entrar otra vez' : 'Ya no puede entrar')) emit('cambiado')
+  if (await intentar(ocupado, () => updateUser(antes!.id, { is_active: si }), si ? 'Ya puede entrar otra vez' : 'Ya no puede entrar')) {
+    if (!si && props.hayTele) toast('warn', 'Su mando de la tele sigue valiendo', MANDO)
+    emit('cambiado')
+  }
 }
 async function reintentar(): Promise<void> {
   if (await intentar(ocupado, () => retryAgent(antes!.id), 'En ello')) emit('cambiado')
@@ -160,7 +168,7 @@ async function confirmar(): Promise<void> {
     <div>
       <h2 class="nombre" tabindex="-1">{{ persona ? persona.display_name : 'Añadir una persona' }}</h2>
       <p v-if="persona" class="fg-meta">
-        Entra como «{{ persona.username }}»<template v-if="persona.effective_agent"> · la atiende «{{ nombrar(persona.effective_agent) }}»{{ persona.agent_shared ? ', compartido' : '' }}</template><template v-if="!persona.is_active"> · Desactivada, no puede entrar</template>
+        Entra como «{{ persona.username }}»<template v-if="persona.effective_agent"> · la atiende «{{ nombrar(persona.effective_agent) }}»{{ persona.agent_shared ? ', compartido' : '' }}</template><template v-if="!persona.is_active"> · Desactivada, no puede entrar</template><template v-if="persona.must_change_password"> · {{ PENDIENTE[persona.must_change_password] }}</template>
       </p>
       <p v-if="ejecucion" class="fg-meta" data-testid="ejecucion">Dónde ejecuta «{{ nombrar(ejecucion.agent) }}»: {{ dondeEjecuta(ejecucion).toLowerCase() }}</p>
     </div>
@@ -196,8 +204,10 @@ async function confirmar(): Promise<void> {
     </section>
     <fieldset v-else-if="!persona && rol !== 'owner'" class="agente">
       <legend>Agente</legend>
-      <label class="opcion"><input v-model="propio" type="radio" name="agente" :value="true" />Uno propio, sin terminal (recomendado)</label>
-      <label class="opcion"><input v-model="propio" type="radio" name="agente" :value="false" />Elegir entre los que hay</label>
+      <template v-if="yo.tiene('agents')">
+        <label class="opcion"><input v-model="propio" type="radio" name="agente" :value="true" />Uno propio, sin terminal (recomendado)</label>
+        <label class="opcion"><input v-model="propio" type="radio" name="agente" :value="false" />Elegir entre los que hay</label>
+      </template>
       <template v-if="propio">
         <p class="fg-meta">Fogar lo crea en OpenClaw solo para esta persona: busca en Internet y usa la casa y los aparatos, pero no ejecuta órdenes ni toca archivos.</p>
         <FgCampo v-if="pideNombre" v-model="nombreAgente" etiqueta="Nombre de su agente" pista="Letras sin acentos, cifras o guiones." />
@@ -244,20 +254,19 @@ async function confirmar(): Promise<void> {
 
       <section>
         <h3>Cuenta</h3>
-        <form v-if="nuevaClave !== null" class="clave" @submit.prevent="cambiarClave">
-          <FgCampo v-model="nuevaClave" etiqueta="Contraseña nueva" type="password" autocomplete="new-password" pista="8 caracteres o más. Los aparatos donde ya entró siguen dentro." />
-          <div class="fila">
-            <FgBoton tam="sm" @click="nuevaClave = null">Cancelar</FgBoton>
-            <FgBoton tam="sm" type="submit" :ocupado="ocupado" :disabled="nuevaClave.length < 8">Cambiarla</FgBoton>
-          </div>
-        </form>
-        <div v-else class="fila">
-          <FgBoton tam="sm" @click="nuevaClave = ''">Cambiar contraseña</FgBoton>
+        <div class="fila">
           <template v-if="yo.quita(persona)">
             <FgBoton tam="sm" :disabled="ocupado" @click="activar(!persona.is_active)">{{ persona.is_active ? 'Desactivar' : 'Activar' }}</FgBoton>
             <FgBoton tam="sm" :disabled="ocupado" @click="pide = {}">Borrar</FgBoton>
           </template>
         </div>
+        <p class="fg-meta" data-testid="su-clave">
+          <template v-if="soy">La tuya se cambia en «Mis dispositivos».</template>
+          <template v-else>
+            Su contraseña solo la elige {{ persona.display_name }}. Si la olvida, en el ordenador del gateway:
+            <code>fogar-gw users reset-password {{ persona.username }}</code>
+          </template>
+        </p>
       </section>
     </template>
 
@@ -268,6 +277,7 @@ async function confirmar(): Promise<void> {
     </FgConfirmar>
     <FgConfirmar v-else-if="pide" :titulo="`¿Borrar a ${antes?.display_name}?`" :aceptar="`Borrar a ${antes?.display_name}`" @aceptar="confirmar" @cancelar="pide = null">
       Se van su cuenta, sus aparatos y sus conversaciones privadas del gateway (en OpenClaw quedan hasta que limpies su agente). No se puede deshacer.
+      <template v-if="hayTele"><br />{{ MANDO }}</template>
     </FgConfirmar>
   </div>
 </template>

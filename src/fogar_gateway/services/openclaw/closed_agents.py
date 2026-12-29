@@ -8,7 +8,7 @@ import posixpath
 import re
 import secrets
 from fnmatch import fnmatchcase
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from fogar_gateway.core.session_key import AGENT_ID_PATTERN
 
@@ -102,6 +102,41 @@ def isolation(config: Any) -> list[dict[str, Any]]:
         {"key": f"tools.{block}.{key}", "current": _dict(tools.get(block)).get(key), "proposed": value}
         for block, values in _ISOLATION.items() for key, value in values.items()
     ]
+
+
+HomeIsolation = Literal["isolated", "not_isolated", "unknown"]
+# What `config.get` shows in full only to a client with one of these (`operator.read` alone does not get
+# `tools.sessions`): see docs/openclaw-protocol.md, "Creating an agent already closed".
+_FULL_VIEW: Final = frozenset({"operator.write", "operator.admin"})
+
+
+def home_isolation(config: Any, scopes: list[str] | None) -> HomeIsolation:
+    """Whether the household conversation may be served: no agent reads or writes another conversation
+    (`sessions_*`). `tools.sessions.visibility: "self"` closes that on its own (`agent` already closes
+    other agents; `self` also the other people of a shared one), except that with `agentToAgent` on an
+    agent's own `tools.agentToAgent.send` list lets it send to other agents' sessions anyway (seen in
+    2026.12.5); `agentToAgent` and `elevated` are proposed but do not stop the house otherwise. Unset
+    counts as open (OpenClaw's default) only when the gateway would see it; otherwise, or with no
+    configuration at all, nobody knows. What is saved: `HomeIsolationGuard` weighs whether it is applied."""
+    if not isinstance(config, dict):
+        return "unknown"
+    tools = _dict(config.get("tools"))
+    value = _dict(tools.get("sessions")).get("visibility")
+    if value == "self":
+        return "not_isolated" if _sends_to_others(config) else "isolated"
+    if value is None and not _FULL_VIEW & set(scopes or ()):
+        return "unknown"
+    return "not_isolated"
+
+
+def _sends_to_others(config: dict) -> bool:
+    """`agentToAgent` not off and some agent (in `agents.entries` or `agents.list`) with a `send` list."""
+    if _dict(_dict(config.get("tools")).get("agentToAgent")).get("enabled") is False:
+        return False
+    agents = _dict(config.get("agents"))
+    listed = agents.get("list")
+    found = [*_dict(agents.get("entries")).values(), *(listed if isinstance(listed, list) else [])]
+    return any(_dict(_dict(_dict(e).get("tools")).get("agentToAgent")).get("send") for e in found)
 
 
 def _patch(change: dict, base_hash: str, replace: list[str] | None = None) -> dict[str, Any]:

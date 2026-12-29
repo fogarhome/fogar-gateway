@@ -9,9 +9,11 @@ máquina o el aparato personal de un dueño o administrador que lo pidió).
   PATCH  /home                        — los cambia (aviso: cualquier aparato activo del hogar; si
                                         no, 422 `invalid_notify_device`)
   GET    /home/users                  — personas, con el rol y el agente de cada una
-  POST   /home/users                  — alta con contraseña y con sus agentes (obligatorio decirlo)
+  POST   /home/users                  — alta con contraseña provisional (la persona elige la suya al
+                                        entrar) y con sus agentes (obligatorio decirlo)
   PATCH  /home/users/{id}             — nombre, rol, agente, agentes permitidos, activo
-  PUT    /home/users/{id}/password    — contraseña nueva (la recuperación de la CLI)
+  PUT    /home/users/{id}/password    — contraseña provisional, solo la máquina (la recuperación de la
+                                        CLI); nadie más, ni sobre la suya (403 `others_credential`)
   DELETE /home/users/{id}             — borra a la persona, sus aparatos y sus conversaciones
   …      /home/roles                  — los roles (`api/role_routes.py`)
   GET    /home/devices[/{id}]         — aparatos (sin la clave: su huella `key_fp`), con sus scopes
@@ -21,7 +23,8 @@ máquina o el aparato personal de un dueño o administrador que lo pidió).
                                         `home:control`, más `homeassistant:bridge` si es de
                                         tipo `ha`; a uno personal solo se le quitan)
   DELETE /home/devices/{id}           — lo retira (no lo borra) y corta sus sesiones (4200)
-  POST   /home/devices/{id}/rotate-key — clave nueva
+  POST   /home/devices/{id}/rotate-key — clave nueva; la de un aparato de otra persona, solo la máquina
+                                        (403 `others_credential`)
 
 Cada persona sale con su `effective_agent` (el suyo, el de lo común, `DEFAULT_AGENT`, el de
 OpenClaw o `main`) y `agent_shared`: la atiende el mismo agente que a otra, así que su memoria es
@@ -33,6 +36,9 @@ Reglas:
 - **Un administrador no toca a un dueño** ni da el rol de dueño (403 `owner_only`): solo un dueño o
   la máquina. Así un administrador no puede quedarse con el hogar. Tampoco sus dispositivos
   personales: ni editarlos, ni retirarlos, ni rotar su clave.
+- **La contraseña y las llaves de una persona son suyas** (403 `others_credential`): nadie más las fija
+  ni las recibe, tampoco un dueño; solo la máquina (`fogar-gw users reset-password`). La propia
+  contraseña se cambia con la actual (`PUT /auth/me/password`). Quitar o desactivar su aparato, sí.
 - **Nadie toca a quien puede algo que él no** (403 `beyond_you`), ni a la persona ni a sus aparatos ni a
   uno del hogar; solo un dueño quita a un administrador, y nadie cambia su propio rol (403 `own_role`).
 - **Agentes** (`allowed_agents`): nadie da los que no tiene (403 `agents_not_yours`) ni cambia su
@@ -59,7 +65,7 @@ from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
-from fogar_gateway.api import dictation_routes, system_routes, tools_routes
+from fogar_gateway.api import dictation_routes, openai_routes, system_routes, tools_routes
 from fogar_gateway.api.deps import (
     check,
     current_actor,
@@ -186,6 +192,7 @@ class UserResponse(BaseModel):
     effective_agent: str | None = None  # solo en la lista
     agent_shared: bool | None = None  # solo en la lista
     own_agent: OwnAgentState | None = None  # el que Fogar creó para esta persona
+    must_change_password: str | None = None  # `at_login` | `from_device`: aún no ha elegido la suya
 
 
 def _agents_of(m: MembershipRecord) -> list[str] | None:
@@ -335,6 +342,7 @@ def _view(session: Session, user: UserRecord, m: MembershipRecord) -> UserRespon
     return UserResponse(
         id=user.id, username=user.username, display_name=user.display_name, role=m.role,
         role_id=m.role_id, agent=m.agent, allowed_agents=_agents_of(m), is_active=user.is_active, created_at=user.created_at,
+        must_change_password=user.must_change_password,
         own_agent=None if own is None else OwnAgentState(
             id=own.agent_id, state=own.state, reason=own.reason, model=own.model),
     )
@@ -451,6 +459,8 @@ async def create_user(
     (`services/agent_setup.py`) y hasta que esté `ready` no puede hablar."""
     if body.own_agent is None:
         return await asyncio.to_thread(_create, body, actor)
+    # Antes de preguntar a OpenClaw: sin el permiso, ni saber qué nombres o modelos tiene.
+    await asyncio.to_thread(_may_create_agent, body, actor)
     agent_id = (body.own_agent.id or id_for(body.username)).lower()
     setup = request.app.state.agent_setup
     try:
@@ -464,11 +474,18 @@ async def create_user(
     return view
 
 
+def _may_create_agent(body: UserCreate, actor: Actor) -> None:
+    """Crear un agente en OpenClaw al dar de alta pide lo mismo que dárselo a quien ya existe."""
+    check(actor, ACTIONS["home.users.agent.create"], Resource("person", None, owner=body.role == OWNER))
+
+
 def _create(body: UserCreate, actor: Actor, own: str | None = None, free: bool = False) -> UserResponse:
     # Dar el rol de dueño: solo un dueño o la máquina (`owner_required`, 403 `owner_only`).
     decision = check(
         actor, ACTIONS["home.users.create"], Resource("person", None, owner=body.role == OWNER)
     )
+    if own is not None:
+        _may_create_agent(body, actor)
     agent, allowed = (own, [own]) if own is not None else (body.agent, body.allowed_agents)
     _check_person_agents(body.role, agent, allowed)
     if own is None and more_agents(actor, allowed):
@@ -482,7 +499,8 @@ def _create(body: UserCreate, actor: Actor, own: str | None = None, free: bool =
         if own is None:
             _not_someone_elses(session, None, agent, *(allowed or ()))
         user = UserRecord(
-            username=body.username, display_name=body.display_name, password_hash=password_hash
+            username=body.username, display_name=body.display_name, password_hash=password_hash,
+            must_change_password="at_login",  # la pone quien la da de alta: ella elige la suya al entrar
         )
         session.add(user)
         try:
@@ -543,10 +561,12 @@ def _same_role(session: Session, role: str, role_id: str | None, given: frozense
 
 def _update(
     user_id: str, body: UserUpdate, actor: Actor
-) -> tuple[UserResponse, list[str], bool]:
-    """La vista y los aparatos a cortar: todo lo vivo si se desactiva a la persona; solo `/events`
-    y `/home/ha/stream` (que se rehacen con los permisos de ahora) si cambia su rol o sus agentes
-    (una sesión abierta con un agente que pierde la cierra su revalidación, 4020)."""
+) -> tuple[UserResponse, list[str], bool, list[str]]:
+    """La vista, los aparatos a cortar y los que se retiran: todo lo vivo si se desactiva a la persona
+    (y sus aparatos personales se retiran, también al reactivarla, por si se desactivó antes de que
+    esto existiera: sus llaves de antes no vuelven a valer);
+    solo `/events` y `/home/ha/stream` (que se rehacen con los permisos de ahora) si cambia su rol o
+    sus agentes (una sesión abierta con un agente que pierde la cierra su revalidación, 4020)."""
     patch = body.model_dump(exclude_unset=True)
     if any(v is None for k, v in patch.items() if k not in ("agent", "allowed_agents", "role_id")):
         raise HTTPException(status_code=422, detail="null_not_allowed")
@@ -583,6 +603,7 @@ def _update(
             _keep_an_owner(session, user, m)
         if "display_name" in patch:
             user.display_name = patch["display_name"]
+        revived = patch.get("is_active") is True and not user.is_active
         if "is_active" in patch:
             user.is_active = patch["is_active"]
         # Un dueño los tenía todos: al dejar de serlo se eligen, como al dar de alta.
@@ -612,15 +633,28 @@ def _update(
             _check_person_agents(m.role, m.agent, _agents_of(m))
         if {"agent", "allowed_agents"} & set(patch) or role_changed:
             _only_its_own(session, m)
+        deactivated = patch.get("is_active") is False
+        retired = _retire_devices_of(session, user_id) if deactivated or revived else []
         session.add(user)
         session.add(m)
         add_audit(session, actor, decision, resource_type="person", resource_id=user_id, detail=delta)
         session.commit()
         session.refresh(user)
         session.refresh(m)
-        deactivated = patch.get("is_active") is False
         cut = _device_ids(session, user_id) if deactivated or role_changed or agents_changed else []
-        return _view(session, user, m), cut, deactivated
+        return _view(session, user, m), cut, deactivated, retired
+
+
+def _retire_devices_of(session: Session, user_id: str) -> list[str]:
+    """Retira, en la transacción de quien llama, los aparatos personales sin retirar de la persona. Como
+    al cerrar sesión (`keep`): conservan su sitio de avisos y sus herramientas, que vuelven si la
+    persona entra otra vez desde la misma instalación."""
+    recs = session.exec(select(ClientRecord).where(
+        ClientRecord.user_id == user_id, ClientRecord.retired_at.is_(None),  # type: ignore[union-attr]
+    )).all()
+    for rec in recs:
+        retire_client(session, rec, keep=True, commit=False)
+    return [rec.id for rec in recs]
 
 
 @router.patch(
@@ -629,9 +663,12 @@ def _update(
 async def update_user(
     user_id: str, body: UserUpdate, request: Request, actor: Actor = Depends(current_actor)
 ) -> UserResponse:
-    view, cut, deactivated = await asyncio.to_thread(_update, user_id, body, actor)
+    view, cut, deactivated, retired = await asyncio.to_thread(_update, user_id, body, actor)
     for device_id in cut:
-        (close_client_sessions if deactivated else close_client_events)(request.app, device_id)
+        if device_id not in retired:
+            (close_client_sessions if deactivated else close_client_events)(request.app, device_id)
+    for device_id in retired:
+        device_retired(request.app, device_id, personal=True, keep=True)
     if deactivated:
         forget_dictations(request.app, user_id=user_id)
     return view
@@ -642,9 +679,11 @@ async def update_user(
     dependencies=[gate("home.users.password.set")],
 )
 def set_password(
-    user_id: str, body: PasswordSet, actor: Actor = Depends(current_actor)
+    user_id: str, body: PasswordSet, request: Request, actor: Actor = Depends(current_actor)
 ) -> None:
-    """Las sesiones abiertas siguen: un dispositivo se retira aparte (`/auth/devices`)."""
+    """La recuperación, solo la máquina: una provisional y el freno de intentos a cero. Las sesiones
+    abiertas siguen hasta que la persona elija la suya (`/auth/login` o `PUT /auth/me/password`): entonces
+    se cierran las demás."""
     password_hash = hash_password(body.password)
     with Session(get_engine()) as session:
         user, m = _get(session, user_id)
@@ -655,9 +694,13 @@ def set_password(
         )
         _lock_person(session, user_id, seen)
         user.password_hash = password_hash
+        # Solo la pone la máquina (`others_credential`): provisional, la persona elige la suya.
+        user.must_change_password = "at_login"
+        user.failed_logins, user.login_blocked_until = 0, None
         session.add(user)
         add_audit(session, actor, decision, resource_type="person", resource_id=user_id)
         session.commit()
+        request.app.state.login_limiter.succeeded(f"user:{user.username}")
 
 
 def _delete(user_id: str, actor: Actor) -> tuple[list[str], list[str]]:
@@ -854,7 +897,7 @@ def _get_device_for(
     rec = _get_or_404(session, client_id)
     seen = _device_reach(session, client_id)
     decision = check(actor, ACTIONS[action_id], Resource(
-        "device", client_id, owner=seen.role == OWNER, beyond=beyond(actor, seen)
+        "device", client_id, owner=seen.role == OWNER, beyond=beyond(actor, seen), person=rec.user_id
     ))
     return rec, decision, seen
 
@@ -1208,7 +1251,12 @@ def _check_profile_people(
     session: Session, actor: Actor, action_id: str, client_id: str, profile_id: str, user_id: str | None = None
 ) -> Callable[[Session], None]:
     """403 `beyond_you` si la persona que recibe el perfil, o la que lo tiene, puede algo que quien lo pide
-    no. Devuelve el cerrojo (409 `user_changed`) para la transacción del cambio."""
+    no, y `owner_required` si el perfil ya es de otra persona (quitárselo o dárselo a otro es solo de un
+    dueño o la máquina: sus datos en el aparato son de ella). Devuelve el cerrojo (409 `user_changed`)
+    para la transacción del cambio."""
+    profile = session.get(DeviceProfileRecord, (client_id, profile_id))
+    holder = profile.user_id if profile is not None else None
+
     def reaches(s: Session) -> dict[str, Reach]:
         profile = s.get(DeviceProfileRecord, (client_id, profile_id))
         ids = (profile.user_id if profile is not None else None, user_id)
@@ -1217,8 +1265,10 @@ def _check_profile_people(
 
     seen = reaches(session)
     for uid, reach in seen.items():
+        # El perfil de un dueño no es su cuenta; el de otra persona, sí es suyo.
+        theirs = uid == holder and uid != actor.user_id and uid != user_id
         check(actor, ACTIONS[action_id], Resource(
-            "person", uid, owner=False, beyond=beyond(actor, reach)  # el perfil de un dueño no es su cuenta
+            "person", uid, owner=theirs, beyond=beyond(actor, reach)
         ))
     return lambda s: _lock_if_same(s, seen, lambda: reaches(s), "user_changed")
 
@@ -1344,6 +1394,7 @@ def retire_client(
     on_retire: Callable[[Session], None] | None = None,
     *,
     keep: bool = False,
+    commit: bool = True,
 ) -> None:
     """Retirar, no borrar (M20): sus conversaciones conservan hogar y dispositivo. La clave pasa
     a un valor que nadie conoce y deja de ser dispositivo de avisos donde estuviera elegido
@@ -1353,7 +1404,8 @@ def retire_client(
     Conserva su `installation_id`: si vuelve a entrar o a emparejarse, es el mismo aparato. Menos el
     personal que un admin desactivó: su persona no lo reactiva retirándolo y entrando otra vez.
     `keep`: el aparato cierra su propia sesión. Conserva además dónde estaba elegido para los avisos
-    y las herramientas que un admin le desactivó; en cualquier otro retiro se borran."""
+    y las herramientas que un admin le desactivó; en cualquier otro retiro se borran. `commit=False`:
+    va en la transacción de quien llama (varios a la vez, todo o nada)."""
     if not keep:
         clear_notify_device(session, rec.id)
         tools_store.forget_device(session, rec.id)  # sus familias del hogar quedan vacantes
@@ -1369,15 +1421,17 @@ def retire_client(
     session.add(rec)
     if on_retire is not None:
         on_retire(session)
-    session.commit()
+    if commit:
+        session.commit()
 
 
 def close_client_sessions(app: FastAPI, client_id: str) -> None:
     """Cierra ya (4200) las sesiones vivas de un cliente, sin esperar a la revalidación, y su
-    `/events` (también el que sigue vivo sin conexión para reanudar, #412) y su dictado."""
+    `/events` (también el que sigue vivo sin conexión para reanudar, #412), su dictado y sus /v1."""
     for bridge in app.state.client_registry.for_client(client_id):
         bridge.revoke()
     dictation_routes.revoke(client_id)
+    openai_routes.revoke(client_id)  # sus /v1 en curso
     forget_dictations(app, device_id=client_id)
     close_client_events(app, client_id)
     tools_routes.drop_device(app, client_id)  # #480: retirado o con otra clave, sin gracia
@@ -1430,10 +1484,22 @@ async def close_person_events(app: FastAPI, user_id: str | None) -> None:
         close_client_events(app, device_id)
 
 
+def _only_an_owner_if_it_holds_others(session: Session, client_id: str, actor: Actor, action: str) -> None:
+    """Un aparato con el perfil enlazado de otra persona: retirarlo o quedarse con su llave, solo un dueño
+    o la máquina (con la llave se reciben las llamadas de herramientas de sus conversaciones)."""
+    holders = set(session.exec(select(DeviceProfileRecord.user_id).where(
+        DeviceProfileRecord.client_id == client_id, col(DeviceProfileRecord.user_id).is_not(None)
+    )).all())
+    for uid in holders - {actor.user_id}:
+        check(actor, ACTIONS[action], Resource("person", uid, owner=True))
+
+
 def _retire_client_record(client_id: str, actor: Actor) -> bool:
     """Retira el aparato; True si era el de una persona."""
     with Session(get_engine()) as session:
         rec, decision, seen = _get_device_for(session, client_id, actor, "home.devices.delete")
+        # Retirarlo borra sus perfiles y, al volver a emparejarlo, el de otra persona saldría libre.
+        _only_an_owner_if_it_holds_others(session, client_id, actor, "home.devices.delete")
         _lock_device(session, client_id, seen)
         personal = rec.user_id is not None
         retire_client(
@@ -1465,6 +1531,8 @@ def rotate_client_key(
     actor: Actor = Depends(current_actor),
 ) -> ClientWithKey:
     rec, decision, seen = _get_device_for(session, client_id, actor, "home.devices.rotate_key")
+    # La pregunta es «¿es dueño?»: con `rotate_key`, de CREDENTIAL, ni un dueño pasaría sobre otra persona.
+    _only_an_owner_if_it_holds_others(session, client_id, actor, "home.devices.update")
     _lock_device(session, client_id, seen)
     for _ in range(_ROTATE_KEY_ATTEMPTS):
         key = new_key()

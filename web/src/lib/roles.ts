@@ -44,6 +44,7 @@ export const MOTIVOS: Record<string, string> = {
   ha_unavailable: 'Home Assistant no está disponible ahora.',
   entity_not_found: 'Ese aparato ya no está en Home Assistant.',
   too_many_roles: 'Hay demasiados roles: borra alguno que no uses.',
+  others_credential: 'La contraseña y las claves de cada persona solo las elige ella.',
 }
 export const motivoDe = (e: unknown) => (e instanceof ApiError ? MOTIVOS[e.message] : undefined)
 const motivo = (e: unknown) => motivoDe(e) ?? 'Prueba otra vez.'

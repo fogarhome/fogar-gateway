@@ -7,7 +7,7 @@ from starlette.testclient import TestClient
 
 from fogar_gateway.db.models import ClientRecord, HomeRecord, MembershipRecord
 from fogar_gateway.main import app
-from tests.integration.conftest import _configure_app_mocks
+from tests.integration.conftest import _configure_app_mocks, chose_her_own
 
 PW = "contraseña larga"
 
@@ -28,6 +28,7 @@ def people(http, admin_headers):
         r = http.post("/home/users", json=body, headers=admin_headers)
         assert r.status_code == 201, r.text
         ids[username] = r.json()["id"]
+        chose_her_own(ids[username])
     return ids
 
 

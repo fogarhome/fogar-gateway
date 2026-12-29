@@ -16,7 +16,8 @@ from sqlmodel import Session, SQLModel, create_engine
 from starlette.testclient import TestClient
 
 from fogar_gateway.core.config import settings
-from fogar_gateway.db.models import ClientRecord
+from fogar_gateway.db.database import get_engine
+from fogar_gateway.db.models import ClientRecord, UserRecord
 from fogar_gateway.main import app
 from fogar_gateway.services.auth import hash_key
 from fogar_gateway.services.openclaw.client import OrchestratorRequestError
@@ -79,6 +80,14 @@ def default_conversation_key(db_engine, agent: str, client_id: str = CLIENT_ID) 
             )
         ).one()
         return record.session_key
+
+
+def chose_her_own(user_id: str) -> None:
+    """Como si la persona ya hubiera elegido su contraseña: la que pone otro sirve solo para
+    entrar la primera vez y elegir la suya (eso se prueba en test_own_password.py)."""
+    with Session(get_engine()) as s:
+        s.get(UserRecord, user_id).must_change_password = None
+        s.commit()
 
 
 @pytest.fixture()
@@ -150,6 +159,11 @@ def _make_default_gateway_info() -> GatewayInfo:
     )
 
 
+# `config.get` de un OpenClaw aislado, como debe estar para atender la conversación del hogar
+# (services/home_isolation.py): lo contestan los OpenClaw falsos de los tests que hablan en ella.
+ISOLATED_CONFIG = {"config": {"tools": {"sessions": {"visibility": "self"}}}, "hash": "h0"}
+
+
 def make_mock_orchestrator(tokens: list[str] = None) -> OrchestratorProtocol:
     """Creates a mock orchestrator that yields the given tokens then status:done."""
     if tokens is None:
@@ -168,6 +182,8 @@ def make_mock_orchestrator(tokens: list[str] = None) -> OrchestratorProtocol:
     async def _request(method, *args, **kwargs):
         if method.startswith("fogar."):  # el enlace con el plugin (#480): sin conexión, sin ruido
             raise OrchestratorRequestError("orchestrator_unavailable")
+        if method == "config.get":
+            return ISOLATED_CONFIG
         return {"sessions": [], "hasMore": False}
 
     mock.request = AsyncMock(side_effect=_request)

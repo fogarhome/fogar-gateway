@@ -197,6 +197,17 @@ export function actionError(code: string): string {
   return propio(ERRORES, code) ?? 'No se ha podido hacer. Prueba otra vez.'
 }
 
+/**
+ * Una orden que Home Assistant rechazó (`ha_action_failed`). Con `ha_code: not_allowed` la integración Fogar
+ * no la deja pasar: lo normal es que no esté expuesta a Assist, pero también da ese código a una acción que
+ * aún no admite.
+ */
+export function haRejection(haCode: string | null): string {
+  return haCode === 'not_allowed'
+    ? 'Home Assistant no deja hacerlo desde Fogar. Comprueba que está expuesta a Assist (en Home Assistant: Ajustes → Asistentes de voz → Exponer); si lo está, su integración aún no admite esta acción.'
+    : actionError('ha_action_failed')
+}
+
 const ACCIONES: Record<string, string> = {
   turn_on: 'Encender',
   turn_off: 'Apagar',

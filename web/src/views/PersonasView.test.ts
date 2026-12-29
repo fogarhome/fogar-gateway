@@ -11,7 +11,6 @@ vi.mock('@/api/admin', () => ({
   createUser: vi.fn(),
   deleteUser: vi.fn(),
   updateUser: vi.fn(),
-  setUserPassword: vi.fn(),
   listUsers: vi.fn(),
   listRoles: vi.fn(),
   createRole: vi.fn(),
@@ -248,7 +247,7 @@ describe('Personas: cada persona', () => {
 
   it('el alta dice qué falta, obliga a elegir agentes y crea con el rol elegido', async () => {
     admin.createUser.mockResolvedValue(user('u3', 'Joan'))
-    const el = await mount()
+    const el = await mount('owner', [...TODO, 'agents'])
     await pulsar(el, 'Añadir una persona')
     expect(boton(el, 'Añadir').disabled).toBe(true)
     await escribir(campo(el, 'Nombre'), 'Joan')
@@ -267,7 +266,7 @@ describe('Personas: cada persona', () => {
 
   it('sin la lista de agentes no se puede limitar a nadie', async () => {
     admin.getConversationAgents.mockRejectedValue(new Error('caído'))
-    const el = await mount()
+    const el = await mount('owner', [...TODO, 'agents'])
     await pulsar(el, 'Añadir una persona')
     await marcar(opcion(el, 'Elegir entre los que hay'))
     expect(opcion(el, 'Solo estos').disabled).toBe(true)
@@ -277,11 +276,12 @@ describe('Personas: cada persona', () => {
   it('contraseña, aparatos y borrar', async () => {
     const el = await mount()
     await abrir(el, 'Ana')
-    await pulsar(el, 'Cambiar contraseña')
-    expect(boton(el, 'Cambiarla').disabled).toBe(true)
-    await escribir(campo(el, 'Contraseña nueva'), 'otra contraseña')
-    await pulsar(el, 'Cambiarla')
-    expect(admin.setUserPassword).toHaveBeenCalledWith('u1', 'otra contraseña')
+    // La de otra persona no la pone nadie: solo se dice cómo se recupera, en la máquina.
+    expect(boton(el, 'Cambiar contraseña')).toBeUndefined()
+    expect(el.querySelector('[data-testid=su-clave]')?.textContent).toContain('fogar-gw users reset-password u1')
+    await abrir(el, 'Yo')
+    expect(el.querySelector('[data-testid=su-clave]')?.textContent).toContain('Mis dispositivos')
+    await abrir(el, 'Ana')
     await pulsar(el, 'Quitar')
     expect(admin.deleteClient).not.toHaveBeenCalled()
     el.querySelector<HTMLButtonElement>('[data-testid=aceptar]')!.click()
@@ -311,7 +311,7 @@ describe('Personas: cada persona', () => {
     await abrir(el, 'Joan')
     expect(rolDe(el)).toBeNull()
     expect(boton(el, 'Borrar')).toBeUndefined()
-    expect(boton(el, 'Cambiar contraseña')).toBeDefined()
+    expect(boton(el, 'Cambiar contraseña')).toBeUndefined()
   })
 
   it('quien no puede con roles añade miembros y no los toca', async () => {
@@ -322,6 +322,30 @@ describe('Personas: cada persona', () => {
     await abrir(el, 'Miembro')
     expect(permiso(el, 'chat').disabled).toBe(true)
     expect(boton(el, 'Hacer una copia')).toBeUndefined()
+  })
+})
+
+describe('Personas: el mando de la tele', () => {
+  it('con una tele en casa, desactivar o borrar a alguien avisa de que su mando sigue valiendo', async () => {
+    admin.listClients.mockResolvedValue([client('tv', 'Tele', { client_type: 'screen' }), client('m1', 'Móvil', { user_id: 'u1' })])
+    admin.updateUser.mockResolvedValue(user('u1', 'Ana', { is_active: false }))
+    const el = await mount()
+    await abrir(el, 'Ana')
+    await pulsar(el, 'Desactivar')
+    expect(toast).toHaveBeenCalledWith('warn', 'Su mando de la tele sigue valiendo', expect.stringContaining('quítalo desde la tele'))
+    await pulsar(el, 'Borrar')
+    expect(document.body.textContent).toContain('quítalo desde la tele')
+  })
+
+  it('sin tele no dice nada del mando', async () => {
+    admin.listClients.mockResolvedValue([client('m1', 'Móvil', { user_id: 'u1', client_type: 'screen' })])
+    admin.updateUser.mockResolvedValue(user('u1', 'Ana', { is_active: false }))
+    const el = await mount()
+    await abrir(el, 'Ana')
+    await pulsar(el, 'Desactivar')
+    expect(toast).not.toHaveBeenCalledWith('warn', expect.anything(), expect.anything())
+    await pulsar(el, 'Borrar')
+    expect(document.body.textContent).not.toContain('quítalo desde la tele')
   })
 })
 
@@ -414,9 +438,16 @@ describe('Personas: el agente propio', () => {
     user('u1', 'Joan', { agent: 'joan', allowed_agents: ['joan'], own_agent: { id: 'joan', state, reason, model: null } })
   const suyo = (el: Element) => el.querySelector('[data-testid=agente-propio]')!
 
+  it('sin «Crear y cambiar agentes» no se ofrece: se elige entre los que hay', async () => {
+    const el = await mount()
+    await pulsar(el, 'Añadir una persona')
+    expect(el.textContent).not.toContain('Uno propio, sin terminal')
+    expect(el.querySelector('[data-testid=modelo]')).toBeNull()
+  })
+
   it('es lo que se ofrece al dar de alta; si el nombre ya existe, pide otro', async () => {
     admin.createUser.mockRejectedValueOnce(new ApiError('conflict', 409, 'agent_name_taken'))
-    const el = await mount()
+    const el = await mount('owner', [...TODO, 'agents'])
     await pulsar(el, 'Añadir una persona')
     await escribir(campo(el, 'Nombre'), 'Joan')
     await escribir(campo(el, 'Usuario'), 'joan')

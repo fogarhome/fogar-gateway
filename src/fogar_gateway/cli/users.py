@@ -1,7 +1,8 @@
 """`fogar-gw users …`: las personas del hogar, por la API /home/users (M20).
 
-Con el `ADMIN_TOKEN` de la máquina: es también la recuperación (`reset-password`) cuando el
-dueño pierde la contraseña. Las contraseñas se piden ocultas o se leen de stdin, nunca como
+Con el `ADMIN_TOKEN` de la máquina: es también la recuperación (`reset-password`) cuando alguien
+pierde la contraseña, la única forma de poner la de otra persona. La que pone es provisional: al
+entrar, la persona elige la suya. Las contraseñas se piden ocultas o se leen de stdin, nunca como
 argumento (no acaban en el historial de la shell).
 """
 
@@ -24,7 +25,10 @@ COLUMNS = [
     ("AGENTE", "agent_text"),
     ("PUEDE USAR", "allowed_text"),
     ("ACTIVO", "is_active"),
+    ("CONTRASEÑA", "password_text"),
 ]
+# Quien aún no ha elegido la suya (`must_change_password`): la puso otra persona.
+PASSWORD_TEXT = {None: "suya", "at_login": "provisional", "from_device": "cambiarla en un aparato"}
 
 SHARED_NOTE = ("* comparte agente con otra persona: su memoria es común aunque las conversaciones "
                "sean privadas.")
@@ -103,7 +107,8 @@ def list_(ctx: click.Context) -> None:
     out.table(COLUMNS, [
         {**r, "role_name": r.get("role_name") or ROLE_NAMES.get(r["role"], r["role"]),
          "agent_text": f"{r.get('effective_agent') or '?'}{' *' if r.get('agent_shared') else ''}",
-         "allowed_text": _allowed_text(r.get("allowed_agents"))}
+         "allowed_text": _allowed_text(r.get("allowed_agents")),
+         "password_text": PASSWORD_TEXT.get(r.get("must_change_password"), "?")}
         for r in rows
     ])
     if any(r.get("agent_shared") for r in rows):
@@ -147,7 +152,8 @@ def add(ctx: click.Context, username: str, display_name: str | None, role: str,
         out.json(data)
     else:
         out.message(f"«{data['username']}» dado de alta como {ROLE_NAMES.get(role, role)}. "
-                    "Ya puede entrar en el dashboard con su usuario y contraseña."
+                    "Ya puede entrar en el dashboard con su usuario y esa contraseña, que solo sirve "
+                    "para la primera vez: al entrar elegirá la suya."
                     + (" Su agente se está preparando: mira cómo va en Personas." if own_agent else ""))
 
 
@@ -213,7 +219,8 @@ def disable(ctx: click.Context, ref: str) -> None:
 @click.argument("ref")
 @click.pass_context
 def reset_password(ctx: click.Context, ref: str) -> None:
-    """Pone una contraseña nueva (la recuperación, desde la máquina del gateway)."""
+    """Pone una contraseña provisional (la recuperación, desde la máquina del gateway): al entrar con
+    ella, la persona elige la suya."""
     client = api.from_context(ctx)
     target = _find(client, ref)
     client.request("PUT", f"/home/users/{target['id']}/password", {"password": _password()})
@@ -221,8 +228,8 @@ def reset_password(ctx: click.Context, ref: str) -> None:
     if out.as_json:
         out.json({"id": target["id"], "password_set": True})
     else:
-        out.message(f"Contraseña de «{target['username']}» cambiada. Sus dispositivos con sesión "
-                    "siguen dentro; retíralos desde el dashboard si hace falta.")
+        out.message(f"Contraseña provisional de «{target['username']}» puesta: al entrar con ella elegirá "
+                    "la suya, y entonces se cierran sus otros aparatos con sesión.")
 
 
 @users.command()

@@ -395,7 +395,8 @@ def _owner(ctx: click.Context, out: Out, answers: Any) -> str | None:
         except api.ApiError as e:  # contraseña corta, nombre no válido o ya usado: se repite
             out.warn(e.message)
             continue
-        out.ok(f"Cuenta de «{created['username']}» creada: eres el dueño del hogar.")
+        out.ok(f"Cuenta de «{created['username']}» creada: eres el dueño del hogar. La primera vez que "
+               "entres en el dashboard te pedirá que elijas otra contraseña.")
         return str(created["username"])
 
 

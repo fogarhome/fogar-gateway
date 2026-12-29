@@ -27,13 +27,14 @@ import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
-from typing import Any, Protocol
+from dataclasses import dataclass, field, replace
+from typing import Any, NamedTuple, Protocol
 
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
 from fogar_gateway.models.schemas import Client
 from fogar_gateway.services.audit import audit
 from fogar_gateway.services.authz import Actor, Decision
+from fogar_gateway.services.authz.model import SpeakerRole
 from fogar_gateway.services.authz.registry import TOOLS_CALL
 from fogar_gateway.services.conversations import Conversation
 from fogar_gateway.services.db_client import db_client
@@ -41,8 +42,11 @@ from fogar_gateway.services.ha.rules import DENY_ALL, HouseRules
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import MEMBER, TOOLS_PROVIDE
 from fogar_gateway.services.stats import gateway_stats
+from fogar_gateway.services.text import clean_display
 from fogar_gateway.services.tools import store
 from fogar_gateway.services.tools.catalog import (
+    MAX_CHECK_DESCRIPTION,
+    MAX_CHECK_TITLE,
     TOOL_NAME,
     CheckResult,
     GatewayCall,
@@ -52,7 +56,7 @@ from fogar_gateway.services.tools.catalog import (
     ToolSpec,
     validate_args,
 )
-from fogar_gateway.services.tools.policy import audience_for, audience_role, decide
+from fogar_gateway.services.tools.policy import audience_for, audience_role, decide, guest_refused
 
 logger = logging.getLogger(__name__)
 
@@ -96,7 +100,36 @@ class _Turn(Protocol):
     id: str
     ended: bool
     by_client_id: str | None  # el aparato que lo originó; None en un push
+    by_name: str | None  # su nombre (lo que ve quien aprueba), nunca a un log
     run_id: str | None  # el run de OpenClaw del turno, cuando ya se conoce
+    joined: set[str]  # los aparatos de otros mensajes que OpenClaw puede haber sumado a su run
+    speaker_role: SpeakerRole | None  # quién habla en él según el aparato (el más restringido)
+
+
+class _Run(Protocol):
+    """Who sent a run of the conversation (`channel.RunOrigin`, read-only)."""
+
+    @property
+    def by_client_id(self) -> str: ...
+    @property
+    def by_name(self) -> str: ...
+    @property
+    def speaker_role(self) -> SpeakerRole | None: ...
+    @property
+    def joined(self) -> frozenset[str]: ...
+
+
+class _Who(NamedTuple):
+    """Who is behind an agent's call (`ToolCalls._who`): ids and roles; `name` only for whoever approves."""
+
+    origin: str | None  # the device that sent its turn or run
+    joined: frozenset[str]
+    speaker: SpeakerRole | None
+    trace: str
+    name: str | None
+    # Whose role limits what the agent may do (`store.speaker_actions`): `origin` and `joined`, or with
+    # no open turn its run's devices (never its identity: only a guest's run counts for that).
+    acting: tuple[str | None, frozenset[str]] = (None, frozenset())
 
 
 # Without a conversation or a resolved tool there is no level: it is recorded as the highest (fails closed).
@@ -202,6 +235,28 @@ def _ok_result(value: object) -> CallResult:
     return CallResult(True, result=value)
 
 
+_ORIGIN_NAME_MAX = 40
+
+
+def with_origin(result: CheckResult, by_name: str | None, speaker: SpeakerRole | None) -> CheckResult:
+    """An approval says where it was asked from: the device that opened the turn, if a guest
+    spoke on it, or that no device was behind it (a task, a push). First in the description, so the
+    plugin's cut never takes it; a guest also in the title. Anything else, as it is."""
+    if result.decision != "approval":
+        return result
+    name = clean_display(by_name, _ORIGIN_NAME_MAX) if by_name else ""
+    guest = speaker == "guest"
+    where = f"Desde «{name}»" + (", un invitado" if guest else "") if name else (
+        "Desde un aparato, un invitado" if guest else "Sin aparato detrás (una tarea o un aviso)"
+    )
+    title = result.title or ""
+    return replace(
+        result,
+        title=clean_display(f"Invitado · {title}", MAX_CHECK_TITLE) if guest else result.title,
+        description=clean_display(f"{where} · {result.description or ''}", MAX_CHECK_DESCRIPTION),
+    )
+
+
 def _allowed(d: Decision, approved: bool) -> bool:
     """`approved`: a person already approved this very call, which is the confirmation a sensitive
     act asks for (`confirm` counts as allowed, as in `POST /approvals/{id}`)."""
@@ -219,6 +274,7 @@ class ToolCalls:
         *,
         clock: Callable[[], float] = time.monotonic,
         turn_of: Callable[[str], _Turn | None] = lambda _: None,
+        run_of: Callable[[str, str | None], _Run | None] = lambda *_: None,
         take_grant: Callable[[str | None, str | None, str | None], Awaitable[Actor | None]] | None = None,
     ) -> None:
         self._catalog = catalog
@@ -227,6 +283,9 @@ class ToolCalls:
         self._clock = clock
         # El turno abierto de una conversación (su `ChannelTurn`); sin él, el actor es `unknown`.
         self._turn_of = turn_of
+        # Quién mandó un run de la conversación cuyo turno no es el abierto (espera tras un push,
+        # se cortó): una llamada de un run de invitado sigue siendo de un invitado.
+        self._run_of = run_of
         # Who approved a `sensitive` tool call (`Approvals.take_grant`, one use); None without one.
         self._take_grant = take_grant
         self._pending: dict[str, _Pending] = {}
@@ -294,31 +353,25 @@ class ToolCalls:
         )
         return result
 
-    async def _actor(self, call: PluginCall, conversation: Conversation | None) -> Actor:
+    async def _actor(
+        self, call: PluginCall, conversation: Conversation | None, who: _Who | None = None
+    ) -> Actor:
         """Quien habla en el turno (ADR §2.2), no el aparato que da la herramienta: en una
         conversación del hogar, `unknown` (member); en una privada con un turno abierto por un
         aparato, su dueño con el rol de AHORA y los scopes del aparato que originó el turno. Sin
         turno (una tarea programada, un push) o si algo falla, `unknown`: nunca más privilegio. Con un
-        rol propio, además, solo lo que ese rol permite, también en una conversación del hogar."""
+        rol propio, además, solo lo que ese rol permite, también en una conversación del hogar; sin
+        persona detrás, lo que el hogar deja al rol Miembro; con otros mensajes sumados al turno
+        (`joined`), lo que puedan todos a la vez (`store.speaker_actions`). `who`: ya leído (`_who`)."""
         home = conversation.home_id if conversation is not None else None
-        turn: _Turn | None = None
-        try:
-            if call.session_key is not None and conversation is not None:
-                turn = self._turn_of(call.session_key)
-        except Exception as e:  # noqa: BLE001 — frontera: sin turno, `unknown`
-            logger.warning("tools: turno no disponible: %s", describe_error(e))
-        # Una llamada de otro run que el del turno abierto (una tarea programada que coincide con
-        # un turno de su dueño) no es de ese turno: sin turno, `unknown`.
-        other_run = turn is not None and turn.run_id and call.run_id and turn.run_id != call.run_id
-        live = turn is not None and not turn.ended and not other_run
-        origin = turn.by_client_id if turn is not None and live else None
-        trace = turn.id if turn is not None and live else call.call_label
+        origin, joined, speaker, trace, _, acting = who or self._who(call, conversation)
+        by, by_joined = acting
         actions: frozenset[str] | None = None
         rules: HouseRules | None = DENY_ALL
         if conversation is not None:
             try:
                 actions = await asyncio.to_thread(
-                    store.speaker_actions, conversation.home_id, conversation.owner_user_id, origin
+                    store.speaker_actions, conversation.home_id, conversation.owner_user_id, by, by_joined
                 )
                 rules = await asyncio.to_thread(
                     store.speaker_rules, conversation.home_id, conversation.owner_user_id
@@ -328,7 +381,7 @@ class ToolCalls:
                 actions = frozenset()
         unknown = Actor(
             "unknown", MEMBER, home, None, origin, frozenset(), "agent", trace[:128],
-            call.agent_id, call.run_id, actions=actions, rules=rules,
+            call.agent_id, call.run_id, actions=actions, rules=rules, speaker=speaker, joined=joined,
         )
         if conversation is None or origin is None or conversation.owner_user_id is None:
             return unknown
@@ -344,8 +397,52 @@ class ToolCalls:
         role, scopes = identity
         return Actor(
             "person", role, home, conversation.owner_user_id, origin, scopes, "agent", trace[:128],
-            call.agent_id, call.run_id, actions=actions, rules=rules,
+            call.agent_id, call.run_id, actions=actions, rules=rules, speaker=speaker, joined=joined,
         )
+
+    def _live_turn(self, call: PluginCall, conversation: Conversation | None) -> _Turn | None:
+        """The open turn this call belongs to; None if there is none or it is not this call's."""
+        turn: _Turn | None = None
+        try:
+            if call.session_key is not None and conversation is not None:
+                turn = self._turn_of(call.session_key)
+        except Exception as e:  # noqa: BLE001 — frontera: sin turno, `unknown`
+            logger.warning("tools: turno no disponible: %s", describe_error(e))
+        # Una llamada de otro run que el del turno abierto (una tarea programada que coincide con
+        # un turno de su dueño) no es de ese turno: sin turno, `unknown`.
+        other_run = turn is not None and turn.run_id and call.run_id and turn.run_id != call.run_id
+        return turn if turn is not None and not turn.ended and not other_run else None
+
+    def _own_run(self, call: PluginCall, conversation: Conversation | None) -> _Run | None:
+        """With no open turn of its own (its run waits behind a push, or its turn was cut while the
+        run goes on), the conversation's run of a call, or with no `runId` a guest's unfinished run.
+        Only a guest's counts for the actor (`_who`); any other, as before: nobody behind it."""
+        if call.session_key is None or conversation is None:
+            return None
+        try:
+            run = self._run_of(call.session_key, call.run_id)
+        except Exception as e:  # noqa: BLE001 — frontera: sin saberlo, como sin turno
+            logger.warning("tools: run no disponible: %s", describe_error(e))
+            return None
+        return run
+
+    def _who(self, call: PluginCall, conversation: Conversation | None) -> _Who:
+        """Who is behind a call, read once: its open turn, or with none its run (`_own_run`), which
+        counts as who speaks only if a guest's; any run's devices still limit what the agent may do
+        (`acting`). The name (for whoever approves) is its turn's or its run's device."""
+        turn = self._live_turn(call, conversation)
+        if turn is not None:
+            joined = frozenset(turn.joined)
+            acting = (turn.by_client_id, joined)
+            return _Who(turn.by_client_id, joined, turn.speaker_role, turn.id, turn.by_name, acting)
+        run = self._own_run(call, conversation)
+        name = run.by_name if run is not None else None
+        if run is None:
+            return _Who(None, frozenset(), None, call.call_label, name)
+        acting = (run.by_client_id, run.joined)
+        if run.speaker_role != "guest":
+            return _Who(None, frozenset(), None, call.call_label, name, acting)
+        return _Who(run.by_client_id, run.joined, "guest", call.call_label, name, acting)
 
     async def _provider_now(self, provider: Client) -> Client | None:
         """El aparato como está AHORA (activo, no retirado, con `tools:provide`), no como declaró su
@@ -369,8 +466,24 @@ class ToolCalls:
         def allowed(d: Decision) -> bool:
             return _allowed(d, approved)
 
+        speaker = audience_actor or actor
+
+        def decide_(provider: Provider, tool: ToolSpec) -> Decision:
+            """`decide` with whoever decides (who approved, if anyone); a guest's turn stays a guest's."""
+            d = decide(conversation, provider, tool, actor)
+            if d.effect != "deny" and guest_refused(provider, speaker):
+                return Decision("deny", "guest_speaker", d.level, d.action)
+            return d
+
         generation = self._generation
         if conversation is None:
+            return CallResult(False, error=NOT_ALLOWED), None, _UNRESOLVED
+        try:
+            may = await asyncio.to_thread(store.agent_may_use, conversation.agent, call.tool)
+        except Exception as e:  # noqa: BLE001 — frontera con la BD: sin saberlo, no
+            logger.warning("tools: agente no comprobable: %s", describe_error(e))
+            may = False
+        if not may:
             return CallResult(False, error=NOT_ALLOWED), None, _UNRESOLVED
         found = self._catalog.provider_of(call.tool, self._clock())
         if found is None:
@@ -381,7 +494,7 @@ class ToolCalls:
                 call, conversation, provider, tool, actor,
                 speaker=audience_actor or actor, approved=approved,
             )
-        decision = decide(conversation, provider, tool, actor)
+        decision = decide_(provider, tool)
         if not allowed(decision):
             return CallResult(False, error=NOT_ALLOWED), provider, decision
         if not validate_args(tool.input_schema, call.args):
@@ -393,7 +506,7 @@ class ToolCalls:
         # Tras la espera se vuelve a comprobar siempre: el aparato que vuelve (el mismo u otro
         # que tomó la familia) puede traer otro catálogo.
         provider, tool, _ = found
-        decision = decide(conversation, provider, tool, actor)
+        decision = decide_(provider, tool)
         if not allowed(decision):
             return CallResult(False, error=NOT_ALLOWED), provider, decision
         if not validate_args(tool.input_schema, call.args):
@@ -405,12 +518,12 @@ class ToolCalls:
             lost = Decision("deny", "missing_scope", decision.level, decision.action)
             return CallResult(False, error=NOT_ALLOWED), provider, lost
         provider = fresh
-        decision = decide(conversation, provider, tool, actor)
+        decision = decide_(provider, tool)
         if not allowed(decision):
             return CallResult(False, error=NOT_ALLOWED), provider, decision
 
         profile = None
-        if conversation.owner_user_id is not None:
+        if conversation.owner_user_id is not None and (audience_actor or actor).speaker != "guest":  # no es ella
             profile = await self._profile(provider.id, conversation.owner_user_id)
         audience = audience_for(conversation, profile, audience_role(audience_actor or actor))
 
@@ -426,7 +539,7 @@ class ToolCalls:
         now_found = self._catalog.provider_of(call.tool, self._clock())
         if now_found is None or now_found[0].id != provider.id:
             return CallResult(False, error=DEVICE_OFFLINE), provider, decision
-        decision = decide(conversation, provider, now_found[1], actor)
+        decision = decide_(provider, now_found[1])
         if not allowed(decision):
             return CallResult(False, error=NOT_ALLOWED), provider, decision
         if self._in_flight.get(provider.id, 0) >= MAX_IN_FLIGHT:
@@ -484,6 +597,8 @@ class ToolCalls:
             return CallResult(False, error=DEVICE_OFFLINE), provider, _UNRESOLVED
         by_grant = approved and not tool.check
         decision = decide(conversation, provider, tool, actor if by_grant else speaker)
+        if by_grant and decision.effect != "deny" and guest_refused(provider, speaker):
+            decision = Decision("deny", "guest_speaker", decision.level, decision.action)
         if not _allowed(decision, by_grant):
             return CallResult(False, error=NOT_ALLOWED), provider, decision
         args = call.args
@@ -559,7 +674,11 @@ class ToolCalls:
             return CheckResult("deny", reason="busy")
         self._gateway_in_flight += 1
         try:
-            actor = await self._actor(call, conversation)
+            # Como en `_run`: lo que el agente no puede usar ni se consulta (un fallo aquí, deny arriba).
+            if not await asyncio.to_thread(store.agent_may_use, conversation.agent, call.tool):
+                return CheckResult("deny", reason="not_allowed")
+            who = self._who(call, conversation)
+            actor = await self._actor(call, conversation, who)
             if decide(conversation, provider, tool, actor).effect != "allow":
                 return CheckResult("deny", reason="not_allowed")
             args = call.args
@@ -570,6 +689,8 @@ class ToolCalls:
             ))
             if not isinstance(result, CheckResult):
                 return CheckResult("deny", reason="invalid_check")
+            # Who asked, for whoever approves (never to a log).
+            result = with_origin(result, who.name, actor.speaker)
             # Only what goes on the wire is logged: `to_plugin` turns an odd decision into `deny`.
             logger.debug(
                 "tools: check tool=%s decision=%s", call.tool_label, result.to_plugin()["decision"]

@@ -59,11 +59,22 @@ class UserRecord(SQLModel, table=True):
     `memberships`."""
 
     __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint(
+            "must_change_password IN ('at_login', 'from_device')", name="ck_users_must_change_password"
+        ),
+    )
 
     id: str = Field(default_factory=_gen_uuid, primary_key=True)
     username: str = Field(unique=True, index=True)
     display_name: str
     password_hash: str
+    # La puso otra persona: `at_login`, la elige al entrar; `from_device`, una de antes de 5.40 en una
+    # cuenta ya usada, que se cambia desde una sesión suya o con la CLI. None = la eligió ella.
+    must_change_password: str | None = Field(default=None)
+    # El freno de intentos de esta cuenta (`LoginLimiter.wait_for`): guardado, un reinicio no lo borra.
+    failed_logins: int = Field(default=0)
+    login_blocked_until: datetime | None = Field(default=None)
     is_active: bool = Field(default=True)
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
