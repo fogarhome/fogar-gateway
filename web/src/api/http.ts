@@ -41,11 +41,13 @@ export interface RequestOptions extends RequestInit {
   timeoutMs?: number
   /** Códigos que traen un cuerpo válido aunque no sean 2xx (`/ready` responde 503 si cae OpenClaw). */
   okStatuses?: number[]
+  /** La respuesta son bytes (un archivo), no JSON. */
+  blob?: boolean
 }
 
 /** Petición a la API del gateway (mismo origen) con el token de este navegador como Bearer. */
 export async function api<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { token, timeoutMs = 10_000, okStatuses = [], headers, ...init } = options
+  const { token, timeoutMs = 10_000, okStatuses = [], blob = false, headers, ...init } = options
   const bearer = token === undefined ? useSessionStore().token : token
   const timeout = AbortSignal.timeout(timeoutMs)
   const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout
@@ -83,5 +85,5 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   }
 
   if (response.status === 204) return undefined as T
-  return (await response.json()) as T
+  return (await (blob ? response.blob() : response.json())) as T
 }

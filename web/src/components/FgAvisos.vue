@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, watch } from 'vue'
 import { dismissToast, toasts } from '@/lib/toasts'
+import FgBoton from './FgBoton.vue'
 import FgEstado from './FgEstado.vue'
 import FgIcono from './FgIcono.vue'
 
@@ -29,6 +30,7 @@ onBeforeUnmount(() => timers.forEach(clearTimeout))
         <div class="texto">
           <p class="titulo">{{ t.title }}</p>
           <p v-if="t.body" class="cuerpo">{{ t.body }}</p>
+          <FgBoton v-if="t.action" tam="sm" class="accion" @click="(t.action.run(), dismissToast(t.id))">{{ t.action.label }}</FgBoton>
         </div>
         <button type="button" class="cerrar" aria-label="Cerrar aviso" @click="dismissToast(t.id)">
           <FgIcono nombre="cerrar" :tam="16" />
@@ -78,6 +80,9 @@ onBeforeUnmount(() => timers.forEach(clearTimeout))
   margin: 2px 0 0;
   font-size: 14px;
   color: var(--hueso-suave);
+}
+.accion {
+  margin-top: 8px;
 }
 .cerrar {
   width: 32px;

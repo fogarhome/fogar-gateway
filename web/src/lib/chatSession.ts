@@ -1,6 +1,6 @@
 import { computed, reactive } from 'vue'
 import { ApiError } from '@/api/http'
-import type { ConversationLive } from '@/api/types'
+import type { ConversationLive, OutgoingAttachment } from '@/api/types'
 import { ApprovalBoard, type ApprovalDecision } from './approvals'
 import { ChatLog, type ServerMessage } from './chat'
 import type { GatewayEvent, StreamState } from './events'
@@ -21,7 +21,7 @@ export interface ChatDeps {
   subscribe: (listener: (event: GatewayEvent, id: number | null) => void) => () => void
   streamState: () => StreamState
   getLive: (id: string) => Promise<ConversationLive>
-  postMessage: (id: string, text: string, interrupt: boolean) => Promise<{ message_id: string }>
+  postMessage: (id: string, text: string, interrupt: boolean, attachments: OutgoingAttachment[]) => Promise<{ message_id: string }>
   cancelTurn: (id: string, turnId?: string) => Promise<{ cancelled: boolean }>
   withdrawMessage: (id: string, messageId: string) => Promise<void>
   /** Approvals (docs/client-protocol.md §20): the pending ones on entering, and answering one. */
@@ -46,6 +46,21 @@ export interface ChatSessionState {
 /** Lo que el gateway quita a los extremos (str.strip(), más los surrogates sueltos, G-r4-1). */
 export function cleanText(text: string): string {
   return text.replace(/\p{Cs}/gu, '').replace(/^[\s\x1c-\x1f\x85]+|[\s\x1c-\x1f\x85]+$/g, '')
+}
+
+/** Los rechazos propios de un envío: con archivos, o a un chat que se elimina (§14 y §16). */
+function sendErrorText(e: unknown, attachments: OutgoingAttachment[]): string {
+  if (e instanceof ApiError) {
+    const name = typeof e.detail?.index === 'number' ? attachments[e.detail.index]?.name : undefined
+    const file = name ? `«${name}»` : 'uno de los archivos'
+    if (e.message === 'conversation_deleting') return 'No se envió: este chat se está eliminando.'
+    if (e.message === 'attachment_too_large') return name ? `No se envió: ${file} ocupa demasiado.` : 'No se envió: los archivos ocupan demasiado juntos.'
+    if (e.message === 'unsupported_attachment' || e.message === 'invalid_attachment') return `No se envió: Fogar no puede leer ${file}.`
+    if (e.status === 413) return 'No se envió: el mensaje ocupa demasiado.'
+    if (e.status === 408) return 'No se envió: ha tardado demasiado en subir. Prueba otra vez.'
+    if (e.message === 'too_many_transfers' || e.message === 'transfers_busy') return 'No se envió: ya hay otros archivos subiendo. Prueba en unos segundos.'
+  }
+  return errorText(e, 'enviar el mensaje')
 }
 
 function errorText(e: unknown, what: string): string {
@@ -160,16 +175,16 @@ export function createChatSession(conversationId: string, deps: ChatDeps) {
       void load()
     },
     /** Escribe. `interrupt`: enviar ahora (para el turno en curso y responde a este). */
-    async send(text: string, interrupt = false): Promise<boolean> {
+    async send(text: string, interrupt = false, attachments: OutgoingAttachment[] = []): Promise<boolean> {
       const clean = cleanText(text)
-      if (!clean || state.sending || state.connection !== 'ready') return false
+      if ((!clean && !attachments.length) || state.sending || state.connection !== 'ready') return false
       state.sending = true
       state.notice = null
       try {
-        await deps.postMessage(conversationId, clean, interrupt)
+        await deps.postMessage(conversationId, clean, interrupt, attachments)
         return true // su línea llega por /events (`message`)
       } catch (e) {
-        state.notice = errorText(e, 'enviar el mensaje')
+        state.notice = sendErrorText(e, attachments)
         return false
       } finally {
         state.sending = false

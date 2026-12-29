@@ -1,3 +1,4 @@
+import { ApiError } from '@/api/http'
 import type { Conversation } from '@/api/types'
 import { formatShortDate } from './format'
 
@@ -30,4 +31,27 @@ export function historyAuthor(
 ): string {
   if (role !== 'user') return 'Fogar'
   return userId && c?.owner_user_id === userId ? 'Tú' : 'Persona'
+}
+
+const NOT_DELETED: Record<string, string> = {
+  orchestrator_unavailable: 'OpenClaw no responde ahora. No se ha borrado nada: prueba más tarde.',
+  orchestrator_admin_required: 'A Fogar le falta permiso en OpenClaw para eliminar chats. No se ha borrado nada; lo arregla quien administra la casa.',
+  orchestrator_error: 'OpenClaw no ha aceptado eliminarlo. No se ha borrado nada.',
+  audit_unavailable: 'Fogar no ha podido apuntarlo en su registro. No se ha borrado nada: prueba otra vez.',
+}
+
+/** Cómo acabó un borrado que no se confirmó: seguro que no, sigue en marcha o no se sabe (docs/client-protocol.md §14). */
+export function deleteErrorText(e: unknown, name: string): { title: string; body: string } {
+  const { message, status } = e instanceof ApiError ? e : { message: '', status: 0 }
+  if (message === 'conversation_delete_unconfirmed')
+    return {
+      title: `Eliminando «${name}»`,
+      body: 'Está tardando más de lo normal. Lo más probable es que Fogar siga con ello y el chat desaparezca solo. Si dentro de un rato sigue ahí, elimínalo otra vez.',
+    }
+  const known = status === 401 || status === 403 ? 'No tienes permiso para eliminarlo aquí.' : NOT_DELETED[message]
+  if (known) return { title: `No se ha eliminado «${name}»`, body: known }
+  return {
+    title: `No se sabe si se ha eliminado «${name}»`,
+    body: `${status ? 'Algo ha fallado en el gateway' : 'Se ha cortado la conexión'}. Si el chat sigue en la lista, elimínalo otra vez.`,
+  }
 }

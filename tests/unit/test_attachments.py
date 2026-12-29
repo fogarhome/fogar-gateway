@@ -1,8 +1,10 @@
 """Files of a message (`services/attachments.py`): kinds by content, limits, names, reading back."""
 
 import base64
+import re
 import struct
 import time
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -147,6 +149,12 @@ MEDIA = [
     {"url": "media://inbound/b---2.svg", "contentType": "image/svg+xml", "fileName": "b.svg", "sizeBytes": True},
     "raro",
 ]
+
+
+def test_the_web_panel_copy_of_the_limits_matches():
+    source = (Path(__file__).parents[2] / "web/src/lib/attachments.ts").read_text()
+    block = source.split("export const LIMITS = {")[1].split("}")[0]
+    assert {k: int(v) for k, v in re.findall(r"(\w+): (\d+)", block)} == LIMITS
 
 
 def test_reading_back_keeps_openclaw_s_index_and_cleans_again():

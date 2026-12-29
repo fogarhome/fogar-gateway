@@ -15,16 +15,20 @@ vi.mock('@/api/admin', () => ({
   withdrawMessage: vi.fn(),
   getApprovals: vi.fn(),
   answerApproval: vi.fn(),
+  archiveConversation: vi.fn(),
+  deleteConversation: vi.fn(),
+  getAttachment: vi.fn(),
 }))
 // Sin /events real: el test reparte los eventos a mano.
-let emit: (event: GatewayEvent) => void = () => {}
+const oyentes = new Set<(event: GatewayEvent, id: number | null) => void>()
+const emit = (event: GatewayEvent) => [...oyentes].forEach((l) => l(event, null))
 vi.mock('@/stores/events', () => ({
   useEventsStore: () => ({
     connection: 'ready',
     ensure: vi.fn(),
     subscribe: (listener: (event: GatewayEvent, id: number | null) => void) => {
-      emit = (event) => listener(event, null)
-      return () => {}
+      oyentes.add(listener)
+      return () => oyentes.delete(listener)
     },
   }),
 }))
@@ -47,6 +51,7 @@ async function mount() {
 }
 
 beforeEach(() => {
+  oyentes.clear()
   vi.clearAllMocks()
   admin.getConversationMessages.mockResolvedValue({ conversation_id: 'conv1', messages: [], has_more: false })
   admin.getConversationLive.mockResolvedValue({ as_of: 0, pending: [], turn: { turn_id: 't1', text: '' } } as never)
@@ -259,5 +264,53 @@ describe('ConversacionView: regiones vivas (C7)', () => {
     expect(vivos.getAttribute('aria-live')).toBe('polite')
     expect(vivos.getAttribute('aria-relevant')).toContain('text')
     expect(vivos.textContent).toContain('Hola')
+  })
+})
+
+describe('ConversacionView: archivos y eliminada desde otro sitio', () => {
+  const elegir = async (el: Element, files: File[]) => {
+    const input = el.querySelector<HTMLInputElement>('input[type=file]')!
+    Object.defineProperty(input, 'files', { configurable: true, value: files })
+    input.dispatchEvent(new Event('change'))
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 5)) // FileReader
+    await flush()
+  }
+  const enviar = (el: Element) => el.querySelector<HTMLButtonElement>('form.redactar button[type=submit]')!
+
+  it('un archivo sin texto se envía, y uno que no vale lo impide hasta quitarlo', async () => {
+    admin.postMessage.mockResolvedValue({ message_id: 'm1' })
+    const el = await mount()
+    expect(enviar(el).disabled).toBe(true)
+    await elegir(el, [new File(['hola'], 'nota.txt'), new File(['x'], 'cosa.zip')])
+    expect(el.querySelector('.archivos')!.textContent).toContain('Este tipo no se admite')
+    expect(enviar(el).disabled).toBe(true)
+    el.querySelector<HTMLButtonElement>('[aria-label="Quitar cosa.zip"]')!.click()
+    await flush()
+    expect(enviar(el).disabled).toBe(false)
+    el.querySelector('form.redactar')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    expect(admin.postMessage).toHaveBeenCalledWith('conv1', '', false, [{ name: 'nota.txt', mime: 'text/plain', data: btoa('hola') }])
+    expect(el.querySelector('.archivos')).toBeNull()
+  })
+
+  it('si el envío falla, los archivos siguen ahí', async () => {
+    admin.postMessage.mockRejectedValue(new Error('x'))
+    const el = await mount()
+    await elegir(el, [new File(['hola'], 'nota.txt')])
+    el.querySelector('form.redactar')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    expect(el.querySelector('.archivos')!.textContent).toContain('nota.txt')
+  })
+
+  it('si la eliminan desde otro aparato, se sale a la lista', async () => {
+    const el = await mount()
+    expect(el.querySelector('form.redactar')).not.toBeNull()
+    emit({ type: 'conversation_deleted', conversation: 'otra' })
+    await flush()
+    expect(el.querySelector('form.redactar')).not.toBeNull()
+    emit({ type: 'conversation_deleted', conversation: 'conv1' })
+    await flush()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(el.querySelector('form.redactar')).toBeNull()
   })
 })
