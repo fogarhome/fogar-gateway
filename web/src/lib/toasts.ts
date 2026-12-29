@@ -9,6 +9,8 @@ export interface Toast {
   tone: ToastTone
   title: string
   body?: string
+  /** Un botón en el aviso («Deshacer»): al pulsarlo, el aviso se cierra. */
+  action?: { label: string; run: () => void }
 }
 
 /** Como mucho se ven cuatro: al llegar el quinto, se va el más antiguo. */
@@ -19,8 +21,8 @@ let nextId = 1
 /** Los avisos abiertos, del más nuevo al más antiguo. */
 export const toasts = reactive<Toast[]>([])
 
-export function toast(tone: ToastTone, title: string, body?: string): number {
-  const item: Toast = { id: nextId++, tone, title, body }
+export function toast(tone: ToastTone, title: string, body?: string, action?: Toast['action']): number {
+  const item: Toast = { id: nextId++, tone, title, body, action }
   toasts.unshift(item)
   if (toasts.length > MAX_TOASTS) toasts.splice(MAX_TOASTS)
   return item.id

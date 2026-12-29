@@ -157,7 +157,7 @@ describe('createChatSession', () => {
     h.chat.start()
     await flush()
     expect(await h.chat.send('  hola  ')).toBe(true)
-    expect(h.deps.postMessage).toHaveBeenCalledWith('c1', 'hola', false)
+    expect(h.deps.postMessage).toHaveBeenCalledWith('c1', 'hola', false, [])
     expect(h.chat.state.log.lines).toHaveLength(0)
     h.emit(message('run-1'), 11)
     expect(h.chat.state.log.pending.map((l) => l.messageId)).toEqual(['run-1'])
@@ -266,5 +266,24 @@ describe('createChatSession', () => {
     h.chat.start()
     await flush()
     expect(h.chat.state.connection).toBe('stopped')
+  })
+})
+
+describe('enviar con archivos', () => {
+  const pdf = { name: 'a.pdf', mime: 'application/pdf', data: 'eA==' }
+  it.each([
+    [413, 'attachment_too_large', { index: 0 }, 'No se envió: «a.pdf» ocupa demasiado.'],
+    [413, 'attachment_too_large', {}, 'No se envió: los archivos ocupan demasiado juntos.'],
+    [422, 'invalid_attachment', { index: 0 }, 'No se envió: Fogar no puede leer «a.pdf».'],
+    [413, 'request body too large', undefined, 'No se envió: el mensaje ocupa demasiado.'],
+    [429, 'too_many_transfers', {}, 'No se envió: ya hay otros archivos subiendo. Prueba en unos segundos.'],
+    [409, 'conversation_deleting', undefined, 'No se envió: este chat se está eliminando.'],
+  ])('%i %s se explica', async (status, code, detail, texto) => {
+    const { chat, deps } = harness()
+    chat.start()
+    await flush()
+    vi.mocked(deps.postMessage).mockRejectedValue(new ApiError('invalid', status, code, detail))
+    expect(await chat.send('', false, [pdf])).toBe(false)
+    expect(chat.state.notice).toBe(texto)
   })
 })

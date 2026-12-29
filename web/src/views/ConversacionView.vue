@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import {
   answerApproval,
   cancelTurn,
@@ -12,17 +12,22 @@ import {
 } from '@/api/admin'
 import { ApiError } from '@/api/http'
 import type { ConversationMessages } from '@/api/types'
+import AdjuntosMensaje from '@/components/AdjuntosMensaje.vue'
 import ApprovalCard from '@/components/ApprovalCard.vue'
 import ApprovalReceipt from '@/components/ApprovalReceipt.vue'
 import FgBoton from '@/components/FgBoton.vue'
 import FgEstado from '@/components/FgEstado.vue'
 import FgIcono from '@/components/FgIcono.vue'
+import FichaArchivo from '@/components/FichaArchivo.vue'
+import MenuConversacion from '@/components/MenuConversacion.vue'
 import MensajeConversacion from '@/components/MensajeConversacion.vue'
 import MensajeVivo from '@/components/MensajeVivo.vue'
 import { isOpen, type Approval } from '@/lib/approvals'
+import { ACCEPT, createDraft, type DraftFile, formatSize, LIMITS } from '@/lib/attachments'
 import { createChatSession, type ChatSession } from '@/lib/chatSession'
 import { conversationTitle, historyAuthor } from '@/lib/conversations'
 import { formatClock, formatRelative } from '@/lib/format'
+import { toast } from '@/lib/toasts'
 import { historyRows } from '@/lib/toolStack'
 import { useConversationsStore } from '@/stores/conversations'
 import { useEventsStore } from '@/stores/events'
@@ -31,6 +36,7 @@ import { useSessionStore } from '@/stores/session'
 // Una conversación: lo que se dijo (de OpenClaw) y el chat en vivo por /events (5.0). Se escribe en
 // cualquiera que este navegador pueda ver: varios aparatos comparten la misma conversación (C3).
 const route = useRoute()
+const router = useRouter()
 const conversations = useConversationsStore()
 const session = useSessionStore()
 const events = useEventsStore()
@@ -39,6 +45,7 @@ const id = computed(() => String(route.params.id ?? ''))
 const conv = computed(() => conversations.byId.get(id.value) ?? null)
 const escribible = computed(() => !!session.token)
 const texto = ref('')
+const borrador = createDraft()
 
 // Lo dicho hasta ahora.
 const historia = shallowRef<ConversationMessages | null>(null)
@@ -63,7 +70,7 @@ async function cargarHistoria(limit = 200): Promise<void> {
     historia.value = null
     if (e instanceof ApiError && e.status === 503) historiaError.value = 'OpenClaw no responde: ahora no puedo leer lo que se dijo.'
     else if (e instanceof ApiError && e.status === 502) historiaError.value = 'OpenClaw no ha querido dar lo que se dijo en esta conversación.'
-    else if (e instanceof ApiError && e.kind === 'not-found') historiaError.value = 'Esta conversación ya no existe: se borró su aparato.'
+    else if (e instanceof ApiError && e.kind === 'not-found') historiaError.value = 'Esta conversación ya no existe.'
     else historiaError.value = 'No llego al gateway.'
   } finally {
     if (pedida === id.value && mia === peticiones) cargando.value = false
@@ -104,6 +111,7 @@ watch(
     historia.value = null
     historiaError.value = null
     texto.value = ''
+    borrador.files = []
     if (!nuevo) return
     abrirChat() // antes de leer: así lo que termine mientras llega la lectura se ve y no se pierde
     void cargarHistoria()
@@ -113,6 +121,17 @@ watch(
 )
 watch(escribible, (si) => si && abrirChat(), { immediate: true })
 onBeforeUnmount(cerrarChat)
+
+const salir = () => void router.push('/conversaciones')
+onBeforeUnmount(
+  events.subscribe((e) => {
+    if (conversations.LIST_EVENTS.has(e.type)) void conversations.refresh()
+    // La eliminaron desde otro sitio (si fue desde aquí, ya se había salido).
+    if (e.type !== 'conversation_deleted' || e.conversation !== id.value) return
+    if (!conversations.removing.has(id.value)) toast('warn', `Han eliminado «${titulo.value}»`)
+    void router.replace('/conversaciones')
+  }),
+)
 
 async function reintentar(): Promise<void> {
   events.ensure() // un /events parado (401/403) no vuelve solo: se reabre
@@ -136,7 +155,7 @@ const meta = computed(() => {
       : vivos.value.length
         ? 'habló ahora mismo'
         : 'sin mensajes todavía'
-  return `${c.client_name} · agente ${c.agent} · ${cuando}`
+  return `${c.client_name} · agente ${c.agent} · ${cuando}${c.archived ? ' · archivada' : ''}`
 })
 
 const pasados = computed(() =>
@@ -144,6 +163,7 @@ const pasados = computed(() =>
     const pasos = m.role === 'assistant' ? historyRows(m.steps) : []
     return {
       key: `h-${i}`,
+      archivos: m.id && m.attachments?.length ? { conversacion: id.value, mensaje: m.id, adjuntos: m.attachments } : null,
       props: {
         quien: historyAuthor(m.role, conv.value, session.user?.id),
         propio: m.role === 'user',
@@ -239,13 +259,59 @@ watch(turnoAbierto, (abierto, antes) => antes && !abierto && void conversations.
 const puedeEscribir = computed(() => estado.value?.connection === 'ready' && !estado.value.sending)
 const primeroEnCola = computed(() => estado.value?.log.pending[0]?.key ?? null)
 
+const sePuedeEnviar = computed(() => puedeEscribir.value && borrador.sendable && !!(texto.value.trim() || borrador.files.length))
+// Para el lector de pantalla: cómo va cada archivo, y por qué no se puede enviar.
+const detalleArchivo = (f: DraftFile) => f.error ?? (f.ready ? formatSize(f.size) : 'Preparando…')
+const avisoArchivos = computed(() => borrador.problem ?? borrador.files.map((f) => `${f.name}: ${detalleArchivo(f)}`).join('. '))
+const selector = useTemplateRef<HTMLInputElement>('selector')
+const encima = ref(false)
+async function adjuntar(files: FileList | null | undefined): Promise<void> {
+  const lista = [...(files ?? [])]
+  if (selector.value) selector.value.value = '' // elegir otra vez el mismo archivo también cuenta
+  caja.value?.focus()
+  const todos = borrador.files.length + lista.length <= LIMITS.count
+  if (!todos) toast('warn', `Como mucho, ${LIMITS.count} archivos por mensaje`)
+  await borrador.add(lista)
+}
+function quitar(key: number): void {
+  borrador.remove([key])
+  caja.value?.focus()
+}
+// Copiar de Word o Excel trae el texto y además su foto: ahí se pega el texto.
+function alPegar(e: ClipboardEvent): void {
+  if (!e.clipboardData?.files.length || e.clipboardData.getData('text/plain')) return
+  e.preventDefault()
+  void adjuntar(e.clipboardData.files)
+}
+function alArrastrar(e: DragEvent): void {
+  if (!e.dataTransfer?.types.includes('Files')) return
+  e.preventDefault() // también si ahora no se puede escribir: soltarlo no abre el archivo en la pestaña
+  encima.value = true
+}
+function alSalir(e: DragEvent): void {
+  if (!(e.currentTarget as Element).contains(e.relatedTarget as Node | null)) encima.value = false
+}
+function alSoltar(e: DragEvent): void {
+  if (!e.dataTransfer?.files.length) return
+  e.preventDefault()
+  encima.value = false
+  if (chat.value && estado.value?.connection !== 'stopped') void adjuntar(e.dataTransfer.files)
+}
+
 const caja = useTemplateRef<HTMLTextAreaElement>('caja')
 async function enviar(): Promise<void> {
-  if (!chat.value || !texto.value.trim()) return
+  const sesion = chat.value
+  if (!sesion || !sePuedeEnviar.value) return
+  const donde = titulo.value
   const escrito = texto.value
-  if (await chat.value.send(escrito)) {
+  const archivos = [...borrador.files]
+  if (await sesion.send(escrito, false, archivos.map((f) => f.ready!))) {
+    borrador.remove(archivos.map((f) => f.key))
     if (texto.value === escrito) texto.value = ''
     alFinal = true // what you just sent, and its answer, stay in view
+  } else if (chat.value !== sesion) {
+    // Ya no estás en ese chat: aquí su aviso no se ve.
+    toast('bad', `Tu mensaje en «${donde}» no se ha enviado`, sesion.state.notice ?? undefined)
   }
 }
 function alTeclear(e: KeyboardEvent): void {
@@ -297,10 +363,13 @@ watch(firma, () => {
 </script>
 
 <template>
-  <div class="conversacion">
+  <div class="conversacion" @dragover="alArrastrar" @dragleave="alSalir" @drop="alSoltar">
     <header class="titulo">
       <RouterLink to="/conversaciones" class="volver fg-meta"><FgIcono nombre="izquierda" :tam="16" />Conversaciones</RouterLink>
-      <h1 class="fg-h1">{{ titulo }}</h1>
+      <div class="cabeza">
+        <h1 class="fg-h1">{{ titulo }}</h1>
+        <MenuConversacion v-if="conv" :key="id" :conversacion="conv" :titulo="titulo" @actua="(que) => que === 'eliminar' && salir()" @archivada="salir" />
+      </div>
       <p v-if="meta" class="fg-meta">{{ meta }}</p>
       <p v-else-if="conversations.loaded && !conv && !historia" class="fg-meta">No encuentro esta conversación.</p>
     </header>
@@ -310,7 +379,9 @@ watch(firma, () => {
         <p class="fg-meta">Hay mensajes anteriores.</p>
         <FgBoton tam="sm" :ocupado="cargando" @click="cargarHistoria(1000)">Ver hasta mil</FgBoton>
       </div>
-      <MensajeConversacion v-for="m in pasados" :key="m.key" v-bind="m.props" />
+      <MensajeConversacion v-for="m in pasados" :key="m.key" v-bind="m.props">
+        <template v-if="m.archivos" #adjuntos><AdjuntosMensaje :key="m.archivos.mensaje" v-bind="m.archivos" /></template>
+      </MensajeConversacion>
       <div v-if="historiaError" class="fallo">
         <FgEstado tono="bad" :texto="historiaError" />
         <FgBoton tam="sm" :ocupado="cargando" @click="cargarHistoria()">Reintentar</FgBoton>
@@ -328,6 +399,7 @@ watch(firma, () => {
         <template v-for="l in vivos" :key="l.key">
           <MensajeVivo
             :linea="l"
+            :conversacion="id"
             :ahora="ahora"
             :primero-en-cola="l.key === primeroEnCola && turnoAbierto"
             @quitar="(m) => chat?.withdraw(m)"
@@ -339,6 +411,7 @@ watch(firma, () => {
     </section>
 
     <div v-if="estado" class="pie">
+      <span class="fg-solo-lector" role="status">{{ avisoArchivos }}</span>
       <section v-if="enEspera.length" class="aprobaciones" aria-label="Fogar pide permiso">
         <ApprovalCard
           v-for="a in enDock"
@@ -355,7 +428,17 @@ watch(firma, () => {
         <FgEstado tono="bad" :texto="estado.notice ?? 'El chat se ha parado.'" />
         <FgBoton @click="reintentar">Reintentar</FgBoton>
       </section>
-      <form v-else class="redactar" :class="{ parando: turnoAbierto }" @submit.prevent="enviar">
+      <form v-else class="redactar" :class="{ encima }" @submit.prevent="enviar">
+        <ul v-if="borrador.files.length" class="archivos" aria-label="Archivos para enviar">
+          <li v-for="f in borrador.files" :key="f.key">
+            <FichaArchivo :nombre="f.name" :miniatura="f.preview" :error="!!f.error" :detalle="detalleArchivo(f)">
+              <FgBoton icono="cerrar" solo-icono class="limpio" title="Quitar" :aria-label="`Quitar ${f.name}`" @click="quitar(f.key)" />
+            </FichaArchivo>
+          </li>
+        </ul>
+        <p v-if="borrador.problem" class="problema"><FgEstado tono="bad" :texto="borrador.problem" :tam="12" /></p>
+        <input ref="selector" type="file" multiple hidden :accept="ACCEPT" @change="adjuntar(selector?.files)" />
+        <FgBoton icono="clip" solo-icono class="limpio" title="Adjuntar un archivo o una imagen" aria-label="Adjuntar un archivo o una imagen" @click="selector?.click()" />
         <label for="mensaje" class="fg-solo-lector">Mensaje para Fogar</label>
         <textarea
           id="mensaje"
@@ -364,10 +447,11 @@ watch(firma, () => {
           rows="1"
           placeholder="Escribe a Fogar"
           @keydown="alTeclear"
+          @paste="alPegar"
         />
-        <FgBoton v-if="turnoAbierto" icono="parar" @click="chat?.cancel()"><span class="rotulo">Parar</span></FgBoton>
+        <FgBoton v-if="turnoAbierto" icono="parar" title="Parar" @click="chat?.cancel()"><span class="rotulo">Parar</span></FgBoton>
         <!-- mousedown.prevent: el botón no se lleva el foco, así la caja lo conserva y el teclado del móvil no se cierra -->
-        <FgBoton type="submit" variante="principal" icono="enviar" :disabled="!puedeEscribir || !texto.trim()" @mousedown.prevent><span class="rotulo">Enviar</span></FgBoton>
+        <FgBoton type="submit" variante="principal" icono="enviar" title="Enviar" :disabled="!sePuedeEnviar" :ocupado="estado.sending && borrador.files.length > 0" @mousedown.prevent><span class="rotulo">Enviar</span></FgBoton>
       </form>
       <!-- Live says nothing you can see (docs/ui/status-marks.md); the line keeps its height so the box never jumps. -->
       <p class="linea fg-meta"><FgEstado v-if="lineaEstado" :tono="lineaEstado.tono" :texto="lineaEstado.texto" :tam="12" callado /></p>
@@ -447,17 +531,64 @@ watch(firma, () => {
   padding: 12px 0 20px;
   background: linear-gradient(to bottom, rgb(11 16 18 / 0), var(--noche) 18px);
 }
+.cabeza {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.cabeza h1 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .redactar {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
-  gap: 10px;
-  padding: 8px 8px 8px 16px;
+  gap: 6px;
+  padding: 8px;
   border-radius: 24px;
   background: var(--piedra);
   box-shadow: inset 0 0 0 1px var(--veta);
 }
+.archivos,
+.problema {
+  flex: 1 0 100%;
+  margin: 0;
+}
+.archivos {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-height: 34vh;
+  padding: 4px;
+  overflow-y: auto;
+  list-style: none;
+}
+.archivos li {
+  max-width: 100%;
+  transition:
+    opacity 160ms var(--ease-out),
+    transform 160ms var(--ease-out);
+}
+@starting-style {
+  .archivos li {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+.problema {
+  padding: 0 8px 4px;
+  font-size: 14px;
+}
+.limpio:not(:hover) {
+  background: none;
+}
 .redactar:focus-within {
   box-shadow: inset 0 0 0 1px var(--hueso-tenue);
+}
+.redactar.encima {
+  box-shadow: inset 0 0 0 2px var(--hueso);
 }
 textarea {
   flex: 1;
@@ -473,14 +604,13 @@ textarea {
   resize: none;
   outline: none;
 }
-/* Estrecho y con «Parar» a la vista: los dos botones se quedan en su icono, así la caja no corta
-   «Escribe a Fogar». El rótulo sigue ahí para el lector de pantalla. */
-@media (max-width: 480px) {
-  .redactar.parando :deep(.boton) {
+/* Estrecho: los botones se quedan en su icono, así la caja no corta «Escribe a Fogar». El rótulo sigue ahí para el lector de pantalla. */
+@media (max-width: 760px) {
+  .redactar > :deep(.boton) {
     width: 44px;
     padding: 0;
   }
-  .redactar.parando .rotulo {
+  .rotulo {
     position: absolute;
     width: 1px;
     height: 1px;

@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { endReasonText, progressText, type ChatLine } from '@/lib/chat'
 import { formatClock } from '@/lib/format'
+import AdjuntosMensaje from './AdjuntosMensaje.vue'
 import FgBoton from './FgBoton.vue'
 import MensajeConversacion, { type Pila } from './MensajeConversacion.vue'
 
@@ -9,7 +10,7 @@ import MensajeConversacion, { type Pila } from './MensajeConversacion.vue'
 // respuesta que lo recibe, no toda la conversación.
 // Un mensaje pendiente (5.0) se puede quitar, lo enviara quien lo enviara; el primero de la cola
 // también puede pasar ya («Enviar ahora»: para lo que se está respondiendo).
-const props = defineProps<{ linea: ChatLine; ahora: Date; primeroEnCola?: boolean }>()
+const props = defineProps<{ linea: ChatLine; ahora: Date; primeroEnCola?: boolean; conversacion: string }>()
 defineEmits<{ quitar: [id: string]; ahora: [] }>()
 
 const aviso = computed(() => {
@@ -47,7 +48,12 @@ const hora = computed(() => (props.linea.at ? formatClock(props.linea.at, props.
     :aviso="aviso"
     :aviso-callado="!!pila && linea.state === 'ended' && linea.reason !== 'closed'"
     :pila="pila"
-  />
+  >
+    <!-- Uno quitado no llegó a OpenClaw: no hay de dónde leer sus archivos. -->
+    <template v-if="linea.messageId && linea.messageState !== 'withdrawn'" #adjuntos>
+      <AdjuntosMensaje :conversacion="conversacion" :mensaje="linea.messageId" :adjuntos="linea.attachments ?? []" />
+    </template>
+  </MensajeConversacion>
   <div v-if="linea.messageState === 'pending' && linea.messageId" class="acciones">
     <FgBoton v-if="primeroEnCola" tam="sm" @click="$emit('ahora')">Enviar ahora</FgBoton>
     <FgBoton tam="sm" @click="$emit('quitar', linea.messageId)">Quitar</FgBoton>

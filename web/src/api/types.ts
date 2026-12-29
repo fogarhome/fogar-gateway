@@ -345,6 +345,10 @@ export interface Conversation {
   title: string | null
   /** 4.0: `null`, del hogar; con valor, privada de esa persona. */
   owner_user_id?: string | null
+  /** Fuera de la lista (5.39): se sigue pudiendo abrir y escribir. */
+  archived?: boolean
+  /** Se está eliminando, o quedó sin confirmar (5.41): no admite mensajes. */
+  deleting?: boolean
 }
 
 /** Un archivo de un mensaje de una persona. */
@@ -355,6 +359,13 @@ export interface Attachment {
   size: number
   width?: number
   height?: number
+}
+
+/** Un archivo al enviar: `data` es base64 sin prefijo. */
+export interface OutgoingAttachment {
+  name: string
+  mime: string
+  data: string
 }
 
 export interface ConversationMessage {

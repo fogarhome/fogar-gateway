@@ -44,7 +44,7 @@ describe('MensajeConversacion: Markdown', () => {
     state.texto = 'mira'
     state.adjuntos = 3
     return nextTick().then(() =>
-      expect([...el.querySelectorAll('p')].slice(1).map((p) => p.textContent)).toEqual(['mira', '3 archivos adjuntos']),
+      expect([...el.querySelectorAll('p')].slice(1).map((p) => p.textContent)).toEqual(['3 archivos adjuntos', 'mira']),
     )
   })
 

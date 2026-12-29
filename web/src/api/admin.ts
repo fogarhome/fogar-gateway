@@ -10,6 +10,7 @@ import type {
   Home,
   Me,
   MyDevice,
+  OutgoingAttachment,
   OwnAgentInput,
   ToolGroup,
   Isolation,
@@ -71,7 +72,17 @@ export const listPairings = () => api<PairingSummary[]>('/home/pairing')
 export const cancelPairing = (id: string, keepalive?: boolean) =>
   api<void>(`/home/pairing/${enc(id)}`, { method: 'DELETE', ...(keepalive ? { keepalive } : {}) })
 
-export const listConversations = () => api<Conversation[]>('/conversations')
+/** Las de la lista o, con `archived`, solo las archivadas. */
+export const listConversations = (archived = false) => api<Conversation[]>(`/conversations${archived ? '?archived=true' : ''}`)
+/** En una de la casa vale para todos. */
+export const archiveConversation = (id: string, archived: boolean) =>
+  api<void>(`/conversations/${enc(id)}/archive`, { method: archived ? 'PUT' : 'DELETE' })
+/** Del todo y sin vuelta atrás. Puede tardar minutos; cortar la petición no lo para. */
+export const deleteConversation = (id: string) =>
+  api<void>(`/conversations/${enc(id)}`, { method: 'DELETE', timeoutMs: 300_000 })
+/** Los bytes de un archivo de un mensaje (un `<img src>` no manda el Bearer). */
+export const getAttachment = (id: string, messageId: string, index: number) =>
+  api<Blob>(`/conversations/${enc(id)}/messages/${enc(messageId)}/attachments/${index}`, { blob: true, timeoutMs: 60_000 })
 /** Lo dicho, de OpenClaw: 503 `orchestrator_unavailable` si no responde, 502 `orchestrator_error` si lo rechaza. */
 export const getConversationMessages = (id: string, limit = 200) =>
   api<ConversationMessages>(`/conversations/${enc(id)}/messages?limit=${limit}`, { timeoutMs: 20_000 })
@@ -79,12 +90,12 @@ export const getConversationAgents = () => api<ConversationAgents>('/conversatio
 /** Dónde ejecuta comandos y abre archivos cada agente de OpenClaw. */
 export const getAgentsExecution = async () => (await api<{ agents: AgentExecution[] }>('/system/orchestrator/agents')).agents
 export const getConversationLive = (id: string) => api<ConversationLive>(`/conversations/${enc(id)}`)
-/** El `202` puede tardar hasta TURN_TIMEOUT_S (120 s) si /v1 ocupa la conversación: rendirse antes duplica al reenviar. */
-export const postMessage = (id: string, text: string, interrupt = false) =>
+/** El `202` puede tardar hasta TURN_TIMEOUT_S (120 s) si /v1 ocupa la conversación, y con archivos otros 130 s subirlos: rendirse antes duplica al reenviar. */
+export const postMessage = (id: string, text: string, interrupt = false, attachments: OutgoingAttachment[] = []) =>
   api<{ message_id: string }>(`/conversations/${enc(id)}/messages`, {
     method: 'POST',
-    body: json({ text, interrupt }),
-    timeoutMs: 130_000,
+    body: json({ text, interrupt, ...(attachments.length ? { attachments } : {}) }),
+    timeoutMs: attachments.length ? 270_000 : 130_000,
   })
 /** Con `turnId` (el `turn_id` de /events), solo ese turno: si ya acabó, no para nada. */
 export const cancelTurn = (id: string, turnId?: string) =>

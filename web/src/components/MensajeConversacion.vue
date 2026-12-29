@@ -67,6 +67,9 @@ const guardarFoco = (el: Element) => el.contains(document.activeElement) && arti
     <p class="cab fg-meta">
       <span class="quien">{{ quien }}</span><template v-if="push"> · sin que le preguntaras</template><span v-if="hora" class="hora" :class="{ llega: fueVivo, oculta: pila?.modo === 'live' }"> · <time>{{ hora }}</time></span>
     </p>
+    <slot v-if="adjuntos" name="adjuntos">
+      <p class="adjuntos fg-meta">{{ adjuntos === 1 ? 'Archivo adjunto' : `${adjuntos} archivos adjuntos` }}</p>
+    </slot>
     <template v-if="piezas">
       <template v-for="pz in piezas" :key="pz.key">
         <!-- An empty stack is only for a live turn: one that ends without steps closes it, then it leaves. -->
@@ -89,7 +92,6 @@ const guardarFoco = (el: Element) => el.contains(document.activeElement) && arti
     <p v-else-if="escribiendo && !propio && !pila" class="trabajando" aria-hidden="true">{{ progreso || 'Pensando…' }}</p>
     <p v-else-if="texto || (escribiendo && !pila)" class="texto" :class="{ escribiendo }">{{ texto }}</p>
     <p v-else-if="!aviso && !escribiendo && !adjuntos" class="texto fg-tenue">(sin texto)</p>
-    <p v-if="adjuntos" class="adjuntos fg-meta">{{ adjuntos === 1 ? 'Archivo adjunto' : `${adjuntos} archivos adjuntos` }}</p>
     <p v-if="escribiendo && progreso && texto && !pila" class="progreso fg-meta" aria-hidden="true">{{ progreso }}</p>
     <!-- Sin región viva propia: el progreso lo anuncia ConversacionView en una sola, fuera de `.vivos`
          (regiones anidadas se anuncian dos veces). -->
