@@ -640,6 +640,14 @@ class DeviceEvents:
         self._listened.set()  # whoever holds audio stops waiting
 
 
+def _sees(device: DeviceEvents, conversation: Conversation) -> bool:
+    client = device.client
+    return conversation.visible_to(client.home_id, client.user_id) and (
+        agent_allowed(device.config, conversation.session_key)
+        or (client.user_id is not None and conversation.owner_user_id == client.user_id)
+    )
+
+
 class EventHub:
     """Los aparatos con `/events` (`app.state.events`).
 
@@ -724,18 +732,16 @@ class EventHub:
         (`everyone`) goes to every device with `/events` open (all hold `conversations:read`),
         a conversation that moved only to the devices that can see one of `conversations`."""
         for device in list(self._devices.values()):
-            client = device.client
-            if not device.closed and (
-                everyone or any(
-                    c.visible_to(client.home_id, client.user_id)
-                    and (
-                        agent_allowed(device.config, c.session_key)
-                        or (client.user_id is not None and c.owner_user_id == client.user_id)
-                    )
-                    for c in conversations
-                )
-            ):
+            if not device.closed and (everyone or any(_sees(device, c) for c in conversations)):
                 device.publish({"type": "conversation_groups"})
+
+    @publishes(ACTIONS["conversations.read"])
+    def publish_archived(self, conversation: Conversation, archived: bool) -> None:
+        """`conversation_archived` o `conversation_unarchived`, con su id, a quien la ve."""
+        kind = "conversation_archived" if archived else "conversation_unarchived"
+        for device in list(self._devices.values()):
+            if not device.closed and _sees(device, conversation):
+                device.publish({"type": kind, "conversation": conversation.id})
 
     @publishes(ACTIONS["automations.read"], ACTIONS["notices.read"])
     def publish_seen_by(

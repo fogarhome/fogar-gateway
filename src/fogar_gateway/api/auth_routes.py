@@ -105,6 +105,7 @@ _LOGIN = ACTIONS["auth.login"]
 # Lo que admite este gateway y otro más antiguo no (`features` de `/auth/me`), en orden alfabético.
 # Nombres estables: una app los busca para saber si puede ofrecerlo.
 FEATURES = (
+    "conversation_archive",
     "own_password",
 )
 

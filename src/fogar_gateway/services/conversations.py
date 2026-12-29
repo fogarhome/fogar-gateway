@@ -309,19 +309,38 @@ class ConversationService:
             )
             s.commit()
 
+    async def set_archived(self, conversation_id: str, archived: bool) -> bool:
+        """La saca de la lista o la devuelve; si cambió algo."""
+        return await asyncio.to_thread(self._set_archived, conversation_id, archived)
+
+    def _set_archived(self, conversation_id: str, archived: bool) -> bool:
+        at = col(ConversationRecord.archived_at)
+        with Session(self._get_engine()) as s:
+            changed = s.exec(  # type: ignore[call-overload]
+                update(ConversationRecord)
+                .where(
+                    col(ConversationRecord.id) == conversation_id,
+                    at.is_(None) if archived else at.is_not(None),
+                )
+                .values(archived_at=datetime.now(UTC) if archived else None)
+            ).rowcount
+            s.commit()
+        return bool(changed)
+
     async def list_rows(
         self,
         client_id: str | None = None,
         *,
+        archived: bool = False,
         visible_to: tuple[str, str | None] | None = None,
         agents: frozenset[str] | None = None,
     ) -> list[ConversationRow]:
         """Todas (o las de un cliente), la última en hablarse primero. Sin las del día en
         las que nunca se habló: las crea el handshake de un cliente que conecta y calla.
         `visible_to=(home_id, user_id)` deja solo las que esa persona puede ver; sin él, todas
-        (la máquina: la CLI con `ADMIN_TOKEN`). Con `agents`, solo las de esos agentes y las
+        (la máquina: la CLI con `ADMIN_TOKEN`). Las archivadas, solo con `archived`. Con `agents`, solo las de esos agentes y las
         propias, como `authorize` (`_sees_conversation`)."""
-        return await asyncio.to_thread(self._list, client_id, None, visible_to, agents)
+        return await asyncio.to_thread(self._list, client_id, None, visible_to, agents, archived)
 
     async def row(self, conversation_id: str) -> ConversationRow | None:
         rows = await asyncio.to_thread(self._list, None, conversation_id, None)
@@ -333,6 +352,7 @@ class ConversationService:
         conversation_id: str | None,
         visible_to: tuple[str, str | None] | None,
         agents: frozenset[str] | None = None,
+        archived: bool = False,
     ) -> list[ConversationRow]:
         with Session(self._get_engine()) as s:
             query = select(ConversationRecord, ClientRecord.name).join(
@@ -360,7 +380,8 @@ class ConversationService:
                 query = query.where(ConversationRecord.id == conversation_id)
             else:
                 query = query.where(
-                    or_(col(ConversationRecord.kind) != "default", col(ConversationRecord.turn_count) > 0)
+                    or_(col(ConversationRecord.kind) != "default", col(ConversationRecord.turn_count) > 0),
+                    col(ConversationRecord.archived_at).is_not(None) == archived,
                 )
             rows = [ConversationRow(record, name) for record, name in s.exec(query).all()]
         rows.sort(key=lambda r: _utc(r.record.last_turn_at or r.record.created_at), reverse=True)

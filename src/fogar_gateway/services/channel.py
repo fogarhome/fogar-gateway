@@ -980,7 +980,7 @@ class ConversationChannel:
                     if ticket.cut:
                         return None  # un `cancel` lo cubrió antes de salir
                     ticket.sending = True
-                return await self._chat_send(
+                sent = await self._chat_send(
                     text,
                     sender=sender,
                     by_client_id=sender.client.id,
@@ -988,6 +988,9 @@ class ConversationChannel:
                     tracker=sender.tracker,
                     ticket=ticket,
                 )
+                if isinstance(sent, RunInfo):
+                    self._hub.on_person_wrote(self.conversation)
+                return sent
         finally:
             self._senders -= 1
 
@@ -2757,6 +2760,9 @@ class ChannelHub:
         # #451: told of every user message once its turn opens (`ConversationTitler.note_message`),
         # which titles an untitled conversation in the background.
         self.on_user_message: Callable[[Conversation, str], None] | None = None
+        # A person's message (WebSocket, POST or /v1; never an order nor a push) was accepted:
+        # an archived conversation returns to the list. Synchronous, it cannot fail the send.
+        self.on_person_wrote: Callable[[Conversation], object] = lambda _conversation: None
         self._tasks: set[asyncio.Task] = set()
 
     def __len__(self) -> int:

@@ -639,7 +639,7 @@ def test_migration_vocabulary(tmp_path, monkeypatch):
 
     _point_at(monkeypatch, tmp_path / "vocabulary.db")
     cfg = database._alembic_config()
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f00017"]
+    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f00018"]
     command.upgrade(cfg, "50a0e1f0000a")
     engine = database.get_engine()
     new = {"vocabulary_terms", "vocabulary_replacements"}
@@ -984,3 +984,30 @@ def test_migration_house_rules_goes_up_and_down(tmp_path, monkeypatch):
     database.run_migrations()
     with engine.connect() as c:
         assert c.execute(text("SELECT COUNT(*) FROM ha_rules")).scalar() == 0
+
+
+def test_migration_archived_conversations_goes_up_and_down(tmp_path, monkeypatch):
+    """Al subir, ninguna archivada; bajar quita la columna y conserva las conversaciones."""
+    from alembic import command
+    from sqlalchemy import text
+
+    _point_at(monkeypatch, tmp_path / "archived.db")
+    cfg = database._alembic_config()
+    command.upgrade(cfg, "50a0e1f00017")
+    engine = database.get_engine()
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO clients (id, home_id, name, key_hash, is_active, created_at, stt_language,"
+                       " stt_vad_thold, tts_voice, tts_speed, silence_timeout_s, push_enabled, tool_calls_enabled)"
+                       " VALUES ('c', 'home', 'X', 'h', 1, '2026-12-28', 'es', 0, 'v', 1, 2, 1, 0)"))
+        c.execute(text("INSERT INTO conversations (id, home_id, client_id, agent, session_key, kind, created_at,"
+                       " turn_count) VALUES ('a', 'home', 'c', 'main', 'k', 'created', '2026-12-28', 3)"))
+    command.upgrade(cfg, "50a0e1f00018")
+    with engine.begin() as c:
+        assert c.execute(text("SELECT id, archived_at FROM conversations")).all() == [("a", None)]
+        c.execute(text("UPDATE conversations SET archived_at = '2026-12-28'"))
+    command.downgrade(cfg, "50a0e1f00017")
+    with engine.connect() as c:
+        assert "archived_at" not in {x["name"] for x in inspect(c).get_columns("conversations")}
+        assert c.execute(text("SELECT id, turn_count FROM conversations")).all() == [("a", 3)]
+        assert "uq_conversations_default_day" in {i["name"] for i in inspect(c).get_indexes("conversations")}
+    database.run_migrations()
