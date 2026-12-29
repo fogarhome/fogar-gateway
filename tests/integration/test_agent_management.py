@@ -2,18 +2,21 @@
 modelo o lo que puede usar. Siempre cerrados: lo que no se puede comprobar no habla."""
 
 import json
+from unittest.mock import AsyncMock
 
 import pytest
-from sqlmodel import Session
+from sqlmodel import Session, select
 from starlette.websockets import WebSocketDisconnect
 
 from fogar_gateway.core.config import settings
 from fogar_gateway.db.models import (
     ClientRecord,
+    ConversationRecord,
     HomeRecord,
     MembershipRecord,
     PersonalAgentRecord,
 )
+from fogar_gateway.services import conversations
 from fogar_gateway.services.openclaw import closed_agents
 from tests.integration.test_agent_setup import (
     CHAT,
@@ -329,3 +332,66 @@ def test_the_ones_from_before_stay_as_they_were(client, ready, db_engine):
     _set(db_engine, PersonalAgentRecord, "joan", tools=None)
     ready.step()
     assert _state(client) == ("ready", None) and len(ready.patches) == 1
+
+
+# --- la lista de conversaciones, con los títulos ya en caché ---
+
+
+def _titled(client, db_engine, mock_orchestrator, *extra: tuple[str, str]) -> None:
+    """Más conversaciones del hogar (id, agente) y OpenClaw con un título y un grupo para cada una."""
+    with Session(db_engine) as s:
+        for cid, agent in extra:
+            s.add(ConversationRecord(id=cid, client_id="salon", owner_user_id=None, home_id="home", agent=agent,
+                                     session_key=f"agent:{agent}:fogar:{cid}", kind="created"))
+        s.commit()
+        keys = [r.session_key for r in s.exec(select(ConversationRecord)).all()]
+
+    async def request(method, params, timeout=10.0):
+        assert method == "sessions.list"
+        rows = [{"key": k, "derivedTitle": f"Título {k.rsplit(':', 1)[1]}", "category": "Grupo"} for k in keys]
+        return {"sessions": rows, "hasMore": False}
+
+    mock_orchestrator.request = AsyncMock(wraps=request)
+
+
+def _listed(client, headers) -> dict[str, str | None]:
+    r = client.get("/conversations", headers=headers)
+    assert r.status_code == 200, r.text
+    assert all(c["title"] == f"Título {c['id']}" for c in r.json())  # el suyo, nunca el de otra
+    return {c["id"]: c["group"] for c in r.json()}
+
+
+def test_titles_only_of_the_agents_one_may_use_also_from_an_aged_cache(
+    client, common, db_engine, world, mock_orchestrator, monkeypatch
+):
+    _titled(client, db_engine, mock_orchestrator, ("de-cocina", "cocina"))
+    ana = f"/home/users/{world.ids['ana']}"
+    assert client.patch(ana, headers=MACHINE, json={"allowed_agents": ["main"], "agent": "main"}).status_code == 200
+    assert set(_listed(client, world.sito)) == {"comun", "de-sito", "de-cocina"}  # la caché, llena
+    assert set(_listed(client, world.ana)) == {"comun", "de-ana"}
+    # Caducada: se sirve lo último leído y se relee detrás; lo que se ve se decide igual en cada lista.
+    monkeypatch.setattr(conversations, "TITLES_TTL_S", 0.0)
+    r = client.get("/conversations", headers=world.ana)
+    assert "de-cocina" not in r.text
+    assert client.patch(ana, headers=MACHINE, json={"allowed_agents": ["main", "cocina"], "agent": "main"}).status_code == 200
+    assert _listed(client, world.ana) == {"comun": "Grupo", "de-ana": "Grupo", "de-cocina": "Grupo"}
+    assert client.patch(ana, headers=MACHINE, json={"allowed_agents": ["main"], "agent": "main"}).status_code == 200
+    assert set(_listed(client, world.ana)) == {"comun", "de-ana"}
+    # El límite del aparato, igual.
+    assert client.patch("/home/devices/salon", headers=MACHINE, json={"allowed_agents": ["cocina"]}).status_code == 200
+    assert set(_listed(client, world.salon)) == {"de-cocina"}
+
+
+def test_a_new_common_agent_and_ones_own_change_the_next_list(client, oc, db_engine, world, mock_orchestrator):
+    ana = world.ids["ana"]
+    _limit_person(db_engine, ana, ["main"])
+    assert _common(client, id="tienda", name="Tienda").status_code == 201  # para quien tiene «todos»
+    oc.step()
+    _titled(client, db_engine, mock_orchestrator, ("de-tienda", "tienda"))
+    assert set(_listed(client, world.ana)) == {"comun", "de-ana"}
+    assert "de-tienda" in _listed(client, world.admi)
+    _limit_person(db_engine, ana, None)  # «todos»
+    assert set(_listed(client, world.ana)) == {"comun", "de-ana", "de-tienda"}
+    # Con uno propio va sin terminal: deja de ver lo de `main`, menos lo suyo, que se sigue leyendo.
+    assert client.post(f"/home/users/{ana}/agent", headers=MACHINE, json={}).status_code == 201
+    assert set(_listed(client, world.ana)) == {"de-ana", "de-tienda"}

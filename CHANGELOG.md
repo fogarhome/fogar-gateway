@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.38.2](https://github.com/fogarhome/fogar-gateway/compare/v5.38.1...v5.38.2) (2026-12-29)
+
+### Performance Improvements
+
+* el gateway más rápido (rondas 1-4 de rendimiento) ([#651](https://github.com/fogarhome/fogar-gateway/issues/651)) ([a24ede9](https://github.com/fogarhome/fogar-gateway/commit/a24ede9490c5c30b1fa6e8d7b4e855fcb968954c)), references [#648](https://github.com/fogarhome/fogar-gateway/issues/648) [#646](https://github.com/fogarhome/fogar-gateway/issues/646) [#647](https://github.com/fogarhome/fogar-gateway/issues/647) [#649](https://github.com/fogarhome/fogar-gateway/issues/649)
+
 ## [5.38.1](https://github.com/fogarhome/fogar-gateway/compare/v5.38.0...v5.38.1) (2026-12-29)
 
 ### Bug Fixes

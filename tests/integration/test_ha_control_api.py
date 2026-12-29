@@ -515,20 +515,55 @@ def test_changing_a_role_cuts_the_ha_streams_of_their_devices(client, ready, mem
     assert r.status_code == 200 and again.closed
 
 
+def test_the_stream_rereads_who_listens_once_registered(client, ready, member, owner, admin_headers, db_engine):
+    """A change between the authentication and `listen()` found nothing to cut: the stream reads the
+    device again once listening, and a view that changed makes it reconnect (as `/events`)."""
+    from fogar_gateway.api import deps, ha_home_routes
+
+    def same(headers, exposed_only):
+        async def go():
+            principal = await deps._caller_from_bearer(headers["authorization"])
+            return await ha_home_routes._same_view(principal, exposed_only)
+        return ready.run(go)
+
+    ana = ready.run(lambda: deps._caller_from_bearer(member["authorization"]))
+    assert same(member, True) and same(owner, False)
+    eva = _device(db_engine, "movil-eva", ADMIN_SCOPES, _add_user(db_engine, "eva", "admin"))
+    assert same(eva, False)
+    eva_id = _user_id(client, admin_headers, "eva")
+    assert client.patch(f"/home/users/{eva_id}", json={"role": "member"}, headers=admin_headers).status_code == 200
+    assert not same(eva, False)  # demoted: now only what is exposed
+    assert client.patch("/home/devices/movil-ana", json={"is_active": False}, headers=admin_headers).status_code == 200
+    assert not ready.run(lambda: ha_home_routes._same_view(ana, True))
+
+
+def test_a_policy_change_tells_every_stream_to_reread_the_controls(client, ready, admin_headers):
+    home = ready.home
+    listener = home.listen(True, "movil-ana")
+    assert client.put("/home/ha/policies/light.salon", json={"mode": "all_delicate"}, headers=admin_headers).status_code == 200
+    assert client.delete("/home/ha/policies/light.salon", headers=admin_headers).status_code == 200
+    assert [e for _, e in list(listener.queue._queue)] == [{"type": "controls"}] * 2
+    listener.close()
+
+
 async def test_cut_listener_ends_its_stream(monkeypatch):
     from types import SimpleNamespace
 
     from fogar_gateway.api import ha_home_routes
     from fogar_gateway.api.deps import Caller
     from fogar_gateway.models.schemas import Client
-    from fogar_gateway.services import events as ev
     from fogar_gateway.services.ha.home import HomeAssistantHome
 
-    monkeypatch.setattr(ev, "STREAM_MAX_S", 5.0)
+    monkeypatch.setattr(ha_home_routes, "HA_STREAM_MAX_S", 5.0)
+
+    async def same(*_):
+        return True
+
+    monkeypatch.setattr(ha_home_routes, "_same_view", same)
     home = HomeAssistantHome()
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(ha_home=home)))
     caller = Caller(Client(id="tele", key_hash="h", is_active=True, scopes=frozenset({"home:read"})))
-    stream = (await ha_home_routes.get_stream(request, caller)).body_iterator
+    stream = (await ha_home_routes.get_stream(request, caller, None)).body_iterator
     await anext(stream)  # retry
     await anext(stream)  # status
     home.close_client("tele")
