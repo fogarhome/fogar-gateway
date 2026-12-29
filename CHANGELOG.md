@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.42.0](https://github.com/fogarhome/fogar-gateway/compare/v5.41.0...v5.42.0) (2026-12-29)
+
+### Features
+
+* **conversaciones:** adjuntar archivos a un mensaje ([#658](https://github.com/fogarhome/fogar-gateway/issues/658)) ([9f5f805](https://github.com/fogarhome/fogar-gateway/commit/9f5f80590d32247211429065d5917a88ad81f2c9))
+
 ## [5.41.0](https://github.com/fogarhome/fogar-gateway/compare/v5.40.0...v5.41.0) (2026-12-29)
 
 ### Features
