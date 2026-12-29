@@ -3,7 +3,7 @@ los perfiles personales. Todo síncrono sobre `get_engine()`; las rutas lo llama
 `asyncio.to_thread`. El registro no lleva argumentos ni resultados; los `label` de los perfiles
 son de la casa y nunca van a un log a INFO o más."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -24,11 +24,17 @@ from fogar_gateway.db.models import (
     ToolFamilyRecord,
     UserRecord,
 )
+from fogar_gateway.services import personal_agents
 from fogar_gateway.services.audit import foreign_conversations
-from fogar_gateway.services.authz import Actor
+from fogar_gateway.services.authz import ACTIONS, Actor, Resource, safe_authorize
 from fogar_gateway.services.db_client import effective_scopes
 from fogar_gateway.services.ha.rules import HouseRules
-from fogar_gateway.services.roles import custom_actions, custom_permissions, house_rules_of
+from fogar_gateway.services.roles import (
+    custom_actions,
+    custom_permissions,
+    house_rules_of,
+    household_actions,
+)
 from fogar_gateway.services.scopes import ADMIN_ROLES, MEMBER, Role
 from fogar_gateway.services.tools.catalog import HOUSEHOLD_FAMILIES, DeviceProfile, GatewayProvider
 
@@ -116,7 +122,10 @@ def actor_now(who: Actor) -> Actor | None:
             return None
         if who.user_id is None:
             return replace(
-                who, scopes=effective_scopes(device, None, None), rules=house_rules_of(s, device.home_id, None)
+                who,
+                scopes=effective_scopes(device, None, None),
+                actions=household_actions(s, device.home_id),
+                rules=house_rules_of(s, device.home_id, None),
             )
         user, membership = s.get(UserRecord, who.user_id), s.get(MembershipRecord, (who.user_id, device.home_id))
         if user is None or not user.is_active or membership is None:
@@ -128,16 +137,50 @@ def actor_now(who: Actor) -> Actor | None:
         )
 
 
-def speaker_actions(home_id: str, owner_user_id: str | None, origin_client_id: str | None) -> frozenset[str] | None:
+def may_resolve_sensitive(client_id: str, conversation: Resource) -> bool:
+    """Whether that client's person, with their role of NOW, may answer a high-risk approval in
+    `conversation` (`approvals.resolve.sensitive`, as `POST /approvals/{id}` decides it): only then
+    does an order of OpenClaw written in the chat leave (`ChannelHub.command_gate`). A household
+    device (no person) or a retired client, never."""
+    with Session(get_engine()) as s:
+        device = s.get(ClientRecord, client_id)
+        if device is None or device.user_id is None:
+            return False
+        user_id, home_id = device.user_id, device.home_id
+    who = actor_now(Actor("person", MEMBER, home_id, user_id, client_id, frozenset(), "ws", "command"))
+    return who is not None and safe_authorize(
+        who, ACTIONS["approvals.resolve.sensitive"], conversation
+    ).effect != "deny"
+
+
+def speaker_actions(
+    home_id: str, owner_user_id: str | None, origin_client_id: str | None, joined: Collection[str] = ()
+) -> frozenset[str] | None:
     """Lo que el rol propio (o ajustado) de quien está detrás del turno le permite, para que el agente no
     haga por él lo que él no puede: el dueño de la conversación o, en una del hogar, la persona del
-    aparato que originó el turno. None = un rol de serie, o nadie: lo de siempre."""
+    aparato que originó el turno; sin persona (un aparato del hogar, o nadie: una tarea, un push), el
+    rol Miembro tal como lo ajustó el hogar (`roles.household_actions`). `joined`: los aparatos de los
+    mensajes que pueden haberse sumado a ese turno; vale lo que puedan todos a la vez. None = un rol de
+    serie sin ajustar: lo de siempre. Una persona desactivada o borrada no puede nada (sus tareas siguen
+    en OpenClaw)."""
     with Session(get_engine()) as s:
-        user_id = owner_user_id
-        if user_id is None and origin_client_id is not None:
-            origin = s.get(ClientRecord, origin_client_id)
-            user_id = origin.user_id if origin is not None else None
-        return custom_actions(s, s.get(MembershipRecord, (user_id, home_id))) if user_id else None
+        def of(client_id: str | None) -> frozenset[str] | None:
+            user_id = owner_user_id
+            if user_id is None and client_id is not None:
+                origin = s.get(ClientRecord, client_id)
+                user_id = origin.user_id if origin is not None else None
+            if user_id is None:
+                return household_actions(s, home_id)
+            user = s.get(UserRecord, user_id)
+            if user is None or not user.is_active:
+                return frozenset()
+            return custom_actions(s, s.get(MembershipRecord, (user_id, home_id)))
+
+        actions = of(origin_client_id)
+        for client_id in set(joined) - {origin_client_id}:
+            other = of(client_id)
+            actions = other if actions is None else actions if other is None else actions & other
+        return actions
 
 
 def speaker_rules(home_id: str, owner_user_id: str | None) -> HouseRules | None:
@@ -448,3 +491,9 @@ def profile_for(client_id: str, user_id: str) -> str | None:
             )
             .order_by(col(DeviceProfileRecord.profile_id))
         ).first()
+
+
+def agent_may_use(agent: str, tool: str) -> bool:
+    """`personal_agents.may_use_tool` con su propia sesión."""
+    with Session(get_engine()) as session:
+        return personal_agents.may_use_tool(session, agent, tool)

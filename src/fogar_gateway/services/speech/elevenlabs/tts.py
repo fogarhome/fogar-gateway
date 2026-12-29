@@ -55,6 +55,7 @@ OUTPUT_FORMAT = "pcm_24000"
 MAX_FRAME_BYTES = 16 * 1024 * 1024
 CHUNK_SCHEDULE = [120, 160, 250, 290]  # caracteres antes de generar audio (1-4 valores, 50-500)
 MAX_STREAMS = 10  # síntesis simultáneas por proceso
+MAX_STREAMS_PER_CLIENT = 4  # de ellas, las de un aparato: los demás siguen teniendo voz
 MAX_BUFFER_BYTES = 10 * 1024 * 1024  # audio sin leer por stream; por encima se corta la síntesis
 PROBE_TIMEOUT_S = 5.0
 PROBE_CONNECT_TIMEOUT_S = 4.0  # TCP + handshake WS: vencer aquí es un fallo, no "sano"
@@ -100,8 +101,10 @@ class ElevenLabsTtsStream:
         voice: str,
         speed: float,
         gate_token: int,
+        client_id: str,
     ) -> None:
         self._p = provider
+        self._client_id = client_id
         self._url = url
         self._voice = voice
         self._speed = speed
@@ -176,7 +179,7 @@ class ElevenLabsTtsStream:
     def _finished(self, task: asyncio.Task) -> None:
         # Una sola vez y siempre, incluso si la tarea se canceló antes de empezar a ejecutarse
         # (en ese caso su `finally` no corre): libera el hueco y termina el iterador de audio.
-        self._p._sem.release()
+        self._p._release(self._client_id)
         self._out.put_nowait(None)
         exc = None if task.cancelled() else task.exception()
         if exc is not None:
@@ -345,6 +348,7 @@ class ElevenLabsTtsProvider(ProbedProvider):
         self._default_voice = settings.ELEVENLABS_TTS_DEFAULT_VOICE
         self._voice_map = dict(settings.TTS_VOICE_MAP)
         self._sem = asyncio.Semaphore(MAX_STREAMS)
+        self._held: collections.Counter[str] = collections.Counter()  # streams por aparato
         self._gate = LazyBackoffGate(
             settings.TTS_RECONNECT_INITIAL_BACKOFF, settings.TTS_RECONNECT_MAX_BACKOFF
         )
@@ -401,11 +405,12 @@ class ElevenLabsTtsProvider(ProbedProvider):
         token = self._gate.begin()
         if token is None:
             return None
-        if self._sem.locked():
+        if self._sem.locked() or self._held[client_id] >= MAX_STREAMS_PER_CLIENT:
             # Límite propio de streams: no es una caída del proveedor, no toca la salud.
             self._counters["capacity_refusals"] += 1
             return None
         await self._sem.acquire()  # libre: no suspende
+        self._held[client_id] += 1
         voice = voice or self._default_voice or ""  # el bridge ya llamó a resolve_voice()
         try:
             return ElevenLabsTtsStream(
@@ -414,10 +419,17 @@ class ElevenLabsTtsProvider(ProbedProvider):
                 voice=voice,
                 speed=self._clamp_speed(speed, client_id),
                 gate_token=token,
+                client_id=client_id,
             )
         except BaseException:
-            self._sem.release()
+            self._release(client_id)
             raise
+
+    def _release(self, client_id: str) -> None:
+        self._sem.release()
+        self._held[client_id] -= 1
+        if not self._held[client_id]:
+            del self._held[client_id]
 
     def counters(self) -> dict[str, int]:
         return dict(self._counters)

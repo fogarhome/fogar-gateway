@@ -69,9 +69,9 @@ from fogar_gateway.services.audit import (
 )
 from fogar_gateway.services.auth import hash_key, new_key
 from fogar_gateway.services.authz import ACTIONS, Actor, Decision, safe_authorize
-from fogar_gateway.services.db_client import person_agents
+from fogar_gateway.services.db_client import effective_scopes, person_agents
 from fogar_gateway.services.pairing import InvalidCode, Pairing, PairingFull, PairingStore
-from fogar_gateway.services.roles import custom_actions, house_rules_of
+from fogar_gateway.services.roles import custom_actions, custom_permissions, house_rules_of
 from fogar_gateway.services.scopes import (
     DEFAULT_SCOPES,
     HA,
@@ -157,19 +157,26 @@ def _bring_back(rec: ClientRecord, template: dict[str, Any], scopes: frozenset[s
 
 
 def _opener_now(session: Session, opener: Actor) -> Actor | None:
-    """Quien abrió el código, con lo que puede ahora; None si ya no está."""
+    """Quien abrió el código, con lo que puede ahora; None si ya no está, o si el aparato desde el que
+    lo abrió ya no es suyo, se retiró o se desactivó."""
     if opener.kind == "system":
         return opener
     user = session.get(UserRecord, opener.user_id)
     m = session.get(MembershipRecord, (opener.user_id, opener.home_id))
     if user is None or not user.is_active or m is None:
         return None
+    scopes = opener.scopes
+    if opener.device_id is not None:  # y el aparato desde el que lo abrió, con lo que puede hoy
+        rec = session.get(ClientRecord, opener.device_id)
+        if rec is None or not rec.is_active or rec.retired_at is not None or rec.user_id != user.id:
+            return None
+        scopes = effective_scopes(rec, m, custom_permissions(session, m))
     try:
         agents = person_agents(m)
     except ValueError:  # ilegible: no concede ninguno
         agents = []
     return replace(
-        opener, role=m.role, actions=custom_actions(session, m),
+        opener, role=m.role, actions=custom_actions(session, m), scopes=scopes,
         rules=house_rules_of(session, m.home_id, m),
         agents=None if agents is None else frozenset(a.lower() for a in agents),
     )

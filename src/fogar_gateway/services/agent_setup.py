@@ -150,9 +150,10 @@ class AgentSetup:
         self._close.add(agent_id)
 
     async def isolation(self) -> dict[str, Any]:
-        """`applied`: OpenClaw ya usa lo que tiene guardado."""
+        """`applied`: OpenClaw ya usa lo que tiene guardado. `home`: si lo guardado aísla las conversaciones
+        (`closed_agents.home_isolation`); lo que vale para el hogar lo decide `HomeIsolationGuard.set`."""
         read = await self._read()
-        return {"settings": closed_agents.isolation(read.config), "applied": read.applied}
+        return {"settings": closed_agents.isolation(read.config), "applied": read.applied, "home": self._home(read)}
 
     async def isolate(self) -> dict[str, Any]:
         """Pone los tres ajustes. Quien llama ya lo confirmó y lo apuntó. Un error de OpenClaw puede ser
@@ -162,7 +163,7 @@ class AgentSetup:
                 read = await self._read()
                 settings = closed_agents.isolation(read.config)
                 if all(s["current"] == s["proposed"] for s in settings):
-                    return {"settings": settings, "applied": read.applied}
+                    return {"settings": settings, "applied": read.applied, "home": self._home(read)}
                 try:
                     await self._patch(closed_agents.isolation_patch(read.hash))
                 except OrchestratorRequestError as e:
@@ -306,6 +307,10 @@ class AgentSetup:
             await self._on_change(row.user_id)
 
     # --- OpenClaw ---
+
+    def _home(self, read: _Config) -> str:
+        info = self._openclaw.gateway_info
+        return closed_agents.home_isolation(read.config, info.scopes if info is not None else None)
 
     def _admin(self) -> bool:
         info = self._openclaw.gateway_info

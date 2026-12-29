@@ -20,6 +20,8 @@ const home = shallowRef<Home | null>(null)
 // Los aparatos, aparte: un fallo aquí no tumba Personas.
 const aparatos = shallowRef<ClientResponse[] | null>(null)
 const aparatosError = ref(false)
+// Una tele del hogar (o no se sabe): su mando no va con la cuenta de nadie, así que retirar a alguien no lo quita.
+const hayTele = computed(() => aparatos.value === null || aparatos.value.some((a) => a.client_type === 'screen' && !a.user_id))
 const loaded = ref(false)
 const error = ref<string | null>(null)
 
@@ -219,6 +221,7 @@ const nota = (u: UserRow) =>
           :ejecucion="ejecucion.find((e) => e.agent === persona?.effective_agent)"
           :aparatos="aparatos && aparatos.filter((a) => a.user_id === persona?.id)"
           :nombrar="nombrar"
+          :hay-tele="hayTele"
           @guardado="guardado('persona', $event)"
           @cambiado="cargar(), cargarAparatos()"
           @borrada="quitado"

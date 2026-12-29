@@ -31,7 +31,7 @@ from fogar_gateway.db.models import DEFAULT_HOME_ID
 from fogar_gateway.services.authz import Actor
 from fogar_gateway.services.authz.registry import HA_ENTITY_ACT
 from fogar_gateway.services.ha import actions as catalog
-from fogar_gateway.services.ha import control, store
+from fogar_gateway.services.ha import control, model, store
 from fogar_gateway.services.ha.home import HomeAssistantHome
 from fogar_gateway.services.ha.policy import ActorKind, Setting, decide_entity, in_force
 from fogar_gateway.services.text import clean_display
@@ -54,14 +54,10 @@ _LIST_MAX = 16  # elements of a list attribute (`hvac_modes`...)
 ROOM_LIST_MAX: Final = 8  # climates or vacuums listed per room in the overview; the rest counted
 MAX_QUERY_TOKENS: Final = 8  # words of an `ha_search` query that count; the rest are ignored
 
-# Personal data never reaches the agent, exposed or not, whoever speaks (C3). A small explicit list,
-# extended on purpose: people, trackers, cameras and zones (where people are); the phone and watch
-# app (health, location, battery) and the location integrations (iCloud, Life360, OwnTracks,
-# GPSLogger, Traccar), whatever domain their entities have.
-_EXCLUDED_DOMAINS: Final = frozenset({"person", "device_tracker", "camera", "zone"})
-_EXCLUDED_PLATFORMS: Final = frozenset(
-    {"mobile_app", "icloud", "life360", "owntracks", "gpslogger", "traccar"}
-)
+# Personal data never reaches the agent, exposed or not, whoever speaks (C3): `model.is_personal`
+# (people, trackers, zones, the phone app and the location integrations) and, for the agent only,
+# cameras.
+_EXCLUDED_DOMAINS: Final = frozenset({"camera"})
 # HA enforces this shape; anything else is not offered (and `ha_act`'s schema would refuse it).
 _ENTITY_ID: Final = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
 
@@ -205,7 +201,7 @@ def _visible(entity: dict, kind: ActorKind, setting: Setting | None) -> bool:
     entity_id = entity.get("entity_id")
     if not isinstance(entity_id, str) or not _ENTITY_ID.fullmatch(entity_id):
         return False
-    if entity.get("domain") in _EXCLUDED_DOMAINS or entity.get("platform") in _EXCLUDED_PLATFORMS:
+    if entity.get("domain") in _EXCLUDED_DOMAINS or model.is_personal(entity):
         return False
     if entity.get("hidden") is True or in_force(entity, setting) == "blocked":
         return False

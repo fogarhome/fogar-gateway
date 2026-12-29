@@ -434,7 +434,7 @@ class OpenClawClient:
         # fails on this one (#151). Captured before gateway_info is rebuilt below.
         previous_agents = list(self.gateway_info.agents) if self.gateway_info else []
         limit = _frame_limit(self.gateway_info.max_payload if self.gateway_info else None)
-        self._ws = await websockets.connect(self._uri, max_size=limit)
+        self._ws = await websockets.connect(self._uri, max_size=limit, proxy=None)
         ok = False
         try:
             raw = await asyncio.wait_for(self._ws.recv(), timeout=15.0)

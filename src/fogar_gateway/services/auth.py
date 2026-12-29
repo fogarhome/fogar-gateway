@@ -80,7 +80,8 @@ DUMMY_PASSWORD_HASH = hash_password(secrets.token_urlsafe(16))
 class LoginLimiter:
     """Intentos fallidos por clave (`ip:<ip>` y `user:<nombre>`), en memoria como los códigos de
     emparejamiento. Tras `free` fallos, cada uno más dobla la espera (desde `base_s`, hasta
-    `max_s`); un acierto borra la cuenta de esa clave. Se olvida al reiniciar."""
+    `max_s`); un acierto borra la cuenta de esa clave. Se olvida al reiniciar: el de una cuenta que
+    existe se guarda además en su fila (`auth_routes`, con `wait_for`)."""
 
     def __init__(
         self,
@@ -97,13 +98,16 @@ class LoginLimiter:
         now = self._clock()
         return max([0.0, *(self._fails.get(k, (0, 0.0))[1] - now for k in keys)])
 
+    def wait_for(self, count: int) -> float:
+        """La espera tras `count` fallos seguidos."""
+        over = min(count - self._free, 64)  # sin tope, `2 ** over` desborda un float tras ~1000 fallos
+        return min(self._base * 2 ** (over - 1), self._max) if over > 0 else 0.0
+
     def failed(self, *keys: str) -> None:
         now = self._clock()
         for k in keys:
             count = self._fails.get(k, (0, 0.0))[0] + 1
-            over = count - self._free
-            wait = min(self._base * 2 ** (over - 1), self._max) if over > 0 else 0.0
-            self._fails[k] = (count, now + wait)
+            self._fails[k] = (count, now + self.wait_for(count))
         # shortcut: sin barrido periódico; una entrada por IP o nombre fallido. Basta para un
         # hogar; si /auth se expone a Internet sin proxy, barrer las viejas.
 

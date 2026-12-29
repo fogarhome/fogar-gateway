@@ -69,6 +69,7 @@ class Env:
         monkeypatch.setattr(store, "profile_for", lambda cid, uid: None)
         monkeypatch.setattr(store, "speaker_actions", lambda *a: None)  # un rol de serie
         monkeypatch.setattr(store, "speaker_rules", lambda *a: None)
+        monkeypatch.setattr(store, "agent_may_use", lambda agent, tool: True)  # sin agente de Fogar
         monkeypatch.setattr(store, "actor_now", lambda who: who)
         monkeypatch.setattr(store, "turn_identity", lambda *a: ("admin", frozenset({"home:admin"})))
 
@@ -388,8 +389,10 @@ async def test_check_relays_the_handler_decision(monkeypatch, decision):
 
     env.register(check=check)
     res = await env.calls.check(plugin_call())
+    # An approval also says where it was asked from (here, no turn: no device behind it).
+    about = "Sin aparato detrás (una tarea o un aviso) · Front door" if decision == "approval" else "Front door"
     assert res.to_plugin() == {
-        "decision": decision, "title": "Open lock", "description": "Front door", "reason": "r",
+        "decision": decision, "title": "Open lock", "description": about, "reason": "r",
     }
     assert env.seen == [] and env.records == []  # asking does not run or record anything
 

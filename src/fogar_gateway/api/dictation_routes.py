@@ -26,7 +26,9 @@ quiere, lo envía con `POST /conversations/{id}/messages`.
    `{"type": "dictation_incomplete", "reason", "text_sent"}` (see `_explain`), so a client never
    shows an empty or cut box without saying why.
 4. Un dictado por aparato: uno nuevo cierra el anterior (4901). Retirar, desactivar o rotar la
-   clave del aparato lo cierra ya con 4200 (`revoke`, desde `close_client_sessions`).
+   clave del aparato lo cierra ya con 4200 (`revoke`, desde `close_client_sessions`). Además, como
+   `/ws/stream`, se relee el aparato cada `SESSION_REVALIDATE_INTERVAL_S` (`_watch`): 4200 si ya no
+   vale, 4011 si ya no tiene `conversations:write` (sus scopes, su rol o los permisos del rol).
 
 El texto dictado va solo al cliente, nunca a los logs (solo su longitud a DEBUG).
 """
@@ -43,7 +45,7 @@ from fogar_gateway.api.deps import declares
 from fogar_gateway.core.config import settings
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
 from fogar_gateway.models.close_codes import Close, CloseFrame, send_close
-from fogar_gateway.models.schemas import CREDENTIAL_MAX_LEN, PROTOCOL_VERSION
+from fogar_gateway.models.schemas import CREDENTIAL_MAX_LEN, PROTOCOL_VERSION, Client
 from fogar_gateway.services.audit import audit
 from fogar_gateway.services.authz import ACTIONS, channel_decision, device_actor
 from fogar_gateway.services.db_client import db_client
@@ -73,6 +75,30 @@ def revoke(client_id: str) -> None:
     stop = _live.get(client_id)
     if stop is not None:
         stop(Close.REVOKED, None)
+
+
+async def _watch(client: Client, stop: Callable[[CloseFrame, str | None], None], trace_id: str) -> None:
+    """Como `/ws/stream` y `/ws/ha`: cada `SESSION_REVALIDATE_INTERVAL_S` relee el aparato. Borrado,
+    desactivado o con otra clave → 4200; sin `conversations:write` (scopes, rol o permisos del rol de
+    ahora) → 4011. Un fallo transitorio se reintenta en el siguiente tick."""
+    while True:
+        await asyncio.sleep(settings.SESSION_REVALIDATE_INTERVAL_S)
+        try:
+            current: Client | None = (await db_client.revalidate(client.key_hash))[0]
+        except (ClientNotFound, ClientInactive):
+            current = None
+        except Exception as e:  # noqa: BLE001 — frontera: un fallo transitorio no corta el dictado
+            logger.warning(f"[{client.id}] dictado: revalidación fallida ({type(e).__name__})")
+            continue
+        if current is None or current.id != client.id:
+            stop(Close.REVOKED, None)
+            return
+        actor = device_actor(current, "ws", trace_id)
+        decision = channel_decision(actor, _DICTATION, CONVERSATIONS_WRITE)
+        if decision.effect != "allow":
+            await audit(actor, decision)
+            stop(Close.MISSING_SCOPE, None)
+            return
 
 
 async def _explain(websocket: WebSocket, reason: str, text_sent: bool) -> None:
@@ -284,6 +310,7 @@ async def dictation(websocket: WebSocket) -> None:
         ),
     )
     run: asyncio.Task | None = None
+    watch = asyncio.create_task(_watch(client, stop, websocket.state.request_id), name="dictation_watch")
     close: CloseFrame = Close.NORMAL
     why: str | None = None  # why a 4901 close: told to the client just before it
     try:
@@ -329,9 +356,10 @@ async def dictation(websocket: WebSocket) -> None:
     finally:
         if _live.get(client.id) is stop:
             del _live[client.id]
+        watch.cancel()
         if run is not None:
             run.cancel()
-            await asyncio.wait({run})
+        await asyncio.wait({watch} if run is None else {watch, run})
         await session.close()
         if tasks:
             await asyncio.wait(tasks)  # el cierre de `stop`, entero

@@ -40,7 +40,11 @@ TOUCHES = {
     "la clave de la tele": lambda c, w, h: c.post("/home/devices/salon/rotate-key", headers=h),
     "la tele": lambda c, w, h: c.patch("/home/devices/salon", json={"name": "X"}, headers=h),
     "una herramienta de la tele": lambda c, w, h: c.put("/home/devices/salon/tools/x", json={"enabled": False}, headers=h),
+    "sus reglas de la casa": lambda c, w, h: c.post(
+        "/home/ha/rules", json={"user_id": w.ids["ana"], "target": "domain", "domain": "light", "effect": "deny"}, headers=h),
 }
+# La contraseña de Ana y la llave de su aparato solo las fija ella o la máquina (test_credentials_of_others.py).
+HERS = {"su contraseña", "la clave de su aparato"}
 
 
 @pytest.mark.parametrize("touch", TOUCHES)
@@ -54,19 +58,26 @@ def test_a_limited_admin_does_not_touch_who_has_more(client, db_engine, limited_
 
 @pytest.mark.parametrize("touch", TOUCHES)
 def test_nor_is_anyone_else_stopped(client, db_engine, limited_admin, admin_headers, touch):
-    """Quien no puede más que el admin limitado, sí; y un dueño o la máquina, a cualquiera."""
+    """Quien no puede más que el admin limitado, sí; y un dueño o la máquina, a cualquiera (lo suyo de
+    Ana, solo la máquina)."""
     w = limited_admin
-    assert TOUCHES[touch](client, w, w.sito).status_code < 300
+    r = TOUCHES[touch](client, w, w.sito)
+    if touch in HERS:
+        _deny(r, "others_credential")
+    else:
+        assert r.status_code < 300, r.text
     _limit_person(db_engine, w.ids["admi"], None)
-    assert TOUCHES[touch](client, w, admin_headers).status_code in (200, 204, 404)  # 404: ya borrado
+    assert TOUCHES[touch](client, w, admin_headers).status_code in (200, 204, 404, 409)  # ya borrado / ya puesta
 
 
 def test_a_limited_admin_manages_who_has_the_same_or_less(client, db_engine, limited_admin):
     w = limited_admin
     _limit_person(db_engine, w.ids["ana"], ["a"])
     _limit_device(db_engine, "salon", ["a"])
-    for touch in ("editar a la persona", "su contraseña", "la clave de su aparato", "la tele", "la clave de la tele"):
+    for touch in ("editar a la persona", "la tele", "la clave de la tele"):
         assert TOUCHES[touch](client, w, w.admi).status_code < 300, touch
+    for touch in HERS:
+        _deny(TOUCHES[touch](client, w, w.admi), "others_credential")
 
 
 @pytest.mark.parametrize("agents", [None, ["a", "main"]])
@@ -154,8 +165,7 @@ def test_a_restricted_device_does_not_lift_its_own_limit(client, db_engine, worl
     _deny(client.patch("/home/devices/admi", json={"allowed_agents": None}, headers=world.admi), "beyond_you")
 
 
-@pytest.mark.parametrize("touch", ["su contraseña", "borrarla", "la clave de su aparato", "su aparato",
-                                   "retirar su aparato", "la clave de la tele"])
+@pytest.mark.parametrize("touch", ["borrarla", "su aparato", "retirar su aparato", "la clave de la tele"])
 def test_who_gains_power_meanwhile_is_not_touched(client, db_engine, limited_admin, monkeypatch, touch):
     """Entre decidir y escribir, Ana y la tele pasan a poder más: no se escribe nada."""
     w = limited_admin
@@ -257,15 +267,15 @@ def test_a_family_moves_between_devices_within_reach(client, db_engine, tools_ho
 def test_a_profile_is_not_linked_to_or_taken_from_someone_with_more(client, db_engine, tools_home):
     w = tools_home
     ana, link = w.ids["ana"], "/home/devices/cocina/profiles/tv:uno"
-    assert _link(client, ana, w.admi).status_code == 204  # Ana solo tiene `a`
     _deny(_link(client, w.ids["sito"], w.admi), "beyond_you")
+    assert _link(client, ana, w.admi).status_code == 204  # Ana solo tiene `a`
     _limit_person(db_engine, ana, None)
     for r in (_link(client, None, w.admi), _link(client, w.ids["admi"], w.admi), client.delete(link, headers=w.admi)):
-        _deny(r, "beyond_you")
+        _deny(r, "owner_only")  # el perfil ya es de Ana: quitárselo es de un dueño
     assert _stored(db_engine)[1] == ana
     with Session(db_engine) as s:
         rows = s.exec(select(AuditEventRecord).where(AuditEventRecord.reason == "beyond_you")).all()
-    assert {(r.resource_type, r.resource_id) for r in rows} == {("person", ana), ("person", w.ids["sito"])}
+    assert {(r.resource_type, r.resource_id) for r in rows} == {("person", w.ids["sito"])}
     assert _link(client, w.ids["sito"], w.sito).status_code == 204
     assert client.delete(link, headers=w.sito).status_code == 204
 
@@ -290,7 +300,7 @@ def test_families_and_profiles_notice_a_change_after_deciding(client, db_engine,
     r = {
         "familia": lambda: _give(client, "patio", w.admi),
         "enlazar": lambda: _link(client, ana, w.admi),
-        "borrar": lambda: client.delete("/home/devices/cocina/profiles/tv:uno", headers=w.admi),
+        "borrar": lambda: client.delete("/home/devices/cocina/profiles/tv:uno", headers=w.sito),  # el de Ana: un dueño
     }[what]()
     assert (r.status_code, r.json()["detail"]) == (409, "device_changed" if what == "familia" else "user_changed")
     assert _stored(db_engine) == ("sala", before)

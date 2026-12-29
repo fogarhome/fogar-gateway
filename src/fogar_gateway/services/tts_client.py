@@ -55,7 +55,7 @@ class TTSClient:
         _authenticated = False
         try:
             # E-r7-1: un speaker que no cierra el TCP no congela el turno 10 s (como ElevenLabs).
-            ws = await websockets.connect(ws_url, close_timeout=1)
+            ws = await websockets.connect(ws_url, close_timeout=1, proxy=None)
             self.ws = ws
             auth_msg: dict = {"type": "auth", "token": self.token}
             if voice is not None:

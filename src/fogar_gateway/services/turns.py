@@ -60,6 +60,7 @@ from typing import Any, Literal
 from fogar_gateway.core.agent_policy import key_permitted
 from fogar_gateway.core.config import settings
 from fogar_gateway.models.schemas import Client, ClientConfig, Handshake
+from fogar_gateway.services.authz.model import SpeakerRole
 from fogar_gateway.services.channel import (
     ChannelError,
     ChannelEvent,
@@ -863,7 +864,10 @@ class TurnController:
 
     # ── Turno del usuario ─────────────────────────────────────────────────
 
-    def submit_send(self, text: str, on_accepted: Callable[[], None] | None = None) -> None:
+    def submit_send(
+        self, text: str, on_accepted: Callable[[], None] | None = None,
+        speaker_role: SpeakerRole | None = None,
+    ) -> None:
         """Un `send` del cliente (el bucle de entrada, 2b.3): a la cola de envíos de la sesión,
         sin esperar. Una sola tarea los envía en su orden de llegada (`start_user_turn`); uno
         que espera (detrás del turno de /v1) no tiene id ni sale nada al cable hasta que se
@@ -873,7 +877,7 @@ class TurnController:
         if self._closing:
             logger.info(f"[{self._client_id}] send ignorado: la sesión se está cerrando.")
             return
-        self._sends.append((text, SendTicket(on_accepted=on_accepted)))
+        self._sends.append((text, SendTicket(on_accepted=on_accepted, speaker_role=speaker_role)))
         if self._send_task is None or self._send_task.done():
             self._send_task = self._spawn(self._send_loop(), "turn_sends")
 
@@ -903,7 +907,7 @@ class TurnController:
                 continue
             self._sending = ticket
             try:
-                await self.start_user_turn(text, ticket=ticket)
+                await self.start_user_turn(text, ticket=ticket, speaker_role=ticket.speaker_role)
             except Exception as e:  # noqa: BLE001 — frontera: un envío roto no para los siguientes
                 # Solo el tipo: el mensaje puede llevar texto del usuario.
                 logger.error(f"[{self._client_id}] send falló: {describe_error(e)}")
@@ -932,7 +936,8 @@ class TurnController:
         await channel.interrupt_now()
 
     async def start_user_turn(
-        self, text: str, *, interrupt: bool = False, ticket: SendTicket | None = None
+        self, text: str, *, interrupt: bool = False, ticket: SendTicket | None = None,
+        speaker_role: SpeakerRole | None = None,
     ) -> None:
         """Envía `text` al canal de la conversación (C3, 2b): entra en la cola de OpenClaw;
         el turno en curso sigue. Con `interrupt` («enviar ahora»), el canal aborta antes el run
@@ -975,7 +980,9 @@ class TurnController:
                 gateway_stats.turn_error(code)
                 await self._refuse_send(code)
                 return
-            result = await channel.send_user_message(self, text, interrupt=interrupt, ticket=ticket)
+            result = await channel.send_user_message(
+                self, text, interrupt=interrupt, ticket=ticket, speaker_role=speaker_role
+            )
             if isinstance(result, str):
                 # OpenClaw no lo tomó (sin conexión, rechazo): solo esta sesión recibe su par
                 # con el código estable; el canal y sus turnos siguen igual.

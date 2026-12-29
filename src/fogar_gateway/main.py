@@ -71,6 +71,7 @@ from fogar_gateway.services.agent_setup import AgentSetup
 from fogar_gateway.services.approvals import Approvals
 from fogar_gateway.services.audit import AuditUnavailable, prune_audit_loop
 from fogar_gateway.services.auth import LoginLimiter
+from fogar_gateway.services.authz import Resource
 from fogar_gateway.services.automations import Automations
 from fogar_gateway.services.channel import ChannelHub
 from fogar_gateway.services.conversation_deletion import ConversationDeletion
@@ -87,6 +88,7 @@ from fogar_gateway.services.gateway_identity import load_gateway_id
 from fogar_gateway.services.ha import agent_tools as ha_agent_tools
 from fogar_gateway.services.ha.home import HomeAssistantHome
 from fogar_gateway.services.ha_link import HomeAssistantLink
+from fogar_gateway.services.home_isolation import HomeIsolationGuard
 from fogar_gateway.services.link_preview import LinkPreviews
 from fogar_gateway.services.mdns import (
     Listen,
@@ -119,6 +121,7 @@ from fogar_gateway.services.tools.calls import ToolCalls
 from fogar_gateway.services.tools.catalog import ToolCatalog
 from fogar_gateway.services.tools.plugin_link import PluginLink
 from fogar_gateway.services.tools.store import load_settings as load_tool_settings
+from fogar_gateway.services.tools.store import may_resolve_sensitive
 from fogar_gateway.services.transcriber_candidates import client as candidates_client
 from fogar_gateway.services.vocabulary_learning import Pairing, prune_vocabulary_loop
 
@@ -324,6 +327,7 @@ async def _lifespan_body(app: FastAPI):
     ]
     app.state.conversations = conversations
     app.state.conversation_titles = TitleCache()  # títulos de /conversations
+    app.state.groups_lock = asyncio.Lock()  # el tope de grupos (conversation_routes)
     # #451: a conversation with no title gets one when its first message's turn opens.
     titler = ConversationTitler(openclaw, app.state.conversation_titles, channel_hub.spawn)
     channel_hub.on_user_message = lambda conv, text: titler.note_message(
@@ -365,6 +369,10 @@ async def _lifespan_body(app: FastAPI):
         tool_catalog, events, conversations.index,
         # El turno abierto de la conversación: de quién es la llamada del agente (`Actor`).
         turn_of=lambda key: getattr(channel_hub.get(key), "current_turn", None),
+        # Who sent a run of the conversation whose turn is not the open one (`RunOrigin`).
+        run_of=lambda key, run_id: (
+            channel.run_origin(run_id) if (channel := channel_hub.get(key)) is not None else None
+        ),
         # A `sensitive` call runs only with an approval in Fogar behind it (one use).
         take_grant=approvals.wait_grant,
     )
@@ -387,10 +395,27 @@ async def _lifespan_body(app: FastAPI):
         channel_hub.spawn(approvals.backfill(), "approvals-backfill")
         app.state.agent_setup.poke()
         channel_hub.spawn(app.state.conversation_deletion.resume(), "deletions-resume")
+        app.state.home_isolation.reconnected()
+
+    def _openclaw_config_changed() -> None:
+        app.state.agent_setup.poke()
+        app.state.home_isolation.changed()
 
     # El agente propio de cada persona: lo crea cerrado en OpenClaw y vigila que siga así.
     app.state.agent_setup = AgentSetup(openclaw, partial(close_person_events, app))
-    dispatcher.on_config_changed = app.state.agent_setup.poke
+    # La conversación del hogar solo se atiende con OpenClaw aislando las conversaciones.
+    app.state.home_isolation = HomeIsolationGuard(openclaw)
+    channel_hub.home_refusal = app.state.home_isolation.refusal
+
+    async def _command_gate(client_id: str, conversation: Conversation) -> bool:
+        """Una orden de OpenClaw escrita en el chat sale solo de quien puede decidir aprobaciones."""
+        return await asyncio.to_thread(may_resolve_sensitive, client_id, Resource(
+            "conversation", conversation.id, home_id=conversation.home_id,
+            owner_user_id=conversation.owner_user_id, agent=conversation.agent.lower(),
+        ))
+
+    channel_hub.command_gate = _command_gate
+    dispatcher.on_config_changed = _openclaw_config_changed
     app.state.agent_setup_task = asyncio.create_task(app.state.agent_setup.run(), name="agent-setup")
     openclaw.on_connected = _openclaw_connected
     channel_hub.spawn(app.state.conversation_deletion.resume(), "deletions-resume")
@@ -479,6 +504,7 @@ async def _lifespan_body(app: FastAPI):
             await td.step(app.state.vocabulary_pairing.aclose(), "aprendizaje del vocabulario")
             await td.step(candidates_client.aclose(), "cliente de candidatos del transcriptor")
             await td.cancel(app.state.agent_setup_task, "agentes propios")
+            app.state.home_isolation.close()
             await td.cancel(app.state.plugin_check, "consulta de versiones del plugin")
             await td.step(plugin_updates.aclose(), "instalación del plugin Fogar")
             # Antes que OpenClaw: sus llamadas en vuelo se cierran y se registran.

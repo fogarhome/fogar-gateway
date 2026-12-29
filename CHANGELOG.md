@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.40.0](https://github.com/fogarhome/fogar-gateway/compare/v5.39.0...v5.40.0) (2026-12-29)
+
+### Features
+
+* **auth:** cada persona elige su contraseña, y permisos más firmes en la casa ([#657](https://github.com/fogarhome/fogar-gateway/issues/657)) ([8181627](https://github.com/fogarhome/fogar-gateway/commit/81816271da115242ae6e0fe767e8c181d58e5d3f))
+
 ## [5.39.0](https://github.com/fogarhome/fogar-gateway/compare/v5.38.2...v5.39.0) (2026-12-29)
 
 ### Features

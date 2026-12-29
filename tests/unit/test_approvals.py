@@ -9,8 +9,10 @@ import pytest
 
 from fogar_gateway.services.approvals import (
     GRANT_TTL_MS,
+    MAX_GRANTS,
     MAX_PENDING,
     MAX_PER_CONVERSATION,
+    MAX_PER_REQUESTER,
     OPENCLAW_ACTOR,
     OPENCLAW_BY,
     SUMMARY_MAX,
@@ -43,7 +45,12 @@ class Index:
         if session_key == CONV.session_key:
             return CONV
         if session_key.startswith("agent:main:fogar:"):
-            return Conversation(session_key.rsplit(":", 1)[1], "dev-1", "main", session_key, "created")
+            # «quien~n»: la n-ésima de la persona `u…` (privada) o del aparato del hogar `quien`.
+            conversation = session_key.rsplit(":", 1)[1]
+            who = conversation.split("~", 1)[0] if "~" in conversation else "dev-1"
+            owner = who if who.startswith("u") else None
+            device = "dev-1" if owner is not None else who
+            return Conversation(conversation, device, "main", session_key, "created", owner_user_id=owner)
         return None
 
 
@@ -334,8 +341,22 @@ async def test_pending_is_bounded():
     approvals, _, _ = make()
     for c in range(MAX_PENDING // MAX_PER_CONVERSATION + 1):
         for n in range(MAX_PER_CONVERSATION):
-            _ask_in(approvals, f"conv-{c + 10}", n)
+            _ask_in(approvals, f"u{c}~conv-{c + 10}", n)
     assert len(approvals._by_id) == MAX_PENDING
+
+
+@pytest.mark.parametrize("who", ["u1", "tele"])
+async def test_one_requester_does_not_take_every_slot_with_many_conversations(who):
+    """Una persona (sus privadas) o un aparato del hogar (las suyas) tiene su cupo: el resto sigue
+    teniendo sitio. Un aparato del hogar no gasta el de otro."""
+    approvals, _, _ = make()
+    for c in range(MAX_PENDING // MAX_PER_CONVERSATION + 1):
+        for n in range(MAX_PER_CONVERSATION):
+            _ask_in(approvals, f"{who}~{c}", n)
+    assert len(approvals._by_id) == MAX_PER_REQUESTER < MAX_PENDING // 2
+    for other in ("u2", "radio"):
+        _ask_in(approvals, f"{other}~0", 0)
+        assert len(approvals.pending_for(f"{other}~0")) == 1
 
 
 async def test_backfill_reads_both_lists():
@@ -543,3 +564,23 @@ async def test_approved_in_openclaw_while_our_answer_fails_still_grants_as_the_m
     with pytest.raises(ApprovalError):
         await answer
     assert approvals.take_grant(CONV.session_key, "tc-9", "tv_type") is OPENCLAW_ACTOR
+
+
+async def test_one_requester_approving_many_does_not_drop_the_grants_of_others():
+    """Las concesiones (30 s) tienen el mismo tope por quien pide: las de una persona no echan las de otra."""
+    approvals, _, _ = make()
+
+    async def approve(conversation: str, tool_call_id: str) -> None:
+        payload = fogar_request(tool_call_id)
+        payload["id"] = f"oc-{conversation}-{tool_call_id}"
+        payload["request"]["sessionKey"] = f"agent:main:fogar:{conversation}"
+        approvals.on_event("plugin.approval.requested", payload)
+        [approval] = [a for a in approvals.pending_for(conversation) if a.tool_call_id == tool_call_id]
+        await approvals.resolve(approval, "approve", "Sito", APPROVER)
+
+    await approve("u2~0", "tc-ana")
+    for n in range(MAX_GRANTS + 5):
+        await approve(f"u1~{n}", f"tc-{n}")
+    assert approvals.take_grant("agent:main:fogar:u2~0", "tc-ana", "tv_type") is APPROVER
+    last = MAX_GRANTS + 4
+    assert approvals.take_grant(f"agent:main:fogar:u1~{last}", f"tc-{last}", "tv_type") is APPROVER

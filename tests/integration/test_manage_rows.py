@@ -105,7 +105,7 @@ PROBES = {
     "DELETE /conversations/groups/{name:path}": lambda c, h, x: c.delete(
         "/conversations/groups/Trabajo", headers=h),
     "PUT /home/users/{user_id}/password": lambda c, h, x: c.put(
-        f"/home/users/{x['user']}/password", json={"password": "otra frase larga"}, headers=h),
+        f"/home/users/{x['user']}/password", json={"password": "otra frase larga"}, headers=x["machine"]),
 }
 
 

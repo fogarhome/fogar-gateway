@@ -10,6 +10,7 @@ vi.mock('@/api/admin', () => ({
   updateMe: vi.fn(),
   listMyDevices: vi.fn(),
   retireMyDevice: vi.fn(),
+  changeMyPassword: vi.fn(),
 }))
 vi.mock('@/lib/toasts', () => ({ toast: vi.fn() }))
 const admin = vi.mocked(await import('@/api/admin'))
@@ -102,5 +103,28 @@ describe('DispositivosView: «Avisos en…»', () => {
     await flush()
     expect(admin.updateMe).toHaveBeenCalledWith({ notify_client_id: 'd1' })
     expect(el.textContent).not.toContain('Elige dónde suenan los avisos')
+  })
+})
+
+describe('DispositivosView: tu contraseña', () => {
+  it('se cambia con la actual y dice si la actual no es', async () => {
+    const { ApiError } = await import('@/api/http')
+    admin.getMe.mockResolvedValue(me(null))
+    admin.changeMyPassword.mockRejectedValueOnce(new ApiError('forbidden', 403, 'invalid_current_password'))
+    const { el } = await mount()
+    const form = el.querySelector('form.mi-clave')!
+    const [actual, nueva] = form.querySelectorAll('input')
+    for (const [input, valor] of [[actual!, 'la de antes'], [nueva!, 'una nueva larga']] as const) {
+      input.value = valor
+      input.dispatchEvent(new Event('input'))
+    }
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    expect(admin.changeMyPassword).toHaveBeenCalledWith('la de antes', 'una nueva larga')
+    expect(form.textContent).toContain('Esa no es tu contraseña actual.')
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    expect(admin.changeMyPassword).toHaveBeenCalledTimes(2)
+    expect((form.querySelectorAll('input')[0] as HTMLInputElement).value).toBe('')
   })
 })

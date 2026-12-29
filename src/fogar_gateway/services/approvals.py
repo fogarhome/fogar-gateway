@@ -62,6 +62,9 @@ TITLE_MAX = 120
 SUMMARY_MAX = 500
 MAX_PENDING = 64  # per gateway: anything beyond stays in OpenClaw (its Control UI)
 MAX_PER_CONVERSATION = 8  # one conversation cannot use up the slots of the others
+# Nor one requester with many conversations (`requester`); also its grants. Reaching it is like
+# reaching `MAX_PENDING`: the new one is only visible in OpenClaw.
+MAX_PER_REQUESTER = 16
 MAX_EXPIRY_S = 24 * 3600  # a later expiry is not OpenClaw's: dropped
 _RECENT = 256  # already-resolved ids remembered to answer 409 instead of 404
 REQUEST_TIMEOUT_S = 10.0
@@ -148,6 +151,13 @@ class Approval:
         }
 
 
+def requester(conversation: Conversation) -> str:
+    """Who an approval counts against: the person of a private conversation; in a household one,
+    the device that opened it (a device without a person counts as itself)."""
+    owner = conversation.owner_user_id
+    return f"person:{owner}" if owner is not None else f"device:{conversation.client_id}"
+
+
 def _str(value: object) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
@@ -214,8 +224,8 @@ class Approvals:
         self._by_id: dict[str, Approval] = {}
         self._by_source: dict[tuple[Kind, str], Approval] = {}
         self._resolved: OrderedDict[str, Conversation] = OrderedDict()
-        # (session_key, tool_call_id) → (who approved, tool name, expiry in ms). One use each.
-        self._grants: OrderedDict[tuple[str, str], tuple[Actor, str, int]] = OrderedDict()
+        # (session_key, tool_call_id) → (who approved, tool name, expiry in ms, `requester`). One use each.
+        self._grants: OrderedDict[tuple[str, str], tuple[Actor, str, int, str]] = OrderedDict()
 
     # --- from OpenClaw ----------------------------------------------------------------------
 
@@ -244,9 +254,11 @@ class Approvals:
         delay_s = (fields["expires_at_ms"] - self._now_ms()) / 1000
         if delay_s <= 0 or delay_s > MAX_EXPIRY_S:
             return
+        who = requester(conversation)
         if (
             len(self._by_id) >= MAX_PENDING
             or len(self.pending_for(conversation.id)) >= MAX_PER_CONVERSATION
+            or sum(requester(a.conversation) == who for a in self._by_id.values()) >= MAX_PER_REQUESTER
         ):
             logger.warning("approvals: too many pending: the new one is only visible in OpenClaw")
             return
@@ -430,11 +442,17 @@ class Approvals:
 
     def _grant(self, approval: Approval, actor: Actor) -> None:
         now = self._now_ms()
-        for key, (_, _tool, expires) in list(self._grants.items()):
+        for key, (_, _tool, expires, _who) in list(self._grants.items()):
             if expires < now:
                 del self._grants[key]
+        who = requester(approval.conversation)
         key = (approval.conversation.session_key.lower(), approval.tool_call_id or "")
-        self._grants[key] = (actor, approval.tool_name or "", now + GRANT_TTL_MS)
+        self._grants.pop(key, None)
+        # Past its own limit, its oldest goes, not someone else's.
+        mine = [k for k, grant in self._grants.items() if grant[3] == who]
+        for old in mine[: max(0, len(mine) - MAX_PER_REQUESTER + 1)]:
+            del self._grants[old]
+        self._grants[key] = (actor, approval.tool_name or "", now + GRANT_TTL_MS, who)
         while len(self._grants) > MAX_GRANTS:
             self._grants.popitem(last=False)
 

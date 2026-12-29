@@ -90,6 +90,7 @@ from fogar_gateway.models.schemas import ClientConfig
 from fogar_gateway.services import events as ev
 from fogar_gateway.services.audit import audit_required
 from fogar_gateway.services.authz import ACTIONS, Action, Actor, Decision, Resource
+from fogar_gateway.services.authz.model import speaker_role_of
 from fogar_gateway.services.channel import ChannelSubscriber, RunInfo
 from fogar_gateway.services.conversations import (
     Conversation,
@@ -209,7 +210,8 @@ async def _groups(request: Request) -> list[str]:
 
 
 # Cualquier aparato con `conversations:write` crea grupos en el catálogo de todo OpenClaw: un tope
-# para que nadie lo llene (solo un admin puede limpiarlo).
+# para que nadie lo llene (solo un admin puede limpiarlo). `app.state.groups_lock` hace que mirarlo y
+# crear sea uno (un solo proceso por base de datos).
 MAX_GROUPS = 100
 
 
@@ -240,8 +242,9 @@ async def list_groups(request: Request) -> ConversationGroups:
 )
 async def create_group(body: GroupCreate, request: Request) -> ConversationGroups:
     """Añade el nombre sin tocar los demás (uno que ya existe se queda como está)."""
-    await _room_for(request, body.name)
-    await _openclaw(request, "sessions.groups.create", {"name": body.name})
+    async with request.app.state.groups_lock:  # mirar el tope y crear, sin otra creación en medio
+        await _room_for(request, body.name)
+        await _openclaw(request, "sessions.groups.create", {"name": body.name})
     return ConversationGroups(groups=await _groups(request))  # su respuesta, sin comprobar
 
 
@@ -298,11 +301,12 @@ async def set_conversation_group(
     conversation = await _conversation(
         request, actor, ACTIONS["conversations.group.set"], conversation_id
     )
-    if body.group is not None:
-        await _room_for(request, body.group)  # uno nuevo entraría en el catálogo
-    await _openclaw(
-        request, "sessions.patch", {"key": conversation.session_key, "category": body.group}
-    )
+    async with request.app.state.groups_lock:  # un grupo nuevo entraría en el catálogo
+        if body.group is not None:
+            await _room_for(request, body.group)
+        await _openclaw(
+            request, "sessions.patch", {"key": conversation.session_key, "category": body.group}
+        )
     request.app.state.conversation_titles.group_set(conversation.session_key.lower(), body.group)
     return body
 
@@ -405,7 +409,9 @@ async def create_conversation(
     response = _response(row)
     if body.message is not None:
         # Si el envío falla, su error (la conversación ya existe y sale en la lista).
-        response.message_id = await _send(request, principal, config, conversation, body.message)
+        response.message_id = await _send(
+            request, principal, config, conversation, body.message, speaker_role=body.speaker_role
+        )
     return response
 
 
@@ -506,6 +512,7 @@ async def _send(
     interrupt: bool = False,
     speak: bool = False,
     dictation_id: str | None = None,
+    speaker_role: str | None = None,
 ) -> str:
     """Manda `text` al canal de la conversación como un `send` del WebSocket y devuelve su
     `message_id` (el `runId` del ack). El emisor es el adaptador del `/events` del aparato, o
@@ -532,7 +539,10 @@ async def _send(
         try:
             # Detrás de un /v1 en marcha (`send_exclusive`) espera su turno: con tope.
             async with asyncio.timeout(settings.TURN_TIMEOUT_S):
-                result = await channel.send_user_message(sender, text, interrupt=interrupt)
+                result = await channel.send_user_message(
+                    sender, text, interrupt=interrupt,
+                    speaker_role=speaker_role_of(speaker_role, personal=caller.device.user_id is not None),
+                )
         except TimeoutError:
             raise HTTPException(status_code=503, detail="turn_timeout") from None
     finally:
@@ -615,7 +625,7 @@ async def post_message(
     config = await _caller_config(caller)
     message_id = await _send(
         request, caller, config, conversation, body.text, interrupt=body.interrupt,
-        speak=body.speak, dictation_id=body.dictation_id,
+        speak=body.speak, dictation_id=body.dictation_id, speaker_role=body.speaker_role,
     )
     return JSONResponse({"message_id": message_id}, status_code=status.HTTP_202_ACCEPTED)
 

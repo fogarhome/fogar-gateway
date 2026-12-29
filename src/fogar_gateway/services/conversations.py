@@ -23,6 +23,7 @@ import json
 import logging
 import re
 import time
+import unicodedata
 from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -705,6 +706,30 @@ def _clip_title(text: str) -> str | None:
 def is_slash_command(text: str) -> bool:
     """A slash command (`/new`, `/model …`), also behind invisible characters."""
     return clean_display(text[:50], 50, one_line=False).lstrip().startswith("/")
+
+
+# The head of a chat message as OpenClaw (2026.12.x) reads it for its orders, directives and `!`
+# commands: NFC, past spaces, its timestamp prefix, mentions and `Delivery:` lines; it is one if it
+# starts with `/`, with `!` (not a Markdown image, `![…](` / `![…][`) or with `approve`. Its inbound
+# metadata markers count anywhere.
+_COMMAND_HEAD = re.compile(r"/|!(?!\[[^\r\n]*\](?:\(|\[))|approve(?:[\s:@]|$)", re.IGNORECASE)
+_COMMAND_PREFIXES = re.compile(
+    r"(?:\[[A-Za-z]{3} \d{4}-\d{2}-\d{2} \d{2}:\d{2}[^\]]*\]\s*"  # its timestamp prefix
+    r"|(?:@\S+|<@[^>\s]*>)[\s,:]*"  # a mention of the bot
+    r"|Delivery:[^\n]*\s*)*"  # one of its delivery hints
+)
+_COMMAND_METADATA = ("\u27e6openclaw:ctx\u27e7", "<active_memory_plugin>")
+
+
+def is_openclaw_command(text: str) -> bool:
+    """Whether OpenClaw would take `text` as one of its orders, directives or `!` commands (above).
+    Invisible characters are skipped too: errs towards yes, never towards no."""
+    clean = unicodedata.normalize("NFC", clean_display(text, len(text) + 1, one_line=False))
+    if any(marker in clean for marker in _COMMAND_METADATA):
+        return True
+    head = clean.lstrip()
+    prefixes = _COMMAND_PREFIXES.match(head)
+    return _COMMAND_HEAD.match(head, prefixes.end() if prefixes is not None else 0) is not None
 
 
 def fallback_title(text: str) -> str | None:
