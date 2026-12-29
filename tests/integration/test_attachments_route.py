@@ -282,3 +282,21 @@ def test_a_download_keeps_its_slot_until_it_is_sent(client, mock_orchestrator, m
     sent.set()
     thread.join(5)
     assert first[0].content == IMAGE and client.get(path, headers=BEARER).status_code == 200
+
+
+@pytest.mark.parametrize(("gone", "status"), [(False, 409), (True, 404)])
+def test_a_chat_deleted_while_it_uploads_does_not_send(client, mock_orchestrator, monkeypatch, gone, status):
+    conv = _conversation(client)
+    read, service = Request.stream, client.app.state.conversations
+
+    async def slow(request):
+        async for chunk in read(request):
+            yield chunk
+        conversation = await service.get(conv["id"])
+        service.index.seal(conversation.session_key)
+        if gone:
+            await service.delete(conversation)
+
+    monkeypatch.setattr(Request, "stream", slow)
+    assert _post(client, conv, attachments=_files(("a.png", "image/png", IMAGE))).status_code == status
+    mock_orchestrator.send.assert_not_awaited()

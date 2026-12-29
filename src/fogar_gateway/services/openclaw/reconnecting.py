@@ -1,6 +1,9 @@
 import asyncio
 import logging
-from collections.abc import Callable, Sequence
+import time
+from collections import Counter
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 
 from fogar_gateway.services.attachments import Attachment
 from fogar_gateway.services.openclaw.client import (
@@ -20,9 +23,19 @@ from fogar_gateway.services.reconnection import (
     reconnect_with_backoff,
     traceback_no_message,
 )
-from fogar_gateway.services.teardown import Teardown
+from fogar_gateway.services.teardown import Teardown, retrieve_outcome
 
 logger = logging.getLogger(__name__)
+
+# La conversación se está eliminando (o ya no existe): escribir en su clave la crearía vacía.
+CONVERSATION_DELETING = "conversation_deleting"
+# Lo que un `sessions.patch` ya enviado sigue contando como en vuelo aunque nadie lo espere.
+# shortcut: pasado esto, uno tan lento podría recrear una sesión purgada; si se ve, purgar otra vez.
+_LATE_PATCH_S = 240.0
+# A device waiting for OpenClaw (a session's health check, a chat send) cuts the reconnect
+# backoff short at most this often (CI2: without it a device waited up to max_backoff with
+# OpenClaw already back). The public /ready never does.
+DEMAND_WAKE_S = 2.0
 
 
 def _log_task_failure(task: asyncio.Task) -> None:
@@ -41,7 +54,9 @@ class ReconnectingOpenClawClient:
     `max_backoff`) for as long as OpenClaw is down: there is no exhaustion, no circuit
     breaker and no second slow-retry layer. While it runs the state is RECONNECTING (the
     gateway really never stops retrying). An explicit `trigger_reconnect()` cuts the
-    current wait short and retries now; `close()` stops the loop for good.
+    current wait short and retries now; a device that needs OpenClaw (`ping(wake=True)`, a
+    `send()` with no connection) does the same at most once per `DEMAND_WAKE_S`, never during
+    the flap wait; `close()` stops the loop for good.
 
     Implements OrchestratorProtocol so FogarBridge needs no changes.
     Exposes gateway_info after successful connect.
@@ -68,12 +83,35 @@ class ReconnectingOpenClawClient:
         self.gateway_info: GatewayInfo | None = None
         self._reconnect_task: asyncio.Task | None = None
         self._wake = asyncio.Event()  # set by trigger_reconnect() or a direct connect(): ends the backoff wait
+        self._demand = asyncio.Event()  # set by _on_demand(): ends the backoff wait, not the flap wait
+        self._demand_at = -DEMAND_WAKE_S  # monotonic time of the last demand wake
         self._closed = False  # G-52: tras close() nada vuelve a lanzar la reconexión
         # Register disconnect callback so the inner client notifies us on unexpected drops.
         self._client.on_disconnect = self._handle_disconnect
         # 5.0 PR 2b.2: called (synchronously, it must not block) after every successful
         # connect once wired; main.py hooks the channels' `pendingInputs` re-read to it.
         self.on_connected: Callable[[], None] | None = None
+        # Las sessionKey a las que no se escribe (`ConversationIndex.sealed`, el mismo conjunto) y las
+        # escrituras en vuelo de cada una: quien elimina espera a que no quede ninguna.
+        self.sealed: set[str] = set()
+        self._writing: Counter[str] = Counter()
+
+    def writing(self, session_key: str) -> bool:
+        return self._writing[session_key.lower()] > 0
+
+    @contextmanager
+    def _write(self, session_key: str) -> Iterator[None]:
+        """Todo lo que puede crear o cambiar una sesión pasa por aquí. Sin `await` entre mirar y contar."""
+        key = session_key.lower()
+        if key in self.sealed:
+            raise OrchestratorError(CONVERSATION_DELETING)
+        self._writing[key] += 1
+        try:
+            yield
+        finally:
+            self._writing[key] -= 1
+            if not self._writing[key]:
+                del self._writing[key]
 
     def get_name(self) -> str:
         return self._name
@@ -103,9 +141,13 @@ class ReconnectingOpenClawClient:
             await td.cancel(self._reconnect_task, "reconexión", timeout=12.0)
             await td.step(self._client.close(), "cierre del cliente OpenClaw")
 
-    async def ping(self) -> bool:
+    async def ping(self, *, wake: bool = False) -> bool:
+        """`wake`: a device is waiting (a session's health check), so a reconnect loop sleeping
+        its backoff retries now (`_on_demand`). /ready, which is public, never passes it."""
         if self.state != ConnectionState.CONNECTED:
             self._ensure_loop()
+            if wake:
+                self._on_demand()
             return False
         return await self._client.ping()
 
@@ -117,11 +159,13 @@ class ReconnectingOpenClawClient:
         OrchestratorError (a stable code), never anything else."""
         if self.state != ConnectionState.CONNECTED:
             self._ensure_loop()
+            self._on_demand()
             raise OrchestratorError(ORCHESTRATOR_UNAVAILABLE_ERROR)
         try:
-            return await self._client.send(
-                text, session_key, queue_mode=queue_mode, attachments=attachments
-            )
+            with self._write(session_key):
+                return await self._client.send(
+                    text, session_key, queue_mode=queue_mode, attachments=attachments
+                )
         except OrchestratorError:
             raise
         except Exception as e:  # noqa: BLE001 — frontera: el envío cede orchestrator_error
@@ -141,8 +185,25 @@ class ReconnectingOpenClawClient:
         """Petición de lectura, del plugin Fogar, de aprobaciones o de grupos (`OpenClawClient.request`); sin conexión,
         `orchestrator_unavailable`."""
         if self.state != ConnectionState.CONNECTED:
-            raise OrchestratorRequestError(ORCHESTRATOR_UNAVAILABLE_ERROR)
-        return await self._client.request(method, params, timeout)
+            raise OrchestratorRequestError(ORCHESTRATOR_UNAVAILABLE_ERROR, sent=False)
+        if method != "sessions.patch":
+            return await self._client.request(method, params, timeout)
+
+        async def write() -> dict:
+            with self._write(str(params.get("key"))):
+                return await self._client.request(method, params, _LATE_PATCH_S)
+
+        # Aparte de quien la pide: aunque deje de esperar, cuenta hasta su respuesta o la caída.
+        patch = asyncio.create_task(write(), name="sessions-patch")
+        patch.add_done_callback(retrieve_outcome)
+        try:
+            return await asyncio.wait_for(asyncio.shield(patch), timeout)
+        except TimeoutError:
+            raise OrchestratorRequestError(ORCHESTRATOR_UNAVAILABLE_ERROR, timed_out=True) from None
+        except OrchestratorRequestError:
+            raise
+        except OrchestratorError as e:
+            raise OrchestratorRequestError(str(e), sent=False) from None
 
     async def media(self, source: str, session_key: str, message_id: str) -> bytes | None:
         """`OpenClawClient.media`; sin conexión, `orchestrator_unavailable`."""
@@ -170,6 +231,15 @@ class ReconnectingOpenClawClient:
         self._wake.set()
         return True
 
+    def _on_demand(self) -> None:
+        """A device needs OpenClaw now: the loop's backoff wait ends (the attempt that asked
+        still fails as today). At most once per DEMAND_WAKE_S, so insisting devices add at
+        most one attempt per window."""
+        now = time.monotonic()
+        if now - self._demand_at >= DEMAND_WAKE_S:
+            self._demand_at = now
+            self._demand.set()
+
     def _ensure_loop(self) -> None:
         """Marks the service as reconnecting and starts the loop if it is not running (a
         live loop picks the new state up on its next attempt). No-op after close()."""
@@ -195,6 +265,7 @@ class ReconnectingOpenClawClient:
             max_duration=None,
             label=self._name,
             wake=self._wake,
+            demand=self._demand,
         )
         if reconnected:
             self._notify_connected()

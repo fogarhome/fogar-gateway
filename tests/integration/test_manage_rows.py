@@ -11,7 +11,12 @@ import httpx
 import pytest
 from sqlmodel import Session, select
 
-from fogar_gateway.db.models import AuditEventRecord, DeviceProfileRecord, PersonalAgentRecord
+from fogar_gateway.db.models import (
+    AuditEventRecord,
+    ConversationRecord,
+    DeviceProfileRecord,
+    PersonalAgentRecord,
+)
 from fogar_gateway.services.agent_setup import AgentSetup
 from fogar_gateway.services.openclaw.closed_agents import ALL_GROUPS, create_patch
 from fogar_gateway.services.plugin_updates import PluginUpdates
@@ -56,6 +61,7 @@ PROBES = {
         "/homes/home/vocabulary", json={"term": "Otro"}, headers=h),
     "POST /homes/{home_id}/vocabulary/replacements": lambda c, h, x: c.post(
         "/homes/home/vocabulary/replacements", json={"from": "a", "to": "b"}, headers=h),
+    "DELETE /conversations/{conversation_id}": lambda c, h, x: c.delete("/conversations/casa", headers=h),
     "PATCH /home": lambda c, h, x: c.patch("/home", json={"name": "Casa nueva"}, headers=h),
     "PATCH /home/devices/{client_id}": lambda c, h, x: c.patch(
         f"/home/devices/{x['device']}", json={"name": "Otro nombre"}, headers=h),
@@ -164,8 +170,15 @@ def context(client, owner, ready, db_engine, mock_registry, admin_headers, confi
     with_agent = _add_user(db_engine, "con-agente")
     with Session(db_engine) as s:
         s.add(PersonalAgentRecord(agent_id="suyo", user_id=with_agent, reason="agent_changed"))
+        s.add(ConversationRecord(id="casa", client_id=device, agent="main",
+                                 session_key="agent:main:fogar-casa", kind="created"))
         s.add(PersonalAgentRecord(agent_id="comun", shared=True, state="ready", workspace="/w"))
         s.commit()
+
+    async def deleted(conversation, record):
+        await record()  # OpenClaw, en tests/integration/harness/test_conversation_delete.py
+
+    monkeypatch.setattr(client.app.state.conversation_deletion, "delete", deleted)
     return {
         "with_agent": with_agent, "role": role, "device": device, "pairing": pairing, "machine": admin_headers, "etag": etag,
         "user": _add_user(db_engine, "otra"), "term": term, "rule": rule, "ha_rule": ha_rule,

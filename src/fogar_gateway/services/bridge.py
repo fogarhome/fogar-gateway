@@ -211,14 +211,33 @@ class FogarBridge:
         # Recibe los avisos de estado desde ya; su conversación la abre claim_conversation().
         self._client_registry.register(self.client_id, self)
 
-    async def claim_conversation(self) -> None:
+    async def claim_conversation(self) -> bool:
         """Abre la conversación de la sesión (M19) y se adjunta a su canal (5.0, #406). Tras el
         health check y justo antes de `ready`: ningún turno llega antes de `ready`. Nunca
         cierra otra sesión (el 4102 se retiró): las que ya la tenían abierta siguen en el mismo
         canal. Solo se adjunta si la conversación es visible para su dispositivo
-        (`Conversation.visible_to`, en `TurnController.attach`)."""
+        (`Conversation.visible_to`, en `TurnController.attach`). False si la que pidió se eliminó
+        durante el handshake; la del día se cambia por otra."""
+        if self.conversation.sealed:
+            await self.conversation.refresh()
+            if self.conversation.sealed:
+                return False
         self._client_registry.index.add(self.conversation.current)
         self.turns.attach()
+        return True
+
+    async def conversation_deleted(self, conversation_id: str) -> None:
+        """Eliminan la conversación (su canal ya está cerrado). Quien la pidió se cierra con 4100;
+        quien estaba en ella por ser la del día pasa a otra. Una sesión aún en su handshake lo
+        ve en `claim_conversation`."""
+        if self.conversation.id != conversation_id or not self.turns.claimed:
+            return
+        if not self.conversation.explicit:
+            await self.turns.follow_conversation()
+            return
+        await asyncio.wait({self._start_policy_close(
+            Close.CONVERSATION_NOT_FOUND, "conversation_deleted", "conversation_deleted"
+        )})
 
     @property
     def channel(self) -> ConversationChannel | None:
@@ -363,7 +382,7 @@ class FogarBridge:
         warnings sent today are still emitted so the client sees both the
         pre-ready notification and the authoritative capabilities block.
         """
-        if not await self.orchestrator.ping():
+        if not await self.orchestrator.ping(wake=True):  # a device waits: retry now if down
             await self.notify_service_status("orchestrator", "unavailable", propagate=True)
             return None
 

@@ -5,7 +5,8 @@ conversation_routes.py
 todas; un usuario (Bearer, cualquier rol) ve las del hogar y las suyas, nunca las privadas de otro,
 y las que crea son suyas (de su dispositivo).
 
-  GET  /conversations                — lista (filtro `client_id`), la última en hablarse
+  GET  /conversations                — lista (filtro `client_id`; las archivadas, solo con
+                                             `archived=true`), la última en hablarse
                                              primero, sin las del día vacías; el título, de OpenClaw
                                              (caché de TITLES_TTL_S; si no responde, null)
   GET  /conversations/{id}/messages  — lo dicho, de `chat.history` (`limit`, 200 por defecto);
@@ -24,6 +25,9 @@ fuente de verdad; el gateway no guarda ninguno. El catálogo es de todo OpenClaw
   PATCH  /conversations/groups/{name}   — lo renombra (`{name}`) y con él sus sesiones (manage)
   DELETE /conversations/groups/{name}   — lo borra; sus sesiones quedan sin grupo (manage)
   PUT    /conversations/{id}/group      — `{group}` (null = sin grupo) de una que se ve
+
+  DELETE /conversations/{id}            — la elimina, también en OpenClaw (204; 502/503 si no)
+  PUT, DELETE /conversations/{id}/archive — la saca de la lista o la devuelve (204, solo en Fogar)
 
 Chat por HTTP (5.0, #412; lo que pasa después llega por `GET /events`):
 
@@ -62,6 +66,8 @@ from fogar_gateway.api.deps import (
     Principal,
     current_actor,
     current_principal,
+    declares,
+    enforce,
     gate,
     open_conversation,
     require_scope,
@@ -101,7 +107,7 @@ from fogar_gateway.services.attachments import (
     find_stored,
 )
 from fogar_gateway.services.audit import audit_required
-from fogar_gateway.services.authz import ACTIONS, Action, Actor, Decision
+from fogar_gateway.services.authz import ACTIONS, Action, Actor, Decision, Resource
 from fogar_gateway.services.channel import ChannelSubscriber, RunInfo
 from fogar_gateway.services.conversations import (
     Conversation,
@@ -115,6 +121,8 @@ from fogar_gateway.services.openclaw.client import (
     OrchestratorRequestError,
 )
 from fogar_gateway.services.openclaw.failures import ORCHESTRATOR_ERROR
+from fogar_gateway.services.openclaw.reconnecting import CONVERSATION_DELETING
+from fogar_gateway.services.orchestration import OrchestratorError
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import CONVERSATIONS_READ, CONVERSATIONS_WRITE
 
@@ -122,6 +130,9 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/conversations")
 _READ_ACTION, _WRITE_ACTION = ACTIONS["conversations.read"], ACTIONS["conversations.write"]
+_DELETE_ACTION, _DELETE_HOME_ACTION = (
+    ACTIONS["conversations.delete"], ACTIONS["conversations.home.delete"]
+)
 _READ, _WRITE = gate(_READ_ACTION), gate(_WRITE_ACTION)
 
 
@@ -147,6 +158,8 @@ def _response(
         title=title,
         group=group,
         owner_user_id=r.owner_user_id,
+        archived=r.archived_at is not None,
+        deleting=r.deleting_at is not None,
     )
 
 
@@ -168,10 +181,11 @@ async def _caller_config(caller: Caller) -> ClientConfig:
 async def list_conversations(
     request: Request,
     client_id: ClientIdFilter = None,
+    archived: bool = False,
     principal: Principal = Depends(require_scope(CONVERSATIONS_READ)),
 ) -> list[ConversationResponse]:
     rows = await request.app.state.conversations.list_rows(
-        client_id, visible_to=_visible_to(principal),
+        client_id, archived=archived, visible_to=_visible_to(principal),
         agents=principal.device.agents if isinstance(principal, Caller) else None,
     )
     cache = request.app.state.conversation_titles
@@ -436,6 +450,73 @@ async def _conversation(
     return await open_conversation(request.app.state.conversations, actor, action, conversation_id)
 
 
+async def _archive(
+    request: Request, principal: Principal, actor: Actor, conversation_id: str, archived: bool
+) -> None:
+    """Quien puede escribir en ella (`speaks_for_home` incluido). En una del hogar vale para todos."""
+    _device(principal)
+    conversation = await _conversation(request, actor, _WRITE_ACTION, conversation_id)
+    if await request.app.state.conversations.set_archived(conversation.id, archived):
+        request.app.state.events.publish_conversation(
+            "conversation_archived" if archived else "conversation_unarchived", conversation
+        )
+
+
+@router.put(
+    "/{conversation_id}/archive", status_code=status.HTTP_204_NO_CONTENT, dependencies=[_WRITE]
+)
+async def archive_conversation(
+    conversation_id: ConversationIdPath,
+    request: Request,
+    principal: Principal = Depends(require_scope(CONVERSATIONS_WRITE)),
+    actor: Actor = Depends(current_actor),
+) -> None:
+    """Fuera de la lista, sin parar nada: vuelve al escribir una persona en ella."""
+    await _archive(request, principal, actor, conversation_id, True)
+
+
+@router.delete(
+    "/{conversation_id}/archive", status_code=status.HTTP_204_NO_CONTENT, dependencies=[_WRITE]
+)
+async def unarchive_conversation(
+    conversation_id: ConversationIdPath,
+    request: Request,
+    principal: Principal = Depends(require_scope(CONVERSATIONS_WRITE)),
+    actor: Actor = Depends(current_actor),
+) -> None:
+    await _archive(request, principal, actor, conversation_id, False)
+
+
+@router.delete(
+    "/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(declares(_DELETE_ACTION, _DELETE_HOME_ACTION))],
+)
+async def delete_conversation(
+    conversation_id: ConversationIdPath,
+    request: Request,
+    principal: Principal = Depends(require_scope(CONVERSATIONS_WRITE)),
+    actor: Actor = Depends(current_actor),
+) -> None:
+    """Definitivo, también en OpenClaw (`services/conversation_deletion.py`). Una privada, solo su
+    dueño; una de la casa, quien tenga el permiso. La acción apuntada dice cuál era."""
+    _device(principal)
+    conversation = await _conversation(request, actor, _DELETE_ACTION, conversation_id)
+    action = _DELETE_ACTION if conversation.owner_user_id is not None else _DELETE_HOME_ACTION
+    decision = await enforce(actor, action, Resource(
+        "conversation", conversation.id, home_id=conversation.home_id,
+        owner_user_id=conversation.owner_user_id, agent=conversation.agent,
+    ))
+    failure = await request.app.state.conversation_deletion.delete(
+        conversation,
+        lambda: audit_required(
+            actor, decision, resource_type="conversation", resource_id=conversation.id,
+            conversation_id=conversation.id,
+        ),
+    )
+    if failure is not None:
+        raise HTTPException(status_code=502 if failure == ORCHESTRATOR_ERROR else 503, detail=failure)
+
+
 async def _send(
     request: Request,
     caller: Caller,
@@ -457,7 +538,10 @@ async def _send(
     if not ev.agent_allowed(config, conversation.session_key):
         raise HTTPException(status_code=403, detail="agent_not_permitted")
     hub = request.app.state.channel_hub
-    channel = hub.get_or_create(conversation)
+    try:
+        channel = hub.get_or_create(conversation)
+    except OrchestratorError as e:  # se empezó a eliminar durante la petición
+        raise HTTPException(status_code=409, detail=str(e)) from None
     device = request.app.state.events.device(caller.device.id)
     sender: ChannelSubscriber | None = device.attach(channel) if device is not None else None
     transient: ev.TransientSender | None = None
@@ -486,6 +570,8 @@ async def _send(
         if speak and device is not None:
             device.mark_speak(result.run_id, channel)  # 5c: su respuesta suena por su /events
         return result.run_id
+    if result == CONVERSATION_DELETING:
+        raise HTTPException(status_code=409, detail=result)
     if isinstance(result, str):  # OpenClaw no lo aceptó: su código estable
         raise HTTPException(status_code=413 if result == MESSAGE_TOO_LARGE_ERROR else 502, detail=result)
     raise HTTPException(status_code=503, detail="not_sent")  # el canal se cerraba

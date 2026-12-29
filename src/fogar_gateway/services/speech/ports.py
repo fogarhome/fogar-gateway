@@ -55,6 +55,11 @@ class SttCallbacks:
     # and that therefore does not answer the client's `send_end` (#599). Only fogar reports it;
     # a provider that never calls it answers `send_end` with whatever final comes first.
     on_server_ended: Callable[[], Awaitable[None]] | None = None
+    # Called whenever nothing sent so far can still bring a final: no audio left to commit, every
+    # commit answered, no speech since the last final. After `send_end` it means no final answers
+    # it, so the caller need not wait for one. Only ElevenLabs reports it (fogar answers every
+    # `send_end` with a final, empty if need be); it may come before `send_end` too.
+    on_settled: Callable[[], Awaitable[None]] | None = None
 
 
 class SttSession(Protocol):

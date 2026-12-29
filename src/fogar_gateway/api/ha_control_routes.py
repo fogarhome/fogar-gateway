@@ -316,12 +316,14 @@ async def put_policy(
         registry_id=registry_id,
     )
     logger.info("ha: ajuste de entidad puesto client_id=%s mode=%s", by or "machine", body.mode)
+    request.app.state.ha_home.controls_changed()
     return {"ok": True}
 
 
 @router.delete("/policies/{entity_id:path}")
 async def delete_policy(
     entity_id: str,
+    request: Request,
     principal: Principal = Depends(current_principal),
     actor: Actor = Depends(current_actor),
     decision: AuthzDecision = gate("ha.policies.delete"),
@@ -335,6 +337,7 @@ async def delete_policy(
         raise _error(404, "entity_not_found")
     by = principal.device.id if isinstance(principal, Caller) else None
     logger.info("ha: ajuste de entidad quitado client_id=%s", by or "machine")
+    request.app.state.ha_home.controls_changed()
     return {"ok": True}
 
 

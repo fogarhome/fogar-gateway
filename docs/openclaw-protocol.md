@@ -2212,6 +2212,28 @@ session it has no answer, so it would say nothing of a new agent.
 - Deleting with a turn running stops it: `chat` `aborted` with `stopReason: "delete"`, then
   `sessions.changed` with `reason: "delete"`.
 - A `chat.send` to a purged key creates the session again, empty.
+- **Purging, in detail.** A key with no session answers `{ok, deleted: false, purgeStatus: "already-absent"}`
+  with any `expectedSessionId`. A wrong id is `INVALID_REQUEST` with `details.reason: "session-changed"` and
+  deletes nothing. Without `operator.admin`, `FORBIDDEN` with `details.code: "MISSING_SCOPE"`. An archived
+  session is purged too. The params schema is closed: a server without `purge` refuses the request instead
+  of deleting with a copy (read, not run).
+- **A running run and a queued one** stop with the purge and did not come back in 8 s. A purge right after a
+  first `chat.send`'s ack is `session-changed` (the session is created in between); aborting that run first
+  gives `already-absent`.
+- **A command the agent left in the background** (`exec` answers "still running… its exit wakes this
+  conversation") is stopped by the purge too: it never finished and the session was not back 36 s later.
+- **`chat.history` of a missing key** is `ok`, with `messages: []`, no `sessionId` and
+  `sessionInfo.sessionId: null`, and does not create it. Right after a first message's ack it can fail.
+- **A session of an agent that no longer exists** (`agents.delete`, without its files): `chat.history` is `ok`
+  too, but `sessionInfo` has no `sessionId` field at all, and the purge answers `already-absent`. The text is
+  still there: deleting the agent moved it to `session_transcript_archives` in that agent's own
+  `openclaw-agent.sqlite`, out of reach of `sessions.delete`.
+- **`/new` and `sessions.reset`** kept the same `sessionId`; after the purge no live row had the earlier text.
+- **What is left on disk:** the text in free pages and the WAL of `openclaw-agent.sqlite`, and Claude Code's
+  own copy in `~/.claude/projects` with the `claude-cli` runtime. Agent memory and `media/inbound` are not
+  part of a session.
+- **How the gateway reacts:** `services/conversation_deletion.py` (docs/architecture/conversations.md,
+  "Deleting a conversation").
 
 ## First message of a new session, and `sessions.patch` at the same time (2026-12-28, server 2026.12.22)
 
@@ -2271,6 +2293,8 @@ Seen live with a fake model behind `clawd` and the embedded engine.
 
 - **2026-12-28**: "Files in a message": sending, history, `pendingInputs`, download and what is lost on the
   way to the model, on 2026.12.22.
+- **2026-12-28**: "Archived and deleted sessions": purging in detail (absent, wrong id, scope, running and
+  queued runs, what stays on disk), on 2026.12.22.
 - **2026-12-28**: "First message of a new session": a `sessions.patch` between the ack and the run's start
   makes it fail, on 2026.12.22.
 - **2026-12-28**: "Archived and deleted sessions": automatic archiving, the refused `chat.send`, how to

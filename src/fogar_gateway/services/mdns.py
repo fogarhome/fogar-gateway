@@ -27,11 +27,11 @@ import asyncio
 import ipaddress
 import logging
 import re
-import signal
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from fogar_gateway.core.server_exit import uvicorn_server
 from fogar_gateway.services.reconnection import describe_error, traceback_no_message
 from fogar_gateway.services.teardown import Teardown
 
@@ -81,16 +81,14 @@ def uvicorn_listen() -> Listen | None:
     `config`. Vale para `fogar-gw serve` (8004) y para `uvicorn --port N`; con un socket
     heredado (`--fd`) o Unix (`--uds`) no hay puerto que anunciar.
     """
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        server = getattr(signal.getsignal(sig), "__self__", None)
-        config = getattr(server, "config", None)
-        if config is None:
-            continue
-        if getattr(config, "uds", None) or getattr(config, "fd", None) is not None:
-            return None
-        host, port = getattr(config, "host", None), getattr(config, "port", None)
-        if isinstance(host, str) and isinstance(port, int) and port > 0:
-            return Listen(host, port, bool(getattr(config, "is_ssl", False)))
+    config = getattr(uvicorn_server(), "config", None)
+    if config is None:
+        return None
+    if getattr(config, "uds", None) or getattr(config, "fd", None) is not None:
+        return None
+    host, port = getattr(config, "host", None), getattr(config, "port", None)
+    if isinstance(host, str) and isinstance(port, int) and port > 0:
+        return Listen(host, port, bool(getattr(config, "is_ssl", False)))
     return None
 
 

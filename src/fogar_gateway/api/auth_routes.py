@@ -107,6 +107,8 @@ _LOGIN = ACTIONS["auth.login"]
 # Nombres estables: una app los busca para saber si puede ofrecerlo.
 FEATURES = (
     "attachments",
+    "conversation_archive",
+    "conversation_delete",
     "own_password",
 )
 

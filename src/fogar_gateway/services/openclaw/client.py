@@ -106,8 +106,11 @@ TITLE_METHODS = frozenset({"sessions.title.prepare"})
 # A person's own agent (`services/personal_agents.py`): create it closed and check what it is offered.
 # `sessions.create` opens the empty session the check needs, never one of a conversation.
 AGENT_METHODS = frozenset({"config.patch", "sessions.create", "tools.effective"})
+# Eliminar una conversación (`operator.admin`): siempre con `purge` (sin él OpenClaw guarda una copia)
+# y con la sesión que se acaba de leer.
+DELETE_METHODS = frozenset({"sessions.delete"})
 _REQUEST_METHODS = (
-    READ_METHODS | PLUGIN_METHODS | APPROVAL_METHODS | GROUP_METHODS | TITLE_METHODS | AGENT_METHODS
+    DELETE_METHODS | READ_METHODS | PLUGIN_METHODS | APPROVAL_METHODS | GROUP_METHODS | TITLE_METHODS | AGENT_METHODS
 )
 
 
@@ -122,14 +125,18 @@ class OrchestratorRequestError(RuntimeError):
     `orchestrator_error` (OpenClaw la rechazó). En este último caso `upstream_code` lleva el
     `code` de OpenClaw saneado (`_safe_error_code`: un identificador o `unspecified`), nunca
     su mensaje. `timed_out` dice que no hubo respuesta a tiempo con la conexión viva (el
-    código sigue siendo `orchestrator_unavailable`): no es una caída."""
+    código sigue siendo `orchestrator_unavailable`): no es una caída. `sent` False: seguro que no
+    llegó a salir. `reason`: el `details.reason` del rechazo, saneado como `upstream_code`."""
 
     def __init__(
-        self, code: str, upstream_code: str | None = None, *, timed_out: bool = False
+        self, code: str, upstream_code: str | None = None, *, timed_out: bool = False,
+        sent: bool = True, reason: str | None = None,
     ) -> None:
         super().__init__(code)
         self.upstream_code = upstream_code
         self.timed_out = timed_out
+        self.sent = sent
+        self.reason = reason
 
 
 class OrchestratorHandshakeError(RuntimeError):
@@ -831,6 +838,12 @@ class OpenClawClient:
             frozenset(params) not in PATCH_SHAPES or params.get("archived", False) is not False
         ):
             raise ValueError("sessions.patch only takes a group, an automatic title or a restore")
+        if method == "sessions.delete" and not (
+            set(params) == {"key", "purge", "expectedSessionId"}
+            and params["purge"] is True
+            and all(isinstance(params[k], str) and params[k] for k in ("key", "expectedSessionId"))
+        ):
+            raise ValueError("sessions.delete only purges one session, by key and sessionId")
         if method == "sessions.title.prepare" and frozenset(params) != TITLE_PREPARE_KEYS:
             raise ValueError("sessions.title.prepare only takes agentId and message")
         if method == "config.patch" and not valid_patch(params):
@@ -840,7 +853,7 @@ class OpenClawClient:
             if params != {"agentId": (agent := params.get("agentId")), key: check_session_key(str(agent))}:
                 raise ValueError(f"{method} only takes the agent's check session")
         if not self._ws:
-            raise OrchestratorRequestError(ORCHESTRATOR_UNAVAILABLE_ERROR)
+            raise OrchestratorRequestError(ORCHESTRATOR_UNAVAILABLE_ERROR, sent=False)
         req_id = str(uuid.uuid4())
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         self._health_futures[req_id] = fut
@@ -871,9 +884,14 @@ class OpenClawClient:
             if method in READ_METHODS and elapsed >= SLOW_READ_S:
                 logger.info("OpenClaw %s was slow (%d ms)", method, round(elapsed * 1000))
         if not res.get("ok"):
-            code = _safe_error_code(res.get("error"))
+            error = res.get("error")
+            code = _safe_error_code(error)
+            details = error.get("details") if isinstance(error, dict) else None
+            reason = details.get("reason") if isinstance(details, dict) else None
             logger.warning("OpenClaw rejected %s (code=%s)", method, code)
-            raise OrchestratorRequestError(ORCHESTRATOR_ERROR, upstream_code=code)
+            raise OrchestratorRequestError(
+                ORCHESTRATOR_ERROR, upstream_code=code, reason=_safe_error_code({"code": reason})
+            )
         payload = res.get("payload")
         return payload if isinstance(payload, dict) else {}
 

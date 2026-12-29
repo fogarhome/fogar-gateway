@@ -29,6 +29,7 @@ class FakeElevenLabsStt:
         on_audio_after_bytes: int = 1,
         on_end: list[tuple[str, bool]] | None = None,
         commit_delay_s: float = 0.0,
+        commit_reply: str | None = None,
         error_type: str | None = None,
         close_after_error: bool = False,
         idle_close_s: float | None = None,
@@ -43,6 +44,9 @@ class FakeElevenLabsStt:
         self.on_audio_after_bytes = on_audio_after_bytes
         self.on_end = on_end or []  # emitido en cada `commit: true` (final si `True`)
         self.commit_delay_s = commit_delay_s
+        # A `message_type` sent on each commit after `on_end`, e.g. `insufficient_audio_activity`
+        # (what the real one answers to a commit of audio its VAD already committed).
+        self.commit_reply = commit_reply
         self.error_type = error_type  # mensaje de error ante el primer audio de la conexión
         self.close_after_error = close_after_error
         self.idle_close_s = idle_close_s
@@ -142,6 +146,8 @@ class FakeElevenLabsStt:
                         await asyncio.sleep(self.commit_delay_s)
                     for text, final in self.on_end:
                         await self._emit(ws, text, final)
+                    if self.commit_reply:
+                        await ws.send(json.dumps({"message_type": self.commit_reply, "error": "x"}))
         except websockets.ConnectionClosed:
             pass
         finally:

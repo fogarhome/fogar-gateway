@@ -140,7 +140,7 @@ def test_live_state_and_as_of(client):
 
 
 LIVE_KEYS = {
-    "id", "client_id", "client_name", "agent", "kind", "day", "created_at", "last_turn_at",
+    "id", "client_id", "client_name", "agent", "archived", "deleting", "kind", "day", "created_at", "last_turn_at",
     "turn_count", "title", "group", "owner_user_id", "message_id", "turn", "pending", "as_of",
 }
 

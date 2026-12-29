@@ -19,6 +19,8 @@ import asyncio
 import functools
 import json
 import logging
+import time
+from collections import deque
 from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -41,6 +43,9 @@ REGISTRY_DEBOUNCE_S = 1.0
 RETRY_BASE_S = 1.0
 RETRY_MAX_S = 60.0
 LISTENER_QUEUE_MAX = 1000
+# Eventos `state`/`status`/`controls` recordados desde la última foto para que un `/home/ha/stream` que
+# reconecta con `Last-Event-ID` reciba solo lo que se perdió (unos minutos con una casa movida).
+HISTORY_MAX = 1000
 # Cada cuánto se relee la exposición a Assist con la copia lista: un cambio en HA tarda como
 # mucho esto en llegar.
 EXPOSE_REFRESH_S = 30.0
@@ -134,15 +139,16 @@ class HomeListener:
         # Quien no es admin solo ve las entidades expuestas a Assist (`exposed is True`).
         self.exposed_only = exposed_only
         self.client_id = client_id  # el aparato que escucha (None: la máquina)
-        self.queue: asyncio.Queue[dict] = asyncio.Queue(maxsize=LISTENER_QUEUE_MAX)
+        # (id, evento): el id va en el `id:` del SSE (`Last-Event-ID` al reconectar).
+        self.queue: asyncio.Queue[tuple[int, dict]] = asyncio.Queue(maxsize=LISTENER_QUEUE_MAX)
         self.overflowed = False
         self.closed = False  # cortado desde fuera (`close_client`): el stream acaba
 
-    def put(self, event: dict) -> None:
+    def put(self, event_id: int, event: dict) -> None:
         if self.overflowed:
             return
         try:
-            self.queue.put_nowait(event)
+            self.queue.put_nowait((event_id, event))
         except asyncio.QueueFull:
             self.overflowed = True
 
@@ -154,7 +160,7 @@ class HomeListener:
         self.closed = True
         self.close()
         if not self.queue.full():  # llena: el stream ya tiene eventos con los que mirar `closed`
-            self.queue.put_nowait({})  # solo despierta el `get`
+            self.queue.put_nowait((0, {}))  # solo despierta el `get`
 
 
 class HomeAssistantHome:
@@ -174,11 +180,22 @@ class HomeAssistantHome:
         self._registry_seq = 0
         self._sync_task: asyncio.Task[None] | None = None
         self._refetch_task: asyncio.Task[None] | None = None
+        self._snapshot_task: asyncio.Task[None] | None = None
         self._expose_task: asyncio.Task[None] | None = None
         # Lecturas de la exposición: la que empezó antes nunca pisa a una posterior.
         self._expose_seq = 0
         self._expose_applied = 0
         self._listeners: set[HomeListener] = set()
+        # Ids de los eventos: siempre suben, también entre reinicios (base: µs al arrancar), así
+        # que un `Last-Event-ID` de otro proceso nunca se reanuda.
+        self._seq = time.time_ns() // 1000
+        # Lo emitido desde la última foto: (id, evento, ¿lo ve quien solo ve lo expuesto?). Quien
+        # trae un id >= `_floor` lo tiene todo hasta ahí y puede reanudar.
+        self._history: deque[tuple[int, dict, bool]] = deque(maxlen=HISTORY_MAX)
+        self._floor = self._seq
+        # Aparato → el último id antes de cortarle el stream (`close_client`): sus permisos
+        # cambiaron, así que al volver recibe una foto entera aunque traiga un id reanudable.
+        self._cut_at: dict[str, int] = {}
         self._last_summary: dict | None = None
         # Resincronizaciones seguidas con la copia lista (`resync`): la primera es inmediata;
         # otra antes de RETRY_MAX_S espera el doble que la anterior (RETRY_BASE_S…RETRY_MAX_S).
@@ -254,16 +271,50 @@ class HomeAssistantHome:
             }
         )
 
+    @property
+    def last_id(self) -> int:
+        """El id del último evento emitido: una foto leída ahora está al día hasta él."""
+        return self._seq
+
     def listen(self, exposed_only: bool = False, client_id: str | None = None) -> HomeListener:
         listener = HomeListener(self, exposed_only, client_id)
         self._listeners.add(listener)
         return listener
 
+    def replay(self, listener: HomeListener, last_id: int | None) -> list[tuple[int, dict]] | None:
+        """Lo que se perdió desde `last_id` (el `Last-Event-ID`), como lo vería ese oyente, o None
+        si no se puede reanudar: hubo una foto después, ya no está en el historial, es de otro
+        proceso o al aparato se le cortó el stream después (`close_client`). Síncrono: llamado
+        justo tras `listen()`, sin await entre medias, no se pierde ni se repite nada."""
+        if last_id is None or not self._floor <= last_id <= self._seq:
+            return None
+        if listener.client_id is not None and last_id <= self._cut_at.get(listener.client_id, -1):
+            return None
+        return [
+            (event_id, event)
+            for event_id, event, seen_by_limited in self._history
+            if event_id > last_id and (seen_by_limited or not listener.exposed_only)
+        ]
+
     def close_client(self, client_id: str) -> None:
         """Corta los `/home/ha/stream` abiertos de ese aparato (retirado, desactivado o con otros
-        permisos): al reconectar se le recalcula lo que ve."""
+        permisos): al reconectar se le recalcula lo que ve y recibe una foto entera."""
+        self._cut_at[client_id] = self._seq
         for listener in [x for x in self._listeners if x.client_id == client_id]:
             listener.cut()
+
+    def cut_listeners(self) -> None:
+        """Cuts every `/home/ha/stream` now: the server is stopping (`core/server_exit`)."""
+        for listener in list(self._listeners):
+            listener.cut()
+
+    def controls_changed(self) -> None:
+        """An entity's policy changed: `GET /home/ha/controls` may say something else to anyone."""
+        self._emit({"type": "controls"})
+
+    def _forget_history(self) -> None:
+        self._history.clear()
+        self._floor = self._seq
 
     # Ciclo de vida del túnel
 
@@ -378,7 +429,9 @@ class HomeAssistantHome:
 
     async def aclose(self) -> None:
         tasks = [
-            t for t in (self._sync_task, self._refetch_task, self._expose_task) if t is not None
+            t
+            for t in (self._sync_task, self._refetch_task, self._expose_task, self._snapshot_task)
+            if t is not None
         ]
         self._stop()
         self._owner = None
@@ -401,16 +454,18 @@ class HomeAssistantHome:
             logger.info("ha: Túnel de Home Assistant cerrado.")
         self._reassembler.discard()
         self._copy = None
+        self._forget_history()  # lo recordado para reanudar también es de HA: se borra con la copia
         self.synced_at = None
 
     def _cancel_tasks(self) -> None:
         current = asyncio.current_task()
-        for task in (self._sync_task, self._refetch_task, self._expose_task):
+        for task in (self._sync_task, self._refetch_task, self._expose_task, self._snapshot_task):
             if task is not None and task is not current and not task.done():
                 task.cancel()
         self._sync_task = None
         self._refetch_task = None
         self._expose_task = None
+        self._snapshot_task = None
         self._buffer = None
         self._dirty.clear()
 
@@ -444,16 +499,25 @@ class HomeAssistantHome:
     def _emit(self, event: dict, entity: dict | None = None) -> None:
         """`entity`: la entidad de un evento `state`; si no está expuesta a Assist, no llega a quien
         solo ve las expuestas. Un `snapshot` se recorta para ellos."""
+        self._seq += 1
+        event_id = self._seq
+        seen_by_limited = entity is None or entity["exposed"] is True
+        if event["type"] == "snapshot":
+            self._forget_history()  # quien reconecte con un id anterior recibe esta foto entera
+        else:
+            self._history.append((event_id, event, seen_by_limited))
+            if len(self._history) == HISTORY_MAX:
+                self._floor = self._history[0][0] - 1  # lo anterior ya no se puede reenviar
         restricted: dict | None = None
         for listener in list(self._listeners):
             if not listener.exposed_only:
-                listener.put(event)
+                listener.put(event_id, event)
             elif event["type"] == "snapshot":
                 if restricted is None:
                     restricted = _only_exposed(event)
-                listener.put(restricted)
-            elif entity is None or entity["exposed"] is True:
-                listener.put(event)
+                listener.put(event_id, restricted)
+            elif seen_by_limited:
+                listener.put(event_id, event)
 
     async def _run(self, gen: int, client: HaClient, reset_first: bool, wait: float) -> None:
         delay = RETRY_BASE_S
@@ -691,9 +755,14 @@ class HomeAssistantHome:
             return
         copy.states[entity_id] = model.reduce_state(new)
         entity = copy.build(entity_id)
-        if entity is None or copy.entities.get(entity_id) == entity:
+        before = copy.entities.get(entity_id)
+        if entity is None or before == entity:
             return  # nada cambió de lo que ven los clientes (p. ej. un atributo que no se guarda)
         copy.entities[entity_id] = entity
+        if before is None or _beyond_state(before) != _beyond_state(entity):
+            # Una entidad que aparece (o vuelve) o cambia de nombre o clase no cabe en un `state`:
+            # sin la foto de cada 25 s nadie la arreglaría, así que va una foto (una por ráfaga).
+            self._schedule_snapshot()
         self._emit(
             {
                 "type": "state",
@@ -704,6 +773,15 @@ class HomeAssistantHome:
             },
             entity,
         )
+
+    def _schedule_snapshot(self) -> None:
+        if self._snapshot_task is None or self._snapshot_task.done():
+            self._snapshot_task = self._spawn(self._snapshot_soon(self._gen), "ha-snapshot")
+
+    async def _snapshot_soon(self, gen: int) -> None:
+        await asyncio.sleep(REGISTRY_DEBOUNCE_S)
+        if gen == self._gen:
+            self._emit_snapshot()
 
     def _schedule_refetch(self, gen: int, client: HaClient) -> None:
         if self._refetch_task is None or self._refetch_task.done():
@@ -748,6 +826,11 @@ class HomeAssistantHome:
             copy.rebuild()
             self._set_status("ready")
             self._emit_snapshot()
+
+
+def _beyond_state(entity: dict) -> dict:
+    """Lo de una entidad que un evento `state` no lleva."""
+    return {k: v for k, v in entity.items() if k not in ("state", "last_changed", "attributes")}
 
 
 def _log_task_failure(task: asyncio.Task[None]) -> None:

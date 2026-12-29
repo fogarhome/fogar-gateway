@@ -77,6 +77,19 @@ async def test_sessions_patch_only_ever_carries_the_group_the_auto_title_or_a_re
             await client.request("sessions.patch", params)
 
 
+async def test_sessions_delete_only_ever_purges_one_known_session():
+    """Without `purge` OpenClaw keeps a copy; without the id it could be another session."""
+    client, ok = _client(), {"key": "k", "purge": True, "expectedSessionId": "s"}
+    for params in ({}, {"key": "k"}, {"key": "k", "purge": True}, {**ok, "purge": 1}, {**ok, "purge": False},
+                   {**ok, "expectedSessionId": ""}, {**ok, "expectedSessionId": None}, {**ok, "key": ""},
+                   {**ok, "deleteTranscript": True}, {"key": "k", "expectedSessionId": "s"}):
+        with pytest.raises(ValueError):
+            await client.request("sessions.delete", params)
+    with pytest.raises(OrchestratorRequestError) as exc:  # allowed: only the missing connection stops it
+        await client.request("sessions.delete", ok)
+    assert exc.value.sent is False
+
+
 async def test_title_prepare_is_allowed_and_nothing_else_of_its_family():
     client = _client()
     with pytest.raises(OrchestratorRequestError):  # allowed: only the missing connection stops it

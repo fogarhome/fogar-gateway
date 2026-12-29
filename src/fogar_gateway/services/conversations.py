@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, Protocol
 
-from sqlalchemy import func, or_, update
+from sqlalchemy import delete, func, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
@@ -36,9 +36,11 @@ from fogar_gateway.core.config import settings
 from fogar_gateway.db.database import get_engine
 from fogar_gateway.db.models import (
     DEFAULT_HOME_ID,
+    AutomationRecord,
     ClientRecord,
     ConversationRecord,
     HomeRecord,
+    NoticeRecord,
 )
 from fogar_gateway.services.attachments import stored_attachments
 from fogar_gateway.services.openclaw.chat_text import extract_message_text
@@ -135,6 +137,10 @@ class ConversationIndex:
 
     def __init__(self) -> None:
         self._by_key: dict[str, Conversation] = {}
+        # Las que se están eliminando o ya se eliminaron: un `chat.send` a su clave crearía una
+        # sesión vacía. Para el índice no existen y el cliente de OpenClaw no les escribe (comparte
+        # este conjunto). shortcut: las eliminadas se quedan hasta reiniciar (unos bytes cada una).
+        self.sealed: set[str] = set()
         # #480: avisa (síncrono, en el loop) cuando cambia el índice; el enlace con el plugin
         # reenvía las audiencias. Una conversación que ya estaba igual no avisa.
         self.on_change: Callable[[], None] | None = None
@@ -146,7 +152,22 @@ class ConversationIndex:
         self._changed()
 
     def get(self, session_key: str) -> Conversation | None:
-        return self._by_key.get(session_key)
+        return None if session_key in self.sealed else self._by_key.get(session_key)
+
+    def seal(self, session_key: str) -> None:
+        self.sealed.add(session_key)
+        self._changed()
+
+    def unseal(self, session_key: str) -> None:
+        self.sealed.discard(session_key)
+        self._changed()
+
+    def unfinished(self) -> list[Conversation]:
+        """Las cerradas cuya fila sigue: borrados en curso o a medias."""
+        return [c for c in self._by_key.values() if c.session_key in self.sealed]
+
+    def remove(self, session_key: str) -> None:
+        self._by_key.pop(session_key, None)
 
     def replace_all(self, conversations: list[Conversation]) -> None:
         self._by_key = {c.session_key: c for c in conversations}
@@ -173,7 +194,7 @@ class ConversationIndex:
             logger.warning("conversation index on_change failed (%s)", describe_error(e))
 
     def __iter__(self) -> Iterator[Conversation]:
-        return iter(list(self._by_key.values()))
+        return iter([c for c in self._by_key.values() if c.session_key not in self.sealed])
 
     def __len__(self) -> int:
         return len(self._by_key)
@@ -201,12 +222,17 @@ class ConversationService:
 
     async def load(self) -> None:
         """Carga el índice desde la BD (al arrancar)."""
-        rows = await asyncio.to_thread(self._load)
+        rows, deleting = await asyncio.to_thread(self._load)
+        self.index.sealed.update(deleting)
         self.index.replace_all(rows)
 
-    def _load(self) -> list[Conversation]:
+    def _load(self) -> tuple[list[Conversation], list[str]]:
         with Session(self._get_engine()) as s:
-            return [Conversation.from_record(r) for r in s.exec(select(ConversationRecord)).all()]
+            records = s.exec(select(ConversationRecord)).all()
+            return (
+                [Conversation.from_record(r) for r in records],
+                [r.session_key.lower() for r in records if r.deleting_at is not None],
+            )
 
     async def default_for(self, client_id: str, agent: str, day: date | None = None) -> Conversation:
         """La conversación por defecto de (cliente, agente, día); la crea si no existe."""
@@ -310,19 +336,87 @@ class ConversationService:
             )
             s.commit()
 
+    async def set_archived(self, conversation_id: str, archived: bool) -> bool:
+        """La saca de la lista o la devuelve; si cambió algo."""
+        return await asyncio.to_thread(self._set_archived, conversation_id, archived)
+
+    def _set_archived(self, conversation_id: str, archived: bool) -> bool:
+        at = col(ConversationRecord.archived_at)
+        with Session(self._get_engine()) as s:
+            changed = s.exec(  # type: ignore[call-overload]
+                update(ConversationRecord)
+                .where(
+                    col(ConversationRecord.id) == conversation_id,
+                    at.is_(None) if archived else at.is_not(None),
+                )
+                .values(archived_at=datetime.now(UTC) if archived else None)
+            ).rowcount
+            s.commit()
+        return bool(changed)
+
+    async def set_deleting(self, conversation: Conversation, deleting: bool) -> None:
+        """Que un reinicio no la reabra a medias. Suelta también su día (la siguiente del día es
+        otra); al desmarcarla lo recupera si nadie lo ha cogido."""
+
+        def write(at: datetime | None, day: date | None) -> None:
+            with Session(self._get_engine()) as s:
+                s.execute(
+                    update(ConversationRecord)
+                    .where(col(ConversationRecord.id) == conversation.id)
+                    .values(deleting_at=at, day=day)
+                )
+                s.commit()
+
+        if deleting:
+            await asyncio.to_thread(write, datetime.now(UTC), None)
+            return
+        try:
+            await asyncio.to_thread(write, None, conversation.day)
+        except IntegrityError:
+            await asyncio.to_thread(write, None, None)
+
+    async def delete(self, conversation: Conversation) -> None:
+        """Borra la fila. Lo programado desde ella sigue sin conversación (`ON DELETE SET NULL`) y
+        guarda su agente: quien no puede usarlo sigue sin verlo (`Viewer.sees`). Lo que un aviso
+        iba a leer en voz alta es texto del chat: se borra."""
+
+        def write() -> None:
+            with Session(self._get_engine()) as s:
+                s.execute(
+                    update(AutomationRecord)
+                    .where(
+                        col(AutomationRecord.conversation_id) == conversation.id,
+                        col(AutomationRecord.agent).is_(None),
+                    )
+                    .values(agent=conversation.agent)
+                )
+                s.execute(
+                    update(NoticeRecord)
+                    .where(col(NoticeRecord.conversation_id) == conversation.id)
+                    .values(spoken=None)
+                )
+                s.execute(
+                    delete(ConversationRecord).where(col(ConversationRecord.id) == conversation.id)
+                )
+                s.commit()
+
+        await asyncio.to_thread(write)
+        self.index.remove(conversation.session_key)
+
     async def list_rows(
         self,
         client_id: str | None = None,
         *,
+        archived: bool = False,
         visible_to: tuple[str, str | None] | None = None,
         agents: frozenset[str] | None = None,
     ) -> list[ConversationRow]:
         """Todas (o las de un cliente), la última en hablarse primero. Sin las del día en
         las que nunca se habló: las crea el handshake de un cliente que conecta y calla.
         `visible_to=(home_id, user_id)` deja solo las que esa persona puede ver; sin él, todas
-        (la máquina: la CLI con `ADMIN_TOKEN`). Con `agents`, solo las de esos agentes y las
+        (la máquina: la CLI con `ADMIN_TOKEN`). Las archivadas, solo con `archived`. Con `agents`, solo las de esos agentes y las
         propias, como `authorize` (`_sees_conversation`)."""
-        return await asyncio.to_thread(self._list, client_id, None, visible_to, agents)
+        return await asyncio.to_thread(self._list, client_id, None, visible_to, agents, archived)
 
     async def row(self, conversation_id: str) -> ConversationRow | None:
         rows = await asyncio.to_thread(self._list, None, conversation_id, None)
@@ -334,6 +428,7 @@ class ConversationService:
         conversation_id: str | None,
         visible_to: tuple[str, str | None] | None,
         agents: frozenset[str] | None = None,
+        archived: bool = False,
     ) -> list[ConversationRow]:
         with Session(self._get_engine()) as s:
             query = select(ConversationRecord, ClientRecord.name).join(
@@ -361,7 +456,8 @@ class ConversationService:
                 query = query.where(ConversationRecord.id == conversation_id)
             else:
                 query = query.where(
-                    or_(col(ConversationRecord.kind) != "default", col(ConversationRecord.turn_count) > 0)
+                    or_(col(ConversationRecord.kind) != "default", col(ConversationRecord.turn_count) > 0),
+                    col(ConversationRecord.archived_at).is_not(None) == archived,
                 )
             rows = [ConversationRow(record, name) for record, name in s.exec(query).all()]
         rows.sort(key=lambda r: _utc(r.record.last_turn_at or r.record.created_at), reverse=True)
@@ -455,6 +551,10 @@ class TitleCache:
     cancela, la lectura sigue para las demás). Un fallo se recuerda TITLES_FAILURE_TTL_S: con
     OpenClaw colgado, las listas salen enseguida sin títulos en vez de esperar cada una su tope.
 
+    Only an empty or forgotten cache (never read, or `forget` after a change) makes `get` wait.
+    One that merely aged past TITLES_TTL_S answers at once with the last good read and refreshes
+    behind (one read at a time); a failed refresh keeps that read.
+
     Abrir una conversación no espera esa lectura (`known`): sale con lo último que se sabe y
     refresca detrás. Por eso un cambio hecho por el gateway se apunta aquí además de olvidar."""
 
@@ -468,7 +568,8 @@ class TitleCache:
         self._generation = 0  # bumped by `forget`: a read that began before it is not kept
 
     async def get(self, orchestrator: _Requester) -> dict[str, str]:
-        if self._within(self._at, TITLES_TTL_S):
+        if self._at is not None:
+            self._refresh(orchestrator)
             return self._titles
         if self._within(self._failed_at, TITLES_FAILURE_TTL_S):
             return {}
@@ -478,11 +579,15 @@ class TitleCache:
         """El título y el grupo de una sesión según la última lectura buena, aunque esté caducada,
         sin esperar nunca: si toca, la lectura siguiente empieza detrás. (None, None) si no se
         sabe (aún no hubo lectura, o la sesión es nueva)."""
+        self._refresh(orchestrator)
+        return self._titles.get(session_key), self._groups.get(session_key)
+
+    def _refresh(self, orchestrator: _Requester) -> None:
+        """Starts a read behind if the last good one aged out (and no failure is remembered)."""
         if not self._within(self._at, TITLES_TTL_S) and not self._within(
             self._failed_at, TITLES_FAILURE_TTL_S
         ):
             self._reading(orchestrator)
-        return self._titles.get(session_key), self._groups.get(session_key)
 
     @staticmethod
     def _within(at: float | None, ttl: float) -> bool:
@@ -514,14 +619,15 @@ class TitleCache:
 
     @property
     def failed(self) -> bool:
-        """The last read failed (OpenClaw down or hung): an empty `get` then means «unknown»,
-        not «no titles»."""
+        """The last read failed (OpenClaw down or hung): `get` then holds nothing newer than the
+        last good read (or nothing), so a title missing from it means «unknown», not «none»."""
         return self._failed_at is not None
 
     @property
     def groups(self) -> dict[str, str]:
-        """El grupo de cada sesión, de la misma lectura que `get` (vacío si la última falló)."""
-        return {} if self._failed_at is not None else self._groups
+        """El grupo de cada sesión, de la misma lectura que `get` (vacío si `get` lo está por un
+        fallo; tras uno de un refresco, los de la última lectura buena, como `get`)."""
+        return {} if self._at is None and self._failed_at is not None else self._groups
 
     def forget(self) -> None:
         """After a group or a title changed: the next list reads `sessions.list` again. A read
@@ -531,9 +637,19 @@ class TitleCache:
         self._generation += 1
         self._fetch = None
 
+    def reconnected(self) -> None:
+        """OpenClaw is back: changes may have been missed and a failure seen during the drop
+        says nothing now, so the next list waits for a fresh read."""
+        self._failed_at = None
+        self.forget()
+
     def title_set(self, session_key: str, title: str) -> None:
         self._titles = {**self._titles, session_key: title}
         self.forget()
+
+    def deleted(self, session_key: str) -> None:
+        self._titles = {k: t for k, t in self._titles.items() if k != session_key}
+        self.group_set(session_key, None)
 
     def group_set(self, session_key: str, group: str | None) -> None:
         self._groups = {k: g for k, g in self._groups.items() if k != session_key}
@@ -834,7 +950,7 @@ class SessionConversation:
         index: ConversationIndex | None = None,
     ) -> None:
         self.current = conversation
-        self._explicit = explicit
+        self.explicit = explicit
         self._service = service
         self._index = index if index is not None else (service.index if service else None)
         self.on_move: Callable[[Conversation, Conversation], Awaitable[None]] | None = None
@@ -848,6 +964,11 @@ class SessionConversation:
     def session_key(self) -> str:
         return self.current.session_key
 
+    @property
+    def sealed(self) -> bool:
+        """Se está eliminando o ya se eliminó."""
+        return self._index is not None and self.current.session_key in self._index.sealed
+
     def bind(self, spawn: Callable[[Coroutine[Any, Any, None], str], None]) -> None:
         """Dónde lanzar las escrituras en segundo plano (`_spawn_background` del bridge)."""
         self._spawn = spawn
@@ -860,14 +981,14 @@ class SessionConversation:
         return conv.id if conv is not None else None
 
     async def refresh(self) -> None:
-        """Pasa a la conversación por defecto de hoy si el día cambió. Nunca lanza Exception:
+        """Pasa a la conversación por defecto de hoy si el día cambió o la actual se elimina. Nunca lanza Exception:
         sin BD el turno sigue en la conversación actual."""
         conv = self.current
-        if self._explicit or conv.kind != "default" or self._service is None:
+        if self.explicit or conv.kind != "default" or self._service is None:
             return
         try:
             today = await self._service.today(conv.client_id)
-            if conv.day == today:
+            if conv.day == today and not self.sealed:
                 return
             new = await self._service.default_for(conv.client_id, conv.agent, today)
         except Exception as e:  # noqa: BLE001 — frontera: el turno sigue en la conversación actual

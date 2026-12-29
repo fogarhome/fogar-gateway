@@ -86,6 +86,30 @@ def test_provider_start_failure_does_not_abort_startup(failing_stt_start, client
     assert "secret-provider-detail" not in caplog.text
 
 
+@pytest.fixture
+def meeting_starts(monkeypatch):
+    """Both providers' start() wait for each other: only concurrent starts get past it."""
+    import asyncio
+
+    from fogar_gateway.services.speech.fogar import FogarSttProvider, FogarTtsProvider
+
+    both, met = asyncio.Barrier(2), []
+
+    async def meet(self):
+        await asyncio.wait_for(both.wait(), 5)
+        met.append(type(self).__name__)
+
+    monkeypatch.setattr(FogarSttProvider, "start", meet)
+    monkeypatch.setattr(FogarTtsProvider, "start", meet)
+    return met
+
+
+def test_lifespan_starts_stt_and_tts_concurrently(meeting_starts, client, caplog):
+    """CI1: with ElevenLabs each start() is a network probe before uvicorn listens."""
+    assert sorted(meeting_starts) == ["FogarSttProvider", "ReconnectingTTSClient"]
+    assert "failed to start" not in caplog.text
+
+
 def test_admin_status_includes_provider(client):
     h = {"X-Admin-Token": "test-admin-token"}
     assert client.get("/system/services/transcriber", headers=h).json()["provider"] == "fogar"

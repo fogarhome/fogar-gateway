@@ -39,12 +39,14 @@ from fogar_gateway.api.pairing_routes import admin_router as pairing_admin_route
 from fogar_gateway.api.pairing_routes import public_router as pairing_public_router
 from fogar_gateway.api.role_routes import router as role_router
 from fogar_gateway.api.routes import router as stream_router
+from fogar_gateway.api.system_routes import close_all_state_streams
 from fogar_gateway.api.system_routes import router as system_router
 from fogar_gateway.api.tools_routes import prune_calls_loop
 from fogar_gateway.api.tools_routes import router as tools_router
 from fogar_gateway.api.vocabulary_routes import router as vocabulary_router
 from fogar_gateway.api.web_routes import WEB_DIR, web_available
 from fogar_gateway.api.web_routes import router as web_router
+from fogar_gateway.core import server_exit
 from fogar_gateway.core.body_limit import BodySizeLimitMiddleware
 from fogar_gateway.core.config import settings
 from fogar_gateway.core.logging import configure_logging, pin_websockets_logging
@@ -71,7 +73,9 @@ from fogar_gateway.services.audit import AuditUnavailable, prune_audit_loop
 from fogar_gateway.services.auth import LoginLimiter
 from fogar_gateway.services.automations import Automations
 from fogar_gateway.services.channel import ChannelHub
+from fogar_gateway.services.conversation_deletion import ConversationDeletion
 from fogar_gateway.services.conversations import (
+    Conversation,
     ConversationService,
     ConversationTitler,
     TitleCache,
@@ -120,6 +124,27 @@ from fogar_gateway.services.vocabulary_learning import Pairing, prune_vocabulary
 
 configure_logging(settings.LOG_FORMAT)
 logger = logging.getLogger(__name__)
+
+
+async def start_speech_providers(*providers) -> None:
+    """Start the speech providers at once (CI1): with ElevenLabs each start() is a network
+    probe, and uvicorn only listens once the lifespan is done.
+
+    Only the orchestrator is fatal: a provider whose start() fails degrades, it must not abort
+    startup with OpenClaw already connected and never closed (#110). Anything else (a
+    cancellation) is re-raised once every start() has finished, the first provider's first."""
+
+    async def start(provider) -> None:
+        try:
+            await provider.start()
+        except Exception as e:  # noqa: BLE001 — frontera: solo OpenClaw es fatal (#110)
+            logger.error("Speech provider %s failed to start (%s)", provider.name, describe_error(e))
+
+    # return_exceptions: a child's cancellation must neither be lost nor leave the other one
+    # running unawaited; a cancellation of this task still cancels both (gather does).
+    for outcome in await asyncio.gather(*map(start, providers), return_exceptions=True):
+        if isinstance(outcome, BaseException):
+            raise outcome
 
 
 @asynccontextmanager
@@ -212,6 +237,7 @@ async def _lifespan_body(app: FastAPI):
         max_backoff=settings.ORCHESTRATOR_RECONNECT_MAX_BACKOFF,
     )
     channel_hub.orchestrator = openclaw
+    openclaw.sealed = conversations.index.sealed  # las que se eliminan: nadie les escribe
     # OpenClaw command and plugin approvals in the chat (chat UI piece 2): wired before connecting
     # so none is missed; the ones from before are recovered with `backfill`.
     approvals = Approvals(conversations.index, channel_hub, openclaw.request)
@@ -256,13 +282,7 @@ async def _lifespan_body(app: FastAPI):
     stt = build_stt_provider(settings)
     tts = build_tts_provider(settings)
 
-    # Only the orchestrator is fatal: a provider whose start() fails degrades, it must
-    # not abort startup with OpenClaw already connected and never closed (#110).
-    for provider in (stt, tts):
-        try:
-            await provider.start()
-        except Exception as e:  # noqa: BLE001 — frontera: solo OpenClaw es fatal (#110)
-            logger.error("Speech provider %s failed to start (%s)", provider.name, describe_error(e))
+    await start_speech_providers(stt, tts)
     # Wired after start() on purpose (same reason as the orchestrator): a first-time
     # success must not broadcast a spurious "restored".
     stt.on_state_change = _broadcaster("transcriber")
@@ -309,6 +329,16 @@ async def _lifespan_body(app: FastAPI):
     channel_hub.on_user_message = lambda conv, text: titler.note_message(
         conv.session_key, conv.agent, text
     )
+
+    async def unarchive(conversation: Conversation) -> None:
+        if await conversations.set_archived(conversation.id, False):
+            events.publish_conversation("conversation_unarchived", conversation)
+
+    channel_hub.on_person_wrote = lambda conv: channel_hub.spawn(unarchive(conv), "unarchive")
+    app.state.conversation_deletion = ConversationDeletion(
+        conversations, channel_hub, openclaw, approvals, events, app.state.conversation_titles,
+        bridges=client_registry.bridges, admin=lambda: openclaw_access.admin,
+    )
     # Los cambios de grupos de OpenClaw a /events (5.19), y la caché de grupos al día.
     group_changes = GroupChanges(events, conversations.index, app.state.conversation_titles.forget)
     dispatcher.on_sessions_changed = group_changes.on_sessions_changed
@@ -352,15 +382,18 @@ async def _lifespan_body(app: FastAPI):
 
     def _openclaw_connected() -> None:
         channel_hub.reconnected()
+        app.state.conversation_titles.reconnected()
         tool_link.on_reconnected()
         channel_hub.spawn(approvals.backfill(), "approvals-backfill")
         app.state.agent_setup.poke()
+        channel_hub.spawn(app.state.conversation_deletion.resume(), "deletions-resume")
 
     # El agente propio de cada persona: lo crea cerrado en OpenClaw y vigila que siga así.
     app.state.agent_setup = AgentSetup(openclaw, partial(close_person_events, app))
     dispatcher.on_config_changed = app.state.agent_setup.poke
     app.state.agent_setup_task = asyncio.create_task(app.state.agent_setup.run(), name="agent-setup")
     openclaw.on_connected = _openclaw_connected
+    channel_hub.spawn(app.state.conversation_deletion.resume(), "deletions-resume")
     # Los encargos programados: lanza los que el reloj deja pendientes y avisa de cómo acaban.
     app.state.orders = Orders(
         app.state.automations, channel_hub, conversations, approvals,
@@ -392,6 +425,18 @@ async def _lifespan_body(app: FastAPI):
     app.state.mdns = _build_mdns(app.state.gateway_id)
     app.state.mdns.start()
 
+    # D1: uvicorn waits for every open response before running the shutdown below, so from the
+    # moment it starts stopping the long-lived streams end now (each one as its own end: 25 s,
+    # `/home/ha/stream` 600 s).
+    def _end_streams() -> None:
+        close_all_state_streams()
+        events.end_streams()
+        app.state.ha_home.cut_listeners()
+
+    app.state.server_exit = asyncio.create_task(
+        server_exit.watch(_end_streams), name="server-exit-watch"
+    )
+
     try:
         yield
     finally:
@@ -415,6 +460,7 @@ async def _lifespan_body(app: FastAPI):
         app.state.events.close_all()
         # Every step runs even if the lifespan is cancelled; failures go to DEBUG (#221).
         async with Teardown("apagado") as td:
+            await td.cancel(app.state.server_exit, "end of the streams on stopping")
             # 1b. El anuncio mDNS se retira lo primero: el gateway ya no acepta conexiones.
             await td.step(app.state.mdns.aclose(), "anuncio mDNS")
             # 2. Speech providers, then OpenClaw.

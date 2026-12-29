@@ -549,6 +549,8 @@ class ConversationResponse(BaseModel):
     group: str | None = None  # su `category` en OpenClaw; null = sin grupo o si no se sabe
     owner_user_id: str | None = None  # M20: null = del hogar; con valor, privada de ese usuario
     message_id: str | None = None  # 5.0: solo al crearla con `message`
+    archived: bool = False  # fuera de la lista; se sigue pudiendo abrir
+    deleting: bool = False  # se está eliminando, o quedó a medias: se lee, no se escribe
 
 
 class ConversationLive(ConversationResponse):

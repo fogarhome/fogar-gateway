@@ -20,7 +20,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from functools import partial
 from typing import Final, Protocol
@@ -274,6 +274,8 @@ class Orders:
                 await self._end(job.run_id, "failed", e.code, was="pending", pause=e.code)
                 return
             chat = await self._chat(job, client)
+            if chat.id != job.chat_id:
+                job = replace(job, resumed=False)  # eliminaron el chat que continuaba: empieza entero
             await self._offer_tools(chat)
             started = await asyncio.to_thread(_start, job, chat.id)
             if started is None:
@@ -311,7 +313,7 @@ class Orders:
     async def _chat(self, job: _Job, client: Client) -> Conversation:
         if job.chat_id is not None and (job.resumed or job.options["chat"] == "same"):
             chat = await self._conversations.get(job.chat_id)
-            if chat is not None:
+            if chat is not None and chat.session_key not in self._conversations.index.sealed:
                 return chat
         return await self._conversations.create(client.id, job.agent)
 

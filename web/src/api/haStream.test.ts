@@ -44,6 +44,25 @@ describe('followHaStream', () => {
     stop()
   })
 
+  it('al reabrir manda el Last-Event-ID del último evento con id y avisa de cada conexión', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(stream('retry: 1000\n\n', 'data: {"type":"status","status":"ready"}\n\n', 'id: 41\ndata: {"type":"snapshot"}\n\n', 'id: 42\ndata: {"type":"state","entity_id":"a.b"}\n\n'))
+      .mockResolvedValueOnce(stream('data: {"type":"status","status":"ready"}\n\n'))
+      .mockReturnValue(new Promise(() => {}))
+    vi.stubGlobal('fetch', fetchMock)
+    const onOpen = vi.fn()
+    const stop = followHaStream({ token: 't', onEvent: vi.fn(), onOpen, onConnection: vi.fn(), onUnauthorized: vi.fn(), onForbidden: vi.fn() })
+    await flush()
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(fetchMock.mock.calls[0]![1].headers['Last-Event-ID']).toBeUndefined()
+    expect(fetchMock.mock.calls[1]![1].headers['Last-Event-ID']).toBe('42')
+    // una conexión sin ids (el gateway no tenía nada que reanudar) no olvida el último
+    expect(fetchMock.mock.calls[2]![1].headers['Last-Event-ID']).toBe('42')
+    expect(onOpen).toHaveBeenCalledTimes(2)
+    stop()
+  })
+
   it('reconecta con espera creciente tras un fallo', async () => {
     const fetchMock = vi.fn().mockRejectedValueOnce(new Error('red')).mockRejectedValueOnce(new Error('red')).mockReturnValue(new Promise(() => {}))
     vi.stubGlobal('fetch', fetchMock)
