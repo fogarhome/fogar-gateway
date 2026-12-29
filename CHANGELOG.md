@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.39.0](https://github.com/fogarhome/fogar-gateway/compare/v5.38.2...v5.39.0) (2026-12-29)
+
+### Features
+
+* **chats:** archivar conversaciones ([#655](https://github.com/fogarhome/fogar-gateway/issues/655)) ([645653b](https://github.com/fogarhome/fogar-gateway/commit/645653b2c43349eb0dbf3ba249c3ed2b930de9c7))
+
 ## [5.38.2](https://github.com/fogarhome/fogar-gateway/compare/v5.38.1...v5.38.2) (2026-12-29)
 
 ### Performance Improvements
