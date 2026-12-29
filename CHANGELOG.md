@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.43.0](https://github.com/fogarhome/fogar-gateway/compare/v5.42.0...v5.43.0) (2026-12-29)
+
+### Features
+
+* **web:** archivar, eliminar y adjuntar en las conversaciones del panel ([#659](https://github.com/fogarhome/fogar-gateway/issues/659)) ([d559712](https://github.com/fogarhome/fogar-gateway/commit/d559712ebc0341ae535d14b5fea9a0ab5f052ab0))
+
 ## [5.42.0](https://github.com/fogarhome/fogar-gateway/compare/v5.41.0...v5.42.0) (2026-12-29)
 
 ### Features
