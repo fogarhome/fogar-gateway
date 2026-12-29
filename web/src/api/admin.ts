@@ -132,8 +132,6 @@ export const setIsolation = () => api<Isolation>(ISOLATION, { method: 'POST', bo
 export const updateUser = (id: string, body: UserInput) =>
   api<UserRow>(`/home/users/${enc(id)}`, { method: 'PATCH', body: json(body) })
 export const deleteUser = (id: string) => api<void>(`/home/users/${enc(id)}`, { method: 'DELETE' })
-export const setUserPassword = (id: string, password: string) =>
-  api<void>(`/home/users/${enc(id)}/password`, { method: 'PUT', body: json({ password }) })
 export const listRoles = () => api<Roles>('/home/roles')
 export const createRole = (body: { name: string; permissions: Permission[] }) =>
   api<RoleRow>('/home/roles', { method: 'POST', body: json(body) })
@@ -152,6 +150,9 @@ export const getMe = () => api<Me>('/auth/me')
 export const updateMe = (body: { notify_client_id: string | null }) =>
   api<Me>('/auth/me', { method: 'PATCH', body: json(body) })
 export const listMyDevices = () => api<MyDevice[]>('/auth/devices')
+/** La mía, con la actual (la de otra persona no la pone nadie: solo la máquina, si la olvida). 403 `invalid_current_password`, 422 `password_unchanged`, 429 `too_many_attempts`. */
+export const changeMyPassword = (current: string, nueva: string) =>
+  api<void>('/auth/me/password', { method: 'PUT', body: json({ current_password: current, new_password: nueva }) })
 /** Retirar otro aparato mío exige mi contraseña actual (403 `invalid_current_password`, 429 `too_many_attempts`); este, no. */
 export const retireMyDevice = (id: string, currentPassword?: string) =>
   api<void>(`/auth/devices/${enc(id)}`, {

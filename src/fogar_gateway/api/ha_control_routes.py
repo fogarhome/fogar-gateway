@@ -49,7 +49,7 @@ from fogar_gateway.services.authz import ACTIONS, Actor
 from fogar_gateway.services.authz import Decision as AuthzDecision
 from fogar_gateway.services.authz.permissions import held
 from fogar_gateway.services.ha import actions as catalog
-from fogar_gateway.services.ha import control, store
+from fogar_gateway.services.ha import control, model, store
 from fogar_gateway.services.ha.home import HomeAssistantHome
 from fogar_gateway.services.ha.policy import (
     Decision,
@@ -230,6 +230,8 @@ async def get_controls(
         exposed = control.exposed(entity)
         if kind == "limited" and exposed is not True:
             continue  # as `/home/ha/home` and the stream: what is not exposed does not exist for them
+        if kind != "machine" and model.is_personal(entity):
+            continue  # nor what is personal (`model.is_personal`), for anyone but the machine
         rows = []
         for spec in specs:
             level = catalog.level_of(spec, entity)
@@ -259,11 +261,18 @@ async def get_policies(
     home: HomeAssistantHome = request.app.state.ha_home
     # Only for whoever may classify them: with the settings alone, a person does not see the house.
     entities = home.entities() if "house.open" in held(actor) else []
-    unknown = [e for e in entities if e["hidden"] is not True and can_be_everyday(e)]
+    personal_too = kind_of(actor) == "machine"  # what is personal, only the machine (`/home/ha/home`)
+    unknown = [
+        e for e in entities
+        if e["hidden"] is not True and can_be_everyday(e) and (personal_too or not model.is_personal(e))
+    ]
+    hidden = set() if personal_too else {e["entity_id"] for e in home.entities() if model.is_personal(e)}
     # `mode` is what is stored as is; `known: false` = a value outside the contract (the policy
     # treats it as `blocked`), so the panel flags it.
     return {
-        "policies": [{**row, "known": row["mode"] in _MODES} for row in rows],
+        "policies": [
+            {**row, "known": row["mode"] in _MODES} for row in rows if row["entity_id"] not in hidden
+        ],
         "classifiable": sorted(e["entity_id"] for e in unknown if e["registry_id"]),
         "unclassified": sorted(
             e["entity_id"] for e in unknown
@@ -295,6 +304,8 @@ async def put_policy(
     raw = await request.body()
     # Only an entity that is in the copy gets a setting (without a copy it is not known whether it exists).
     entity = _entity(request.app.state.ha_home, entity_id)
+    if kind_of(actor) != "machine" and model.is_personal(entity):
+        raise _error(404, "entity_not_found")  # as `/home/ha/home`: it does not exist for them
     body = _parse(PolicyRequest, raw)
     if body.mode not in _MODES:
         raise _invalid("mode", "choice")

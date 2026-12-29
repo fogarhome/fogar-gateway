@@ -152,13 +152,17 @@ CATALOG: Mapping[str, Mapping[str, ActionSpec]] = MappingProxyType(
 
 # Abrir una persiana o un toldo es cotidiano; un garaje, una cancela o una puerta, delicado y no se
 # puede rebajar. Cualquier otra clase (o ninguna) no dice qué se abre: delicado hasta que alguien
-# la marque «Cotidiana». Cerrar y parar son siempre cotidianos.
-_HARMLESS_COVER_CLASSES = frozenset({"blind", "curtain", "shade", "shutter", "awning"})
+# la marque «Cotidiana». `shutter` tampoco lo dice (hay garajes de persiana enrollable). Cerrar y
+# parar son siempre cotidianos.
+_HARMLESS_COVER_CLASSES = frozenset({"blind", "curtain", "shade", "awning"})
 _DANGEROUS_COVER_CLASSES = frozenset({"garage", "gate", "door"})
 _COVER_OPENS = frozenset({"open_cover", "set_cover_position"})
 # Un enchufe, un botón: Fogar no sabe qué hay detrás (una lámpara o la caldera). Una escena y un
 # script tampoco lo dicen, pero su contenido cambia después: no están aquí, así que no se rebajan.
 _UNKNOWN_DOMAINS = frozenset({"switch", "input_boolean", "button", "input_button"})
+# La integración de HA que enseña un interruptor como luz, ventilador, persiana, cerradura...: lo que
+# hay detrás sigue sin saberse (un relé de portón), así que todo lo que hace es desconocido.
+_RELAY_PLATFORMS = frozenset({"switch_as_x"})
 
 _RGB_MODES = frozenset({"rgb", "rgbw", "rgbww", "hs", "xy"})
 # Rango de `climate.set_temperature` cuando la entidad no publica `min_temp`/`max_temp`.
@@ -222,8 +226,15 @@ def _cover_class(entity: dict) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _is_relay(entity: dict) -> bool:
+    return entity.get("platform") in _RELAY_PLATFORMS
+
+
 def level_of(spec: ActionSpec, entity: dict) -> Level:
-    """El nivel de la acción sobre esta entidad (el del catálogo y su excepción de `cover`)."""
+    """El nivel de la acción sobre esta entidad (el del catálogo, su excepción de `cover` y el relé
+    disfrazado de otro dominio, que es desconocido)."""
+    if _is_relay(entity):
+        return "delicate"
     if (
         spec.domain == "cover"
         and spec.action in _COVER_OPENS
@@ -235,7 +246,10 @@ def level_of(spec: ActionSpec, entity: dict) -> Level:
 
 def classifiable(spec: ActionSpec, entity: dict) -> bool:
     """Si el ajuste «Cotidiana» puede rebajar esta acción: solo lo que es delicado por no saberse
-    qué hace. Lo que no esté en estas listas (y una acción nueva del catálogo) no se rebaja nunca."""
+    qué hace. Lo que no esté en estas listas (y una acción nueva del catálogo) no se rebaja nunca.
+    En un relé disfrazado, todo (el suelo de seguridad de `policy` sigue por encima)."""
+    if _is_relay(entity):
+        return True
     if spec.domain == "cover":
         return spec.action in _COVER_OPENS and _cover_class(entity) not in (
             _HARMLESS_COVER_CLASSES | _DANGEROUS_COVER_CLASSES

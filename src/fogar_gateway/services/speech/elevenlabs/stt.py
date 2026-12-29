@@ -17,6 +17,7 @@ import base64
 import json
 import logging
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -82,6 +83,9 @@ SEND_TIMEOUT_S = 5.0  # un envío que no avanza en este plazo aborta la conexió
 DRAIN_S = 1.5  # espera máxima del `committed_transcript` al cerrar
 CONNECT_BUFFER_S = 2.0  # audio guardado mientras se abre la conexión (se tira lo más viejo)
 MAX_SESSIONS = 15  # conexiones upstream abiertas a la vez por proceso
+# De ellas, las de una persona (todos sus aparatos) o un aparato del hogar: el resto de la casa
+# sigue teniendo voz aunque alguien abra sesiones de sobra.
+MAX_SESSIONS_PER_OWNER = 3
 # Sin valor no se envía: `false` (zero retention) solo lo aplican los planes enterprise/trial
 # y en el resto el proveedor avisa en cada sesión.
 ENABLE_LOGGING: bool | None = None
@@ -129,6 +133,7 @@ class ElevenLabsSttSession:
     ) -> None:
         self._p = provider
         self._client_id = client.id
+        self._owner = client.user_id or client.id  # a quién cuenta MAX_SESSIONS_PER_OWNER
         self._params = params
         self._cb = callbacks
         self._health = ServiceHealth("transcriber", ConnectionState.CONNECTED)
@@ -271,7 +276,7 @@ class ElevenLabsSttSession:
                 await self._report_lost()  # speech dropped during the cooldown
             self._buf.clear()
             return
-        if self._p._sem.locked():
+        if self._p._sem.locked() or self._p._held[self._owner] >= MAX_SESSIONS_PER_OWNER:
             if not self._busy:  # una vez por episodio de rechazo, no por frame
                 self._p._counters["capacity_refusals"] += 1
             await self._set_busy("sem")
@@ -281,6 +286,7 @@ class ElevenLabsSttSession:
             self._uncommitted = False
             return
         await self._p._sem.acquire()  # libre: no suspende
+        self._p._held[self._owner] += 1
         up = _Upstream(permit=True)
         self._conn = up  # se reclama antes de cualquier await: un send_audio concurrente no abre otra
         task = asyncio.get_running_loop().create_task(self._life_main(up))
@@ -294,6 +300,9 @@ class ElevenLabsSttSession:
         if up.permit:
             up.permit = False
             self._p._sem.release()
+            self._p._held[self._owner] -= 1
+            if not self._p._held[self._owner]:
+                del self._p._held[self._owner]
 
     # --- conexión upstream ---
 
@@ -696,6 +705,7 @@ class ElevenLabsSttProvider(ProbedProvider):
         self._base = settings.ELEVENLABS_BASE_URL
         self.audio_gate = settings.STT_AUDIO_GATE  # lo lee GET /system/speech
         self._sem = asyncio.Semaphore(MAX_SESSIONS)
+        self._held: Counter[str] = Counter()  # permisos del semáforo por dueño
         self._health = ServiceHealth("transcriber", ConnectionState.CONNECTED)
         self._sessions: set[ElevenLabsSttSession] = set()
         self._counters: dict = {

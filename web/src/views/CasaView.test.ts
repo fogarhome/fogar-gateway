@@ -541,6 +541,23 @@ describe('CasaView: controles (#464)', () => {
     expect(getControls.mock.calls.length).toBe(antes + 1)
   })
 
+  it('lo no expuesto a Assist que el gateway deja (a un admin) se ofrece, avisando de que HA puede rechazarlo', async () => {
+    getControls.mockResolvedValue({ 'light.salon': ON_OFF })
+    const el = await lista(await mount(), entidad('light.salon', 'Luz del salón', { exposed: false }), entidad('light.techo', 'Techo', { exposed: null }))
+    expect(fila(el, 'light.salon').querySelector('[role="switch"]')).not.toBeNull()
+    expect(fila(el, 'light.salon').querySelector('[data-testid="sin-assist"]')?.textContent).toContain('Home Assistant puede rechazar sus órdenes')
+    expect(fila(el, 'light.techo').querySelector('[data-testid="sin-assist"]')).toBeNull()
+  })
+
+  it('si Home Assistant la rechaza por no estar expuesta (ha_code not_allowed), lo dice claro', async () => {
+    getControls.mockResolvedValue({ 'light.salon': ON_OFF })
+    postAction.mockRejectedValue(fallo(502, 'ha_action_failed', { ha_code: 'not_allowed' }))
+    const el = await lista(await mount(), entidad('light.salon', 'Luz del salón', { exposed: null }))
+    ;(fila(el, 'light.salon').querySelector('[role="switch"]') as HTMLButtonElement).click()
+    await tick()
+    expect(toasts[0]!.title).toContain('Comprueba que está expuesta a Assist')
+  })
+
   it('un 403 missing_scope avisa sin cerrar la sesión; un 401 la cierra', async () => {
     getControls.mockResolvedValue({ 'light.salon': ON_OFF })
     postAction.mockRejectedValueOnce(new ApiError('forbidden', 403, 'missing_scope'))
@@ -752,12 +769,14 @@ describe('CasaView: ajuste por entidad y actividad, solo para admins (#464)', ()
     getActions.mockResolvedValue([
       accion(3, { actor: 'machine', device: null, action: 'turn_off', outcome: 'ha_timeout' }),
       accion(2, { entity_id: 'lock.vieja', action: 'unlock', outcome: 'denied', reason: 'delicate_requires_admin', user: { id: 'u1', name: 'Ana' } }),
+      accion(1, { outcome: 'ha_action_failed', reason: 'not_allowed' }),
     ])
     const el = await lista(await mount('owner'), LUZ)
     const actividad = el.querySelector('[data-testid="actividad"]') as HTMLElement
     expect(actividad.querySelector('h2')!.textContent).toContain('Actividad de la casa')
     const filas = [...actividad.querySelectorAll('li')].map((li) => li.textContent)
-    expect(filas).toHaveLength(2)
+    expect(filas).toHaveLength(3)
+    expect(filas[2]).toContain('HA la rechazó · ¿expuesta a Assist?')
     expect(filas[0]).toContain('máquina')
     expect(filas[0]).toContain('Apagar')
     expect(filas[0]).toContain('Luz del salón')

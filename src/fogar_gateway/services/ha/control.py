@@ -31,7 +31,7 @@ from fogar_gateway.services.audit import (
 from fogar_gateway.services.authz import ACTIONS, Actor
 from fogar_gateway.services.authz import Decision as AuthzDecision
 from fogar_gateway.services.ha import actions as catalog
-from fogar_gateway.services.ha import store
+from fogar_gateway.services.ha import model, store
 from fogar_gateway.services.ha.client import HaError
 from fogar_gateway.services.ha.home import HomeAssistantHome
 from fogar_gateway.services.ha.policy import (
@@ -128,6 +128,13 @@ async def visible_entity(
         act = ACTIONS["ha.entity.act"]
         await audit(
             who, AuthzDecision("deny", "not_exposed", act.level, act.id),
+            resource_type="ha_entity", resource_id=entity_id,
+        )
+        return Result("not_found")
+    if kind != "machine" and model.is_personal(entity):  # as `/home/ha/home`: only the machine sees it
+        act = ACTIONS["ha.entity.act"]
+        await audit(
+            who, AuthzDecision("deny", "not_visible", act.level, act.id),
             resource_type="ha_entity", resource_id=entity_id,
         )
         return Result("not_found")

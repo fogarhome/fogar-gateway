@@ -134,7 +134,7 @@ class TranscriberClient:
         try:
             # E-r8-1: close_timeout=1 (not the default 10 s) when closing after a failed connect.
             self.ws = await websockets.connect(
-                f"ws://{self.url}/", close_timeout=1, max_size=MAX_FRAME_BYTES
+                f"ws://{self.url}/", close_timeout=1, max_size=MAX_FRAME_BYTES, proxy=None
             )
 
             start: dict[str, object] = {

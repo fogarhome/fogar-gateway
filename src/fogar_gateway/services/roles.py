@@ -9,6 +9,7 @@ from sqlmodel import Session, select
 
 from fogar_gateway.db.models import HaRuleRecord, MembershipRecord, RoleRecord
 from fogar_gateway.services.authz.permissions import ALL, BY_ID, MEMBER_DEFAULT, actions_of
+from fogar_gateway.services.authz.registry import ACTIONS, HA_ENTITY_ACT, HA_HOME_READ
 from fogar_gateway.services.ha.rules import HouseRules, Rule, house_rules
 from fogar_gateway.services.scopes import ADMIN, ADMIN_ROLES, MEMBER, OWNER
 
@@ -44,6 +45,23 @@ def custom_permissions(session: Session, m: MembershipRecord | None) -> frozense
         return stored_permissions(role) if role is not None and role.home_id == m.home_id else frozenset()
     role = adjusted(session, m.home_id, m.role)
     return None if role is None else stored_permissions(role)
+
+
+# Lo que un rol de serie sin ajustar puede, por nivel (`authorize`), como lista de acciones.
+_BY_LEVEL = frozenset(a.id for a in ACTIONS.values() if a.level in ("read", "operate"))
+_HOUSE = frozenset({HA_HOME_READ.id, HA_ENTITY_ACT.id})
+
+
+def household_actions(session: Session, home_id: str) -> frozenset[str] | None:
+    """`Actor.actions` de un aparato del hogar (sin persona: la tele, Home Assistant) y del agente en la
+    conversación del hogar cuando no hay una persona detrás: en la casa, lo que el hogar dejó al rol
+    Miembro; lo demás, lo de siempre (sus canales y sus herramientas los abren sus scopes). None = el
+    rol Miembro deja ver y controlar la casa (sin ajustar, o ajustado sin tocar eso): como siempre."""
+    role = adjusted(session, home_id, MEMBER)
+    if role is None:
+        return None
+    missing = _HOUSE - actions_of(stored_permissions(role))
+    return _BY_LEVEL - missing if missing else None
 
 
 def custom_actions(session: Session, m: MembershipRecord | None) -> frozenset[str] | None:

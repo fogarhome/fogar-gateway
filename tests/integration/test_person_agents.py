@@ -13,6 +13,7 @@ from starlette.websockets import WebSocketDisconnect
 from fogar_gateway.db.models import AuditEventRecord, ClientRecord, MembershipRecord
 from fogar_gateway.services.approvals import Approvals
 from fogar_gateway.services.db_client import db_client
+from tests.integration.conftest import ISOLATED_CONFIG, chose_her_own
 from tests.integration.test_approval_routes import CHAT, _ask, _conversation, _device
 from tests.integration.test_auth import _add_user
 from tests.unit.test_approvals import OpenClaw
@@ -56,7 +57,8 @@ def world(client, db_engine, mock_orchestrator):
     for cid, device, owner in (("comun", "salon", None), ("de-ana", "ana", ids["ana"]),
                                ("de-sito", "sito", ids["sito"])):
         w[cid] = _conversation(db_engine, client, cid, device, owner)
-    mock_orchestrator.request = AsyncMock(return_value={"messages": [], "groups": [], "sessions": []})
+    mock_orchestrator.request = AsyncMock(side_effect=lambda method, *a, **kw: (
+        ISOLATED_CONFIG if method == "config.get" else {"messages": [], "groups": [], "sessions": []}))
     return w
 
 
@@ -183,6 +185,7 @@ def test_a_new_device_of_a_limited_person_is_born_limited(client, admin_headers,
     r = client.post("/home/users", headers=admin_headers, json={
         "username": "joan", "display_name": "Joan", "password": PW, "agent": "a", "allowed_agents": ["a"]})
     assert r.status_code == 201, r.text
+    chose_her_own(r.json()["id"])
     # La contraseña solo viaja por loopback (o HTTPS).
     local = TestClient(client.app, client=("127.0.0.1", 50000))
     login = local.post("/auth/login", json={"username": "joan", "password": PW, "device_name": "móvil"})

@@ -9,7 +9,7 @@ from starlette.testclient import TestClient
 from fogar_gateway.db.models import AutomationRecord, ClientRecord, ConversationRecord, UserRecord
 from fogar_gateway.main import app
 from fogar_gateway.services.auth import verify_password
-from tests.integration.conftest import _configure_app_mocks
+from tests.integration.conftest import _configure_app_mocks, chose_her_own
 
 PW = "contraseña larga"
 
@@ -24,7 +24,10 @@ def http(mock_services, mock_registry, monkeypatch):
 def _create(http, headers, username, role="member", **extra):
     body = {"username": username, "display_name": username.title(), "password": PW, "role": role,
             "allowed_agents": None, **extra}
-    return http.post("/home/users", json=body, headers=headers)
+    r = http.post("/home/users", json=body, headers=headers)
+    if r.status_code == 201:
+        chose_her_own(r.json()["id"])
+    return r
 
 
 def _bearer(http, username) -> dict[str, str]:
@@ -44,12 +47,12 @@ def test_create_list_and_password_is_hashed(http, admin_headers, db_engine, owne
     assert r.status_code == 201, r.text
     ana = r.json()
     assert ana["username"] == "ana" and ana["role"] == "member" and ana["agent"] == "ana"
-    assert "password" not in str(ana)
+    assert {k for k in ana if "password" in k} == {"must_change_password"}  # nunca el hash
     users = http.get("/home/users", headers=admin_headers).json()
     assert [u["username"] for u in users] == ["sito", "ana"]
     with Session(db_engine) as s:
         stored = s.get(UserRecord, ana["id"]).password_hash
-    assert PW not in stored and verify_password(PW, stored)
+    assert PW not in stored and verify_password(PW, stored) and stored not in r.text
 
 
 @pytest.mark.parametrize(
@@ -140,8 +143,11 @@ def test_reset_password_is_the_recovery(http, admin_headers, owner_id):
     assert r.status_code == 204
     bad = http.post("/auth/login", json={"username": "sito", "password": PW, "device_name": "d"})
     assert bad.status_code == 401
-    good = http.post("/auth/login",
-                     json={"username": "sito", "password": "otra-mas-larga", "device_name": "d"})
+    # Provisional: sirve para que la persona elija la suya al entrar.
+    good = http.post("/auth/login", json={"username": "sito", "password": "otra-mas-larga", "device_name": "d"})
+    assert good.json()["detail"] == "password_change_required"
+    good = http.post("/auth/login", json={"username": "sito", "password": "otra-mas-larga", "device_name": "d",
+                                          "new_password": "la mia de verdad"})
     assert good.status_code == 201
 
 
@@ -165,6 +171,43 @@ def test_deactivating_cuts_the_users_devices_now(http, admin_headers, owner_id, 
     assert http.get("/auth/me", headers=token).status_code == 401
     r = http.post("/auth/login", json={"username": "ana", "password": PW, "device_name": "d"})
     assert r.status_code == 401
+
+
+def test_reactivating_someone_does_not_bring_back_their_old_keys(http, admin_headers, db_engine, owner_id):
+    """Desactivar (un móvil robado) retira sus aparatos personales, como retirarlos uno a uno: al
+    reactivarla, sus llaves de antes no vuelven a valer y entra otra vez con su contraseña."""
+    member_id = _create(http, admin_headers, "ana").json()["id"]
+    phone, mac = _bearer(http, "ana"), _bearer(http, "ana")
+    tv = http.post("/home/devices", json={"name": "Tele"}, headers=admin_headers).json()["client_key"]
+    for active in (False, True):
+        r = http.patch(f"/home/users/{member_id}", json={"is_active": active}, headers=admin_headers)
+        assert r.status_code == 200, r.text
+    for old in (phone, mac):
+        assert http.get("/auth/me", headers=old).status_code == 401
+        r = http.post("/v1/chat/completions", headers=old, json={"model": "main", "messages": []})
+        assert r.status_code == 401
+    with Session(db_engine) as s:
+        devices = s.exec(select(ClientRecord).where(ClientRecord.user_id == member_id)).all()
+    assert len(devices) == 2 and all(d.retired_at is not None for d in devices)
+    assert http.get("/auth/me", headers=_bearer(http, "ana")).status_code == 200  # entra de nuevo
+    assert http.get("/home", headers={"authorization": f"Bearer {tv}"}).status_code != 401  # los del hogar, igual
+
+
+def test_reactivating_someone_deactivated_by_an_older_version_does_not_bring_back_their_old_keys(
+    http, admin_headers, db_engine, owner_id
+):
+    """Antes, desactivar solo apagaba `is_active`: sus aparatos siguen sin retirar. Reactivarla los retira."""
+    member_id = _create(http, admin_headers, "ana").json()["id"]
+    phone = _bearer(http, "ana")
+    with Session(db_engine) as s:
+        user = s.get(UserRecord, member_id)
+        user.is_active = False
+        s.add(user)
+        s.commit()
+    r = http.patch(f"/home/users/{member_id}", json={"is_active": True}, headers=admin_headers)
+    assert r.status_code == 200, r.text
+    assert http.get("/auth/me", headers=phone).status_code == 401
+    assert http.get("/auth/me", headers=_bearer(http, "ana")).status_code == 200
 
 
 def test_deleting_a_user_takes_their_devices_and_private_conversations(

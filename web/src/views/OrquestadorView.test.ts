@@ -273,4 +273,16 @@ describe('Separar a los agentes', () => {
     expect(setIsolation).toHaveBeenCalledOnce()
     expect(el.textContent).toContain('Los tres están cerrados.')
   })
+
+  it('dice si la conversación del hogar está parada, y deja de decirlo al cerrarlos', async () => {
+    getIsolation.mockResolvedValue({ settings: AJUSTES, applied: true, home: 'not_isolated' })
+    setIsolation.mockResolvedValue({ settings: AJUSTES.map((a) => ({ ...a, current: a.proposed })), applied: true, home: 'isolated' })
+    const { el } = await mount()
+    expect(texto(el, 'hogar-parado')).toContain('no atiende la conversación del hogar')
+    click(el.querySelector('[data-testid=separar]'))
+    await tick()
+    click([...document.querySelectorAll('button')].filter((b) => b.textContent?.trim() === 'Cerrar los tres').at(-1))
+    await tick()
+    expect(el.querySelector('[data-testid=hogar-parado]')).toBeNull()
+  })
 })

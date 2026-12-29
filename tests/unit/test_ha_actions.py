@@ -212,9 +212,10 @@ def test_cover_garage_open_is_delicate():
 @pytest.mark.parametrize(
     ("device_class", "level", "can_be_classified"),
     [
-        *((c, "everyday", False) for c in ("blind", "curtain", "shade", "shutter", "awning")),
+        *((c, "everyday", False) for c in ("blind", "curtain", "shade", "awning")),
         *((c, "delicate", False) for c in ("garage", "gate", "door")),
-        *((c, "delicate", True) for c in (None, "window", "damper", "una_nueva", ["blind"])),
+        # `shutter` también puede ser un garaje: abrirla es desconocido, como sin clase.
+        *((c, "delicate", True) for c in (None, "shutter", "window", "damper", "una_nueva", ["blind"])),
     ],
 )
 def test_a_cover_opens_everyday_only_with_a_known_harmless_class(device_class, level, can_be_classified):
@@ -225,6 +226,23 @@ def test_a_cover_opens_everyday_only_with_a_known_harmless_class(device_class, l
     for action in ("close_cover", "stop_cover"):
         spec = CATALOG["cover"][action]
         assert (level_of(spec, ent), classifiable(spec, ent)) == ("everyday", False)
+
+
+@pytest.mark.parametrize(
+    ("domain", "features"),
+    [("light", 0), ("fan", 1), ("cover", 15), ("lock", 1), ("siren", 3), ("valve", 7)],
+)
+def test_a_relay_shown_as_another_domain_counts_as_unknown(domain, features):
+    """`switch_as_x` («Cambiar tipo de dispositivo» de HA) enseña un interruptor como luz, cerradura,
+    persiana...: detrás puede haber un portón, así que todo lo que hace pide permiso como un `switch`."""
+    relay = {**entity(f"{domain}.x", supported_features=features), "platform": "switch_as_x"}
+    specs = available(relay)
+    assert specs
+    for spec in specs:
+        assert (level_of(spec, relay), classifiable(spec, relay)) == ("delicate", True), spec.action
+    # La misma entidad de otra integración sigue con el nivel del catálogo.
+    plain = {**relay, "platform": "hue"}
+    assert [level_of(s, plain) for s in specs] == [level_of(s, entity(f"{domain}.x")) for s in specs]
 
 
 def test_what_can_be_marked_everyday_is_a_closed_list():

@@ -614,6 +614,8 @@ class FakeOpenClawServer:
                     await ws.send(self._res(rid, {"subscribed": True}))
                 elif method == "health":
                     await ws.send(self._res(rid, {"ok": True}))
+                elif method == "config.get":  # aislado: si no, la conversación del hogar no se atiende
+                    await ws.send(self._res(rid, {"config": {"tools": {"sessions": {"visibility": "self"}}}}))
                 elif method in ("sessions.list", "chat.history"):
                     await self._read(ws, rid, method, params)
                 elif method == "sessions.title.prepare":

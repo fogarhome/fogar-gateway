@@ -629,6 +629,25 @@ def test_revoking_the_device_closes_its_dictation_4200(voice, admin_headers):
     assert dictation_routes._live == {}
 
 
+def test_losing_the_right_to_dictate_closes_an_open_dictation_4011(voice, admin_headers, monkeypatch):
+    """Como `/ws/stream`: un dictado abierto se relee cada `SESSION_REVALIDATE_INTERVAL_S`; sin
+    `conversations:write` (scopes, rol o permisos del rol) se cierra, y no sigue gastando el STT."""
+    monkeypatch.setattr(settings, "SESSION_REVALIDATE_INTERVAL_S", 0.05)
+    with voice.client.websocket_connect("/speech/dictation") as ws:
+        ws.send_json(HELLO)
+        ws.send_bytes(b"\x00" * 8)
+        ws.receive_json()
+        r = voice.client.patch(
+            f"/home/devices/{CLIENT_ID}", json={"scopes": ["conversations:read"]}, headers=admin_headers
+        )
+        assert r.status_code == 200, r.text
+        with pytest.raises(WebSocketDisconnect) as exc:
+            while True:
+                ws.receive_text()
+    assert exc.value.code == 4011
+    assert dictation_routes._live == {}
+
+
 @pytest.mark.parametrize(("hello", "code"), [
     ({"protocol": 5, "token": "nope"}, 4010),
     ({"protocol": 4, "token": VALID_KEY}, 4003),

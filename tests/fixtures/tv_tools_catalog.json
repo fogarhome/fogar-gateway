@@ -1,0 +1,784 @@
+{
+ "family": "tv",
+ "tools": [
+  {
+   "name": "tv_state",
+   "description": "Current state of the TV browser: page title, URL, volume, tv: { power, src } (the TV itself over ADB: power on/off, src fogar = Fogar TV / tv = Google TV; null when TV control is not set up), whether a video is playing (media: 1 playing, 0 paused, -1 no video) and what is on the stage.",
+   "input_schema": {
+    "type": "object",
+    "properties": {}
+   },
+   "confirm": false,
+   "timeout_s": 20,
+   "level": "read"
+  },
+  {
+   "name": "tv_open",
+   "description": "Open a URL on the TV. Bare text is turned into a Google search. Only http/https (through Fogar, only public websites: not the home network nor this TV). For Netflix use tv_netflix; to put a YouTube video on, tv_youtube.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "url": {
+      "type": "string",
+      "description": "Full URL, a domain, or search text"
+     },
+     "layout": {
+      "description": "pill when the page is meant to be watched full screen (a video, a photo gallery, a map); default keeps the conversation panel. Streaming apps already get the pill.",
+      "type": "string",
+      "enum": [
+       "pill",
+       "panel"
+      ]
+     }
+    },
+    "required": [
+     "url"
+    ]
+   },
+   "confirm": false,
+   "timeout_s": 20,
+   "level": "operate"
+  },
+  {
+   "name": "tv_open_app",
+   "description": "Open a streaming app on the TV, optionally searching inside it (just shows the app or its results; plays nothing). To play something use tv_netflix (Netflix) or tv_youtube (YouTube): they find it and play it in one call. Only for other cases, after opening use tv_screenshot / tv_links / tv_click_text.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "app": {
+      "type": "string",
+      "enum": [
+       "youtube",
+       "netflix",
+       "spotify",
+       "home"
+      ]
+     },
+     "query": {
+      "description": "Search text inside the app",
+      "type": "string"
+     },
+     "layout": {
+      "description": "pill when the page is meant to be watched full screen (a video, a photo gallery, a map); default keeps the conversation panel. Streaming apps already get the pill.",
+      "type": "string",
+      "enum": [
+       "pill",
+       "panel"
+      ]
+     }
+    },
+    "required": [
+     "app"
+    ]
+   },
+   "confirm": false,
+   "timeout_s": 20,
+   "level": "operate"
+  },
+  {
+   "name": "tv_netflix",
+   "description": "Netflix on the TV, fast: open it, or play a title in one call (finds it, opens it and resumes where the profile left off; ~2-3 s). To put something on use play directly: it searches by itself (do not search or open first). Prefer this over tv_open_app + clicks. Profile: the default one unless the user names another (e.g. \"en el perfil de Carmen\"); through Fogar always the default one, and set_default_profile is not available. If the result has candidates, the title was not an exact match: tell the user what is playing and offer the others (play them with id). What the user is watching (default profile, also from other devices): watching = series and films in progress, with episode and how much is left (with title: only that one, for \"¿por dónde voy de X?\"); history = what was watched, by day, and the most watched; last = answers \"¿qué es lo último que estaba viendo?\" (only tells; shows its card on the TV; plays NOTHING); play_last = PLAYS it, only when the user asks to put it on (\"ponme lo último\", \"sigue con lo de ayer\"). A question is never a request to play. refresh = read it again now (~10 s; it is also read on its own every few hours and after watching Netflix). Through Fogar, watching/history/last/play_last are personal: they use the Netflix profile linked to whoever asks, only in their private conversation; error personal_data means there is none: say so without insisting.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "open",
+       "play",
+       "search",
+       "profiles",
+       "set_default_profile",
+       "watching",
+       "history",
+       "last",
+       "play_last",
+       "refresh"
+      ]
+     },
+     "title": {
+      "description": "Series or film title to play or search",
+      "type": "string"
+     },
+     "id": {
+      "description": "Netflix title id from candidates/search results",
+      "type": "string"
+     },
+     "profile": {
+      "description": "Netflix profile name, only if the user asks for a specific one",
+      "type": "string"
+     }
+    },
+    "required": [
+     "action"
+    ]
+   },
+   "confirm": false,
+   "timeout_s": 45,
+   "level": "operate"
+  },
+  {
+   "name": "tv_youtube",
+   "description": "YouTube on the TV, fast: play a video in one call (~3-4 s). play searches YouTube for query, takes the first real video (not ads nor Shorts), opens it full screen and waits until it plays: use it directly with what the user asked for (e.g. \"música lofi\"), do not open or search first. The result says what is playing (title); candidates are the next results: offer them if the user wants another and play one with id. ad = YouTube is showing an ad before the video (it starts by itself). search = only the results, plays nothing.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "play",
+       "search"
+      ]
+     },
+     "query": {
+      "description": "What to look for on YouTube, as the user said it",
+      "type": "string"
+     },
+     "id": {
+      "description": "YouTube video id from candidates/search results (11 characters)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "action"
+    ]
+   },
+   "confirm": false,
+   "timeout_s": 30,
+   "level": "operate"
+  },
+  {
+   "name": "tv_nav",
+   "description": "Browser navigation on the TV: back, forward, reload, or go to the home screen.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "back",
+       "forward",
+       "reload",
+       "home",
+       "fullscreen"
+      ]
+     }
+    },
+    "required": [
+     "action"
+    ]
+   },
+   "confirm": false,
+   "timeout_s": 20,
+   "level": "operate"
+  },
+  {
+   "name": "tv_media",
+   "description": "Control the video playing in the TV browser (Netflix, YouTube, any web video): play, pause (they leave it in that state: use them for \"pausa\" / \"sigue\"), playpause (toggle), or seek relative seconds (negative = back). Error no_video: there is no video on the page (for music use tv_spotify).",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "play",
+       "pause",
+       "playpause",
+       "seek"
+      ]
+     },
+     "seconds": {
+      "description": "Seconds to seek, e.g. 30 or -10",
+      "type": "number"
+     }
+    },
+    "required": [
+     "action"
+    ]
+   },
+   "confirm": false,
+   "timeout_s": 20,
+   "level": "operate"
+  },
+  {
+   "name": "tv_volume",
+   "description": "TV volume: up/down (1 point per step on the TV's own 0-100 scale when TV control is set up, 5% otherwise; optional repeat), mute toggle, or set an absolute level 0-100.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "up",
+       "down",
+       "mute",
+       "set"
+      ]
+     },
+     "level": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100
+     },
+     "steps": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 20
+     }
+    },
+    "required": [
+     "action"
+    ]
+   },
+   "confirm": false,
+   "timeout_s": 20,
+   "level": "operate"
+  },
+  {
+   "name": "tv_power",
+   "description": "Turn the TV on or off. Turning it on always lands on Fogar TV (HDMI). Works for guests.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "state": {
+      "type": "string",
+      "enum": [
+       "on",
+       "off"
+      ]
+     }
+    },
+    "required": [
+     "state"
+    ]
+   },
+   "confirm": false,
+   "timeout_s": 30,
+   "level": "operate"
+  },
+  {
+   "name": "tv_source",
+   "description": "Switch what the TV shows: fogar-tv (this canvas, HDMI) or tv (the TV's own Google TV home, for live TV). Anything opened on the canvas switches back to fogar-tv by itself.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "source": {
+      "type": "string",
+      "enum": [
+       "fogar-tv",
+       "tv"
+      ]
+     }
+    },
+    "required": [
+     "source"
+    ]
+   },
+   "confirm": false,
+   "timeout_s": 20,
+   "level": "operate"
+  },
+  {
+   "name": "tv_channel",
+   "description": "Put a live TV (antenna/TDT) channel by its number on the TV's own channel list, e.g. 3 for «la 3». Turns the TV on if needed and leaves Fogar TV for the TV tuner. Only numbers: a channel name works only if you know its number on this TV.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "number": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9999
+     }
+    },
+    "required": [
+     "number"
+    ]
+   },
+   "confirm": false,
+   "timeout_s": 20,
+   "level": "operate"
+  },
+  {
+   "name": "tv_spotify",
+   "description": "Control Spotify on the TV (the server is a Spotify Connect device, Premium account). Actions: status (short: what is playing, connected?), activate (move the music playing on another device — phone, headphones, computer — to the TV speaker; it keeps playing if it was: use it for \"pon la música en la tele\" / \"pásalo a la tele\"), now (full now-playing: track, album+year, artist photo, playing context (playlist/album), queue, shuffle/repeat, liked, volume, album-art colours), play, pause, playpause, next, prev, volume (level 0-100), seek (ms, or pos 0-1), shuffle (state true/false, omit to toggle), repeat (state off|context|track, omit to cycle), like (save/unsave the current track to \"Tus me gusta\"; state true/false, omit to toggle), queue (next up), queue_add (uri of a track), playlists (the user's playlists), recent (recently played), search_play (query + type track|album|artist|playlist: finds the best match and plays it — use this for \"ponme X\"), search (list candidates with URIs), uri (play a Spotify link/URI; with a playlist/album uri, offset = track uri to start there). If it reports Spotify not configured/connected or missing permissions, tell the user in one sentence. Through Fogar the account is the owner's: playlists, recent and the liked songs give personal_data and like is not available.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "status",
+       "activate",
+       "now",
+       "play",
+       "pause",
+       "playpause",
+       "next",
+       "prev",
+       "volume",
+       "seek",
+       "shuffle",
+       "repeat",
+       "like",
+       "queue",
+       "queue_add",
+       "playlists",
+       "recent",
+       "search_play",
+       "search",
+       "uri"
+      ]
+     },
+     "ms": {
+      "type": "number"
+     },
+     "pos": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+     },
+     "state": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "string",
+        "enum": [
+         "off",
+         "context",
+         "track"
+        ]
+       }
+      ]
+     },
+     "offset": {
+      "type": "string",
+      "maxLength": 200
+     },
+     "query": {
+      "description": "Search text, e.g. \"Rosalía Despechá\" or \"lofi hip hop\"",
+      "type": "string",
+      "maxLength": 200
+     },
+     "type": {
+      "description": "What to search/play; default track. Use playlist for moods/genres, artist for \"algo de X\".",
+      "type": "string",
+      "enum": [
+       "track",
+       "album",
+       "artist",
+       "playlist"
+      ]
+     },
+     "level": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100
+     },
+     "uri": {
+      "type": "string",
+      "maxLength": 200
+     }
+    },
+    "required": [
+     "action"
+    ]
+   },
+   "confirm": false,
+   "timeout_s": 20,
+   "level": "operate"
+  },
+  {
+   "name": "tv_key",
+   "description": "Press a key in the TV browser (e.g. Enter, Escape, ArrowDown, Tab, Backspace, Space, or a single character).",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "key": {
+      "type": "string",
+      "maxLength": 20
+     }
+    },
+    "required": [
+     "key"
+    ]
+   },
+   "confirm": false,
+   "timeout_s": 20,
+   "level": "operate"
+  },
+  {
+   "name": "tv_type",
+   "description": "Type text into the focused field on the TV page (search boxes, forms). Never type passwords unless the user explicitly asks.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": "string",
+      "maxLength": 2000
+     }
+    },
+    "required": [
+     "text"
+    ]
+   },
+   "confirm": false,
+   "timeout_s": 20,
+   "level": "operate"
+  },
+  {
+   "name": "tv_links",
+   "description": "List clickable elements currently visible on the TV page (text, href, x, y). Optional regex filter. Use it to find results/buttons.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "filter": {
+      "description": "Case-insensitive regex on the element text",
+      "type": "string"
+     }
+    }
+   },
+   "confirm": false,
+   "timeout_s": 20,
+   "level": "read"
+  },
+  {
+   "name": "tv_click_text",
+   "description": "Click the first visible element whose text or aria-label matches a case-insensitive regex (e.g. \"Reproducir|Play\", \"Perfil.*Ana\").",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": "string",
+      "maxLength": 120
+     }
+    },
+    "required": [
+     "text"
+    ]
+   },
+   "confirm": false,
+   "timeout_s": 20,
+   "level": "sensitive"
+  },
+  {
+   "name": "tv_click_at",
+   "description": "Click at viewport coordinates (CSS pixels of the screenshot returned by tv_screenshot at width 1280).",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "x": {
+      "type": "number"
+     },
+     "y": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "x",
+     "y"
+    ]
+   },
+   "confirm": false,
+   "timeout_s": 20,
+   "level": "sensitive"
+  },
+  {
+   "name": "tv_screenshot",
+   "description": "Take a screenshot of what the TV browser is showing (DRM video frames may appear black).",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "width": {
+      "type": "integer",
+      "minimum": 320,
+      "maximum": 1920
+     }
+    }
+   },
+   "confirm": false,
+   "timeout_s": 20,
+   "level": "sensitive"
+  },
+  {
+   "name": "tv_present",
+   "description": "Show a built-in animated template on the TV. kinds and data:\n- tasks: {title, subtitle?, kicker?, items:[{id, text, done?, tag?, due?}]} — checklist with progress bar; items can be ticked on the TV.\n- reminder: {title, text?, time?, icon?(emoji), kicker?} — big centered card. Use seconds to auto-dismiss.\n- slides: {title?, autoplay?(seconds), index?, slides:[{kicker?, title?, subtitle?, bullets?:[], big?(huge number/text), image?(url), html?(not through Fogar)}]}\nThe previous page is restored when it closes. Update live with tv_update.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "kind": {
+      "type": "string",
+      "enum": [
+       "tasks",
+       "reminder",
+       "slides"
+      ]
+     },
+     "data": {
+      "type": "object",
+      "propertyNames": {
+       "type": "string"
+      },
+      "additionalProperties": {}
+     },
+     "seconds": {
+      "description": "Auto-close after N seconds",
+      "type": "number"
+     }
+    },
+    "required": [
+     "kind",
+     "data"
+    ]
+   },
+   "confirm": false,
+   "timeout_s": 20,
+   "level": "operate"
+  },
+  {
+   "name": "tv_show_html",
+   "description": "Show your own full-screen HTML page on the TV (rich presentations, animations, dashboards, games). Viewport ≈ 1280x720 CSS px, dark TV, read from the sofa: big type, high contrast, no tiny UI. Self-contained; https images/fonts/scripts are allowed; fetch/XHR only reach the TV itself, but images and scripts load from any server, so never put private data in it. A global `tv` object is available: tv.onData(fn) receives live data (initial `data` and every tv_update), tv.emit(name, obj) sends events back (read with tv_events), tv.close() returns to the previous page.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "html": {
+      "type": "string",
+      "maxLength": 1000000
+     },
+     "data": {
+      "description": "Initial data for tv.onData",
+      "type": "object",
+      "propertyNames": {
+       "type": "string"
+      },
+      "additionalProperties": {}
+     },
+     "seconds": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "html"
+    ]
+   },
+   "confirm": false,
+   "timeout_s": 20,
+   "level": "sensitive"
+  },
+  {
+   "name": "tv_update",
+   "description": "Update the data of what is on the stage (template or custom HTML) live, without reloading — animations run. Objects are merged shallowly unless replace is true.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "data": {
+      "type": "object",
+      "propertyNames": {
+       "type": "string"
+      },
+      "additionalProperties": {}
+     },
+     "replace": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "data"
+    ]
+   },
+   "confirm": false,
+   "timeout_s": 20,
+   "level": "operate"
+  },
+  {
+   "name": "tv_close",
+   "description": "Close the stage and return to the page that was open before.",
+   "input_schema": {
+    "type": "object",
+    "properties": {}
+   },
+   "confirm": false,
+   "timeout_s": 20,
+   "level": "operate"
+  },
+  {
+   "name": "tv_toast",
+   "description": "Show a short notification card in the top-right corner over whatever is playing (even fullscreen video), then fade out. Good for reminders and confirmations.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "title": {
+      "type": "string",
+      "maxLength": 120
+     },
+     "text": {
+      "type": "string",
+      "maxLength": 400
+     },
+     "icon": {
+      "description": "One emoji",
+      "type": "string",
+      "maxLength": 8
+     },
+     "seconds": {
+      "type": "number",
+      "minimum": 2,
+      "maximum": 120
+     }
+    },
+    "required": [
+     "title"
+    ]
+   },
+   "confirm": false,
+   "timeout_s": 20,
+   "level": "operate"
+  },
+  {
+   "name": "tv_activity",
+   "description": "Live Activity on the TV: a small black pill at the top centre, above whatever is showing (idle screen, web, fullscreen video), updated in real time — like Apple Live Activities. It expands briefly when created or updated (unless quiet), then stays compact. op=set creates/updates (same id = update), op=end removes, clear removes all, list shows them. For a timer or reminder somebody asks for, use reminder_set instead: Fogar keeps it, it shows here by itself and it rings. Use seconds for a countdown that only decorates (expands and pulses when it ends), elapsed for a running stopwatch, progress 0-1 for a progress ring, value for short text on the right (e.g. \"2-1\", \"12 min\"). Keep title short (2-4 words). Use ttl to auto-remove. Prefer this over toasts for things that last (deliveries, a task in progress, a match score).",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "op": {
+      "type": "string",
+      "enum": [
+       "set",
+       "end",
+       "clear",
+       "list"
+      ]
+     },
+     "id": {
+      "description": "Stable id to update/end it later, e.g. \"parcel\"",
+      "type": "string",
+      "maxLength": 40
+     },
+     "title": {
+      "type": "string",
+      "maxLength": 80
+     },
+     "subtitle": {
+      "type": "string",
+      "maxLength": 140
+     },
+     "icon": {
+      "description": "One emoji",
+      "type": "string",
+      "maxLength": 8
+     },
+     "accent": {
+      "description": "Hex colour, e.g. #ff9f0a",
+      "type": "string",
+      "maxLength": 9
+     },
+     "seconds": {
+      "description": "Countdown length in seconds",
+      "type": "number"
+     },
+     "elapsed": {
+      "description": "Stopwatch: seconds already elapsed",
+      "type": "number"
+     },
+     "progress": {
+      "anyOf": [
+       {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "value": {
+      "type": "string",
+      "maxLength": 16
+     },
+     "priority": {
+      "type": "number",
+      "minimum": -10,
+      "maximum": 10
+     },
+     "quiet": {
+      "description": "Update without expanding",
+      "type": "boolean"
+     },
+     "ttl": {
+      "description": "Auto-remove after N seconds",
+      "type": "number"
+     },
+     "doneText": {
+      "description": "Subtitle when a countdown ends",
+      "type": "string",
+      "maxLength": 140
+     }
+    }
+   },
+   "confirm": false,
+   "timeout_s": 20,
+   "level": "operate"
+  },
+  {
+   "name": "tv_idle",
+   "description": "The TV idle screen (animated background by time of day or by the colours of the song playing, big clock, local weather if a location is set, now playing). op=show opens it now; op=get returns its settings and current profile (through Fogar, unless an admin asks: no location nor schedule); op=set (through Fogar, admins only) changes settings: mode (auto|day|evening|night|cinema), bed/wake (\"HH:MM\", fixed sleep schedule), perDay + week {mon:{bed,wake},…} for a per-weekday schedule, idleMin (minutes without use before it opens itself, 0 = never), dimMin (at night, minutes until only a faint clock remains), music (show Spotify), city/lat/lon/tz (weather location; lat/lon null = no weather), layout (rotar|margen|zonas|apilada: how clock, weather and music are arranged; rotar cycles them), rearrangeMin (minutes between rearrangements, 0 = never), calm (reduced motion), suggest (\"Seguir viendo\": {on, sources [{id: netflix|spotify|youtube, on}]}: one small card with whatever was used last, only if it was in the last 3 h, e.g. \"Netflix · Estabas viendo · hace 40 min\"; nothing at night or in cinema mode; the spotify entry follows music), netflix (on|off: legacy shortcut for suggest on + netflix on), privacy (guests mode: {on, show [netflix|spotify], until?}: hides personal things from the TV (the suggestion card and now playing) except the ids in show; turning it on lasts until 06:00 TV time next morning unless a future until (epoch ms) is given; use it for \"hoy vienen invitados\"), fresh (true|false: when the TV is switched off, Fogar TV goes back to the idle screen so it starts fresh; nothing is forgotten), usage (true|false: keep a local log of what was on screen, for Recents and future habit suggestions), glass (auto|A|B|C: glass level of the live panels where the conversation with Fogar is drawn on the TV; auto picks it by how smooth the TV runs, A full, B light, C opaque).",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "op": {
+      "type": "string",
+      "enum": [
+       "show",
+       "get",
+       "set"
+      ]
+     },
+     "cfg": {
+      "type": "object",
+      "propertyNames": {
+       "type": "string"
+      },
+      "additionalProperties": {}
+     }
+    },
+    "required": [
+     "op"
+    ]
+   },
+   "confirm": false,
+   "timeout_s": 20,
+   "level": "operate"
+  },
+  {
+   "name": "tv_admin_link",
+   "description": "Create a one-time admin link for the TV remote (expires in 10 minutes). Opening it on a phone (or typing the code in the remote: \"Tengo un código de administrador\") makes that device an admin with its own revocable token, without ever exposing the master token. Only give it to the owner, never to guests.",
+   "input_schema": {
+    "type": "object",
+    "properties": {}
+   },
+   "confirm": false,
+   "timeout_s": 20,
+   "level": "manage"
+  },
+  {
+   "name": "tv_events",
+   "description": "Read events sent from the stage page (ticked tasks, slide changes, custom tv.emit). Pass the last value as `since` to get only new ones.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "since": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+     }
+    }
+   },
+   "confirm": false,
+   "timeout_s": 20,
+   "level": "read"
+  }
+ ],
+ "profiles": []
+}

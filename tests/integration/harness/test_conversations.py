@@ -546,17 +546,22 @@ async def test_turn_end_reason_for_each_way_a_turn_ends(harness, monkeypatch):
 
 
 async def _login(harness, username: str = "sito") -> dict:
-    """Alta del usuario (por la máquina) e inicio de sesión desde un dispositivo nuevo."""
+    """Alta del usuario (por la máquina) e inicio de sesión desde un dispositivo nuevo. La contraseña
+    del alta es provisional: el primer login elige la suya; los siguientes entran con esa."""
     async with harness.admin() as admin:
         r = await admin.post("/home/users", json={
             "username": username, "display_name": username.title(), "password": "contraseña larga",
             "allowed_agents": None,
         })
         assert r.status_code in (201, 409), r.text
+        first = r.status_code == 201
+    credentials = (
+        {"password": "contraseña larga", "new_password": "la suya, elegida"} if first
+        else {"password": "la suya, elegida"}
+    )
     async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{harness.port}") as http:
         r = await http.post("/auth/login", json={
-            "username": username, "password": "contraseña larga", "device_name": "Web",
-            "client_type": "web",
+            "username": username, **credentials, "device_name": "Web", "client_type": "web",
         })
         assert r.status_code == 201, r.text
         return r.json()

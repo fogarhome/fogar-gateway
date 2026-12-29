@@ -83,6 +83,7 @@ export const HANDSHAKE_REJECTED: Record<string, string> = {
 /** Errores de turno (docs/client-protocol.md §9). */
 export const TURN_ERROR: Record<string, string> = {
   orchestrator_unavailable: 'OpenClaw no está disponible',
+  guest_not_allowed: 'Un invitado no puede hablar en la conversación de otra persona',
   orchestrator_send_failed: 'No se pudo enviar a OpenClaw',
   message_too_large: 'El mensaje es demasiado grande para OpenClaw',
   orchestrator_error: 'OpenClaw rechazó la pregunta',
@@ -91,6 +92,9 @@ export const TURN_ERROR: Record<string, string> = {
   orchestrator_rate_limited: 'El modelo está saturado o sin cuota: prueba más tarde',
   orchestrator_timeout: 'El modelo tardó demasiado en responder',
   orchestrator_agent_unavailable: 'Este agente ya no está disponible aquí',
+  orchestrator_not_isolated: 'OpenClaw no separa las conversaciones: la del hogar está parada hasta separarlas',
+  orchestrator_isolation_unknown: 'No sé si OpenClaw separa las conversaciones: la del hogar está parada',
+  command_not_permitted: 'Las órdenes de OpenClaw (/…, !…) solo las puede escribir quien administra la casa',
   orchestrator_disconnected: 'OpenClaw se desconectó a mitad',
   turn_timeout: 'OpenClaw dejó de responder',
   turn_overflow: 'OpenClaw dejó de responder',
@@ -105,9 +109,13 @@ export const turnErrorText = (code: string): string => ownText(TURN_ERROR, code)
 /** Errores de turno con los que la pregunta no llegó a OpenClaw: no vendrá al releer lo dicho. */
 export const NOT_IN_OPENCLAW: ReadonlySet<string> = new Set([
   'orchestrator_unavailable',
+  'guest_not_allowed',
   'orchestrator_send_failed',
   'message_too_large',
   'orchestrator_agent_unavailable',
+  'orchestrator_not_isolated',
+  'orchestrator_isolation_unknown',
+  'command_not_permitted',
 ])
 
 /** En qué está un turno (`turn_progress`, docs/client-protocol.md §5); la herramienta va aparte. */

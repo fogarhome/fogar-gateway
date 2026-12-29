@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { HaEntity, HaSnapshot, HaSummary } from '@/api/types'
-import { accionLegible, actionError, agrupar, aplicarEstado, controlsFor, denyLabel, estadoLegible, filtrar, firmaControl, porNombre, resultadoLegible, statusLabel, textoCabecera } from './casa'
+import { accionLegible, actionError, agrupar, aplicarEstado, controlsFor, denyLabel, estadoLegible, filtrar, firmaControl, haRejection, porNombre, resultadoLegible, statusLabel, textoCabecera } from './casa'
 
 function ent(entity_id: string, extra: Partial<HaEntity> = {}): HaEntity {
   return {
@@ -184,6 +184,14 @@ describe('control (#464)', () => {
     expect(controlsFor('light.salon', controles)).toBe(controles['light.salon'])
     expect(controlsFor('sensor.temp', controles)).toEqual([])
     expect(controlsFor('toString', controles)).toEqual([])
+  })
+
+  it('haRejection: con not_allowed dice dónde se expone a Assist, sin darlo por seguro', () => {
+    expect(haRejection('not_allowed')).toContain('expuesta a Assist')
+    expect(haRejection('not_allowed')).toContain('Asistentes de voz')
+    expect(haRejection('not_allowed')).toContain('aún no admite')
+    expect(haRejection(null)).toBe(actionError('ha_action_failed'))
+    expect(haRejection('otro_codigo')).toBe(actionError('ha_action_failed'))
   })
 
   it('denyLabel: un motivo corto por cada razón', () => {

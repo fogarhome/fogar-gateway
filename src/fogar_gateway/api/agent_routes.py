@@ -12,7 +12,9 @@ Los agentes de OpenClaw vistos desde Fogar.
 
 Los que no creó Fogar solo se enseñan (404 `agent_not_managed` al tocarlos). Quién usa uno común se
 cambia en la persona (`allowed_agents`). Crear uno se lo da a quien tenga «todos»: hace falta tenerlos
-(403 `agents_not_yours`), y poder usarlo para cambiarlo. El propio de alguien, solo quien puede con ella.
+(403 `agents_not_yours`), y poder usarlo para cambiarlo; ampliar lo que puede usar uno común, también
+«todos» (si no, quien lo usa se daría a sí mismo más). El propio de alguien, solo quien puede con ella, y
+si ella cambia mientras tanto, 409 `user_changed`.
 """
 
 import asyncio
@@ -26,6 +28,7 @@ from sqlmodel import Session, col, select, update
 
 from fogar_gateway.api.deps import check, current_actor, gate, require_scope
 from fogar_gateway.api.home_routes import (
+    Reach,
     UserResponse,
     _agents_of,
     _agents_text,
@@ -203,25 +206,39 @@ async def create_agent(
     return view
 
 
-def _for_change(agent_id: str, actor: Actor, decision: Decision) -> PersonalAgentRecord:
-    """El agente, si `actor` puede cambiarlo."""
+def _for_change(agent_id: str, actor: Actor, decision: Decision) -> tuple[PersonalAgentRecord, Reach | None]:
+    """El agente, si `actor` puede cambiarlo, y lo que se miró de su persona para decidirlo."""
+    seen = None
     with Session(get_engine()) as session:
         row = session.get(PersonalAgentRecord, agent_id.lower())
         if row is None or (row.user_id is None and not row.shared):
             raise HTTPException(404, "agent_not_managed")
         if row.user_id is not None:
             _, m = _get(session, row.user_id)
+            seen = _reach_of(session, m)
             check(actor, ACTIONS[decision.action],
-                  Resource("person", row.user_id, owner=m.role == OWNER, beyond=beyond(actor, _reach_of(session, m))))
+                  Resource("person", row.user_id, owner=m.role == OWNER, beyond=beyond(actor, seen)))
         elif more_agents(actor, [row.agent_id]):
             raise deny(actor, decision, "agents_not_yours", "agent", row.agent_id)
         session.expunge(row)
-        return row
+        return row, seen
 
 
-def _save(row: PersonalAgentRecord, values: dict[str, Any]) -> AgentState:
-    """409 si entre medias dejó de estar como se miró."""
+def _still(row: PersonalAgentRecord, seen: Reach | None, session: Session | None = None) -> None:
+    """409 `user_changed` si su persona ya no es como se miró al decidir (toma la escritura)."""
+    if row.user_id is None or seen is None:
+        return
+    if session is not None:
+        _lock_person(session, row.user_id, seen)
+        return
+    with Session(get_engine()) as own:
+        _lock_person(own, row.user_id, seen)
+
+
+def _save(row: PersonalAgentRecord, values: dict[str, Any], seen: Reach | None) -> AgentState:
+    """409 si entre medias dejó de estar como se miró (el agente, o su persona)."""
     with Session(get_engine()) as session:
+        _still(row, seen, session)
         done = session.exec(update(PersonalAgentRecord).where(*same(row)).values(**values)).rowcount
         session.commit()
         now = session.get(PersonalAgentRecord, row.agent_id)
@@ -236,9 +253,11 @@ async def update_agent(
     actor: Actor = Depends(current_actor),
 ) -> AgentState:
     setup = request.app.state.agent_setup
-    row = await asyncio.to_thread(_for_change, agent_id, actor, decision)
+    row, seen = await asyncio.to_thread(_for_change, agent_id, actor, decision)
     if body.tools and row.user_id is not None and row.user_id == actor.user_id:
         raise await asyncio.to_thread(deny, actor, decision, "own_agents", "agent", row.agent_id)
+    if body.tools and row.shared and set(body.tools) - set(groups_of(row)) and more_agents(actor, None):
+        raise await asyncio.to_thread(deny, actor, decision, "agents_not_yours", "agent", row.agent_id)
     if row.state != READY:
         raise HTTPException(409, "agent_not_ready")
     change: dict[str, str] = body.model_dump(include={"name", "model"}, exclude_unset=True)
@@ -248,12 +267,13 @@ async def update_agent(
     if body.tools and tools != stored_groups(groups_of(row)):
         values |= {"tools": tools, "state": PENDING, "reason": None}
         detail |= {"was_tools": stored_groups(groups_of(row)), "tools": tools}
-    # Antes de tocar OpenClaw: sin fila no se cambia nada.
+    # Antes de tocar OpenClaw: con su persona cambiada o sin fila de auditoría no se cambia nada.
+    await asyncio.to_thread(_still, row, seen)
     await audit_required(actor, decision, resource_type="agent", resource_id=row.agent_id, detail=detail)
     await _orchestrator(setup.edit(row, change))
     if not values:
         return _state(row)
-    view = await asyncio.to_thread(_save, row, values)
+    view = await asyncio.to_thread(_save, row, values, seen)
     if "tools" in values:
         await close_person_events(request.app, row.user_id)
         setup.poke()
@@ -266,28 +286,34 @@ async def retry_agent(
     actor: Actor = Depends(current_actor),
 ) -> AgentState:
     setup = request.app.state.agent_setup
-    row = await asyncio.to_thread(_for_change, agent_id, actor, decision)
+    row, seen = await asyncio.to_thread(_for_change, agent_id, actor, decision)
     await audit_required(actor, decision, resource_type="agent", resource_id=row.agent_id, outcome=row.reason)
     if row.state != PENDING:
         return _state(row)
     setup.close(row.agent_id)
-    view = await asyncio.to_thread(_save, row, {"reason": None})
+    view = await asyncio.to_thread(_save, row, {"reason": None}, seen)
     setup.poke()
     return view
 
 
+def _may_give_own(session: Session, user_id: str, actor: Actor) -> tuple[Any, Any, Any, Decision]:
+    """Si `actor` puede dar a esa persona un agente propio: lo deniega (403/422) o devuelve lo leído."""
+    user, m = _get(session, user_id)
+    seen = _reach_of(session, m)
+    decision = check(
+        actor, ACTIONS["home.users.agent.create"],
+        Resource("person", user_id, owner=m.role == OWNER, beyond=beyond(actor, seen)),
+    )
+    if actor.user_id == user_id:
+        raise deny(actor, decision, "own_agents", "person", user_id)
+    if m.role == OWNER:
+        raise HTTPException(422, "owner_has_all_agents")
+    return user, m, seen, decision
+
+
 def _give_own(user_id: str, agent_id: str, body: OwnAgent, actor: Actor) -> UserResponse:
     with Session(get_engine()) as session:
-        user, m = _get(session, user_id)
-        seen = _reach_of(session, m)
-        decision = check(
-            actor, ACTIONS["home.users.agent.create"],
-            Resource("person", user_id, owner=m.role == OWNER, beyond=beyond(actor, seen)),
-        )
-        if actor.user_id == user_id:
-            raise deny(actor, decision, "own_agents", "person", user_id)
-        if m.role == OWNER:
-            raise HTTPException(422, "owner_has_all_agents")
+        user, m, seen, decision = _may_give_own(session, user_id, actor)
         _lock_person(session, user_id, seen)
         if of_person(session, user_id) is not None:
             raise HTTPException(409, "own_agent_exists")
@@ -323,12 +349,13 @@ def _give_own(user_id: str, agent_id: str, body: OwnAgent, actor: Actor) -> User
 async def create_own_agent(
     user_id: str, body: OwnAgent, request: Request, actor: Actor = Depends(current_actor)
 ) -> UserResponse:
-    def username() -> str:
+    def username() -> str:  # y antes de preguntar nada a OpenClaw, si puede (como el alta, `home_routes`)
         with Session(get_engine()) as session:
-            return _get(session, user_id)[0].username
+            return _may_give_own(session, user_id, actor)[0].username
 
     setup = request.app.state.agent_setup
-    agent_id = (body.id or id_for(await asyncio.to_thread(username))).lower()
+    name = await asyncio.to_thread(username)  # siempre: decide antes de preguntar nada a OpenClaw
+    agent_id = (body.id or id_for(name)).lower()
     await _free(setup, agent_id, body.model)
     view = await asyncio.to_thread(_give_own, user_id, agent_id, body, actor)
     await close_person_events(request.app, user_id)
