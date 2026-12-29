@@ -448,7 +448,9 @@ async def test_a_database_that_fails_never_reopens_a_marked_one(harness, me, db_
         assert of_type(await run_turn(client, "hola"), "turn_end")[0]["reason"] == "done"
     else:  # sigue marcada: nadie la usa hasta que se elimine
         assert c.session_key in state.conversations.index.sealed
-        assert await delete(harness, me, conv) == (204, None)
+        monkeypatch.setattr(deletion, "RESUME_DELAY_S", 0)
+        await state.conversation_deletion.resume()  # sin reiniciar: al volver a conectar con OpenClaw
+        assert await state.conversations.get(conv) is None
 
 
 async def test_todays_one_is_never_found_closed(harness, me, db_engine, monkeypatch):

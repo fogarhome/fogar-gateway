@@ -9,7 +9,7 @@ import ControlEntidad from '@/components/ControlEntidad.vue'
 import DecirAlgo from '@/components/DecirAlgo.vue'
 import FgBoton from '@/components/FgBoton.vue'
 import FgCampo from '@/components/FgCampo.vue'
-import { MODOS, accionLegible, actionError, agrupar, aplicarEstado, controlsFor, denyLabel, estadoLegible, filtrar, resultadoLegible, textoCabecera } from '@/lib/casa'
+import { MODOS, accionLegible, actionError, agrupar, aplicarEstado, controlsFor, denyLabel, estadoLegible, filtrar, firmaControl, firmaControles, porNombre, resultadoLegible, textoCabecera } from '@/lib/casa'
 import { formatDateTime, formatRelative } from '@/lib/format'
 import { toast } from '@/lib/toasts'
 import { useLiveStore } from '@/stores/live'
@@ -35,6 +35,16 @@ const texto = ref('')
 const dominio = ref('')
 const prohibido = ref(false)
 
+// Los controles (y los ajustes) se piden con la primera foto de cada conexión que no reanuda (al
+// entrar, o tras un corte del gateway por permisos), cuando una foto o un evento cambian algo que los
+// decide (`firmaControl`) y cuando el gateway avisa de que cambió un ajuste (`controls`); no con cada foto.
+let primeraFoto = false
+let firmaCargada: string | null = null
+function recargarControles(): void {
+  void cargarControles()
+  if (ajusta.value) void cargarAjustes()
+}
+
 function recibir(evento: HaStreamEvent): void {
   if (evento.type === 'status') {
     resumen.value = evento
@@ -44,13 +54,28 @@ function recibir(evento: HaStreamEvent): void {
       vuelta++
       controles.value = {}
       pendiente.value = null
+      firmaCargada = null
     }
-  } else if (evento.type === 'snapshot') {
+    return
+  }
+  const primera = primeraFoto
+  primeraFoto = false // tras el `status`, la foto llega primero o no llega (se reanudó)
+  if (evento.type === 'snapshot') {
     snapshot.value = evento
     // Una copia nueva puede traer otras entidades (también sin clasificar) y otra exposición a Assist.
-    void cargarControles()
-    if (ajusta.value) void cargarAjustes()
-  } else if (snapshot.value) snapshot.value = aplicarEstado(snapshot.value, evento)
+    const firma = firmaControles(evento.entities)
+    if (primera || firma !== firmaCargada) recargarControles()
+    firmaCargada = firma
+  } else if (evento.type === 'controls') recargarControles()
+  else if (snapshot.value) {
+    const antes = snapshot.value.entities.find((e) => e.entity_id === evento.entity_id)
+    snapshot.value = aplicarEstado(snapshot.value, evento)
+    const despues = snapshot.value.entities.find((e) => e.entity_id === evento.entity_id)
+    if (antes && despues && firmaControl(antes) !== firmaControl(despues)) {
+      firmaCargada = firmaControles(snapshot.value.entities)
+      recargarControles()
+    }
+  }
 }
 
 function salir(): void {
@@ -229,7 +254,7 @@ const huerfanos = computed(() => (snapshot.value ? [...ajustes.value.values()].f
 const sinClasificar = computed(() =>
   (snapshot.value?.entities ?? [])
     .filter((e) => idsSinClasificar.value.has(e.entity_id))
-    .sort((a, b) => (a.name || a.entity_id).localeCompare(b.name || b.entity_id, 'es', { sensitivity: 'base' })),
+    .sort((a, b) => porNombre(a.name || a.entity_id, b.name || b.entity_id)),
 )
 const opcionesDe = (id: string) => (Object.keys(MODOS) as HaPolicyMode[]).filter((m) => m !== 'everyday' || clasificables.value.has(id))
 
@@ -260,6 +285,7 @@ onMounted(() => {
   parar = followHaStream({
     token: session.token,
     onEvent: recibir,
+    onOpen: () => (primeraFoto = true),
     onConnection: (c) => (conexion.value = c),
     onUnauthorized: salir,
     // Sin `home:read` ni `home:control` la sesión sigue valiendo: solo se avisa.

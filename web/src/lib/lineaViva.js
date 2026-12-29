@@ -3,6 +3,9 @@
 // copiado tal cual dentro de una función para poder tener varias instancias. Lo propio de la web está
 // al principio y al final: el lienzo, el color, el bucle y setState. Si cambia la letra o un estado en
 // fogar-brand, se vuelve a copiar el bloque del medio entero.
+// build(N) samples SVG paths (~600 ms of main thread): its result is precomputed in lineaVivaForma.json.
+// After re-copying the block, keep `const B=FORMA` below and run `node scripts/lineaVivaForma.mjs`.
+import FORMA from './lineaVivaForma.json'
 export function createLineaViva(cv, { reduce = false, color = '#ece6dc' } = {}) {
   if (!cv.getContext || typeof document.createElementNS('http://www.w3.org/2000/svg', 'path').getTotalLength !== 'function')
     return { setState() {}, destroy() {} }
@@ -50,7 +53,7 @@ function build(n){
   return {pts:out,idx};
 }
 const N=600, W=1000, H=420, STROKE=4.4, TIP=0.8;
-const B=build(N), RAW=B.pts, IDX=B.idx;
+const B=FORMA, RAW=B.pts, IDX=B.idx;
 const box=pts=>pts.reduce((b,[x,y])=>[Math.min(b[0],x),Math.min(b[1],y),Math.max(b[2],x),Math.max(b[3],y)],[1e9,1e9,-1e9,-1e9]);
 const bb=box(RAW), SC=Math.min(800/(bb[2]-bb[0]),372/(bb[3]-bb[1])), CX=500, CY=214;
 const fit=([x,y])=>[CX+(x-(bb[0]+bb[2])/2)*SC, CY+(y-(bb[1]+bb[3])/2)*SC];
