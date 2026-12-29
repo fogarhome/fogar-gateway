@@ -1225,7 +1225,7 @@ Las reglas son las mismas para todos los clientes; el gateway no mira el tipo de
 
 ### Conversation titles (#451)
 
-Every conversation gets a short title on its own, whatever the client: after the first user message OpenClaw accepts (from a WebSocket session or from /v1) in a conversation with no title, the gateway sets one **in the background**, so the turn and its answer are never delayed or affected.
+Every conversation gets a short title on its own, whatever the client: when the turn of the first user message starts (from a WebSocket session, over HTTP or from /v1) in a conversation with no title, the gateway sets one **in the background**, so the turn and its answer are never delayed or affected.
 
 - **Where it shows up:** `title` of `GET /conversations` and `GET /conversations/{id}` (the same `sessions.list` read as `group`, cached 20 s and then answered from that read while a new one runs behind, so a title changed outside the gateway shows up one list later; `null` only if OpenClaw has not answered since the gateway started or since such a change, otherwise the last title read, also while OpenClaw is down; the gateway drops the cache after storing a title, so the next list shows it; `GET /conversations/{id}` never waits for that read, §16). It also appears in OpenClaw's Control UI. A client never sends or edits it (renaming from Fogar is not part of this).
 - **Which title:** the agent's utility model summarises the first message (at most 1000 characters of it go to the model); without a utility model, or if that fails, the message's first sentence, capitalised and cut to 60 characters with «…».

@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.38.1](https://github.com/fogarhome/fogar-gateway/compare/v5.38.0...v5.38.1) (2026-12-29)
+
+### Bug Fixes
+
+* **chats:** el primer mensaje de un chat nuevo y los chats archivados por OpenClaw ([#650](https://github.com/fogarhome/fogar-gateway/issues/650)) ([895a8d4](https://github.com/fogarhome/fogar-gateway/commit/895a8d4b0e3d8b0a44023307ed2e832e552b4feb))
+
 ## [5.38.0](https://github.com/fogarhome/fogar-gateway/compare/v5.37.0...v5.38.0) (2026-12-28)
 
 ### Features

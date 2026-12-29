@@ -91,6 +91,8 @@ class Server:
                     await ws.send(_res(rid, {"subscribed": True}))
                 elif method == "chat.send" and self.on_chat:
                     await self.on_chat(ws, rid)
+                elif method == "chat.history":  # a refused send: is the session archived? no
+                    await ws.send(_res(rid, {"messages": []}))
         except websockets.ConnectionClosed:
             pass
 

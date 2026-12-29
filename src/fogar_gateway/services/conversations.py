@@ -623,7 +623,7 @@ def fallback_title(text: str) -> str | None:
 
 
 class ConversationTitler:
-    """Gives a conversation its title after its first accepted message (#451).
+    """Gives a conversation its title when the turn of its first message opens (#451).
 
     OpenClaw auto-titles only some session keys (`dashboard:*`, `ios-*`, `node-*`), never the
     gateway's `fogar-*`, so the gateway asks for it: `sessions.title.prepare` (the utility
@@ -646,7 +646,7 @@ class ConversationTitler:
         self._tried: set[str] = set()
 
     def note_message(self, session_key: str, agent: str, text: str) -> None:
-        """An accepted user message of `session_key`: titles the conversation the first time
+        """A user message of `session_key` whose turn opened: titles the conversation the first time
         (a slash command is skipped: the next normal message is the one). Never raises."""
         key = session_key.lower()
         if key in self._tried or is_slash_command(text) or not text.strip():
