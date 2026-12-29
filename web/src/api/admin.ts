@@ -90,12 +90,12 @@ export const getConversationAgents = () => api<ConversationAgents>('/conversatio
 /** Dónde ejecuta comandos y abre archivos cada agente de OpenClaw. */
 export const getAgentsExecution = async () => (await api<{ agents: AgentExecution[] }>('/system/orchestrator/agents')).agents
 export const getConversationLive = (id: string) => api<ConversationLive>(`/conversations/${enc(id)}`)
-/** El `202` puede tardar hasta TURN_TIMEOUT_S (120 s) si /v1 ocupa la conversación: rendirse antes duplica al reenviar. */
+/** El `202` puede tardar hasta TURN_TIMEOUT_S (120 s) si /v1 ocupa la conversación, y con archivos otros 130 s subirlos: rendirse antes duplica al reenviar. */
 export const postMessage = (id: string, text: string, interrupt = false, attachments: OutgoingAttachment[] = []) =>
   api<{ message_id: string }>(`/conversations/${enc(id)}/messages`, {
     method: 'POST',
     body: json({ text, interrupt, ...(attachments.length ? { attachments } : {}) }),
-    timeoutMs: 130_000,
+    timeoutMs: attachments.length ? 270_000 : 130_000,
   })
 /** Con `turnId` (el `turn_id` de /events), solo ese turno: si ya acabó, no para nada. */
 export const cancelTurn = (id: string, turnId?: string) =>

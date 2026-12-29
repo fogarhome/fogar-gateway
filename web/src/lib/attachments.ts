@@ -116,8 +116,8 @@ export function createDraft() {
     get sendable(): boolean {
       return !draft.problem && draft.files.every((f) => f.ready)
     },
-    /** `false` si alguno se quedó fuera por ser ya demasiados. */
-    async add(files: File[]): Promise<boolean> {
+    /** Los que pasan de `LIMITS.count` se quedan fuera. */
+    async add(files: File[]): Promise<void> {
       const room = files.slice(0, Math.max(0, LIMITS.count - draft.files.length))
       const added = room.map((file) => {
         draft.files.push({ key: next++, name: file.name, size: file.size, ready: null })
@@ -131,7 +131,6 @@ export function createDraft() {
           item.error = (e as Error).message
         }
       }
-      return room.length === files.length
     },
     remove(keys: number[]): void {
       draft.files = draft.files.filter((f) => !keys.includes(f.key))
@@ -144,11 +143,12 @@ export function createDraft() {
 // así están ocupadas (otro aparato), se reintenta.
 const MAX_ACTIVE = 2
 const MAX_CACHED = 40
-const cache = new Map<string, Promise<Blob>>()
+const cache = new Map<string, Promise<string>>()
 const waiting: Array<() => void> = []
 let active = 0
 
-async function download(id: string, messageId: string, index: number): Promise<Blob> {
+/** Los bytes de un archivo ya enviado. */
+export async function readAttachment(id: string, messageId: string, index: number): Promise<Blob> {
   if (active >= MAX_ACTIVE) await new Promise<void>((resolve) => waiting.push(resolve))
   else active += 1
   try {
@@ -168,17 +168,15 @@ async function download(id: string, messageId: string, index: number): Promise<B
   }
 }
 
-/** Los bytes de un archivo ya enviado; los últimos se guardan, así releer lo dicho no los pide otra vez. */
-export function readAttachment(id: string, messageId: string, index: number): Promise<Blob> {
+/** Una foto ya enviada, para un `<img>`; las últimas se guardan, así releer lo dicho no las pide otra vez. */
+export function attachmentUrl(id: string, messageId: string, index: number): Promise<string> {
   const key = `${id}/${messageId}/${index}`
   let found = cache.get(key)
   if (!found) {
-    found = download(id, messageId, index)
+    found = readAttachment(id, messageId, index).then(dataUrl)
     cache.set(key, found)
     found.catch(() => cache.delete(key))
     if (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value!)
   }
   return found
 }
-
-export const attachmentUrl = async (id: string, messageId: string, index: number) => dataUrl(await readAttachment(id, messageId, index))

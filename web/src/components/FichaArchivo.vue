@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FgEstado from './FgEstado.vue'
 import FgIcono from './FgIcono.vue'
 
 // Un archivo en una línea: miniatura u hoja, nombre y tamaño (o qué le pasa).
@@ -11,7 +12,8 @@ defineProps<{ nombre: string; detalle: string; miniatura?: string; error?: boole
     <FgIcono v-else nombre="hoja" />
     <div class="datos">
       <p class="nombre" :title="nombre">{{ nombre }}</p>
-      <p class="fg-meta" :class="{ error }">{{ detalle }}</p>
+      <FgEstado v-if="error" tono="bad" :texto="detalle" :tam="12" class="fg-meta" />
+      <p v-else class="fg-meta">{{ detalle }}</p>
     </div>
     <slot />
   </div>
@@ -52,7 +54,7 @@ img {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.error {
-  color: var(--error);
+.datos > p.fg-meta {
+  color: var(--hueso-suave); /* el tenue no llega a 4,5:1 sobre un mensaje propio */
 }
 </style>

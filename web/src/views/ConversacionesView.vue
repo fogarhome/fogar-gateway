@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { createConversation, getConversationAgents } from '@/api/admin'
 import { ApiError } from '@/api/http'
@@ -108,6 +108,10 @@ const opciones = computed(() => {
   return lista.map((id) => ({ id, texto: id === a.default ? `${id} (por defecto)` : id }))
 })
 
+// La fila se va y su botón con ella: el foco pasa al título (después de que el diálogo devuelva el suyo).
+const cabecera = useTemplateRef<HTMLElement>('cabecera')
+const alQuitarFila = () => nextTick(() => cabecera.value?.focus({ preventScroll: true }))
+
 // Clic derecho en una fila: su mismo menú, donde está el puntero. Sobre el enlace, el del navegador.
 function alClicDerecho(e: MouseEvent): void {
   if ((e.target as Element).closest('a')) return
@@ -149,7 +153,7 @@ async function empezar(): Promise<void> {
   <div class="conversaciones">
     <header class="titulo">
       <div class="texto">
-        <h1 class="fg-h1">{{ titulo }}</h1>
+        <h1 ref="cabecera" tabindex="-1" class="fg-h1">{{ titulo }}</h1>
         <p v-if="archivadas" class="fg-sub">No salen en la lista, pero se pueden abrir y seguir.</p>
         <p v-else class="fg-sub">
           Las del hogar (la tele, los altavoces) y las tuyas. Puedes escribir en cualquiera: lo que digas aquí lo ven los demás aparatos que la tengan abierta.
@@ -197,7 +201,7 @@ async function empezar(): Promise<void> {
                 <td class="fg-tenue opcional">{{ f.agente }}</td>
                 <td class="fg-tenue junto">{{ f.eliminando ? 'Eliminándose…' : f.cuando }}</td>
                 <td class="num opcional">{{ f.turnos }}</td>
-                <td class="mas"><MenuConversacion :conversacion="f.conv" :titulo="f.titulo" /></td>
+                <td class="mas"><MenuConversacion :conversacion="f.conv" :titulo="f.titulo" @actua="alQuitarFila" /></td>
               </tr>
             </tbody>
           </table>
@@ -240,6 +244,9 @@ async function empezar(): Promise<void> {
 </template>
 
 <style scoped>
+h1:focus {
+  outline: none; /* solo recoge el foco de la fila que se fue */
+}
 .conversaciones {
   display: flex;
   flex-direction: column;

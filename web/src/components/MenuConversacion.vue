@@ -10,10 +10,10 @@ import FgBoton from './FgBoton.vue'
 import FgConfirmar from './FgConfirmar.vue'
 import FgIcono from './FgIcono.vue'
 
-// El «⋯» de una conversación, en su fila y en su cabecera: archivar y eliminar. `salir`: ya no hay
-// nada que ver aquí (la cabecera vuelve a la lista). Los textos, los de la app de escritorio.
+// El «⋯» de una conversación, en su fila y en su cabecera: archivar y eliminar. `actua` sale al
+// elegir (la fila puede irse y este componente con ella); `archivada`, cuando ya lo está. Los textos, los de la app de escritorio.
 const props = defineProps<{ conversacion: Conversation; titulo: string }>()
-const emit = defineEmits<{ salir: [] }>()
+const emit = defineEmits<{ actua: [accion: 'archivar' | 'eliminar']; archivada: [] }>()
 const conversations = useConversationsStore()
 const session = useSessionStore()
 
@@ -27,7 +27,7 @@ const raiz = useTemplateRef<HTMLElement>('raiz')
 const menu = useTemplateRef<HTMLElement>('menu')
 const abierto = ref(false)
 const confirmando = ref(false)
-const sitio = ref({ left: '0px', top: '0px' })
+const sitio = ref({})
 const boton = () => raiz.value?.querySelector('button')
 
 async function abrir(e: MouseEvent): Promise<void> {
@@ -40,21 +40,23 @@ async function abrir(e: MouseEvent): Promise<void> {
   const puntero = !e.isTrusted && (e.clientX > 0 || e.clientY > 0)
   const x = puntero ? e.clientX : r.right - m.offsetWidth
   const y = puntero ? e.clientY : r.bottom + 4
+  const arriba = y + m.offsetHeight + 8 > window.innerHeight
   sitio.value = {
+    transformOrigin: `${puntero ? 'left' : 'right'} ${arriba ? 'bottom' : 'top'}`,
     left: `${Math.max(8, Math.min(x, window.innerWidth - m.offsetWidth - 8))}px`,
     top: `${Math.max(8, Math.min(y, window.innerHeight - m.offsetHeight - 8))}px`,
   }
   m.querySelector('button')?.focus({ preventScroll: true })
-  window.addEventListener('scroll', soltar, { capture: true, passive: true })
+  window.addEventListener('scroll', cerrar, { capture: true, passive: true })
 }
 function soltar(): void {
   abierto.value = false
-  window.removeEventListener('scroll', soltar, { capture: true })
+  window.removeEventListener('scroll', cerrar, { capture: true })
 }
 onBeforeUnmount(soltar)
 function cerrar(): void {
   soltar()
-  boton()?.focus()
+  boton()?.focus({ preventScroll: true })
 }
 function alTeclear(e: KeyboardEvent): void {
   if (e.key === 'Escape' || e.key === 'Tab') {
@@ -71,6 +73,7 @@ function alTeclear(e: KeyboardEvent): void {
 async function archivar(id: string, valor: boolean): Promise<void> {
   try {
     await conversations.setArchived(id, valor)
+    if (valor) emit('archivada')
     toast('ok', valor ? 'Archivada' : 'De vuelta en la lista', undefined, { label: 'Deshacer', run: () => void archivar(id, !valor) })
   } catch (e) {
     const ida = e instanceof ApiError && e.status === 404
@@ -80,7 +83,7 @@ async function archivar(id: string, valor: boolean): Promise<void> {
 function alArchivar(): void {
   cerrar()
   void archivar(props.conversacion.id, !props.conversacion.archived)
-  emit('salir')
+  emit('actua', 'archivar')
 }
 function preguntar(): void {
   cerrar()
@@ -89,13 +92,14 @@ function preguntar(): void {
 async function eliminar(): Promise<void> {
   const { titulo, conversacion } = props
   confirmando.value = false
+  const aMedias = conversacion.deleting
   const fin = conversations.remove(conversacion.id)
-  emit('salir')
+  emit('actua', 'eliminar')
   try {
     await fin
     toast('ok', 'Eliminada')
   } catch (e) {
-    const { title, body } = deleteErrorText(e, titulo)
+    const { title, body } = deleteErrorText(e, titulo, aMedias)
     toast('bad', title, body)
   }
 }

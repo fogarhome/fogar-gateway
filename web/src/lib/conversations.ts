@@ -40,10 +40,13 @@ const NOT_DELETED: Record<string, string> = {
   audit_unavailable: 'Fogar no ha podido apuntarlo en su registro. No se ha borrado nada: prueba otra vez.',
 }
 
-/** Cómo acabó un borrado que no se confirmó: seguro que no, sigue en marcha o no se sabe (docs/client-protocol.md §14). */
-export function deleteErrorText(e: unknown, name: string): { title: string; body: string } {
+/**
+ * Cómo acabó un borrado que no se confirmó: seguro que no, sigue en marcha o no se sabe (docs/client-protocol.md §14).
+ * `unfinished`: ya había un intento sin confirmar, así que «no se ha borrado nada» solo valdría para este.
+ */
+export function deleteErrorText(e: unknown, name: string, unfinished = false): { title: string; body: string } {
   const { message, status } = e instanceof ApiError ? e : { message: '', status: 0 }
-  if (message === 'conversation_delete_unconfirmed')
+  if (message === 'conversation_delete_unconfirmed' || (unfinished && message in NOT_DELETED))
     return {
       title: `Eliminando «${name}»`,
       body: 'Está tardando más de lo normal. Lo más probable es que Fogar siga con ello y el chat desaparezca solo. Si dentro de un rato sigue ahí, elimínalo otra vez.',

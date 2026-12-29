@@ -18,11 +18,14 @@ const raiz = useTemplateRef<HTMLElement>('raiz')
 let observador: IntersectionObserver | undefined
 function cargar(): void {
   observador?.disconnect()
-  for (const a of props.adjuntos.filter(esImagen))
-    attachmentUrl(props.conversacion, props.mensaje, a.index).then(
-      (url) => (urls[a.index] = url),
-      () => fallidas.add(a.index),
-    )
+  props.adjuntos.filter(esImagen).forEach(pedir)
+}
+function pedir(a: Attachment): void {
+  fallidas.delete(a.index)
+  attachmentUrl(props.conversacion, props.mensaje, a.index).then(
+    (url) => (urls[a.index] = url),
+    () => fallidas.add(a.index),
+  )
 }
 onMounted(() => {
   if (!props.adjuntos.some(esImagen)) return
@@ -63,14 +66,16 @@ async function descargar(a: Attachment): Promise<void> {
         <!-- Ocupa ya su sitio: al llegar la foto no se mueve nada. -->
         <svg v-else class="hueco" :width="a.width || 280" :height="a.height || 210" :viewBox="`0 0 ${a.width || 280} ${a.height || 210}`" aria-hidden="true" />
       </button>
-      <FichaArchivo v-else-if="esImagen(a)" :nombre="a.name" detalle="Ahora no se puede ver" />
+      <button v-else-if="esImagen(a)" type="button" class="archivo" :aria-label="`Volver a cargar ${a.name}`" @click="pedir(a)">
+        <FichaArchivo :nombre="a.name" detalle="No se ha podido cargar. Pulsa para reintentar." />
+      </button>
       <button v-else type="button" class="archivo" :aria-label="`Descargar ${a.name}`" :aria-busy="bajando === a.index" @click="descargar(a)">
         <FichaArchivo :nombre="a.name" :detalle="bajando === a.index ? 'Descargando…' : a.size ? formatSize(a.size) : 'Archivo'" />
       </button>
     </template>
     <dialog ref="visor" class="visor" :aria-label="ampliada?.name" @click="visor?.close()">
       <img v-if="ampliada" :src="urls[ampliada.index]" :alt="ampliada.name" />
-      <FgBoton icono="cerrar" solo-icono class="cerrar" aria-label="Cerrar" />
+      <FgBoton icono="cerrar" solo-icono class="cerrar" title="Cerrar" aria-label="Cerrar" />
     </dialog>
   </div>
 </template>
@@ -103,7 +108,10 @@ async function descargar(a: Attachment): Promise<void> {
   width: auto;
   max-width: min(280px, 100%);
   height: auto;
+  min-width: 44px;
   max-height: 220px;
+  min-height: 44px;
+  object-fit: cover; /* una muy alargada no se queda en una raya; ampliada se ve entera */
   border-radius: var(--radio-nodo);
 }
 .hueco {
@@ -125,7 +133,29 @@ async function descargar(a: Attachment): Promise<void> {
 .visor::backdrop {
   background: rgb(0 0 0 / 0.85);
 }
+.visor,
+.visor::backdrop {
+  opacity: 0;
+  transition:
+    opacity 160ms var(--ease-out),
+    display 160ms allow-discrete,
+    overlay 160ms allow-discrete;
+}
+.visor[open],
+.visor[open]::backdrop {
+  opacity: 1;
+}
+@starting-style {
+  .visor[open],
+  .visor[open]::backdrop {
+    opacity: 0;
+  }
+  .visor[open] img {
+    transform: scale(0.97);
+  }
+}
 .visor img {
+  transition: transform 160ms var(--ease-out);
   display: block;
   max-width: 100vw;
   max-height: 100dvh;

@@ -4,6 +4,7 @@ import { createApp, nextTick } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import type { GatewayEvent } from '@/lib/events'
 import { useSessionStore } from '@/stores/session'
+import { toasts } from '@/lib/toasts'
 import ConversacionView from './ConversacionView.vue'
 
 vi.mock('@/api/admin', () => ({
@@ -300,6 +301,36 @@ describe('ConversacionView: archivos y eliminada desde otro sitio', () => {
     el.querySelector('form.redactar')!.dispatchEvent(new Event('submit', { cancelable: true }))
     await flush()
     expect(el.querySelector('.archivos')!.textContent).toContain('nota.txt')
+  })
+
+  it('al releer lo dicho, cada foto sigue con su mensaje', async () => {
+    const foto = (id: string) => ({ id, role: 'user' as const, text: id, timestamp: null, attachments: [{ index: 0, name: `${id}.jpg`, mime: 'image/jpeg', size: 1 }] })
+    admin.getAttachment.mockImplementation(async (_c, m) => new Blob([m]))
+    admin.getConversationMessages.mockResolvedValueOnce({ conversation_id: 'conv1', messages: [foto('nueva')], has_more: true })
+    const el = await mount()
+    await new Promise((r) => setTimeout(r, 20))
+    admin.getConversationMessages.mockResolvedValueOnce({ conversation_id: 'conv1', messages: [foto('vieja'), foto('nueva')], has_more: false })
+    ;[...el.querySelectorAll('button')].find((b) => /mil/.test(b.textContent!))!.click()
+    await flush()
+    await new Promise((r) => setTimeout(r, 20))
+    expect([...el.querySelectorAll('.foto img')].map((i) => [i.getAttribute('alt'), atob(i.getAttribute('src')!.split(',')[1]!)])).toEqual([
+      ['vieja.jpg', 'vieja'],
+      ['nueva.jpg', 'nueva'],
+    ])
+  })
+
+  it('si te vas y el envío falla, te enteras', async () => {
+    let fallar: (e: Error) => void = () => {}
+    admin.postMessage.mockReturnValue(new Promise((_, no) => (fallar = no)))
+    const el = await mount()
+    await elegir(el, [new File(['hola'], 'nota.txt')])
+    el.querySelector('form.redactar')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    emit({ type: 'conversation_deleted', conversation: 'conv1' }) // se sale de la vista
+    await flush()
+    await new Promise((r) => setTimeout(r, 0))
+    fallar(new Error('x'))
+    await flush()
+    expect(toasts[0]!.title).toMatch(/^Tu mensaje en .* no se ha enviado$/)
   })
 
   it('si la eliminan desde otro aparato, se sale a la lista', async () => {

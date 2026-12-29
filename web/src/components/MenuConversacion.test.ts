@@ -17,8 +17,9 @@ async function mount(extra: Partial<Conversation> = {}, permisos: Permission[] =
   const el = document.createElement('div')
   document.body.replaceChildren(el)
   const pinia = createPinia()
-  const salir = vi.fn()
-  createApp(MenuConversacion, { conversacion: { id: 'c1', owner_user_id: 'u1', ...extra } as Conversation, titulo: 'Compra', onSalir: salir }).use(pinia).mount(el)
+  const actua = vi.fn()
+  const archivada = vi.fn()
+  createApp(MenuConversacion, { conversacion: { id: 'c1', owner_user_id: 'u1', ...extra } as Conversation, titulo: 'Compra', onActua: actua, onArchivada: archivada }).use(pinia).mount(el)
   useSessionStore(pinia).signIn('tok', 'dev1', { id: 'u1', username: 'ana', display_name: 'Ana', role: 'member' }, false, permisos)
   await flush()
   el.querySelector('button')?.click()
@@ -33,7 +34,7 @@ async function mount(extra: Partial<Conversation> = {}, permisos: Permission[] =
     await flush()
     return texto
   }
-  return { el, salir, opcion, confirmar }
+  return { el, actua, archivada, opcion, confirmar }
 }
 
 beforeEach(() => {
@@ -53,15 +54,34 @@ describe('MenuConversacion', () => {
   })
 
   it('archivar se puede deshacer', async () => {
-    const { opcion, salir } = await mount()
+    const { opcion, archivada } = await mount()
     opcion('archivar')!.click()
     await flush()
     expect(admin.archiveConversation).toHaveBeenLastCalledWith('c1', true)
-    expect(salir).toHaveBeenCalled()
+    expect(archivada).toHaveBeenCalledTimes(1)
     expect(toasts[0]!.title).toBe('Archivada')
     toasts[0]!.action!.run()
     await flush()
     expect(admin.archiveConversation).toHaveBeenLastCalledWith('c1', false)
+    expect(archivada).toHaveBeenCalledTimes(1) // de vuelta en la lista: no se sale de ella
+  })
+
+  it('si no se archiva, no se sale de la conversación', async () => {
+    const { opcion, archivada } = await mount()
+    admin.archiveConversation.mockRejectedValue(new ApiError('network', 0, 'x'))
+    opcion('archivar')!.click()
+    await flush()
+    expect(archivada).not.toHaveBeenCalled()
+    expect(toasts[0]!.title).toBe('No se ha podido archivar')
+  })
+
+  it('repetir uno que quedó a medias no promete que no se borró nada', async () => {
+    const { opcion, confirmar, actua } = await mount({ deleting: true })
+    expect(opcion('archivar')).toBeNull()
+    admin.deleteConversation.mockRejectedValue(new ApiError('not-configured', 503, 'orchestrator_unavailable'))
+    await confirmar()
+    expect(actua).toHaveBeenCalledWith('eliminar')
+    expect(toasts.map((t) => t.title)).toEqual(['Eliminando «Compra»'])
   })
 
   it('eliminar pregunta antes; si ya no existía, está hecho', async () => {

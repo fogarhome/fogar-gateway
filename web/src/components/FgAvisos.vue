@@ -10,11 +10,20 @@ import FgIcono from './FgIcono.vue'
 // filete: lo normal no se dibuja (docs/ui/status-marks.md).
 const timers = new Map<number, ReturnType<typeof setTimeout>>()
 
+// Con el puntero o el foco en un aviso, espera: puede estar yendo a «Deshacer».
+function irse(id: number): void {
+  if (document.querySelector('.aviso:hover, .aviso:focus-within')) timers.set(id, setTimeout(irse, 1000, id))
+  else {
+    timers.delete(id)
+    dismissToast(id)
+  }
+}
+
 watch(
   () => toasts.map((t) => t.id),
   () => {
     for (const t of toasts) {
-      if (t.tone !== 'bad' && !timers.has(t.id)) timers.set(t.id, setTimeout(() => dismissToast(t.id), 5000))
+      if (t.tone !== 'bad' && !timers.has(t.id)) timers.set(t.id, setTimeout(irse, 5000, t.id))
     }
   },
   { immediate: true },
@@ -30,8 +39,8 @@ onBeforeUnmount(() => timers.forEach(clearTimeout))
         <div class="texto">
           <p class="titulo">{{ t.title }}</p>
           <p v-if="t.body" class="cuerpo">{{ t.body }}</p>
-          <FgBoton v-if="t.action" tam="sm" class="accion" @click="(t.action.run(), dismissToast(t.id))">{{ t.action.label }}</FgBoton>
         </div>
+        <FgBoton v-if="t.action" tam="sm" class="accion" @click="(t.action.run(), dismissToast(t.id))">{{ t.action.label }}</FgBoton>
         <button type="button" class="cerrar" aria-label="Cerrar aviso" @click="dismissToast(t.id)">
           <FgIcono nombre="cerrar" :tam="16" />
         </button>
@@ -51,6 +60,21 @@ onBeforeUnmount(() => timers.forEach(clearTimeout))
   gap: 8px;
   width: min(380px, calc(100vw - 32px));
   pointer-events: none;
+}
+@media (max-width: 760px) {
+  .avisos {
+    bottom: calc(77px + env(safe-area-inset-bottom)); /* encima de la barra de abajo */
+  }
+}
+/* En un chat, abajo está la caja de escribir. */
+:global(body:has(.redactar) .avisos) {
+  top: 20px;
+  bottom: auto;
+}
+@media (max-width: 760px) {
+  :global(body:has(.redactar) .avisos) {
+    top: 72px;
+  }
 }
 .aviso {
   pointer-events: auto;
@@ -81,8 +105,9 @@ onBeforeUnmount(() => timers.forEach(clearTimeout))
   font-size: 14px;
   color: var(--hueso-suave);
 }
-.accion {
-  margin-top: 8px;
+.aviso:not(.bad):has(.accion) {
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
 }
 .cerrar {
   width: 32px;
