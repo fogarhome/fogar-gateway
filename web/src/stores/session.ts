@@ -9,7 +9,7 @@ export type Role = 'owner' | 'admin' | 'member'
 /** Los permisos de un rol (services/authz/permissions.py del gateway). */
 export type Permission =
   | 'house.view' | 'house.control' | 'house.open' | 'house.announce'
-  | 'chat' | 'chat.approve' | 'chat.groups'
+  | 'chat' | 'chat.approve' | 'chat.groups' | 'chat.delete'
   | 'people' | 'roles' | 'agents' | 'devices'
   | 'status' | 'audit' | 'settings'
 

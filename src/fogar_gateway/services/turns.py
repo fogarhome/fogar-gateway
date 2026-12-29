@@ -715,7 +715,7 @@ class TurnController:
 
         Síncrono a propósito: claim_conversation lo llama justo antes de encolar `ready`, y un
         await aquí dejaría que un turn_start del canal saliera antes que `ready`."""
-        if self._closing or self._channel is not None:
+        if self._closing or self._channel is not None or self._conversation.sealed:
             return
         self._claimed = True  # antes de subscribe: su on_turn_start lo mira
         conversation = self._conversation.current
@@ -740,6 +740,13 @@ class TurnController:
                 f"[{self._client_id}] La sesión no pudo adjuntarse al canal de su conversación "
                 f"{self._conversation.id}."
             )
+
+    async def follow_conversation(self) -> None:
+        """El cambio de día, sin esperar al siguiente envío (se elimina la conversación)."""
+        async with self._send_lock:
+            if not self._closing:
+                await self._conversation.refresh()
+                await self._follow_conversation()
 
     async def _follow_conversation(self) -> None:
         """Decisión 6 (cambio de día): la sesión cierra su turno del canal de ayer (`replaced`,

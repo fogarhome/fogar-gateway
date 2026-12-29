@@ -443,6 +443,21 @@ async def test_approved_in_fogar_grants_that_call_once_to_who_approved():
     assert approvals.take_grant(CONV.session_key, "tc-9", "tv_type") is None  # one use
 
 
+async def test_deleting_the_conversation_closes_what_waits_and_drops_its_grants():
+    approvals, channel, oc = make()
+    approvals.on_event("plugin.approval.requested", fogar_request())
+    await approvals.resolve(approvals.pending_for("conv-1")[0], "approve", "Sito", APPROVER)
+    approvals.on_event("exec.approval.requested", fixture("exec_requested"))
+    approval, answered = approvals.pending_for("conv-1")[0], len(oc.calls)
+    approvals.close_conversation(CONV)
+    assert (channel.sent[-1]["id"], channel.sent[-1]["decision"]) == (approval.id, "resolved")
+    assert approvals.get(approval.id) is None and not approvals.waiting(CONV.session_key)
+    with pytest.raises(ApprovalError):
+        await approvals.resolve(approval, "approve", "Sito", APPROVER)
+    assert len(oc.calls) == answered  # nothing reaches OpenClaw
+    assert approvals.take_grant(CONV.session_key, "tc-9", "tv_type") is None
+
+
 async def test_approved_in_openclaw_counts_as_the_machine():
     approvals, channel, _ = make()
     approvals.on_event("plugin.approval.requested", fogar_request())

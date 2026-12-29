@@ -228,6 +228,7 @@ class ConversationRecord(SQLModel, table=True):
     last_turn_at: datetime | None = Field(default=None)
     turn_count: int = Field(default=0)
     archived_at: datetime | None = Field(default=None)  # solo en Fogar; OpenClaw no se entera
+    deleting_at: datetime | None = Field(default=None)  # eliminándose: cerrada a mensajes
 
 
 class HaEntityPolicyRecord(SQLModel, table=True):

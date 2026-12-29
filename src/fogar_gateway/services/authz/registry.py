@@ -54,6 +54,8 @@ _ALL: Final = (
     # Grupos (`category` de OpenClaw): crear un nombre y mover una conversación que se ve.
     Action("conversations.groups.create", "operate"),
     Action("conversations.group.set", "operate"),
+    # Eliminar una suya; la de la casa es `conversations.home.delete`.
+    Action("conversations.delete", "operate"),
     Action("speech.dictation", "operate"),
     Action("ha.bridge.connect", "operate"),
     Action("announce.say", "operate"),  # la ruta apunta su fila, con el resultado
@@ -97,6 +99,7 @@ _ALL: Final = (
     # privadas de otros y las que no son de Fogar: solo admin/owner con `home:admin`.
     Action("conversations.groups.rename", "manage"),
     Action("conversations.groups.delete", "manage"),
+    Action("conversations.home.delete", "manage"),
     Action("home.users.create", "manage"),
     Action("home.users.update", "manage"),
     Action("home.users.password.set", "manage"),

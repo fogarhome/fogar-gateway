@@ -368,6 +368,14 @@ class Approvals:
             for a in self._by_id.values()
         )
 
+    def close_conversation(self, conversation: Conversation) -> None:
+        """The conversation is being deleted: its pending ones close and its grants are dropped.
+        Before its channel closes: that is where devices hear of it."""
+        for approval in self.pending_for(conversation.id):
+            self._finish(approval, "resolved", None)
+        for key in [k for k in self._grants if k[0] == conversation.session_key.lower()]:
+            del self._grants[key]
+
     def waiting(self, session_key: str) -> bool:
         """Whether that conversation has a pending one: its turn does not expire
         (`ChannelHub.approval_waiting`)."""

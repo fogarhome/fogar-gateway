@@ -46,6 +46,7 @@ from fogar_gateway.services.authz.declare import declare
 from fogar_gateway.services.authz.registry import ADMIN_TOKEN_USE
 from fogar_gateway.services.conversations import Conversation, ConversationService
 from fogar_gateway.services.db_client import db_client
+from fogar_gateway.services.openclaw.reconnecting import CONVERSATION_DELETING
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.scopes import HOME_ADMIN, MEMBER, Scope
 
@@ -204,13 +205,17 @@ async def enforce(
     return decision
 
 
+_DELETES: Final = frozenset({"conversations.delete", "conversations.home.delete"})
+
+
 async def open_conversation(
     service: ConversationService, actor: Actor, action: Action, conversation_id: str
 ) -> Conversation:
     """La conversación si `authorize` deja a `actor` abrirla (la máquina, todas); si no, el mismo 404
     que una que no existe (`not_visible` queda en la auditoría). El único sitio que decide quién abre
     una conversación por su id: lo usan las rutas REST, el handshake del WebSocket y `/v1`, que
-    traducen el `HTTPException` a lo suyo. La abierta entra en el índice."""
+    traducen el `HTTPException` a lo suyo. Una que se está eliminando se lee y se puede volver a
+    eliminar; lo demás, 409 `conversation_deleting`. La abierta entra en el índice."""
     conversation = await service.get(conversation_id)
     if conversation is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
@@ -219,6 +224,11 @@ async def open_conversation(
         home_id=conversation.home_id, owner_user_id=conversation.owner_user_id,
         agent=conversation.agent.lower(),
     ))
+    if (
+        conversation.session_key in service.index.sealed
+        and action.level != "read" and action.id not in _DELETES
+    ):
+        raise HTTPException(status_code=409, detail=CONVERSATION_DELETING)
     if actor.kind != "system":
         service.index.add(conversation)
     return conversation

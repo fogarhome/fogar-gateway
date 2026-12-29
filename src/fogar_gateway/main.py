@@ -74,6 +74,7 @@ from fogar_gateway.services.auth import LoginLimiter
 from fogar_gateway.services.authz import Resource
 from fogar_gateway.services.automations import Automations
 from fogar_gateway.services.channel import ChannelHub
+from fogar_gateway.services.conversation_deletion import ConversationDeletion
 from fogar_gateway.services.conversations import (
     Conversation,
     ConversationService,
@@ -239,6 +240,7 @@ async def _lifespan_body(app: FastAPI):
         max_backoff=settings.ORCHESTRATOR_RECONNECT_MAX_BACKOFF,
     )
     channel_hub.orchestrator = openclaw
+    openclaw.sealed = conversations.index.sealed  # las que se eliminan: nadie les escribe
     # OpenClaw command and plugin approvals in the chat (chat UI piece 2): wired before connecting
     # so none is missed; the ones from before are recovered with `backfill`.
     approvals = Approvals(conversations.index, channel_hub, openclaw.request)
@@ -334,9 +336,13 @@ async def _lifespan_body(app: FastAPI):
 
     async def unarchive(conversation: Conversation) -> None:
         if await conversations.set_archived(conversation.id, False):
-            events.publish_archived(conversation, False)
+            events.publish_conversation("conversation_unarchived", conversation)
 
     channel_hub.on_person_wrote = lambda conv: channel_hub.spawn(unarchive(conv), "unarchive")
+    app.state.conversation_deletion = ConversationDeletion(
+        conversations, channel_hub, openclaw, approvals, events, app.state.conversation_titles,
+        bridges=client_registry.bridges, admin=lambda: openclaw_access.admin,
+    )
     # Los cambios de grupos de OpenClaw a /events (5.19), y la caché de grupos al día.
     group_changes = GroupChanges(events, conversations.index, app.state.conversation_titles.forget)
     dispatcher.on_sessions_changed = group_changes.on_sessions_changed
@@ -388,6 +394,7 @@ async def _lifespan_body(app: FastAPI):
         tool_link.on_reconnected()
         channel_hub.spawn(approvals.backfill(), "approvals-backfill")
         app.state.agent_setup.poke()
+        channel_hub.spawn(app.state.conversation_deletion.resume(), "deletions-resume")
         app.state.home_isolation.reconnected()
 
     def _openclaw_config_changed() -> None:
@@ -411,6 +418,7 @@ async def _lifespan_body(app: FastAPI):
     dispatcher.on_config_changed = _openclaw_config_changed
     app.state.agent_setup_task = asyncio.create_task(app.state.agent_setup.run(), name="agent-setup")
     openclaw.on_connected = _openclaw_connected
+    channel_hub.spawn(app.state.conversation_deletion.resume(), "deletions-resume")
     # Los encargos programados: lanza los que el reloj deja pendientes y avisa de cómo acaban.
     app.state.orders = Orders(
         app.state.automations, channel_hub, conversations, approvals,

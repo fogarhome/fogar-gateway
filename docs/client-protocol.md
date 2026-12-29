@@ -212,7 +212,7 @@ Content-Type: application/json
 
 | Ruta | Qué hace |
 |---|---|
-| `GET /auth/me` | quién eres, tu rol, tu hogar, este aparato, sus `scopes` efectivos y **`levels`**: los niveles de acceso que puedes usar con este aparato, de menor a mayor (`["read", "operate"]`, o `["read", "operate", "sensitive", "manage"]` si eres owner/admin **y** el aparato tiene `home:admin`). Un cliente (el panel web) decide qué enseñar con `levels`, no calculando «admin» por el rol: `manage` = lo del hogar entero. Es lo mismo que contestará el gateway, pero **el gateway decide siempre**. `levels` describe los roles de serie; con roles propios, mira **`permissions`**: los permisos que la persona tiene de verdad en este aparato (`house.view`, `house.control`, `house.open`, `house.announce`, `chat`, `chat.approve`, `chat.groups`, `people`, `roles`, `devices`, `status`, `audit`, `settings`; ignora los que no conozcas). **`features`** dice qué admite este gateway ([abajo](#qué-admite-este-gateway-features)) |
+| `GET /auth/me` | quién eres, tu rol, tu hogar, este aparato, sus `scopes` efectivos y **`levels`**: los niveles de acceso que puedes usar con este aparato, de menor a mayor (`["read", "operate"]`, o `["read", "operate", "sensitive", "manage"]` si eres owner/admin **y** el aparato tiene `home:admin`). Un cliente (el panel web) decide qué enseñar con `levels`, no calculando «admin» por el rol: `manage` = lo del hogar entero. Es lo mismo que contestará el gateway, pero **el gateway decide siempre**. `levels` describe los roles de serie; con roles propios, mira **`permissions`**: los permisos que la persona tiene de verdad en este aparato (`house.view`, `house.control`, `house.open`, `house.announce`, `chat`, `chat.approve`, `chat.groups`, `chat.delete`, `people`, `roles`, `devices`, `status`, `audit`, `settings`; ignora los que no conozcas). **`features`** dice qué admite este gateway ([abajo](#qué-admite-este-gateway-features)) |
 | `PATCH /auth/me` | `{"notify_client_id"}` elige tu dispositivo de avisos, uno de tus aparatos personales activos (`422 invalid_notify_device` si no). Si ese aparato entró con `installation_id` y cierra sesión, la elección espera: `notify_client_id` es `null` mientras tanto y vuelve cuando inicia sesión otra vez, salvo que hayas elegido otro |
 | `PUT /auth/me/password` | `{"current_password", "new_password"}` cambia tu contraseña (`204`, sin cuerpo). La nueva tiene de 8 a 1024 caracteres; si no, `422` con la lista de errores de validación, que nunca repite lo que enviaste. Vale también para la provisional y para una de antes de 5.40. Tus aparatos siguen dentro, este y los demás: sus `token` no cambian. **Salvo si era provisional** (la puso otra persona): entonces solo sigue este y los demás se cierran, como al elegirla al entrar. Si alguien no debería seguir dentro, retira su aparato con `DELETE /auth/devices/{id}`. `422 {"detail": "password_unchanged"}` si la nueva es la misma. Ofrécelo solo si `features` trae `own_password` |
 | `GET /auth/devices` | tus aparatos con sesión |
@@ -228,6 +228,7 @@ Content-Type: application/json
 | Nombre | Qué puedes usar |
 |---|---|
 | `conversation_archive` | `PUT` y `DELETE /conversations/{id}/archive`, `?archived=true` y los eventos `conversation_archived`/`conversation_unarchived` (§14, «Archivar conversaciones») |
+| `conversation_delete` | `DELETE /conversations/{id}`, el permiso `chat.delete` y el evento `conversation_deleted` (§14, «Eliminar conversaciones») |
 | `own_password` | `PUT /auth/me/password` |
 
 Elegir la contraseña al entrar (`new_password` en el login) no tiene nombre aquí: se decide antes de tener sesión, y la señal es el propio `403 password_change_required`, que solo manda un gateway que lo admite.
@@ -962,6 +963,7 @@ El `message` de un `TURN_ERROR` es siempre uno de estos códigos fijos, nunca el
 | `turn_overflow` | El gateway no pudo procesar los eventos del turno al ritmo de llegada (§13). Desde 5.0 ya no se envía: ese caso es `internal_error` (trata `turn_overflow` como `turn_timeout` si lo ves) |
 | `turn_in_progress` | Ya no se envía desde 5.0: un `send` con un turno en curso espera en la cola (§4) y una petición de `/v1` con otra en curso espera a que termine (antes, HTTP 409) |
 | `turn_cancelled` | Solo `/v1` (HTTP 502, nuevo en 5.0): otro aparato paró su turno (`cancel`, o un `send` con `interrupt`) o el gateway se apagaba antes de terminar la respuesta |
+| `conversation_deleting` | Eliminaron la conversación mientras tu mensaje esperaba: no se envió (§14, «Eliminar conversaciones»). En una sesión en la conversación del día, el siguiente ya va a la nueva |
 | `turn_absorbed` | Solo `/v1` (HTTP 502, nuevo en 5.0): OpenClaw incorporó su mensaje a otro turno que empezó a la vez (un push), así que no hubo respuesta propia. Puede reintentarse |
 | `session_revoked` | Solo `/v1` con `stream: true`: su aparato se retiró, se desactivó o cambió de clave a mitad de la respuesta; no llega nada más del agente y su run se aborta (sin stream, `401`). Hay que volver a emparejar |
 
@@ -1186,7 +1188,7 @@ Los códigos estándar se quedan donde el significado es de transporte y el est�
 | 4011 | `missing scope` | La credencial vale pero el aparato no tiene `conversations:write` o, en `/ws/ha`, `homeassistant:bridge` (§17) (§0, «Permisos»): en el handshake o, con la sesión abierta, porque se lo quitaron o bajaron el rol a su persona (`SESSION_REVALIDATE_INTERVAL_S`; antes recibes el `turn_end` (`closed`) del turno abierto). La clave sigue valiendo | No, hay que arreglar algo: que el administrador le dé el permiso, o iniciar sesión otra vez pidiéndolo |
 | 4020 | `agent not permitted` | El agente no está en `allowed_agents` del cliente o de su persona, o es el agente propio de otra persona, en el handshake o, con la sesión abierta, porque el administrador lo quitó (`SESSION_REVALIDATE_INTERVAL_S`; antes recibes el `turn_end` (`closed`) del turno abierto). La clave sigue valiendo | No, hay que arreglar algo: otro agente, o que el administrador lo permita |
 | 4021 | `agent not available` | El agente pedido no existe en OpenClaw | No, hay que arreglar algo: otro agente |
-| 4100 | `conversation not found` | La conversación pedida no existe o no es tuya | No, hay que arreglar algo: olvida ese id; sin `conversation` o con `"new"` |
+| 4100 | `conversation not found` | La conversación pedida no existe o no es tuya, o la eliminaron con la sesión abierta | No, hay que arreglar algo: olvida ese id; sin `conversation` o con `"new"` |
 | 4101 | `conversation agent mismatch` | `agent` distinto del de la conversación pedida | No, hay que arreglar algo: no mandes `agent` al retomar |
 | 4102 | — | **4102 — retirado en la 5.0, no se reutiliza** (era `conversation opened elsewhere`: desde la 5.0 una conversación puede estar abierta en varias sesiones, §14) | — |
 | 4200 | `credential revoked` | Con la sesión abierta, tu cliente se borró, se desactivó o se rotó su clave (`SESSION_REVALIDATE_INTERVAL_S`; al momento si fue desde el panel o la CLI, también un dictado de `/speech/dictation`, §16); antes recibes el `turn_end` (`closed`) del turno abierto | No, hay que arreglar algo: vuelve a emparejar (§0) |
@@ -1274,6 +1276,30 @@ Archivar **solo quita la conversación de la lista**. No borra nada, no para el 
 - **`archived`** (`true`/`false`) viene en cada conversación de la lista y en `GET /conversations/{id}`.
 - **Vuelve sola a la lista** cuando una persona escribe en ella, por WebSocket, por HTTP o por `/v1`, en cuanto se acepta el mensaje. Un aviso, un encargo programado o un mensaje del agente por su cuenta no la sacan. También la del día: el aparato la sigue usando y al escribir vuelve.
 - **Eventos** por `/events`, solo a los aparatos que la ven y solo si algo cambió: `{"type": "conversation_archived", "conversation": "<id>"}` y `{"type": "conversation_unarchived", "conversation": "<id>"}`.
+
+### Eliminar conversaciones (`conversation_delete`)
+
+`DELETE /conversations/{id}` la borra **del todo y sin vuelta atrás**: sus mensajes en OpenClaw y su fila en Fogar. Si solo quieres quitarla de la lista, archívala.
+
+**Quién.** Con `conversations:write`: una privada, solo su persona (para cualquier otra, también un administrador, `404`). Una de la casa, quien tenga el permiso `chat.delete` («Eliminar conversaciones de la casa»; de serie, dueños y administradores) y desde un aparato donde valga. La máquina no puede: `403 user_required`.
+
+| Respuesta | Qué ha pasado | Qué hacer |
+|---|---|---|
+| `204` | OpenClaw confirmó que no queda nada y la fila se borró | Quítala de la pantalla |
+| `404 Conversation not found` | No existe (también si ya se eliminó) o no la ves | — |
+| `503 orchestrator_unavailable` | OpenClaw no responde o no contestó completo. No se borró nada | Repetir más tarde |
+| `503 orchestrator_admin_required` | El gateway no tiene `operator.admin` en OpenClaw. No se borró nada | Lo arregla quien administra |
+| `502 orchestrator_error` | OpenClaw lo rechazó (uno sin `purge`, por ejemplo). No se borró nada | — |
+| `503 conversation_delete_unconfirmed` | **No se sabe** si se borró: OpenClaw no llegó a contestar. Sigue en la lista con `deleting: true`, cerrada a mensajes | Nada: el gateway lo termina solo la próxima vez que conecte con OpenClaw (o al reiniciarse) y sale `conversation_deleted`. Repetir el `DELETE` lo intenta ya |
+| `503 audit_unavailable` | No se pudo apuntar en la auditoría. No se borró nada | Repetir |
+
+- **Puede tardar** (hasta unos minutos con OpenClaw cargado): dale un tiempo de espera largo. Si cortas la petición, el borrado sigue; repetirla mientras tanto se une a la que está en marcha.
+- **Mientras se elimina, o si quedó sin confirmar**, no admite nada que escriba: `409 conversation_deleting` por HTTP y cierre 4100 en el WebSocket si se pide por su id. En `/v1`, con `X-Fogar-Conversation`, `404 conversation_not_found`; sin la cabecera se usa otra del día. Un mensaje que ya esperaba su turno cuando empezó el borrado no se envía: en el WebSocket recibe su `turn_start`, un `TURN_ERROR` `conversation_deleting` y su `turn_end`; en `/v1`, `502 conversation_deleting` (repetirlo sin la cabecera va a la nueva del día). Tras un fallo en el que seguro que no se borró nada vuelve a admitir mensajes, salvo que un intento anterior quedara sin confirmar. La del día vuelve a serlo si no hay ya otra.
+- **`deleting`** (`true`/`false`) viene en cada conversación de la lista y en `GET /conversations/{id}`: se está eliminando, o quedó a medias. Se puede leer; no la enseñes como una normal.
+- **El turno en marcha se para** y los mensajes en espera salen como `withdrawn`. Cada sesión abierta recibe su `turn_end` (`closed`). Después, la que **pidió esa conversación** por su id se cierra con **4100** (no reconectes con ese id); la que estaba en ella por ser **la del día** sigue abierta y pasa a una nueva. Si había turno en marcha se cortó antes de saber si OpenClaw aceptaría borrarla.
+- **Evento** por `/events`, solo a los aparatos que la veían: `{"type": "conversation_deleted", "conversation": "<id>"}`.
+- **Lo programado desde ella sigue**: temporizadores y recordatorios suenan igual, con `conversation: null`, y un encargo que seguía siempre en ese chat continúa en uno nuevo. Un encargo que se estaba haciendo en ella se corta. Sus aprobaciones pendientes se cierran.
+- **Lo que no se borra:** lo que el agente guardó en su memoria, los archivos adjuntos enviados (`media/inbound` de OpenClaw), la copia que guarda Claude Code si el agente lo usa (`~/.claude/projects`), el texto de los avisos y recordatorios que salieron de ella, la copia que OpenClaw guardó al borrar su agente (si ya no existe), las copias de seguridad, y restos en las páginas libres y el WAL de las bases SQLite hasta que se reutilicen. La auditoría guarda quién la eliminó y si era de la casa, sin título ni texto.
 
 ### Grupos de conversaciones (5.18)
 
@@ -1365,6 +1391,7 @@ data: {"type":"turn_start","turn_id":"9f3c…","conversation":"c1","origin":"use
 - **`vocabulary_learned`**: lo que el gateway acaba de aprender del vocabulario de **tu persona**, solo a sus aparatos con `/events` (§16, «Learning»): `{"type":"vocabulary_learned","learned":[{"kind":"term","id":7,"term":"main"},{"kind":"rule","id":9,"from":"mina","to":"main"}],"retired":["r12"]}`. Con id y en el búfer, como los demás.
 - **`conversation_groups`**: `{"type":"conversation_groups"}`, los grupos de conversaciones cambiaron (§14, «Grupos de conversaciones»). Con id y en el búfer.
 - **`conversation_archived`, `conversation_unarchived`**: una conversación salió de la lista o volvió a ella (§14, «Archivar conversaciones»). Con id y en el búfer.
+- **`conversation_deleted`**: una conversación que veías se eliminó (§14, «Eliminar conversaciones»). Con id y en el búfer.
 - **`notice`, `notice_seen`, `automations_changed`**: temporizadores, recordatorios y sus avisos guardados (§21). Con id y en el búfer; tras un `resync`, `GET /notices` y `GET /automations`.
 - **Eventos de aparatos** (`device_added`, `device_updated`, `device_removed`, `device_connected`, `device_disconnected`): solo si el aparato tiene `home:read`; ver §18.
 - Los avisos siguen las reglas de §10 (`push_enabled`, agentes permitidos, privadas solo a su dueña). Un `/events` abierto recibe el texto del aviso, pero no cuenta como «alguien lo ve»: el dispositivo de avisos lo sigue recibiendo igual.

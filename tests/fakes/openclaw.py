@@ -238,6 +238,12 @@ class FakeOpenClawServer:
         self.prepared_title: str | None = None
         self.fail_titles = False
         self.fail_patches = False  # `sessions.patch` is refused too
+        # `sessions.delete`: None borra; `hang` no contesta (y no borra); `hang-after` borra y no
+        # contesta; `weird` contesta otro `purgeStatus`; `changed` rechaza siempre por `session-changed`;
+        # otro texto es el `code` del rechazo.
+        self.delete_mode: str | None = None
+        self.changed_once = False  # un solo `session-changed`
+        self.deletes: list[dict] = []
         self.stay_archived = False  # a restored session is archived again at once
         self.refuse_changed = 0  # how many `chat.send` more are refused: session changed meanwhile
         self.title_prepares: list[dict] = []
@@ -332,6 +338,7 @@ class FakeOpenClawServer:
         row = self.sessions.setdefault(key, {
             "key": key, "agentId": key.split(":")[1], "kind": "direct",
             "createdAt": created_at or now, "updatedAt": now, "messages": [],
+            "sessionId": f"sid-{len(self.sessions) + 1}",
         })
         if title is not None:
             row["label"] = title
@@ -373,8 +380,11 @@ class FakeOpenClawServer:
             payload = {"sessionKey": params["sessionKey"], "messages": messages[-limit:],
                        "hasMore": len(messages) > limit, "totalMessages": len(messages)}
             row = self.sessions.get(params["sessionKey"].lower(), {})
+            payload["sessionInfo"] = {"sessionId": row.get("sessionId")}
+            if row:
+                payload["sessionId"] = row["sessionId"]
             if row.get("archived"):
-                payload |= {"sessionId": row["sessionId"], "sessionInfo": {"archived": True}}
+                payload["sessionInfo"]["archived"] = True
             if self.queue:
                 sk = params["sessionKey"].lower()
                 items = [
@@ -415,6 +425,30 @@ class FakeOpenClawServer:
         else:
             row.update({k: v for k, v in params.items() if k != "key"})
         await ws.send(self._res(rid, {"ok": True, "key": params["key"]}))
+
+    async def _delete(self, ws, rid, params):
+        """`sessions.delete`, solo con la forma que manda el gateway (2026.12.22)."""
+        self.deletes.append(params)
+        assert set(params) == {"key", "purge", "expectedSessionId"} and params["purge"] is True, params
+        key, mode = params["key"].lower(), self.delete_mode
+        if mode == "hang":
+            return
+        row = self.sessions.get(key)
+        code, details = mode, {}
+        if mode == "changed" or self.changed_once or (
+            row is not None and row["sessionId"] != params["expectedSessionId"]
+        ):
+            self.changed_once = False
+            code, details = "INVALID_REQUEST", {"reason": "session-changed"}
+        if code not in (None, "weird", "hang-after"):
+            error = {"code": code, "message": "no", "details": details}
+            await ws.send(json.dumps({"type": "res", "id": rid, "ok": False, "error": error}))
+            return
+        self.sessions.pop(key, None)
+        if mode == "hang-after":
+            return
+        status = "pending" if mode == "weird" else "already-absent" if row is None else "purged"
+        await ws.send(self._res(rid, {"ok": True, "deleted": row is not None, "purgeStatus": status}))
 
     async def push(self, sk, text, end=True, progress=False):
         """Turno push: lo inicia OpenClaw, sin `chat.send`. Emite en las conexiones abiertas."""
@@ -588,6 +622,8 @@ class FakeOpenClawServer:
                     await self._title_prepare(ws, rid, params)
                 elif method == "sessions.patch":
                     await self._patch(ws, rid, params)
+                elif method == "sessions.delete":
+                    await self._delete(ws, rid, params)
                 elif method == "chat.abort":
                     self.calls.append((method, params["sessionKey"]))
                     self.aborts.append(params)

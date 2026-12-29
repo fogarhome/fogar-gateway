@@ -113,6 +113,7 @@ _CHANGE = ACTIONS["self.password.set"]
 # Nombres estables: una app los busca para saber si puede ofrecerlo.
 FEATURES = (
     "conversation_archive",
+    "conversation_delete",
     "own_password",
 )
 

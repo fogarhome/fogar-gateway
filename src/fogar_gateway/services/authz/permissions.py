@@ -53,7 +53,7 @@ PERMISSIONS: Final = (
        "announce.say home.devices.read", "house.view"),
     _p("chat", _CHAT, "Hablar con Fogar", "Con los agentes que tenga cada persona",
        "conversations.read conversations.write conversations.stream conversations.groups.read "
-       "conversations.groups.create conversations.group.set events.read speech.dictation "
+       "conversations.groups.create conversations.group.set conversations.delete events.read speech.dictation "
        "openai.models.read openai.chat.write links.preview approvals.read approvals.resolve "
        "self.vocabulary.read self.vocabulary.write tools.call.read tools.call.operate "
        "automations.read automations.write notices.read notices.write"),
@@ -62,6 +62,8 @@ PERMISSIONS: Final = (
        "approvals.resolve.sensitive tools.call.sensitive", "chat"),
     _p("chat.groups", _CHAT, "Renombrar y borrar grupos", "Afecta a las conversaciones de todos",
        "conversations.groups.rename conversations.groups.delete", "chat"),
+    _p("chat.delete", _CHAT, "Eliminar conversaciones de la casa", "Para todos y sin vuelta atrás",
+       "conversations.home.delete", "chat"),
     _p("people", _PEOPLE, "Añadir y cambiar personas", "Nunca a quien pueda más que quien lo hace",
        "home.users.list home.users.create home.users.update home.users.password.set "
        "home.users.agent.models home.users.agent.retry "
