@@ -56,7 +56,7 @@ class _StreamRuns:
         self._tasks: dict[str, asyncio.Task] = {}
         self._last: dict[str, asyncio.Task] = {}
 
-    async def send(self, text: str, session_key: str, *, queue_mode=None) -> str:
+    async def send(self, text: str, session_key: str, *, queue_mode=None, attachments=()) -> str:
         run_id = f"stream-run-{next(_RUNS)}"
         previous = self._last.get(session_key)
         task = asyncio.create_task(self._run(text, session_key, run_id, previous), name="fake_run")

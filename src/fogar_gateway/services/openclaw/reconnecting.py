@@ -2,9 +2,10 @@ import asyncio
 import logging
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 
+from fogar_gateway.services.attachments import Attachment
 from fogar_gateway.services.openclaw.client import (
     ORCHESTRATOR_ERROR,
     ORCHESTRATOR_UNAVAILABLE_ERROR,
@@ -150,7 +151,10 @@ class ReconnectingOpenClawClient:
             return False
         return await self._client.ping()
 
-    async def send(self, text: str, session_key: str, *, queue_mode: str | None = None) -> str:
+    async def send(
+        self, text: str, session_key: str, *, queue_mode: str | None = None,
+        attachments: Sequence[Attachment] = (),
+    ) -> str:
         """`OpenClawClient.send`; sin conexión, `orchestrator_unavailable`. Raises
         OrchestratorError (a stable code), never anything else."""
         if self.state != ConnectionState.CONNECTED:
@@ -159,7 +163,9 @@ class ReconnectingOpenClawClient:
             raise OrchestratorError(ORCHESTRATOR_UNAVAILABLE_ERROR)
         try:
             with self._write(session_key):
-                return await self._client.send(text, session_key, queue_mode=queue_mode)
+                return await self._client.send(
+                    text, session_key, queue_mode=queue_mode, attachments=attachments
+                )
         except OrchestratorError:
             raise
         except Exception as e:  # noqa: BLE001 — frontera: el envío cede orchestrator_error
@@ -198,6 +204,12 @@ class ReconnectingOpenClawClient:
             raise
         except OrchestratorError as e:
             raise OrchestratorRequestError(str(e), sent=False) from None
+
+    async def media(self, source: str, session_key: str, message_id: str) -> bytes | None:
+        """`OpenClawClient.media`; sin conexión, `orchestrator_unavailable`."""
+        if self.state != ConnectionState.CONNECTED:
+            raise OrchestratorRequestError(ORCHESTRATOR_UNAVAILABLE_ERROR)
+        return await self._client.media(source, session_key, message_id)
 
     def status(self) -> ServiceStatus:
         return self._health.status()

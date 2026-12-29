@@ -2271,8 +2271,39 @@ session it has no answer, so it would say nothing of a new agent.
   safety net, a send refused with that `details.code` is sent once more (`_send_restoring`); the two
   refusals without it, and a run that fails after its ack, are not retried.
 
+## Files in a message (2026-12-28, server 2026.12.22)
+
+Seen live with a fake model behind `clawd` and the embedded engine.
+
+- **Sending:** `chat.send` takes `attachments: [{type?, mimeType, fileName, content: <base64>}]`. A misspelled
+  field is dropped **without an error**. `message: ""` works if there is an attachment. An
+  `INVALID_REQUEST` about one carries the **file name** in its message: never log or relay it.
+- **Size:** `hello.policy.maxPayload` is 26 214 400. A larger frame closes the WebSocket (1009), shared by
+  every conversation, so the gateway measures the frame before sending it.
+- **Reading back:** the user row of `chat.history` has the clean text and `__openclaw.media:
+  [{url: "media://inbound/…", contentType, kind, fileName, sizeBytes, width, height}]`, in the order they
+  were sent. `fileName` comes back **unsanitised**. `idempotencyKey: "<runId>:user"`, at the top and in
+  `__openclaw`, links the send to its row. `session.message` carries the same.
+- **While it waits:** `pendingInputs.items[]` is `{id, runId, acceptedAt, state, message}`, whose message has the
+  same `media`, `__openclaw.id` `"pending:<id>"` and **no** `idempotencyKey`: match it by `runId`.
+- **Download:** `GET http(s)://<openclaw>/__openclaw__/assistant-media?source=…&sessionKey=…&messageId=…` with the
+  shared token as Bearer. It does **not** check the session: whoever holds the token reads any file, so
+  the gateway authorizes and only passes a `source` it has just read from that conversation's history.
+- **What the model gets:** `clawd` loses images over 256 KiB **without a word**; OpenClaw recompresses (and may
+  grow) those over 1200 px on their longer side; HEIC is lost; a scanned PDF may be too; docx cannot be
+  read. Hence the gateway's limits.
+- **PDF needs the bundled plugin `document-extract`.** With a `plugins.allow` that does not list it, the
+  PDF is accepted, stored and downloadable, but the model gets nothing of it and the turn ends `done`
+  **without a word** (seen on `clawd` and the embedded engine); with it, its text arrives. txt, csv and
+  json arrive either way.
+- **Steer:** a message with only an image, absorbed into a running turn (embedded engine), keeps its
+  `media` and `idempotencyKey` in the history, next to `steerTargetRunId`, and its image reaches the model.
+- `sessions.list` derives no title from a first message without text.
+
 ## Change log of this file
 
+- **2026-12-28**: "Files in a message": sending, history, `pendingInputs`, download and what is lost on the
+  way to the model, on 2026.12.22.
 - **2026-12-28**: "Archived and deleted sessions": purging in detail (absent, wrong id, scope, running and
   queued runs, what stays on disk), on 2026.12.22.
 - **2026-12-28**: "First message of a new session": a `sessions.patch` between the ack and the run's start

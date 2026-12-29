@@ -107,6 +107,7 @@ def _by(turn: ChannelTurn, client_id: str) -> dict | None:
 
 def message_payload(message: ChannelMessage, client_id: str) -> dict:
     """El `message` del WebSocket (2b), con `from.self` relativo a `client_id`."""
+    files = {"attachments": list(message.attachments)} if message.attachments else {}
     return {
         "type": "message",
         "id": message.id,
@@ -119,6 +120,7 @@ def message_payload(message: ChannelMessage, client_id: str) -> dict:
             "self": message.by_client_id == client_id,
         },
         "state": message.state,
+        **files,
     }
 
 

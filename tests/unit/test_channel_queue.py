@@ -13,16 +13,20 @@ the pending messages; one turn_end per turn_start on every socket.
 """
 
 import asyncio
+import gc
 import json
+import weakref
 
 import pytest
 
 from fogar_gateway.models.schemas import Client
+from fogar_gateway.services.attachments import Attachment
 from fogar_gateway.services.channel import ChannelHub, RunOrigin
 from fogar_gateway.services.conversations import ConversationIndex, SessionConversation
 from fogar_gateway.services.openclaw.client import OpenClawClient
 from fogar_gateway.services.openclaw.dispatcher import FrameDispatcher
 from fogar_gateway.services.openclaw.registry import ClientRegistry, TurnRegistry
+from fogar_gateway.services.orchestration import OrchestratorError
 from tests.fakes.bridge import keyed_conversation, sent, wait_until
 from tests.fakes.openclaw import FakeOpenClawServer, SendOnlyOpenClawWS
 
@@ -206,6 +210,32 @@ async def test_a_send_refused_because_the_session_changed_goes_out_once_more(ses
     failed = ["orchestrator_error"] if refusals == 2 else []
     assert [e["message"] for e in tv_ws.of("error")] == failed
     assert [text for _, text, _, _ in messages(tv_ws)] == ([] if failed else ["hola"])
+
+
+async def test_files_go_with_the_retry_and_only_their_data_stays_after_the_ack():
+    class Changed(_Orchestrator):
+        def __init__(self):
+            super().__init__()
+            self.tries = []
+
+        async def send(self, text, session_key, *, queue_mode=None, attachments=()):
+            self.tries.append([a.content for a in attachments])
+            if len(self.tries) == 1:
+                raise OrchestratorError("orchestrator_error", "SESSION_MUTATION_AUTHORIZATION_CHANGED")
+            return "r1"
+
+    orchestrator = Changed()
+    hub, channel, subscriber, _ = _channel(orchestrator)
+    meta = {"index": 0, "name": "a.pdf", "mime": "application/pdf", "size": 3}
+    file = Attachment(dict(meta), "QUJD")
+    alive = weakref.ref(file)
+    info = await channel.send_user_message(subscriber, "", attachments=[file])
+    assert orchestrator.tries == [["QUJD"], ["QUJD"]]
+    assert info.attachments == (meta,) and "a.pdf" not in repr(info)
+    del file
+    gc.collect()
+    assert alive() is None
+    await hub.aclose(1.0)
 
 
 async def test_the_title_waits_for_the_run_to_start():
@@ -628,7 +658,7 @@ class _Orchestrator:
         self.sent = 0
         self.aborted: list[str] = []
 
-    async def send(self, text, session_key, *, queue_mode=None):
+    async def send(self, text, session_key, *, queue_mode=None, attachments=()):
         await self.ack.wait()
         self.sent += 1
         return f"r{self.sent}"

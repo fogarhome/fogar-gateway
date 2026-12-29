@@ -169,7 +169,7 @@ Regla: **el cliente dice qué es** (tipo y formatos) **y el administrador decide
 | `400 {"detail": "invalid or expired code"}` | Código desconocido, caducado, ya usado o mal escrito (siempre el mismo mensaje). Deja corregirlo |
 | `403 {"detail": "beyond_you"}` | El `installation_id` es de un aparato que quien abrió el código no puede tocar. No cuenta como intento y el código sigue abierto: que lo abra otro administrador |
 | `422` | `code` no es un texto de hasta 32 caracteres (mándalo como texto, no como número), o `name` (1–200 caracteres), `client_type` u `output_mode` no válidos: es un fallo de tu cliente, no del usuario. No cuenta como intento |
-| `413 {"detail": "request body too large"}` | El cuerpo pasa de 1 MiB (todas las peticiones HTTP del gateway tienen ese tope). Fallo de tu cliente; no cuenta como intento |
+| `413 {"detail": "request body too large"}` | El cuerpo pasa de 1 MiB (el tope de todas las peticiones HTTP del gateway, menos un mensaje con archivos, §16). Fallo de tu cliente; no cuenta como intento |
 | `5xx` o sin respuesta | Si el gateway falló al crear el cliente, el código sigue abierto: reintenta con el mismo código. Si se cortó la conexión después del `201`, el código ya está gastado y la clave perdida: pide otro código |
 
 Después abre la sesión normal (§1) con ese `token`.
@@ -227,6 +227,7 @@ Content-Type: application/json
 
 | Nombre | Qué puedes usar |
 |---|---|
+| `attachments` | Archivos en `POST /conversations/{id}/messages`, y verlos después (§16, «Archivos en un mensaje»). Los topes vienen al lado, en `attachment_limits` |
 | `conversation_archive` | `PUT` y `DELETE /conversations/{id}/archive`, `?archived=true` y los eventos `conversation_archived`/`conversation_unarchived` (§14, «Archivar conversaciones») |
 | `conversation_delete` | `DELETE /conversations/{id}`, el permiso `chat.delete` y el evento `conversation_deleted` (§14, «Eliminar conversaciones») |
 | `own_password` | `PUT /auth/me/password` |
@@ -601,7 +602,8 @@ Cada mensaje de usuario que OpenClaw acepta en la conversación llega a **todas*
 |-------|-------------|
 | `id` | Id del mensaje (el del run de OpenClaw). Es el `message_id` de `withdraw` (§4) |
 | `conversation` | La conversación del mensaje (§14) |
-| `text` | Lo que se envió (tal cual llegó, tras quitar surrogates sueltos). Texto del usuario: no lo registres |
+| `text` | Lo que se envió (tal cual llegó, tras quitar surrogates sueltos). `""` si el mensaje solo lleva archivos. Texto del usuario: no lo registres |
+| `attachments` | Solo si lleva archivos: `[{index, name, mime, size, width?, height?}]` (§16, «Archivos en un mensaje») |
 | `from` | De dónde vino: `source` (`"device"` hoy; puede crecer, trata otro valor como un origen genérico), `device_id`, `name` y `self` (si lo envió este mismo aparato) |
 | `state` | `pending` (espera su turno en la cola de OpenClaw), `delivered` (le llegó al agente: empieza su turno, o se lo incorporó al turno en curso) o `withdrawn` (quitado con `withdraw`, o parado antes de empezar) |
 
@@ -947,6 +949,7 @@ El `message` de un `TURN_ERROR` es siempre uno de estos códigos fijos, nunca el
 | `message` | Cuándo |
 |---|---|
 | `orchestrator_unavailable` | El orquestador (OpenClaw) no está conectado o está reconectando al empezar el turno |
+| `message_too_large` | El mensaje, con sus archivos, no cabe en lo que OpenClaw acepta de una vez; no se envió. Por HTTP es un `413` |
 | `orchestrator_send_failed` | El gateway no pudo escribir la petición del turno al orquestador (conexión rota) |
 | `orchestrator_error` | OpenClaw rechazó el turno (`res` con `ok:false`), el agente falló después de aceptarlo sin una causa de las de abajo, o falló algo interno en el camino hacia él |
 | `orchestrator_auth_failed` | El agente falló porque OpenClaw no pudo autenticarse con el proveedor del modelo (clave caducada, inválida o sin permiso). Lo arregla quien administra OpenClaw, no reintentar |
@@ -1422,12 +1425,67 @@ data: {"type":"turn_start","turn_id":"9f3c…","conversation":"c1","origin":"use
 
 | Petición | Respuesta |
 |---|---|
-| `POST /conversations/{id}/messages {"text", "interrupt"?, "dictation_id"?, "speaker_role"?}` | `202 {"message_id"}` en cuanto OpenClaw lo acepta (el `id` de su `message`). `interrupt: true` es «enviar ahora» (§4). `speaker_role`: quién habla en el aparato, como en el `send` (§4); si no es texto, `422` de validación (`null` = sin campo). Texto vacío (`""`) → `422` de validación (lista `detail` de FastAPI); solo espacios → `422 empty_message`; agente no permitido → `403 agent_not_permitted`; OpenClaw lo rechaza → `502` con su código (§9); si un `/v1` ocupa la conversación más de `TURN_TIMEOUT_S` → `503 turn_timeout` |
+| `POST /conversations/{id}/messages {"text"?, "attachments"?, "interrupt"?, "speak"?, "dictation_id"?, "speaker_role"?}` | `202 {"message_id"}` en cuanto OpenClaw lo acepta (el `id` de su `message`). `interrupt: true` es «enviar ahora» (§4). `speaker_role`: quién habla en el aparato, como en el `send` (§4); si no es texto, `422` de validación (`null` = sin campo). Sin texto (falta, vacío o solo espacios) y sin archivos → `422 empty_message` (antes, `""` daba el `422` de validación); con archivos, abajo; agente no permitido → `403 agent_not_permitted`; OpenClaw lo rechaza → `502` con su código (§9); si un `/v1` ocupa la conversación más de `TURN_TIMEOUT_S` → `503 turn_timeout` |
 | `POST /conversations {"agent"?, "message"?, "speaker_role"?}` | `201`, la conversación y, con `message`, su `message_id` (`speaker_role`, el de ese mensaje, §4) |
 | `DELETE /conversations/{id}/messages/{message_id}` | `204`; `404 not_pending` si ya no está pendiente (§4, «Quitar») |
 | `POST /conversations/{id}/cancel {"turn_id"?}` | `200 {"cancelled": bool}`: para el turno en curso para todos o, sin turno, el siguiente mensaje que aún no empezó (como `cancel`, §4). Con `turn_id` (el de `/events` y de `GET /conversations/{id}`, no el `t-{n}` del WebSocket) solo para **ese** turno: si ya no es el abierto (acabó, o hay otro), no para nada, tampoco el siguiente pendiente, y responde `200 {"cancelled": false}`. Úsalo para «enviar ahora» un pendiente: si su turno de delante acaba justo antes de que llegue la petición, sin `turn_id` pararías el propio mensaje. Sin cuerpo, como siempre |
 
 El mensaje, su estado (`pending`, `delivered`, `withdrawn`) y el turno que lo responde llegan por `/events`, reconocibles por ese `message_id`.
+
+### Archivos en un mensaje
+
+Solo si `features` de `GET /auth/me` trae `attachments` (§1): un gateway anterior rechaza el campo con `422`. Solo por HTTP: ni `send` de `/ws/stream` ni `/v1` los llevan.
+
+```json
+{"text": "¿Qué pone aquí?", "attachments": [{"name": "nota.jpg", "mime": "image/jpeg", "data": "<base64>"}]}
+```
+
+`data` es base64 normal, sin saltos de línea ni prefijo `data:`. `text` puede faltar o ir vacío si hay al menos un archivo.
+
+**Qué se admite.** El gateway mira el contenido, no el `mime` que dices:
+
+| Tipo | Tope (`attachment_limits`) |
+|---|---|
+| JPEG, PNG, WebP | 250 000 bytes (`image_bytes`) **y** 1200 px de lado mayor (`image_side`) |
+| PDF | 5 MiB (`pdf_bytes`) |
+| Texto UTF-8 con nombre `.txt`, `.md`, `.csv` o `.json` | 256 KiB (`text_bytes`) |
+| Todos juntos | 4 archivos (`count`), 6 MiB (`total_bytes`), ya decodificados |
+
+Lee los topes de `attachment_limits`, junto a `features`, en vez de escribirlos en tu app.
+
+**Qué tiene que hacer tu app antes de enviar:**
+
+- **Reduce siempre las fotos** a 1200 px de lado mayor y guárdalas en JPEG bajando la calidad hasta que bajen de 250 000 bytes. No es capricho: por encima, el modelo puede no recibir la imagen **sin que nadie avise**.
+- **Convierte HEIC a JPEG** (las fotos del iPhone) y aplica la orientación a los píxeles.
+- **Un PDF se lee por su texto.** Uno escaneado (fotos de páginas) puede no verse: ofrece mandar las páginas como imágenes. Depende además de un plugin de OpenClaw (`document-extract`): si quien lo administra no lo permite, el agente no ve el PDF y nadie avisa.
+- **Word, Excel y demás no se admiten:** que la persona los exporte a PDF.
+
+**Errores.** No se envía nada, y nunca repiten el nombre ni el contenido. `index` es la posición del archivo en tu lista:
+
+| Respuesta | Qué significa |
+|---|---|
+| `413 {"detail": {"code": "attachment_too_large", "limit": "image_side", "max": 1200, "index": 0}}` | Pasa de un tope; `limit` es su nombre en `attachment_limits`. `count` y `total_bytes` son de todos: sin `index` |
+| `422 {"detail": {"code": "unsupported_attachment", "index": 0}}` | No es de un tipo admitido, o su cabecera está rota |
+| `422 {"detail": {"code": "invalid_attachment", "index": 0}}` | Base64 mal formado o archivo vacío |
+| `413 {"detail": "request body too large"}` | El cuerpo entero pasa de 9 MiB, o `text` de 1 MiB. Aquí `detail` es un texto, no un objeto: también lo recibes en lugar de `total_bytes` si te pasas por mucho |
+| `413 {"detail": "message_too_large"}` | No cabe en lo que OpenClaw acepta de una vez |
+| `408 {"detail": "body_timeout"}` | El cuerpo tardó más de 120 s en llegar |
+| `429 {"detail": "too_many_transfers"}` + `Retry-After` | Ya tienes 2 subidas (o 2 descargas) en marcha, contando todos tus aparatos. Reintenta pasados esos segundos |
+| `503 {"detail": "transfers_busy"}` + `Retry-After` | El gateway ya tiene ocupados todos sus huecos de subida (4) o de descarga (8). Reintenta igual |
+
+Antes de un `429` o un `503` el gateway espera hasta 10 s a que quede un hueco. Solo cuentan las subidas de más de 1 MiB: un mensaje de texto, o con una foto reducida, nunca espera por ellas. Y si retiran tu aparato o pierdes el permiso mientras subes, el mensaje no se envía (`401`, `403` o `404`, como siempre).
+
+**Cómo se ven después.** El `message` (por `/ws/stream`, `/events` y en `pending` de `GET /conversations/{id}`) y el mensaje de la persona en el historial traen `attachments`; en vivo, el campo solo está si hay archivos, y en el historial es `null` sin ellos:
+
+```json
+{"id": "m1", "role": "user", "text": "", "attachments": [{"index": 0, "name": "nota.jpg", "mime": "image/jpeg", "size": 202312, "width": 1000, "height": 750}]}
+```
+
+`text` puede ser `""`: **no pintes una burbuja vacía**. `name` admite hasta 1024 caracteres al enviar y llega limpio (sin rutas ni caracteres de control, 100 caracteres como mucho) y puede no ser el que enviaste; un archivo que entró por otra vía puede traer `mime` `application/octet-stream` y `size` 0.
+
+**Verlos: `GET /conversations/{id}/messages/{message_id}/attachments/{index}`** (`conversations:read`), con el `Bearer` de siempre (un `<img src>` no lo manda: pide los bytes y píntalos tú). `message_id` es el `id` del historial o el que te dio el `POST`, también mientras el mensaje espera su turno. Devuelve los bytes. Las imágenes van `inline`; lo demás, como descarga. `404 attachment_not_found` si no existe, si OpenClaw ya lo limpió o si el mensaje no está entre los últimos 1000; `503 orchestrator_unavailable` / `orchestrator_disconnected` con OpenClaw caído y `502 orchestrator_error` si lo rechaza o si el archivo pasa de 6 MiB (solo si entró por otra vía). Baja como mucho 2 a la vez: `429` y `503 transfers_busy`, como al enviar. Guarda una copia en tu app si quieres enseñarlos siempre: OpenClaw no promete conservarlos.
+
+**Eliminar no borra los archivos.** Viven en OpenClaw, no en el gateway: quitar un mensaje o eliminar una conversación no garantiza que se borren de su disco.
 
 ### Voz sin el WebSocket de conversación (5.0)
 
@@ -1997,7 +2055,7 @@ En el registro (abajo) cada llamada acaba con `ok` o uno de estos códigos; solo
 | `args` de una llamada; resultado | 64 KiB cada uno |
 | Llamadas en vuelo por aparato | 8 |
 | Gracia de reconexión; espera de una llamada en ella | 5 s; 3 s |
-| Cuerpo de cualquier petición HTTP | 1 MiB (`413`) |
+| Cuerpo de cualquier petición HTTP | 1 MiB (`413`); un mensaje con archivos, 9 MiB (§16) |
 
 ### Registro y estado
 

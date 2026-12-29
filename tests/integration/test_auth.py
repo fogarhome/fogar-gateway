@@ -10,6 +10,7 @@ from starlette.testclient import TestClient
 
 from fogar_gateway.db.models import AuditEventRecord, ClientRecord, MembershipRecord, UserRecord
 from fogar_gateway.main import app
+from fogar_gateway.services.attachments import LIMITS
 from fogar_gateway.services.auth import hash_key, hash_password
 from tests.integration.conftest import _configure_app_mocks
 
@@ -505,5 +506,6 @@ def test_a_reset_by_an_admin_meanwhile_wins(http, db_engine, users, monkeypatch)
 def test_me_lists_what_this_gateway_supports(http):
     me = _bearer(_login(http).json()["token"])
     features = http.get("/auth/me", headers=me).json()["features"]
-    assert "own_password" in features and features == sorted(set(features))
+    assert {"attachments", "own_password"} <= set(features) and features == sorted(set(features))
+    assert http.get("/auth/me", headers=me).json()["attachment_limits"] == LIMITS
     assert http.patch("/auth/me", json={}, headers=me).json()["features"] == features

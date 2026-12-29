@@ -54,7 +54,7 @@ class _Orchestrator:
         self.reads: list[tuple[str, dict]] = []
         self.connected = True  # False: `abort_run` no sale (como ReconnectingOpenClawClient)
 
-    async def send(self, text, session_key, *, queue_mode=None):
+    async def send(self, text, session_key, *, queue_mode=None, attachments=()):
         await self.ack.wait()
         self.sent += 1
         return f"r{self.sent}"

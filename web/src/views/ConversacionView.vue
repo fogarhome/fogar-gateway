@@ -148,6 +148,7 @@ const pasados = computed(() =>
         quien: historyAuthor(m.role, conv.value, session.user?.id),
         propio: m.role === 'user',
         texto: m.text,
+        adjuntos: m.attachments?.length,
         hora: m.timestamp ? formatClock(m.timestamp, ahora.value) : null,
         pila: pasos.length ? { rows: pasos, modo: 'history' as const } : null,
       },

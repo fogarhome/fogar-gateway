@@ -1,4 +1,5 @@
 import { NOT_IN_OPENCLAW, ownText, TOOL_PROGRESS, TURN_PROGRESS, turnErrorText } from './labels'
+import type { Attachment } from '@/api/types'
 import type { Approval } from './approvals'
 import { reconnectClass, type Reconnect } from './closeCodes'
 import { applyStep, approvalRow, endAnnouncement, stepPhrase, type StackRow } from './toolStack'
@@ -31,6 +32,7 @@ export type ServerMessage =
       text: string
       from: { source: string; device_id: string; name: string; self: boolean }
       state: MessageState
+      attachments?: Attachment[]
     }
   | { type: string; [key: string]: unknown }
 
@@ -67,6 +69,7 @@ export interface ChatLine {
   messageId?: string
   messageState?: MessageState
   from?: { name: string; self: boolean }
+  attachments?: Attachment[]
 }
 
 export interface TurnProgress {
@@ -153,6 +156,7 @@ export class ChatLog {
           messageId: m.id,
           messageState: m.state,
           from: { name: m.from?.name ?? '', self: m.from?.self ?? false },
+          ...(m.attachments ? { attachments: m.attachments } : {}),
         })
         return true
       }

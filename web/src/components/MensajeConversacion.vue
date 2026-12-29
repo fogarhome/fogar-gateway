@@ -19,6 +19,8 @@ const props = defineProps<{
   quien: string
   propio: boolean
   texto: string
+  /** Cuántos archivos lleva el mensaje de una persona. */
+  adjuntos?: number
   hora?: string | null
   /** Fogar habló sin que le preguntaran (push). */
   push?: boolean
@@ -86,7 +88,8 @@ const guardarFoco = (el: Element) => el.contains(document.activeElement) && arti
          stack, its line says it. -->
     <p v-else-if="escribiendo && !propio && !pila" class="trabajando" aria-hidden="true">{{ progreso || 'Pensando…' }}</p>
     <p v-else-if="texto || (escribiendo && !pila)" class="texto" :class="{ escribiendo }">{{ texto }}</p>
-    <p v-else-if="!aviso && !escribiendo" class="texto fg-tenue">(sin texto)</p>
+    <p v-else-if="!aviso && !escribiendo && !adjuntos" class="texto fg-tenue">(sin texto)</p>
+    <p v-if="adjuntos" class="adjuntos fg-meta">{{ adjuntos === 1 ? 'Archivo adjunto' : `${adjuntos} archivos adjuntos` }}</p>
     <p v-if="escribiendo && progreso && texto && !pila" class="progreso fg-meta" aria-hidden="true">{{ progreso }}</p>
     <!-- Sin región viva propia: el progreso lo anuncia ConversacionView en una sola, fuera de `.vivos`
          (regiones anidadas se anuncian dos veces). -->
@@ -330,6 +333,9 @@ p.escribiendo::after,
     background: none !important;
     -webkit-text-fill-color: currentColor !important;
   }
+}
+.adjuntos {
+  margin: 0;
 }
 .aviso {
   margin: 0;

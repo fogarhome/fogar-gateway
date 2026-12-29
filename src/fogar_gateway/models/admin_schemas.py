@@ -503,12 +503,24 @@ class ConversationCreate(BaseModel):
     speaker_role: StrictStr | None = None
 
 
-class MessageCreate(BaseModel):
-    """`POST /conversations/{id}/messages` (5.0, #412): `interrupt` es «enviar ahora»."""
+class AttachmentIn(BaseModel):
+    """A file of a message; what it really is and its limits: `services/attachments.py`."""
 
     model_config = ConfigDict(extra="forbid")
 
-    text: Annotated[str, StringConstraints(min_length=1)]
+    name: Annotated[str, StringConstraints(max_length=1024)]
+    mime: str
+    data: str = Field(repr=False)  # base64
+
+
+class MessageCreate(BaseModel):
+    """`POST /conversations/{id}/messages` (5.0, #412): `interrupt` es «enviar ahora». `text` may be
+    missing or blank only with `attachments` (the route answers `empty_message` otherwise)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = ""
+    attachments: list[AttachmentIn] = []
     interrupt: bool = False
     # 5c: voz para el turno que lo responde, solo para este aparato y por su /events.
     speak: bool = False
@@ -584,6 +596,7 @@ class ConversationMessage(BaseModel):
     text: str
     timestamp: datetime | None
     steps: list[HistoryStep] | None = None  # solo las respuestas del asistente; sin él se perdían
+    attachments: list[dict] | None = None  # only a user message with files: {index, name, mime, size, …}
 
 
 class ConversationMessages(BaseModel):

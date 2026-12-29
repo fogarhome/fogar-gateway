@@ -8,6 +8,7 @@ interface Props {
   quien: string
   propio: boolean
   texto: string
+  adjuntos?: number
   escribiendo?: boolean
   progreso?: string | null
   aviso?: string | null
@@ -35,6 +36,16 @@ describe('MensajeConversacion: Markdown', () => {
     expect(el.querySelector('pre code')?.textContent).toBe('<b>x</b>')
     expect(el.querySelector('img, b')).toBeNull()
     expect(el.textContent).toContain('<img src=x onerror=alert(1)>')
+  })
+
+  it('un mensaje con archivos lo dice, también sin texto (nunca una burbuja vacía)', () => {
+    const { el, state } = mount({ propio: true, adjuntos: 1 })
+    expect([...el.querySelectorAll('p')].slice(1).map((p) => p.textContent)).toEqual(['Archivo adjunto'])
+    state.texto = 'mira'
+    state.adjuntos = 3
+    return nextTick().then(() =>
+      expect([...el.querySelectorAll('p')].slice(1).map((p) => p.textContent)).toEqual(['mira', '3 archivos adjuntos']),
+    )
   })
 
   it('lo de la persona sale tal cual', () => {

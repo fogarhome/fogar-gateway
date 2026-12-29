@@ -1,3 +1,6 @@
+from collections.abc import Sequence
+
+from fogar_gateway.services.attachments import Attachment
 from fogar_gateway.services.openclaw.models import ADMIN_SCOPE
 
 
@@ -69,16 +72,19 @@ def chat_send(
     idempotency_key: str,
     *,
     queue_mode: str | None = None,
+    attachments: Sequence[Attachment] = (),
 ) -> dict:
     """`queue_mode` (`queueMode`, `ChatSendParamsSchema`) only when given (no caller passes it
     today). `followup` worked on its first live try (2026-11-25, docs/openclaw-protocol.md)."""
-    params = {
+    params: dict = {
         "sessionKey": session_key,
         "message": message,
         "idempotencyKey": idempotency_key,
     }
     if queue_mode is not None:
         params["queueMode"] = queue_mode
+    if attachments:
+        params["attachments"] = [a.frame() for a in attachments]
     return _req("chat.send", req_id, params)
 
 

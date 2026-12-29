@@ -1186,7 +1186,7 @@ class TurnController:
         a los logs ni al tracker."""
         if self.client_gone:
             return
-        payload = {
+        payload: dict[str, Any] = {
             "type": "message",
             "id": message.id,
             "conversation": message.conversation_id,
@@ -1199,6 +1199,8 @@ class TurnController:
             },
             "state": message.state,
         }
+        if message.attachments:
+            payload["attachments"] = list(message.attachments)
         try:
             await self._sender.send_json(payload)
         except Exception as e:  # noqa: BLE001 — frontera: envío a un cliente que puede haberse ido

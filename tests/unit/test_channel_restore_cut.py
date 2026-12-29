@@ -20,7 +20,7 @@ class _ArchivedOpenClaw:
         self.in_patch = asyncio.Event()
         self.aborted: list[str] = []
 
-    async def send(self, text, session_key, *, queue_mode=None):
+    async def send(self, text, session_key, *, queue_mode=None, attachments=()):
         self.sends.append(text)
         if len(self.sends) == 1:
             raise OrchestratorError(ORCHESTRATOR_ERROR)
