@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.41.0](https://github.com/fogarhome/fogar-gateway/compare/v5.40.0...v5.41.0) (2026-12-29)
+
+### Features
+
+* **chats:** eliminar conversaciones ([#656](https://github.com/fogarhome/fogar-gateway/issues/656)) ([495ac0d](https://github.com/fogarhome/fogar-gateway/commit/495ac0dc74c4f1be4c482c26714581837d7e4646))
+
 ## [5.40.0](https://github.com/fogarhome/fogar-gateway/compare/v5.39.0...v5.40.0) (2026-12-29)
 
 ### Features
