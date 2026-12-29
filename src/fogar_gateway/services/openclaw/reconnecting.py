@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from collections.abc import Callable
 
 from fogar_gateway.services.openclaw.client import (
@@ -23,6 +24,11 @@ from fogar_gateway.services.teardown import Teardown
 
 logger = logging.getLogger(__name__)
 
+# A device waiting for OpenClaw (a session's health check, a chat send) cuts the reconnect
+# backoff short at most this often (CI2: without it a device waited up to max_backoff with
+# OpenClaw already back). The public /ready never does.
+DEMAND_WAKE_S = 2.0
+
 
 def _log_task_failure(task: asyncio.Task) -> None:
     """Done-callback de las tareas de fondo (#221): su fallo se registra por tipo, también
@@ -40,7 +46,9 @@ class ReconnectingOpenClawClient:
     `max_backoff`) for as long as OpenClaw is down: there is no exhaustion, no circuit
     breaker and no second slow-retry layer. While it runs the state is RECONNECTING (the
     gateway really never stops retrying). An explicit `trigger_reconnect()` cuts the
-    current wait short and retries now; `close()` stops the loop for good.
+    current wait short and retries now; a device that needs OpenClaw (`ping(wake=True)`, a
+    `send()` with no connection) does the same at most once per `DEMAND_WAKE_S`, never during
+    the flap wait; `close()` stops the loop for good.
 
     Implements OrchestratorProtocol so FogarBridge needs no changes.
     Exposes gateway_info after successful connect.
@@ -67,6 +75,8 @@ class ReconnectingOpenClawClient:
         self.gateway_info: GatewayInfo | None = None
         self._reconnect_task: asyncio.Task | None = None
         self._wake = asyncio.Event()  # set by trigger_reconnect() or a direct connect(): ends the backoff wait
+        self._demand = asyncio.Event()  # set by _on_demand(): ends the backoff wait, not the flap wait
+        self._demand_at = -DEMAND_WAKE_S  # monotonic time of the last demand wake
         self._closed = False  # G-52: tras close() nada vuelve a lanzar la reconexión
         # Register disconnect callback so the inner client notifies us on unexpected drops.
         self._client.on_disconnect = self._handle_disconnect
@@ -102,9 +112,13 @@ class ReconnectingOpenClawClient:
             await td.cancel(self._reconnect_task, "reconexión", timeout=12.0)
             await td.step(self._client.close(), "cierre del cliente OpenClaw")
 
-    async def ping(self) -> bool:
+    async def ping(self, *, wake: bool = False) -> bool:
+        """`wake`: a device is waiting (a session's health check), so a reconnect loop sleeping
+        its backoff retries now (`_on_demand`). /ready, which is public, never passes it."""
         if self.state != ConnectionState.CONNECTED:
             self._ensure_loop()
+            if wake:
+                self._on_demand()
             return False
         return await self._client.ping()
 
@@ -113,6 +127,7 @@ class ReconnectingOpenClawClient:
         OrchestratorError (a stable code), never anything else."""
         if self.state != ConnectionState.CONNECTED:
             self._ensure_loop()
+            self._on_demand()
             raise OrchestratorError(ORCHESTRATOR_UNAVAILABLE_ERROR)
         try:
             return await self._client.send(text, session_key, queue_mode=queue_mode)
@@ -158,6 +173,15 @@ class ReconnectingOpenClawClient:
         self._wake.set()
         return True
 
+    def _on_demand(self) -> None:
+        """A device needs OpenClaw now: the loop's backoff wait ends (the attempt that asked
+        still fails as today). At most once per DEMAND_WAKE_S, so insisting devices add at
+        most one attempt per window."""
+        now = time.monotonic()
+        if now - self._demand_at >= DEMAND_WAKE_S:
+            self._demand_at = now
+            self._demand.set()
+
     def _ensure_loop(self) -> None:
         """Marks the service as reconnecting and starts the loop if it is not running (a
         live loop picks the new state up on its next attempt). No-op after close()."""
@@ -183,6 +207,7 @@ class ReconnectingOpenClawClient:
             max_duration=None,
             label=self._name,
             wake=self._wake,
+            demand=self._demand,
         )
         if reconnected:
             self._notify_connected()

@@ -17,7 +17,9 @@ export interface Planta {
 const SIN_PLANTA = 'Sin planta'
 const SIN_AREA = 'Sin área'
 
-const porNombre = (a: string, b: string) => a.localeCompare(b, 'es', { sensitivity: 'base' })
+// One shared collator: same order as localeCompare(b, 'es', { sensitivity: 'base' }) but without building
+// the locale data on every comparison, which was half the JS of each HA state event in the Casa view.
+export const porNombre = new Intl.Collator('es', { sensitivity: 'base' }).compare
 const nombreDe = (e: HaEntity) => e.name || e.entity_id
 
 /** Plantas por nivel y nombre, áreas y entidades por nombre; «Sin planta» y «Sin área» al final; sin ocultas ni vacíos. */
@@ -73,6 +75,15 @@ export function filtrar(plantas: Planta[], texto: string, dominio: string): Plan
     .map((p) => ({ ...p, areas: p.areas.map((a) => ({ ...a, entidades: a.entidades.filter(pasa) })).filter((a) => a.entidades.length) }))
     .filter((p) => p.areas.length)
 }
+
+/** Lo de una entidad que cambia lo que dicen `/home/ha/controls` y `/home/ha/policies` (su estado no).
+ * `area_id` y `device_id`: una regla de la casa por habitación o por aparato depende de dónde la pone HA. */
+export function firmaControl(e: HaEntity): string {
+  const a = e.attributes
+  return JSON.stringify([e.entity_id, e.device_class, e.exposed, e.hidden, e.platform, e.registry_id, e.area_id, e.device_id, a.supported_features, a.code_format, a.code_arm_required])
+}
+
+export const firmaControles = (entities: HaEntity[]): string => entities.map(firmaControl).join('\n')
 
 /** Aplica un evento `state` sin mutar. Una entidad que el snapshot no conoce lo deja igual (llegará en el siguiente). */
 export function aplicarEstado(snapshot: HaSnapshot, evento: HaStateEvent): HaSnapshot {

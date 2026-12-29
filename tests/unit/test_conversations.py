@@ -357,12 +357,110 @@ async def test_known_never_waits_and_refreshes_behind():
     cache._at -= 60  # caducada
     openclaw.rows = [{"key": "k", "derivedTitle": "Comida", "category": "Casa"}]
     assert cache.known(openclaw, "k") == cache.known(openclaw, "k") == ("Cena", "Casa")
-    listing = asyncio.create_task(cache.get(openclaw))  # la lista sí espera, a la misma lectura
+    assert await asyncio.wait_for(cache.get(openclaw), 1) == {"k": "Cena"}  # la lista tampoco espera
     await asyncio.sleep(0)
     openclaw.release.set()
-    assert await listing == {"k": "Comida"}
+    await cache._fetch
     assert openclaw.reads == 2
     assert cache.known(openclaw, "k") == ("Comida", "Casa")
+
+
+async def test_expired_titles_answer_at_once_and_refresh_behind():
+    """Only the TTL ran out: the list gets the last read now and one refresh starts behind."""
+    cache, openclaw = await _warm({"key": "k", "derivedTitle": "Cena", "category": "Casa"})
+    cache._at -= 60
+    openclaw.rows = [{"key": "k", "derivedTitle": "Comida", "category": "Voz"}]
+    assert await asyncio.wait_for(cache.get(openclaw), 1) == {"k": "Cena"}
+    assert cache.groups == {"k": "Casa"}
+    await asyncio.sleep(0)
+    assert openclaw.reads == 2
+    openclaw.release.set()
+    await cache._fetch
+    assert await cache.get(openclaw) == {"k": "Comida"} and cache.groups == {"k": "Voz"}
+    assert openclaw.reads == 2  # vigente otra vez
+
+
+async def test_concurrent_lists_with_expired_titles_share_one_refresh():
+    cache, openclaw = await _warm({"key": "k", "derivedTitle": "Cena"})
+    cache._at -= 60
+    lists = await asyncio.wait_for(asyncio.gather(*(cache.get(openclaw) for _ in range(5))), 1)
+    assert lists == [{"k": "Cena"}] * 5
+    await asyncio.sleep(0)
+    assert openclaw.reads == 2 and len(cache._reads) == 1
+    openclaw.release.set()
+    await cache.aclose()
+
+
+async def test_a_failed_refresh_keeps_the_expired_titles_and_is_remembered():
+    cache, openclaw = await _warm({"key": "k", "derivedTitle": "Cena", "category": "Casa"})
+    cache._at -= 60
+    openclaw.fail = True
+    openclaw.release.set()
+    assert await cache.get(openclaw) == {"k": "Cena"}
+    await cache._fetch
+    assert cache.failed
+    assert await cache.get(openclaw) == {"k": "Cena"} and cache.groups == {"k": "Casa"}
+    await asyncio.sleep(0)
+    assert openclaw.reads == 2  # TITLES_FAILURE_TTL_S: no new read yet
+    cache._failed_at -= 60
+    openclaw.fail = False
+    assert await cache.get(openclaw) == {"k": "Cena"}
+    await cache._fetch
+    assert openclaw.reads == 3 and not cache.failed
+
+
+async def test_after_a_short_drop_the_first_list_reads_again():
+    """The refresh in flight failed on the drop (<TITLES_FAILURE_TTL_S ago): after the reconnect
+    the list neither answers empty nor the old read, it waits for a fresh one."""
+    cache, openclaw = await _warm({"key": "k", "derivedTitle": "Cena", "category": "Casa"})
+    cache._at -= 60
+    openclaw.fail = True
+    openclaw.release.set()
+    assert await cache.get(openclaw) == {"k": "Cena"}
+    await cache._fetch
+    assert cache.failed
+    openclaw.fail = False
+    openclaw.rows = [{"key": "k", "derivedTitle": "Cena", "category": "Hogar"}]
+    cache.reconnected()
+    assert await cache.get(openclaw) == {"k": "Cena"} and cache.groups == {"k": "Hogar"}
+    assert openclaw.reads == 3 and not cache.failed
+
+
+async def test_a_refresh_behind_that_began_before_forget_is_not_served_after_it():
+    """`conversation_groups` lands while an expired list's refresh is still reading the old
+    state: the client's re-read waits for a new read and never gets the old one."""
+    cache, openclaw = await _warm({"key": "k", "derivedTitle": "Cena", "category": "Casa"})
+    cache._at -= 60
+    assert await cache.get(openclaw) == {"k": "Cena"}
+    await asyncio.sleep(0)
+    [stale] = cache._reads  # began with the old rows
+    openclaw.rows = [{"key": "k", "derivedTitle": "Cena", "category": "Hogar"}]
+    cache.forget()
+    reread = asyncio.create_task(cache.get(openclaw))
+    await asyncio.sleep(0.01)
+    assert not reread.done()
+    openclaw.release.set()
+    await stale
+    assert await reread == {"k": "Cena"} and cache.groups == {"k": "Hogar"}
+    assert openclaw.reads == 3
+
+
+@pytest.mark.parametrize("change", [
+    lambda c: c.forget(),
+    lambda c: c.title_set("k", "Comida"),
+    lambda c: c.group_set("k", "Voz"),
+])
+async def test_after_forget_the_list_still_waits_for_a_fresh_read(change):
+    """`conversation_groups` tells clients to re-read the list: it must not be the old one."""
+    cache, openclaw = await _warm({"key": "k", "derivedTitle": "Cena", "category": "Casa"})
+    change(cache)
+    openclaw.rows = [{"key": "k", "derivedTitle": "Cena", "category": "Hogar"}]
+    listing = asyncio.create_task(cache.get(openclaw))
+    await asyncio.sleep(0.01)
+    assert not listing.done()
+    openclaw.release.set()
+    assert await listing == {"k": "Cena"} and cache.groups == {"k": "Hogar"}
+    assert openclaw.reads == 2
 
 
 async def test_known_without_any_read_yet_is_unknown_and_starts_one():

@@ -200,6 +200,70 @@ async def test_wake_during_flap_wait_resets_it():
     assert h.flap_backoff == 1.0
 
 
+async def test_demand_ends_the_backoff_wait_but_not_the_flap_wait():
+    """CI2: a device waiting (`demand`) cuts the backoff after a failed attempt, but never the
+    wait after an early drop: insisting devices cannot turn a server that accepts and closes
+    into a reconnect storm; only `wake` (trigger_reconnect, direct connect) skips that wait."""
+    h = ServiceHealth("x", ConnectionState.RECONNECTING)
+    h.mark_connected()
+    h.flap_backoff = 30.0
+    wake, demand = asyncio.Event(), asyncio.Event()
+    attempts: list[float] = []
+
+    async def fails_once() -> None:
+        attempts.append(time.monotonic())
+        if len(attempts) == 1:
+            raise OSError("refused")
+
+    task = asyncio.create_task(reconnect_with_backoff(
+        fails_once, h, initial_backoff=30.0, max_backoff=60.0, max_duration=None, label="x",
+        wake=wake, demand=demand,
+    ))
+    demand.set()
+    await asyncio.sleep(0.05)
+    assert attempts == []  # still in the flap wait
+    wake.set()
+    await asyncio.sleep(0.05)
+    assert len(attempts) == 1  # failed: now the 30 s backoff wait
+    demand.set()
+    assert await asyncio.wait_for(task, 1.0) is True
+    assert len(attempts) == 2
+
+
+async def test_demand_adds_an_attempt_without_touching_the_backoff(monkeypatch):
+    """CI2: a device's demand ends the current wait but neither doubles nor resets the backoff
+    (only `wake` resets it), so insisting devices add one attempt per window and no more."""
+    sleeps: list[float] = []
+
+    async def fake_sleep(d):
+        sleeps.append(d)
+        if len(sleeps) > 3:
+            await asyncio.Event().wait()  # from the 4th wait on, only an event ends it
+
+    monkeypatch.setattr("fogar_gateway.services.reconnection._sleep", fake_sleep)
+    h = ServiceHealth("x", ConnectionState.RECONNECTING)
+    wake, demand = asyncio.Event(), asyncio.Event()
+
+    async def fails() -> None:
+        raise OSError("refused")
+
+    task = asyncio.create_task(reconnect_with_backoff(
+        fails, h, initial_backoff=1.0, max_backoff=60.0, max_duration=None, label="x",
+        wake=wake, demand=demand,
+    ))
+    try:
+        await _until(lambda: len(sleeps) == 4)
+        demand.set()
+        await _until(lambda: len(sleeps) == 5)
+        wake.set()
+        await _until(lambda: len(sleeps) == 6)
+    finally:
+        task.cancel()
+        await asyncio.wait([task])
+    assert sleeps == [1.0, 2.0, 4.0, 8.0, 8.0, 1.0]
+    assert h.reconnect_attempts == 6
+
+
 
 
 async def _until(cond, timeout=3.0):
@@ -410,3 +474,43 @@ async def test_server_closing_after_ready_still_backs_off():
     gaps = [b - a for a, b in itertools.pairwise(times)]
     assert gaps[0] < 0.18  # hold only, no wait
     assert all(later > earlier for earlier, later in itertools.pairwise(gaps))
+
+
+async def test_demand_during_a_failed_attempt_does_not_chain_another(monkeypatch):
+    """CI2 review (O2): a demand that arrives while a slow attempt is in flight is answered by
+    that attempt; when it fails the loop waits its backoff instead of retrying at once."""
+    sleeps: list[float] = []
+
+    async def pending_sleep(d):
+        sleeps.append(d)
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr("fogar_gateway.services.reconnection._sleep", pending_sleep)
+    h = ServiceHealth("x", ConnectionState.RECONNECTING)
+    wake, demand = asyncio.Event(), asyncio.Event()
+    started, release = asyncio.Event(), asyncio.Event()
+    attempts = 0
+
+    async def slow_fail() -> None:
+        nonlocal attempts
+        attempts += 1
+        started.set()
+        await release.wait()
+        raise OSError("timed out")
+
+    task = asyncio.create_task(reconnect_with_backoff(
+        slow_fail, h, initial_backoff=1.0, max_backoff=60.0, max_duration=None, label="x",
+        wake=wake, demand=demand,
+    ))
+    try:
+        await asyncio.wait_for(started.wait(), 1.0)
+        demand.set()  # a device asks while the attempt is in flight
+        release.set()
+        await _until(lambda: len(sleeps) == 1)
+        await asyncio.sleep(0.05)
+        assert attempts == 1  # waiting its backoff, no back-to-back attempt
+        demand.set()  # a later demand still ends the wait
+        await _until(lambda: attempts == 2)
+    finally:
+        task.cancel()
+        await asyncio.wait([task])

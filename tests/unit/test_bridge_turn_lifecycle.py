@@ -676,3 +676,49 @@ async def test_cancelling_a_cut_still_releases_the_push_tts(make_bridge):
     stream.close.assert_awaited_once()
     assert [c for c in bridge.tracker.record.await_args_list if c.args[0] == "push_tts"]
     assert [m["turn_id"] for m in ws.of("turn_end")] == ["t-1"]
+
+
+async def test_an_interrupting_send_does_not_wait_for_the_old_tts_to_close(make_bridge):
+    """7e: a `send` with `interrupt` while the audio of an answer already complete in its
+    channel still plays: the old turn ends at once and its TTS is released in its own task,
+    so the new chat.send never waits for that close (one TTS round trip, or its timeout)."""
+    stream = AsyncMock()
+
+    async def audio():
+        yield b"\x01\x02"
+        await asyncio.sleep(3600)  # the answer's audio is still playing
+        yield b""  # pragma: no cover
+
+    stream.get_audio_stream = audio
+    bridge, ws = make_bridge(output_mode=("audio", "text"), tts=_audio_provider(stream))
+    bridge.orchestrator.stream_response = tokens("hola")
+    await start_turn(bridge)
+    # Complete in its channel (its run ended), its audio still pending here.
+    await wait_until(lambda: any(t.channel and t.channel.ended and not t.ended for t in bridge.turns._live))
+    releasing, release = asyncio.Event(), asyncio.Event()
+    real_release = bridge.turns._release_turn_tts
+
+    async def slow_release(turn, reason):
+        releasing.set()
+        await release.wait()  # a TTS slow to close
+        await real_release(turn, reason)
+
+    bridge.turns._release_turn_tts = slow_release
+    sends = []
+
+    async def second(*a, **k):
+        sends.append(releasing.is_set() and not release.is_set())
+        yield OrchestratorEvent(type="token", content="y")
+
+    bridge.orchestrator.stream_response = second
+    valve = asyncio.get_running_loop().call_later(1, release.set)  # never hang if it does wait
+    await asyncio.wait_for(bridge.turns.start_user_turn("y", interrupt=True), 5)
+    valve.cancel()
+    await wait_until(lambda: sends)
+
+    assert sends == [True]  # sent while the old TTS was still being released
+    release.set()
+    await asyncio.wait_for(bridge._sender.flush(), 2)
+    assert ws.of("turn_end")[0]["turn_id"] == "t-1"
+    assert ws.of("turn_end")[0]["reason"] == "interrupted"
+    await asyncio.wait_for(bridge.close_all(), 2)

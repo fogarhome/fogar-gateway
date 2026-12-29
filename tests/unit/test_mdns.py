@@ -149,7 +149,7 @@ class _FakeServer:
 @pytest.fixture
 def uvicorn_signals(monkeypatch):
     def install(server):
-        monkeypatch.setattr(mdns.signal, "getsignal",
+        monkeypatch.setattr(signal, "getsignal",
                             lambda sig: server.handle_exit if sig == signal.SIGTERM else None)
     return install
 
@@ -162,7 +162,7 @@ def test_uvicorn_listen_reads_the_serving_config(uvicorn_signals):
 
 
 def test_uvicorn_listen_unknown_without_uvicorn_or_port(uvicorn_signals, monkeypatch):
-    monkeypatch.setattr(mdns.signal, "getsignal", lambda sig: signal.SIG_DFL)
+    monkeypatch.setattr(signal, "getsignal", lambda sig: signal.SIG_DFL)
     assert uvicorn_listen() is None
     uvicorn_signals(_FakeServer(uds="/run/fogar.sock"))
     assert uvicorn_listen() is None

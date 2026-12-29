@@ -363,7 +363,7 @@ class FogarBridge:
         warnings sent today are still emitted so the client sees both the
         pre-ready notification and the authoritative capabilities block.
         """
-        if not await self.orchestrator.ping():
+        if not await self.orchestrator.ping(wake=True):  # a device waits: retry now if down
             await self.notify_service_status("orchestrator", "unavailable", propagate=True)
             return None
 

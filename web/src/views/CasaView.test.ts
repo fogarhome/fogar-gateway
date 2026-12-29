@@ -11,10 +11,12 @@ import { type Permission, useSessionStore } from '@/stores/session'
 let forbid: () => void = () => {}
 let unauth: () => void = () => {}
 let emit: (e: HaStreamEvent) => void = () => {}
+let open: () => void = () => {}
 const stop = vi.fn()
 vi.mock('@/api/haStream', () => ({
-  followHaStream: vi.fn((o: { onEvent: (e: HaStreamEvent) => void; onForbidden: () => void; onUnauthorized: () => void }) => {
+  followHaStream: vi.fn((o: { onEvent: (e: HaStreamEvent) => void; onOpen: () => void; onForbidden: () => void; onUnauthorized: () => void }) => {
     emit = o.onEvent
+    open = o.onOpen
     forbid = o.onForbidden
     unauth = o.onUnauthorized
     return stop
@@ -275,17 +277,39 @@ async function lista(el: HTMLElement, ...entities: HaEntity[]) {
 }
 
 describe('CasaView: controles (#464)', () => {
-  it('pide los controles al montar y en cada snapshot', async () => {
-    const el = await mount()
+  it('pide los controles al montar, con la primera foto y solo cuando algo que los decide cambia', async () => {
+    const el = await mount('owner')
     expect(getControls).toHaveBeenCalledTimes(1)
+    expect(getPolicies).toHaveBeenCalledTimes(1)
+    open()
     await lista(el, LUZ)
     expect(getControls).toHaveBeenCalledTimes(2)
+    expect(getPolicies).toHaveBeenCalledTimes(2)
     emit({ type: 'state', entity_id: 'light.salon', state: 'on' })
     await tick()
+    emit(casa(LUZ)) // la misma casa otra vez (una lista de HA que no toca a los controles)
+    await tick()
     expect(getControls).toHaveBeenCalledTimes(2)
-    emit(casa(LUZ))
+    emit(casa({ ...LUZ, exposed: !LUZ.exposed })) // otra exposición a Assist
     await tick()
     expect(getControls).toHaveBeenCalledTimes(3)
+    emit({ type: 'state', entity_id: 'light.salon', state: 'off', attributes: { ...LUZ.attributes, supported_features: 99 } })
+    await tick()
+    expect(getControls).toHaveBeenCalledTimes(4) // ahora sabe hacer otras cosas
+    emit({ type: 'controls' }) // otro admin cambió un ajuste
+    await tick()
+    expect(getControls).toHaveBeenCalledTimes(5)
+    expect(getPolicies).toHaveBeenCalledTimes(5)
+    open() // reconecta y reanuda: sin foto, nada que pedir
+    emit(status('ready'))
+    emit({ type: 'state', entity_id: 'light.salon', state: 'on' })
+    await tick()
+    expect(getControls).toHaveBeenCalledTimes(5)
+    open() // reconecta y no puede reanudar (p. ej. le cambiaron los permisos): la foto entera
+    emit(status('ready'))
+    emit(casa({ ...LUZ, exposed: !LUZ.exposed, state: 'on', attributes: { ...LUZ.attributes, supported_features: 99 } })) // igual que la que tenía
+    await tick()
+    expect(getControls).toHaveBeenCalledTimes(6)
   })
 
   it('pinta un interruptor para una luz con allow, y al pulsarlo la enciende', async () => {

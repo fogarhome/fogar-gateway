@@ -330,6 +330,8 @@ def short_events(monkeypatch):
     from fogar_gateway.services import events as ev
 
     monkeypatch.setattr(ev, "STREAM_MAX_S", 0.3)
+    # Its stream never comes back here (the TestClient cannot keep it open): the audio is not held.
+    monkeypatch.setattr(ev, "AUDIO_HOLD_S", 0.0)
     return ev
 
 

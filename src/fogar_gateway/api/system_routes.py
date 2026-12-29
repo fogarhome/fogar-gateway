@@ -464,10 +464,10 @@ async def get_state(
     return _build_state(request.app, with_sessions, with_access)
 
 
-# Los streams abiertos por aparato: `close_state_streams` los corta al cambiar su rol o sus scopes
-# (lo que ya pasa con `/events` y `/home/ha/stream`), porque `with_sessions`/`with_access` se
-# decidieron al abrirlo.
-_state_cuts: dict[str, set[asyncio.Event]] = defaultdict(set)
+# The open streams by device: `close_state_streams` cuts them when its role or scopes change (as
+# `/events` and `/home/ha/stream` already do), because `with_sessions`/`with_access` were decided
+# when it opened. The machine's (no device) are under None, for `close_all_state_streams`.
+_state_cuts: dict[str | None, set[asyncio.Event]] = defaultdict(set)
 
 
 def close_state_streams(client_id: str) -> None:
@@ -475,6 +475,13 @@ def close_state_streams(client_id: str) -> None:
     permisos de ahora."""
     for cut in _state_cuts.get(client_id, ()):
         cut.set()
+
+
+def close_all_state_streams() -> None:
+    """Ends every open `/system/state/stream` now: the server is stopping (`core/server_exit`)."""
+    for cuts in _state_cuts.values():
+        for cut in cuts:
+            cut.set()
 
 
 @router.get("/state/stream", dependencies=[_STATE_READ])
@@ -488,15 +495,13 @@ async def get_state_stream(
     # lee, y un `close_state_streams` entre medias no encontraría nada que cortar (el stream seguiría
     # con los permisos viejos).
     cut = asyncio.Event()
-    device_id = actor.device_id  # la máquina no tiene aparato: nada que cortar
-    if device_id is not None:
-        _state_cuts[device_id].add(cut)
+    device_id = actor.device_id  # None: the machine (only the shutdown cuts it)
+    _state_cuts[device_id].add(cut)
 
     def forget() -> None:  # idempotente: lo llaman el generador y, si nunca arrancó, la respuesta
-        if device_id is not None:
-            _state_cuts[device_id].discard(cut)
-            if not _state_cuts[device_id]:
-                del _state_cuts[device_id]
+        _state_cuts[device_id].discard(cut)
+        if not _state_cuts[device_id]:
+            del _state_cuts[device_id]
 
     async def state_stream():
         global _open_streams
