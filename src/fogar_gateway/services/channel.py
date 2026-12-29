@@ -1246,17 +1246,21 @@ class ConversationChannel:
         self._finish(info, cut=True)
         await self._abort_step(info.run_id, "chat.abort de un run de /v1")
 
-    async def _send_restoring(self, text: str) -> str:
+    async def _send_restoring(self, text: str, cut: asyncio.Event) -> str:
         """`orchestrator.send`, and once more if OpenClaw refused it (nothing was accepted, so it
         cannot be duplicated) because the session changed at the same time (`_SESSION_CHANGED`),
         or because it had archived it on its own (30 days unused, `age-retention`): it is
-        restored first. That refusal has no structured field, so the session itself is read."""
+        restored first. That refusal has no structured field, so the session itself is read.
+        Never once more if its sender left meanwhile (`cut`: retired, disabled, cut) or the
+        channel closed: the first refusal stands."""
         try:
             return await self.orchestrator.send(text, self.session_key)
         except orchestration.OrchestratorError as e:
             if e.upstream_code != _SESSION_CHANGED and (
                 str(e) != ORCHESTRATOR_ERROR or not await self._restore_archived()
             ):
+                raise
+            if cut.is_set() or self._closed:
                 raise
         return await self.orchestrator.send(text, self.session_key)
 
@@ -1354,11 +1358,13 @@ class ConversationChannel:
         if self.current_turn is not None:
             self.current_turn.join(by_client_id, speaker_role)
         self._sending_from.append((by_client_id, speaker_role))
-        sending = asyncio.ensure_future(self._send_restoring(text))
+        cut = asyncio.Event()
+        sending = asyncio.ensure_future(self._send_restoring(text, cut))
         try:
             run_id = await asyncio.shield(sending)
             accepted = True
         except asyncio.CancelledError:
+            cut.set()  # its retry, if any, does not go out
             # Quien envía se va antes del ack (/v1 que se desconecta, un close_all): el
             # `chat.send` ya salió. Su ack, cuando llegue, entierra y aborta ese run; hasta
             # entonces lo retenido sigue retenido (sus frames no son un push).
