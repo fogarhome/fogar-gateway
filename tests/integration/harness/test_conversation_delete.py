@@ -511,8 +511,9 @@ async def test_an_unfinished_one_ends_on_the_next_connection(harness, me, db_eng
         publish = harness.app.state.events.publish_conversation
         harness.app.state.events.publish_conversation = lambda *a: (told.append(a[0]), publish(*a))
         before = len(harness.openclaw.deletes)
+        loop = harness.app.state.agent_setup_task.get_loop()  # el del gateway: su conexión es de ese hilo
         for _ in range(2):  # dos conexiones seguidas: un solo borrado
-            harness.app.state.openclaw.on_connected()
+            loop.call_soon_threadsafe(harness.app.state.openclaw.on_connected)
         await until(lambda: row(db_engine, conv) is None)
         await until(lambda: told == ["conversation_deleted"])
         assert len(harness.openclaw.deletes) == before + 1
