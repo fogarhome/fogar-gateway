@@ -53,7 +53,7 @@ def _entities(home: HomeAssistantHome) -> dict[str, dict]:
 def _drain(listener) -> list[dict]:
     out = []
     while not listener.queue.empty():
-        out.append(listener.queue.get_nowait())
+        out.append(listener.queue.get_nowait()[1])
     return out
 
 
@@ -270,10 +270,10 @@ async def test_registry_update_refetches_debounced(home, monkeypatch):
     fake.emit_registry_updated("area")
     fake.emit_registry_updated("area")
     fake.emit_registry_updated("entity")
-    await _until(lambda: any(e["type"] == "snapshot" for e in list(listener.queue._queue)))
+    await _until(lambda: any(e["type"] == "snapshot" for _, e in list(listener.queue._queue)))
     assert fake.requests["config/area_registry/list"] == 2
     assert fake.requests["config/entity_registry/list"] == 2
-    assert fake.requests["get_states"] == 1
+    assert fake.requests["get_states"] == 1  # el registro cambió de área, no qué entidades hay
     events = _drain(listener)
     snaps = [e for e in events if e["type"] == "snapshot"]
     assert len(snaps) == 1
@@ -662,7 +662,7 @@ EXPOSE = "homeassistant/expose_entity/list"
 
 
 def _snapshots(listener) -> list[dict]:
-    return [e for e in list(listener.queue._queue) if e["type"] == "snapshot"]
+    return [e for _, e in list(listener.queue._queue) if e["type"] == "snapshot"]
 
 
 async def test_entity_only_when_ready(home):
@@ -791,7 +791,7 @@ async def test_expose_refresh_updates_exposed(home, monkeypatch):
     by_id = {e["entity_id"]: e for e in snaps[0]["entities"]}
     assert by_id["sensor.temperatura"]["exposed"] is True
     assert home.status == "ready"
-    assert fake.requests["get_states"] == 1  # sin resincronizar
+    assert fake.requests["config/area_registry/list"] == 1  # sin resincronizar (la ronda de después no pide áreas)
 
 
 async def test_expose_refresh_failure_sets_null(home, monkeypatch):
@@ -847,7 +847,7 @@ async def test_expose_refresh_survives_send_failure(home, monkeypatch):
     # La tarea no murió: la siguiente lectura buena la recupera.
     await _until(lambda: home.entity("light.lampara")["exposed"] is True)
     assert home.status == "ready"
-    assert fake.requests["get_states"] == 1  # sin resincronizar
+    assert fake.requests["config/area_registry/list"] == 1  # sin resincronizar (la ronda de después no pide áreas)
 
 
 async def test_expose_refresh_survives_unexpected_error(home, monkeypatch):
@@ -876,11 +876,11 @@ async def test_expose_refresh_rebuild_error_resyncs(home, monkeypatch):
     real = home_mod._Copy.rebuild
     calls = {"n": 0}
 
-    def rebuild(self):
+    def rebuild(self, registry_stale=False):
         calls["n"] += 1
         if calls["n"] == 1:
             raise RuntimeError("inesperado")
-        real(self)
+        real(self, registry_stale)
 
     monkeypatch.setattr(home_mod._Copy, "rebuild", rebuild)
     fake.data[EXPOSE]["exposed_entities"]["sensor.temperatura"] = {"conversation": True}
@@ -1135,3 +1135,148 @@ async def test_aliases_are_reread_with_the_entity_registry(home, monkeypatch):
     fake.emit_registry_updated("area")
     await _until(lambda: fake.requests["config/area_registry/list"] == 2)
     assert fake.requests["config/entity_registry/get_entries"] == 2
+
+
+# Una integración que solo deja pasar lo expuesto a Assist (fogar-home-assistant): lo no expuesto no está
+# en los registros ni en `get_states`, y los `*_registry_updated` llegan solo con su `action`.
+
+
+def _expose_lock(fake: FakeHa) -> None:
+    fake.data["config/entity_registry/list"].append(
+        {"entity_id": "lock.puerta", "platform": "nuki", "name": "Puerta", "device_id": None,
+         "area_id": None, "labels": [], "hidden_by": None, "disabled_by": None, "entity_category": None}
+    )
+    fake.data["get_states"].append(
+        {"entity_id": "lock.puerta", "state": "locked", "attributes": {}, "last_changed": T0, "last_updated": T0}
+    )
+    fake.data[EXPOSE]["exposed_entities"]["lock.puerta"] = {"conversation": True}
+
+
+async def test_newly_exposed_entity_arrives_with_its_state(home, monkeypatch):
+    monkeypatch.setattr(home_mod, "REGISTRY_DEBOUNCE_S", 0.01)
+    fake = await _ready(home)
+    _expose_lock(fake)
+    fake.emit_registry_updated("entity")  # HA lo manda al cambiar `should_expose` de una entidad del registro
+    await _until(lambda: "lock.puerta" in _entities(home))
+    assert _entities(home)["lock.puerta"]["state"] == "locked"  # antes: null hasta resincronizar
+
+
+async def test_newly_exposed_entity_brings_its_device_and_area(home, monkeypatch):
+    """Una integración que solo deja pasar lo expuesto tampoco dio el aparato de la entidad (ni su área)."""
+    monkeypatch.setattr(home_mod, "REGISTRY_DEBOUNCE_S", 0.01)
+    fake = await _ready(home)
+    _expose_lock(fake)
+    fake.data["config/entity_registry/list"][-1]["device_id"] = "dev2"
+    fake.data["config/device_registry/list"].append({"id": "dev2", "name": "Cerradura", "area_id": "cocina"})
+    fake.emit_registry_updated("entity")  # sin `device_registry_updated`: HA no lo manda al exponer
+    await _until(lambda: (_entities(home).get("lock.puerta") or {}).get("area_id") == "cocina")
+    assert _entities(home)["lock.puerta"]["device_id"] == "dev2"
+
+
+async def test_exposure_list_change_brings_registry_and_state(home, monkeypatch):
+    monkeypatch.setattr(home_mod, "REGISTRY_DEBOUNCE_S", 0.01)
+    monkeypatch.setattr(home_mod, "EXPOSE_REFRESH_S", 0.02)
+    fake = await _ready(home)
+    _expose_lock(fake)  # sin aviso de HA: solo cambia la lista de exposición
+    await _until(lambda: "lock.puerta" in _entities(home) and _entities(home)["lock.puerta"]["state"] is not None)
+    lock = _entities(home)["lock.puerta"]
+    assert (lock["state"], lock["platform"], lock["exposed"]) == ("locked", "nuki", True)
+
+
+async def test_unexposed_entity_leaves_no_frozen_state(home, monkeypatch):
+    monkeypatch.setattr(home_mod, "REGISTRY_DEBOUNCE_S", 0.01)
+    fake = await _ready(home)
+    listener = home.listen()
+    fake.data["config/entity_registry/list"] = [
+        e for e in fake.data["config/entity_registry/list"] if e["entity_id"] != "light.lampara"
+    ]
+    fake.data["get_states"] = [e for e in fake.data["get_states"] if e["entity_id"] != "light.lampara"]
+    del fake.data[EXPOSE]["exposed_entities"]["light.lampara"]
+    fake.emit_registry_updated("entity")
+    await _until(lambda: fake.requests["get_states"] == 2 and bool(_snapshots(listener)))
+    assert "light.lampara" not in _entities(home)
+    assert all(e["entity_id"] != "light.lampara" for e in _snapshots(listener)[-1]["entities"])
+
+
+async def test_registry_update_that_changes_no_entity_does_not_ask_states(home, monkeypatch):
+    monkeypatch.setattr(home_mod, "REGISTRY_DEBOUNCE_S", 0.01)
+    fake = await _ready(home)
+    fake.data["config/entity_registry/list"][0]["name"] = "Otra"  # p. ej. un reproductor que cambia
+    fake.emit_registry_updated("entity")
+    await _until(lambda: fake.requests["config/entity_registry/list"] == 2)
+    await asyncio.sleep(0.05)
+    assert fake.requests["get_states"] == 1
+
+
+async def test_refresh_burst_asks_states_once(home, monkeypatch):
+    monkeypatch.setattr(home_mod, "REGISTRY_DEBOUNCE_S", 0.05)
+    fake = await _ready(home)
+    _expose_lock(fake)
+    for _ in range(5):
+        fake.emit_registry_updated("entity")
+    await _until(lambda: fake.requests["get_states"] == 2)
+    await asyncio.sleep(0.15)
+    assert fake.requests["get_states"] == 2
+
+
+@pytest.mark.parametrize("during", ["sync", "refresh"])
+async def test_removal_after_the_answer_leaves_no_phantom(home, monkeypatch, during):
+    """Una baja sin estado viejo que llega tras la respuesta de `get_states` es posterior a ella."""
+    monkeypatch.setattr(home_mod, "REGISTRY_DEBOUNCE_S", 0.01)
+    fake = FakeHa(home)
+    asked = 1 if during == "sync" else 2
+    if during == "sync":
+        fake.hold("get_states")
+        fake.open()
+    else:
+        await _ready(home, fake)
+        fake.hold("get_states")
+        _expose_lock(fake)
+        fake.emit_registry_updated("entity")
+    await _until(lambda: fake.requests["get_states"] == asked)
+    fake.release("get_states")  # la respuesta trae `sun.huerfano`…
+    fake.emit_state("sun.huerfano", None)  # …y justo después, su baja (sin `old_state`)
+    fake.emit_state(  # un cambio posterior a la respuesta gana aunque su marca sea vieja
+        "sensor.temperatura",
+        {"state": "7", "attributes": {}, "last_changed": T_OLD, "last_updated": T_OLD},
+    )
+    await _until(lambda: home.status == "ready" and _entities(home)["sensor.temperatura"]["state"] == "7")
+    await asyncio.sleep(0.05)  # la ronda acabó: nada la deshace
+    assert "sun.huerfano" not in _entities(home)
+    assert _entities(home)["sensor.temperatura"]["state"] == "7"
+    assert fake.requests["get_states"] == asked
+
+
+async def test_event_before_the_answer_still_compares_timestamps(home, monkeypatch):
+    monkeypatch.setattr(home_mod, "REGISTRY_DEBOUNCE_S", 0.01)
+    fake = await _ready(home)
+    fake.hold("get_states")
+    _expose_lock(fake)
+    fake.emit_registry_updated("entity")
+    await _until(lambda: fake.requests["get_states"] == 2)
+    # Antes de la respuesta y más viejo que ella: lo que traiga `get_states` manda.
+    fake.emit_state(
+        "sensor.temperatura",
+        {"state": "5", "attributes": {}, "last_changed": T_OLD, "last_updated": T_OLD},
+    )
+    fake.release("get_states")
+    await asyncio.sleep(0.05)
+    assert _entities(home)["sensor.temperatura"]["state"] == "21.5"
+
+
+async def test_on_result_runs_before_later_messages():
+    from fogar_gateway.services.ha.client import HaClient
+
+    sent: list[dict] = []
+
+    async def send(msg: dict) -> None:
+        sent.append(msg["payload"])
+
+    client = HaClient(send)
+    seen: list[str] = []
+    task = asyncio.ensure_future(client.request({"type": "get_states"}, on_result=lambda: seen.append("answer")))
+    await _until(lambda: bool(sent))
+    client.handle({"id": sent[0]["id"], "type": "result", "success": True, "result": []})
+    seen.append("next message")
+    assert seen == ["answer", "next message"]
+    assert await task == []

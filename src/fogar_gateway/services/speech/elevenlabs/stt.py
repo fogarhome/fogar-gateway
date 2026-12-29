@@ -17,6 +17,7 @@ import base64
 import json
 import logging
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -76,11 +77,15 @@ PROBE_TIMEOUT_S = 5.0
 PROBE_CONNECT_TIMEOUT_S = 4.0  # TCP + handshake WS: vencer aquí es un fallo, no "sano"
 MAX_FRAME_BYTES = 4 * 1024 * 1024
 VAD_SILENCE_S = 1.0  # silencio con el que el VAD del proveedor confirma la frase
+_VAD_COVER_S = VAD_SILENCE_S - 0.2  # a VAD final this long after the last speech covers it
 IDLE_CLOSE_S = 5.0  # sin audio reenviado este tiempo: se cierra la conexión upstream
 SEND_TIMEOUT_S = 5.0  # un envío que no avanza en este plazo aborta la conexión (E-r6-1)
 DRAIN_S = 1.5  # espera máxima del `committed_transcript` al cerrar
 CONNECT_BUFFER_S = 2.0  # audio guardado mientras se abre la conexión (se tira lo más viejo)
 MAX_SESSIONS = 15  # conexiones upstream abiertas a la vez por proceso
+# De ellas, las de una persona (todos sus aparatos) o un aparato del hogar: el resto de la casa
+# sigue teniendo voz aunque alguien abra sesiones de sobra.
+MAX_SESSIONS_PER_OWNER = 3
 # Sin valor no se envía: `false` (zero retention) solo lo aplican los planes enterprise/trial
 # y en el resto el proveedor avisa en cada sesión.
 ENABLE_LOGGING: bool | None = None
@@ -89,7 +94,7 @@ _AUTH_ERRORS = {"auth_error", "unaccepted_terms"}
 _TERMINAL_QUOTA = {"quota_exceeded"}
 _CAPACITY_ERRORS = {"rate_limited", "queue_overflow", "resource_exhausted"}
 # Informativos: no cierran la conexión. `insufficient_audio_activity` llega al confirmar una
-# frase ya confirmada por el VAD del servidor.
+# frase ya confirmada por el VAD del servidor: con un commit nuestro pendiente, es su respuesta.
 _IGNORED_ERRORS = {"commit_throttled", "insufficient_audio_activity"}
 _OTHER_ERRORS = {
     "error",
@@ -128,6 +133,7 @@ class ElevenLabsSttSession:
     ) -> None:
         self._p = provider
         self._client_id = client.id
+        self._owner = client.user_id or client.id  # a quién cuenta MAX_SESSIONS_PER_OWNER
         self._params = params
         self._cb = callbacks
         self._health = ServiceHealth("transcriber", ConnectionState.CONNECTED)
@@ -155,6 +161,9 @@ class ElevenLabsSttSession:
         self._commit_timer: asyncio.Task | None = None
         self._last_commit_at: float | None = None
         self._last_fwd: float | None = None  # último audio recibido para reenviar
+        # Last speech forwarded that no final is known to cover yet: the server's VAD may still
+        # commit it on its own, so the session is not settled (`on_settled`).
+        self._speech_at: float | None = None
         self._busy = False
         self._busy_cause = ""
         self._cooldown_until = 0.0
@@ -193,6 +202,8 @@ class ElevenLabsSttSession:
             self._uncommitted = True
             self._audio_since_commit = True
             self._last_fwd = time.monotonic()
+            if self._gate is None or self._gate.loud:  # without the gate, silence counts too
+                self._speech_at = self._last_fwd
             await self._ensure_upstream()
             conn = self._conn
             if conn is not None and conn.ready.is_set() and not conn.draining:
@@ -203,10 +214,12 @@ class ElevenLabsSttSession:
             await self.send_end()
 
     async def send_end(self) -> None:
-        if self._closed or self._p._terminal or not self._uncommitted:
+        if self._closed or self._p._terminal:
             return
-        self._want_commit = True
-        await self._pump()
+        if self._uncommitted:
+            self._want_commit = True
+            await self._pump()
+        await self._tell_settled()
 
     async def close(self) -> None:
         async with self._close_lock:
@@ -263,7 +276,7 @@ class ElevenLabsSttSession:
                 await self._report_lost()  # speech dropped during the cooldown
             self._buf.clear()
             return
-        if self._p._sem.locked():
+        if self._p._sem.locked() or self._p._held[self._owner] >= MAX_SESSIONS_PER_OWNER:
             if not self._busy:  # una vez por episodio de rechazo, no por frame
                 self._p._counters["capacity_refusals"] += 1
             await self._set_busy("sem")
@@ -273,6 +286,7 @@ class ElevenLabsSttSession:
             self._uncommitted = False
             return
         await self._p._sem.acquire()  # libre: no suspende
+        self._p._held[self._owner] += 1
         up = _Upstream(permit=True)
         self._conn = up  # se reclama antes de cualquier await: un send_audio concurrente no abre otra
         task = asyncio.get_running_loop().create_task(self._life_main(up))
@@ -286,6 +300,9 @@ class ElevenLabsSttSession:
         if up.permit:
             up.permit = False
             self._p._sem.release()
+            self._p._held[self._owner] -= 1
+            if not self._p._held[self._owner]:
+                del self._p._held[self._owner]
 
     # --- conexión upstream ---
 
@@ -405,6 +422,15 @@ class ElevenLabsSttSession:
         """
         return bool(self._uncommitted or self._buf or (up is not None and up.commit_sent))
 
+    async def _tell_settled(self) -> None:
+        """`on_settled` once no final can still come for what was sent (see the port)."""
+        if self._cb.on_settled is None or self._speech_at is not None or self._phrase_open(self._conn):
+            return
+        try:
+            await self._cb.on_settled()
+        except Exception as e:  # noqa: BLE001 — boundary: session callback
+            logger.warning("ElevenLabs STT: on_settled failed (%s)", describe_error(e))
+
     async def _report_lost(self) -> None:
         """Speech was lost (the upstream ended or refused it) with a phrase open: tell the
         session like fogar does (#597)."""
@@ -458,16 +484,26 @@ class ElevenLabsSttSession:
             # Cubre el audio anterior; el que llegó después (o hace menos de 0,3 s, si la
             # confirmación fue del VAD del servidor) sigue pendiente de confirmar.
             self._loss_told = False  # a final came: the next loss is a new one
+            now = time.monotonic()
             if up.commit_sent:
                 up.commit_sent = False
                 if not self._audio_since_commit:
                     self._uncommitted = False
-            elif time.monotonic() - (self._last_fwd or 0.0) > 0.3:
+                    self._speech_at = None  # our commit covered all of it
+            elif now - (self._last_fwd or 0.0) > 0.3:
                 self._uncommitted = False
+            # A final of the server's VAD covers speech at least VAD_SILENCE_S (+ its latency)
+            # old. One that comes sooner after the last speech is an earlier phrase's, late: the
+            # last word's own final is still due, so the session is not settled yet.
+            # shortcut: an earlier phrase's final later than ~0.8 s + the new word still clears
+            # it. Upgrade if the provider ever says what a final covers.
+            if self._speech_at is not None and now - self._speech_at >= _VAD_COVER_S:
+                self._speech_at = None
             if isinstance(text, str) and text:
-                self.last_transcript_at = time.monotonic()
+                self.last_transcript_at = now
                 await self._cb.on_transcription(text, True)
             up.final.set()
+            await self._tell_settled()
         elif mt == "warning":
             # Avisos informativos del proveedor (p. ej. «zero retention no aplicado» en
             # cada sesión con planes no enterprise, visto en real el 2026-10-21): no son
@@ -476,6 +512,14 @@ class ElevenLabsSttSession:
             if not _warning_logged[0]:
                 _warning_logged[0] = True
                 logger.info("ElevenLabs STT: aviso informativo del proveedor (no se reenvía)")
+        elif mt == "insufficient_audio_activity" and up.commit_sent:
+            # The answer to our commit: the server's VAD had already committed that audio, so no
+            # final answers this commit (the VAD's own final comes, or came, by itself). Not an
+            # empty final: the port's finals stay as they were.
+            logger.debug("ElevenLabs STT: commit answered with %s", mt)
+            up.commit_sent = False
+            up.final.set()
+            await self._tell_settled()
         elif mt in _IGNORED_ERRORS:
             logger.debug("ElevenLabs STT: aviso del proveedor ignorado (%s)", mt)
         elif mt in _AUTH_ERRORS:
@@ -661,6 +705,7 @@ class ElevenLabsSttProvider(ProbedProvider):
         self._base = settings.ELEVENLABS_BASE_URL
         self.audio_gate = settings.STT_AUDIO_GATE  # lo lee GET /system/speech
         self._sem = asyncio.Semaphore(MAX_SESSIONS)
+        self._held: Counter[str] = Counter()  # permisos del semáforo por dueño
         self._health = ServiceHealth("transcriber", ConnectionState.CONNECTED)
         self._sessions: set[ElevenLabsSttSession] = set()
         self._counters: dict = {

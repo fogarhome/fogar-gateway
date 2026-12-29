@@ -23,6 +23,7 @@ import json
 import logging
 import re
 import time
+import unicodedata
 from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -309,19 +310,38 @@ class ConversationService:
             )
             s.commit()
 
+    async def set_archived(self, conversation_id: str, archived: bool) -> bool:
+        """La saca de la lista o la devuelve; si cambió algo."""
+        return await asyncio.to_thread(self._set_archived, conversation_id, archived)
+
+    def _set_archived(self, conversation_id: str, archived: bool) -> bool:
+        at = col(ConversationRecord.archived_at)
+        with Session(self._get_engine()) as s:
+            changed = s.exec(  # type: ignore[call-overload]
+                update(ConversationRecord)
+                .where(
+                    col(ConversationRecord.id) == conversation_id,
+                    at.is_(None) if archived else at.is_not(None),
+                )
+                .values(archived_at=datetime.now(UTC) if archived else None)
+            ).rowcount
+            s.commit()
+        return bool(changed)
+
     async def list_rows(
         self,
         client_id: str | None = None,
         *,
+        archived: bool = False,
         visible_to: tuple[str, str | None] | None = None,
         agents: frozenset[str] | None = None,
     ) -> list[ConversationRow]:
         """Todas (o las de un cliente), la última en hablarse primero. Sin las del día en
         las que nunca se habló: las crea el handshake de un cliente que conecta y calla.
         `visible_to=(home_id, user_id)` deja solo las que esa persona puede ver; sin él, todas
-        (la máquina: la CLI con `ADMIN_TOKEN`). Con `agents`, solo las de esos agentes y las
+        (la máquina: la CLI con `ADMIN_TOKEN`). Las archivadas, solo con `archived`. Con `agents`, solo las de esos agentes y las
         propias, como `authorize` (`_sees_conversation`)."""
-        return await asyncio.to_thread(self._list, client_id, None, visible_to, agents)
+        return await asyncio.to_thread(self._list, client_id, None, visible_to, agents, archived)
 
     async def row(self, conversation_id: str) -> ConversationRow | None:
         rows = await asyncio.to_thread(self._list, None, conversation_id, None)
@@ -333,6 +353,7 @@ class ConversationService:
         conversation_id: str | None,
         visible_to: tuple[str, str | None] | None,
         agents: frozenset[str] | None = None,
+        archived: bool = False,
     ) -> list[ConversationRow]:
         with Session(self._get_engine()) as s:
             query = select(ConversationRecord, ClientRecord.name).join(
@@ -360,7 +381,8 @@ class ConversationService:
                 query = query.where(ConversationRecord.id == conversation_id)
             else:
                 query = query.where(
-                    or_(col(ConversationRecord.kind) != "default", col(ConversationRecord.turn_count) > 0)
+                    or_(col(ConversationRecord.kind) != "default", col(ConversationRecord.turn_count) > 0),
+                    col(ConversationRecord.archived_at).is_not(None) == archived,
                 )
             rows = [ConversationRow(record, name) for record, name in s.exec(query).all()]
         rows.sort(key=lambda r: _utc(r.record.last_turn_at or r.record.created_at), reverse=True)
@@ -454,6 +476,10 @@ class TitleCache:
     cancela, la lectura sigue para las demás). Un fallo se recuerda TITLES_FAILURE_TTL_S: con
     OpenClaw colgado, las listas salen enseguida sin títulos en vez de esperar cada una su tope.
 
+    Only an empty or forgotten cache (never read, or `forget` after a change) makes `get` wait.
+    One that merely aged past TITLES_TTL_S answers at once with the last good read and refreshes
+    behind (one read at a time); a failed refresh keeps that read.
+
     Abrir una conversación no espera esa lectura (`known`): sale con lo último que se sabe y
     refresca detrás. Por eso un cambio hecho por el gateway se apunta aquí además de olvidar."""
 
@@ -467,7 +493,8 @@ class TitleCache:
         self._generation = 0  # bumped by `forget`: a read that began before it is not kept
 
     async def get(self, orchestrator: _Requester) -> dict[str, str]:
-        if self._within(self._at, TITLES_TTL_S):
+        if self._at is not None:
+            self._refresh(orchestrator)
             return self._titles
         if self._within(self._failed_at, TITLES_FAILURE_TTL_S):
             return {}
@@ -477,11 +504,15 @@ class TitleCache:
         """El título y el grupo de una sesión según la última lectura buena, aunque esté caducada,
         sin esperar nunca: si toca, la lectura siguiente empieza detrás. (None, None) si no se
         sabe (aún no hubo lectura, o la sesión es nueva)."""
+        self._refresh(orchestrator)
+        return self._titles.get(session_key), self._groups.get(session_key)
+
+    def _refresh(self, orchestrator: _Requester) -> None:
+        """Starts a read behind if the last good one aged out (and no failure is remembered)."""
         if not self._within(self._at, TITLES_TTL_S) and not self._within(
             self._failed_at, TITLES_FAILURE_TTL_S
         ):
             self._reading(orchestrator)
-        return self._titles.get(session_key), self._groups.get(session_key)
 
     @staticmethod
     def _within(at: float | None, ttl: float) -> bool:
@@ -513,14 +544,15 @@ class TitleCache:
 
     @property
     def failed(self) -> bool:
-        """The last read failed (OpenClaw down or hung): an empty `get` then means «unknown»,
-        not «no titles»."""
+        """The last read failed (OpenClaw down or hung): `get` then holds nothing newer than the
+        last good read (or nothing), so a title missing from it means «unknown», not «none»."""
         return self._failed_at is not None
 
     @property
     def groups(self) -> dict[str, str]:
-        """El grupo de cada sesión, de la misma lectura que `get` (vacío si la última falló)."""
-        return {} if self._failed_at is not None else self._groups
+        """El grupo de cada sesión, de la misma lectura que `get` (vacío si `get` lo está por un
+        fallo; tras uno de un refresco, los de la última lectura buena, como `get`)."""
+        return {} if self._at is None and self._failed_at is not None else self._groups
 
     def forget(self) -> None:
         """After a group or a title changed: the next list reads `sessions.list` again. A read
@@ -529,6 +561,12 @@ class TitleCache:
         self._at = None
         self._generation += 1
         self._fetch = None
+
+    def reconnected(self) -> None:
+        """OpenClaw is back: changes may have been missed and a failure seen during the drop
+        says nothing now, so the next list waits for a fresh read."""
+        self._failed_at = None
+        self.forget()
 
     def title_set(self, session_key: str, title: str) -> None:
         self._titles = {**self._titles, session_key: title}
@@ -591,6 +629,30 @@ def is_slash_command(text: str) -> bool:
     return clean_display(text[:50], 50, one_line=False).lstrip().startswith("/")
 
 
+# The head of a chat message as OpenClaw (2026.12.x) reads it for its orders, directives and `!`
+# commands: NFC, past spaces, its timestamp prefix, mentions and `Delivery:` lines; it is one if it
+# starts with `/`, with `!` (not a Markdown image, `![…](` / `![…][`) or with `approve`. Its inbound
+# metadata markers count anywhere.
+_COMMAND_HEAD = re.compile(r"/|!(?!\[[^\r\n]*\](?:\(|\[))|approve(?:[\s:@]|$)", re.IGNORECASE)
+_COMMAND_PREFIXES = re.compile(
+    r"(?:\[[A-Za-z]{3} \d{4}-\d{2}-\d{2} \d{2}:\d{2}[^\]]*\]\s*"  # its timestamp prefix
+    r"|(?:@\S+|<@[^>\s]*>)[\s,:]*"  # a mention of the bot
+    r"|Delivery:[^\n]*\s*)*"  # one of its delivery hints
+)
+_COMMAND_METADATA = ("\u27e6openclaw:ctx\u27e7", "<active_memory_plugin>")
+
+
+def is_openclaw_command(text: str) -> bool:
+    """Whether OpenClaw would take `text` as one of its orders, directives or `!` commands (above).
+    Invisible characters are skipped too: errs towards yes, never towards no."""
+    clean = unicodedata.normalize("NFC", clean_display(text, len(text) + 1, one_line=False))
+    if any(marker in clean for marker in _COMMAND_METADATA):
+        return True
+    head = clean.lstrip()
+    prefixes = _COMMAND_PREFIXES.match(head)
+    return _COMMAND_HEAD.match(head, prefixes.end() if prefixes is not None else 0) is not None
+
+
 def fallback_title(text: str) -> str | None:
     """A title from the message alone, with no model (#451): its first sentence, capitalised
     and cut to TITLE_MAX_CHARS. None for a slash command (`/new`, `/model …`: not a topic) or a
@@ -607,7 +669,7 @@ def fallback_title(text: str) -> str | None:
 
 
 class ConversationTitler:
-    """Gives a conversation its title after its first accepted message (#451).
+    """Gives a conversation its title when the turn of its first message opens (#451).
 
     OpenClaw auto-titles only some session keys (`dashboard:*`, `ios-*`, `node-*`), never the
     gateway's `fogar-*`, so the gateway asks for it: `sessions.title.prepare` (the utility
@@ -630,7 +692,7 @@ class ConversationTitler:
         self._tried: set[str] = set()
 
     def note_message(self, session_key: str, agent: str, text: str) -> None:
-        """An accepted user message of `session_key`: titles the conversation the first time
+        """A user message of `session_key` whose turn opened: titles the conversation the first time
         (a slash command is skipped: the next normal message is the one). Never raises."""
         key = session_key.lower()
         if key in self._tried or is_slash_command(text) or not text.strip():

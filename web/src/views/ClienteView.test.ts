@@ -89,6 +89,13 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('ClienteView: rotar la clave', () => {
+  it('el aparato personal de otra persona no ofrece rotar su clave', async () => {
+    getClient.mockResolvedValue({ ...cliente, user_id: 'ana' })
+    const { boton } = await mount('admin')
+    expect(boton('Rotar clave')).toBeUndefined()
+    expect(boton('Desactivar')).toBeDefined()
+  })
+
   it('salir o recargar con el POST de rotar en curso pide confirmación', async () => {
     rotateClientKey.mockReturnValue(new Promise(() => undefined))
     const { router, boton } = await mount()
@@ -277,7 +284,8 @@ describe('ClienteView: el aparato personal de un dueño (#441)', () => {
       getClient.mockResolvedValue({ ...cliente, user_id: userId })
       const { el, boton } = await mount(role)
       expect(el.textContent).not.toContain('solo lo cambia él')
-      expect(boton('Rotar clave')).toBeDefined()
+      // La clave de un aparato personal no la recibe nadie más que su persona.
+      expect(boton('Rotar clave') !== undefined).toBe(userId === null)
       expect(el.querySelector('form input')!.matches(':disabled')).toBe(false)
     }
   })

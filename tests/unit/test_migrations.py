@@ -639,7 +639,7 @@ def test_migration_vocabulary(tmp_path, monkeypatch):
 
     _point_at(monkeypatch, tmp_path / "vocabulary.db")
     cfg = database._alembic_config()
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f00017"]
+    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f00020"]
     command.upgrade(cfg, "50a0e1f0000a")
     engine = database.get_engine()
     new = {"vocabulary_terms", "vocabulary_replacements"}
@@ -984,3 +984,114 @@ def test_migration_house_rules_goes_up_and_down(tmp_path, monkeypatch):
     database.run_migrations()
     with engine.connect() as c:
         assert c.execute(text("SELECT COUNT(*) FROM ha_rules")).scalar() == 0
+
+
+def test_migration_archived_conversations_goes_up_and_down(tmp_path, monkeypatch):
+    """Al subir, ninguna archivada; bajar quita la columna y conserva las conversaciones."""
+    from alembic import command
+    from sqlalchemy import text
+
+    _point_at(monkeypatch, tmp_path / "archived.db")
+    cfg = database._alembic_config()
+    command.upgrade(cfg, "50a0e1f00017")
+    engine = database.get_engine()
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO clients (id, home_id, name, key_hash, is_active, created_at, stt_language,"
+                       " stt_vad_thold, tts_voice, tts_speed, silence_timeout_s, push_enabled, tool_calls_enabled)"
+                       " VALUES ('c', 'home', 'X', 'h', 1, '2026-12-28', 'es', 0, 'v', 1, 2, 1, 0)"))
+        c.execute(text("INSERT INTO conversations (id, home_id, client_id, agent, session_key, kind, created_at,"
+                       " turn_count) VALUES ('a', 'home', 'c', 'main', 'k', 'created', '2026-12-28', 3)"))
+    command.upgrade(cfg, "50a0e1f00018")
+    with engine.begin() as c:
+        assert c.execute(text("SELECT id, archived_at FROM conversations")).all() == [("a", None)]
+        c.execute(text("UPDATE conversations SET archived_at = '2026-12-28'"))
+    command.downgrade(cfg, "50a0e1f00017")
+    with engine.connect() as c:
+        assert "archived_at" not in {x["name"] for x in inspect(c).get_columns("conversations")}
+        assert c.execute(text("SELECT id, turn_count FROM conversations")).all() == [("a", 3)]
+        assert "uq_conversations_default_day" in {i["name"] for i in inspect(c).get_indexes("conversations")}
+    database.run_migrations()
+
+
+def test_migration_marks_the_passwords_someone_else_set(tmp_path, monkeypatch):
+    """Quien ya usó su cuenta la cambia desde una sesión suya (`from_device`): quien la puso no puede
+    adelantarse; sin aparatos aún no hay nada suyo (`at_login`). También quien la cambió con `PUT
+    /auth/me/password` (#649): quien conocía la de antes pudo «cambiarla» por la misma como ella, y la
+    auditoría no lo distingue. Los aparatos y sus llaves no cambian: las sesiones abiertas siguen."""
+    from alembic import command
+    from sqlalchemy import text
+
+    _point_at(monkeypatch, tmp_path / "password.db")
+    cfg = database._alembic_config()
+    command.upgrade(cfg, "50a0e1f00018")
+    engine = database.get_engine()
+    devices = "SELECT * FROM clients ORDER BY id"
+    try:
+        with engine.begin() as c:
+            for uid in ("ana", "nuria", "sito", "eva", "luis"):
+                c.execute(text(
+                    "INSERT INTO users (id, username, display_name, password_hash, is_active, "
+                    f"created_at) VALUES ('{uid}', '{uid}', '{uid}', 'h', 1, '2026-12-23')"
+                ))
+            _insert_client(c, "mac-ana", user="ana")
+            _insert_client(c, "viejo-sito", user="sito")
+            c.execute(text("UPDATE clients SET retired_at = '2026-12-24' WHERE id = 'viejo-sito'"))
+            _insert_client(c, "salon")
+            _insert_client(c, "mac-eva", user="eva")
+            _insert_client(c, "mac-luis", user="luis")
+
+            def audit(ts, who, action, resource, effect="allow"):
+                c.execute(text(
+                    "INSERT INTO audit_events (ts, trace_id, actor_kind, user_id, role, channel, action, level, "
+                    f"resource_type, resource_id, effect) VALUES ('{ts}', 't', 'person', '{who}', 'member', "
+                    f"'http', '{action}', 'operate', 'user', '{resource}', '{effect}')"
+                ))
+
+            audit("2026-12-27 10:00:00", "eva", "self.password.set", "eva")  # ¿ella, o quien la sabía?
+            audit("2026-12-27 11:00:00", "ana", "self.password.set", "ana", effect="deny")  # falló
+            audit("2026-12-25 10:00:00", "luis", "self.password.set", "luis")
+            audit("2026-12-26 10:00:00", None, "home.users.password.set", "luis")  # y luego otro la puso
+            before = [dict(r) for r in c.execute(text(devices)).mappings()]
+        database.run_migrations()
+        with engine.connect() as c:
+            states = dict(c.execute(text("SELECT id, must_change_password FROM users")).all())
+            assert states == {"ana": "from_device", "sito": "from_device", "nuria": "at_login",
+                              "eva": "from_device", "luis": "from_device"}
+            assert [dict(r) for r in c.execute(text(devices)).mappings()] == before
+        engine.dispose()
+        command.downgrade(cfg, "50a0e1f00018")
+        with engine.connect() as c:
+            assert "must_change_password" not in {r[1] for r in c.execute(text("PRAGMA table_info(users)"))}
+            assert c.execute(text("SELECT count(*) FROM users")).scalar() == 5
+        database.run_migrations()  # y vuelve a subir
+    finally:
+        database.dispose_engine()
+
+
+def test_migration_keeps_the_login_brake_of_each_account(tmp_path, monkeypatch):
+    """Cada cuenta empieza sin fallos; bajar quita las columnas y deja a la gente como estaba."""
+    from alembic import command
+    from sqlalchemy import text
+
+    _point_at(monkeypatch, tmp_path / "brake.db")
+    cfg = database._alembic_config()
+    command.upgrade(cfg, "50a0e1f00019")
+    engine = database.get_engine()
+    try:
+        with engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO users (id, username, display_name, password_hash, is_active, created_at) "
+                "VALUES ('ana', 'ana', 'Ana', 'h', 1, '2026-12-23')"
+            ))
+        database.run_migrations()
+        with engine.connect() as c:
+            assert c.execute(text("SELECT failed_logins, login_blocked_until FROM users")).all() == [(0, None)]
+        engine.dispose()
+        command.downgrade(cfg, "50a0e1f00019")
+        with engine.connect() as c:
+            columns = {r[1] for r in c.execute(text("PRAGMA table_info(users)"))}
+            assert not {"failed_logins", "login_blocked_until"} & columns
+            assert c.execute(text("SELECT count(*) FROM users")).scalar() == 1
+        database.run_migrations()
+    finally:
+        database.dispose_engine()

@@ -97,7 +97,7 @@ async def ping_ready(url: str) -> bool:
     if not url:
         return False
     try:
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(trust_env=False) as client:
             r = await client.get(f"http://{url}/ready", timeout=5.0)
             return r.is_success
     except Exception as e:  # noqa: BLE001 — sonda de salud: cualquier fallo es «no listo»
@@ -182,16 +182,17 @@ class ServiceHealth:
         )
 
 
-async def _wait_or_wake(wake: asyncio.Event, delay: float) -> bool:
-    """Waits `delay` s (through the patchable `_sleep`) or until `wake` is set. True if woken."""
+async def _wait_or_wake(delay: float, *events: asyncio.Event | None) -> bool:
+    """Waits `delay` s (through the patchable `_sleep`) or until one of `events` (None ones
+    skipped) is set. True if woken."""
     sleeper = asyncio.ensure_future(_sleep(delay))
-    waker = asyncio.ensure_future(wake.wait())
+    wakers = [asyncio.ensure_future(e.wait()) for e in events if e is not None]
     try:
-        done, _ = await asyncio.wait({sleeper, waker}, return_when=asyncio.FIRST_COMPLETED)
+        done, _ = await asyncio.wait({sleeper, *wakers}, return_when=asyncio.FIRST_COMPLETED)
     finally:
-        sleeper.cancel()
-        waker.cancel()
-    return waker in done
+        for f in (sleeper, *wakers):
+            f.cancel()
+    return any(w in done for w in wakers)
 
 
 async def reconnect_with_backoff(
@@ -203,6 +204,7 @@ async def reconnect_with_backoff(
     max_duration: float | None,
     label: str,
     wake: asyncio.Event | None = None,
+    demand: asyncio.Event | None = None,
 ) -> bool:
     """Retries `attempt()` with exponential backoff until it succeeds or `max_duration`
     elapses (`None`: never gives up, #272). True on success (health -> CONNECTED); False once
@@ -212,7 +214,12 @@ async def reconnect_with_backoff(
     closes soon), it first waits `health.flap_backoff`: nothing on the first such flap, then
     `initial_backoff` doubled on each further one up to `max_backoff`, reset by a connection
     that lasts (`wake` cuts it short, back to `initial_backoff`) (E-r2-1, E-r3-1); that wait counts towards `max_duration`.
-    Cancellation propagates."""
+    `demand` (a device waiting for the service, rate-limited by the caller) ends the backoff
+    wait too, but neither doubles nor resets the backoff: after that extra attempt the wait
+    starts over with the same backoff. It never cuts the flap wait, so devices that insist
+    cannot turn a server that accepts and closes into a reconnect storm, and one set during an
+    attempt is dropped when that attempt fails. There is never more than one attempt at once,
+    but attempts slower than the caller's rate limit can follow each other. Cancellation propagates."""
     start = time.monotonic()
     if health.connected_mono is not None:
         if start - health.connected_mono < STABLE_CONNECTION_S:
@@ -225,7 +232,7 @@ async def reconnect_with_backoff(
             if delay:
                 if wake is None:
                     await _sleep(delay)
-                elif await _wait_or_wake(wake, delay):
+                elif await _wait_or_wake(delay, wake):
                     # A manual reconnect skips this wait, but not the next one: a server that
                     # keeps closing at once still gets a wait on the following drop.
                     health.flap_backoff = initial_backoff
@@ -234,8 +241,9 @@ async def reconnect_with_backoff(
             health.flap_backoff = 0.0
     backoff = initial_backoff
     while True:
-        if wake is not None:
-            wake.clear()
+        for event in (wake, demand):
+            if event is not None:
+                event.clear()
         try:
             await attempt()
             health.mark_connected()
@@ -254,6 +262,10 @@ async def reconnect_with_backoff(
             logger.debug(
                 "[%s] reconnect traceback (no message): %s", label, traceback_no_message(e)
             )
+            if demand is not None:
+                # A demand that came during this attempt was answered by it: it must not start
+                # the next one at once (attempts slower than the rate limit still may).
+                demand.clear()
 
         if max_duration is not None and time.monotonic() - start >= max_duration:
             health.set_state(ConnectionState.DEGRADED)
@@ -263,10 +275,11 @@ async def reconnect_with_backoff(
         if wake is None:
             await _sleep(backoff)
             backoff = min(backoff * 2, max_backoff)
-        elif await _wait_or_wake(wake, backoff):
-            backoff = initial_backoff
-        else:
+        elif not await _wait_or_wake(backoff, wake, demand):
             backoff = min(backoff * 2, max_backoff)
+        elif wake.is_set():
+            backoff = initial_backoff
+        # Woken by `demand` alone: one extra attempt, then the same backoff wait starts over.
 
 
 class LazyBackoffGate:

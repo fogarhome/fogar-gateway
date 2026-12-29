@@ -27,7 +27,8 @@ HTTPS_HINT = ("Para hablar con Fogar desde el navegador hace falta HTTPS: activa
 def gateway_instance_id(url: str) -> str | None:
     """El instance_id del gateway en marcha, o None si no responde."""
     try:
-        with urllib.request.urlopen(f"{url.rstrip('/')}/.well-known/fogar-gateway", timeout=2) as r:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # nunca por un proxy
+        with opener.open(f"{url.rstrip('/')}/.well-known/fogar-gateway", timeout=2) as r:
             data = json.load(r)
         iid = data.get("instance_id") if isinstance(data, dict) else None
         return iid if isinstance(iid, str) else None

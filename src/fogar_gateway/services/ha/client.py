@@ -50,10 +50,15 @@ class HaClient:
         self._orphans: set[int] = set()
         # Ids cuyo `result` se consume sin más (las bajas de `reset()`).
         self._fire_and_forget: set[int] = set()
+        # Id → lo que se llama en cuanto llega su `result`, antes de cualquier mensaje posterior.
+        self._on_result: dict[int, Callable[[], None]] = {}
         self.closed = False
 
     async def _call(
-        self, msg: dict, handler: Callable[[dict], None] | None = None
+        self,
+        msg: dict,
+        handler: Callable[[dict], None] | None = None,
+        on_result: Callable[[], None] | None = None,
     ) -> tuple[int, Any]:
         if self.closed:
             raise HaError("closed")
@@ -63,6 +68,8 @@ class HaClient:
         self._pending[n] = fut
         if handler is not None:
             self._subs[n] = handler
+        if on_result is not None:
+            self._on_result[n] = on_result
         sent = ok = False
         try:
             # El plazo cubre el envío y la espera: si HA no lee, el `send` (con el cerrojo del
@@ -82,6 +89,7 @@ class HaClient:
             raise HaError("timeout") from None
         finally:
             self._pending.pop(n, None)
+            self._on_result.pop(n, None)
             # Una suscripción enviada y sin confirmar sigue viva en HA quizá: huérfana. Si HA
             # la rechazó, `handle` ya quitó su handler.
             if not ok and self._subs.pop(n, None) is not None and sent:
@@ -92,8 +100,10 @@ class HaClient:
                 fut.exception()
         return n, result
 
-    async def request(self, msg: dict) -> Any:
-        return (await self._call(msg))[1]
+    async def request(self, msg: dict, on_result: Callable[[], None] | None = None) -> Any:
+        """`on_result`: se llama al llegar la respuesta, dentro de `handle` (los mensajes de HA llegan en
+        orden: lo que venga después es posterior a ella). No debe lanzar."""
+        return (await self._call(msg, on_result=on_result))[1]
 
     async def subscribe(self, event_type: str, handler: Callable[[dict], None]) -> int:
         n, _ = await self._call({"type": "subscribe_events", "event_type": event_type}, handler)
@@ -117,6 +127,8 @@ class HaClient:
                 fut.set_exception(HaError(_error_code(payload.get("error"))))
             else:
                 fut.set_result(payload.get("result"))
+                if (cb := self._on_result.pop(n, None)) is not None:
+                    cb()
             return True
         if kind == "event":
             if n in self._orphans:

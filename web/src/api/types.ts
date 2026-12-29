@@ -20,8 +20,9 @@ export interface LiveSession {
   session_id: string
   client_id: string
   client_name: string
-  /** La conversación de la sesión (M19). */
-  conversation?: { id: string; agent: string }
+  /** La conversación de la sesión (M19); `null` y `masked` si es privada de otra persona. */
+  conversation?: { id: string; agent: string } | null
+  masked?: boolean
   input_mode: 'audio' | 'text'
   output_mode: OutputMode[]
   started_at: string | null
@@ -56,6 +57,8 @@ export interface OpenClawAccess {
   approve_command: string | null
   /** Con `pairing: "identity_required"`: por qué, en una frase del gateway (la misma que la CLI). */
   identity_error_text: string | null
+  /** Si OpenClaw aísla las conversaciones: sin ello no se atiende la del hogar; `null`, aún sin leer (falta en un gateway anterior). */
+  home_isolation?: 'isolated' | 'not_isolated' | 'unknown' | null
 }
 
 export type HomeAssistantBridge =
@@ -425,6 +428,8 @@ export interface UserRow {
   agent_shared: boolean | null
   /** El que Fogar creó para esta persona, sin terminal; un gateway anterior no lo manda. */
   own_agent?: OwnAgent | null
+  /** Aún no ha elegido la suya: `at_login`, al entrar; `from_device`, desde un aparato donde ya entró. */
+  must_change_password?: 'at_login' | 'from_device' | null
 }
 
 export interface OwnAgent {
@@ -487,6 +492,8 @@ export interface Isolation {
   settings: IsolationSetting[]
   /** OpenClaw ya usa lo que tiene guardado. */
   applied: boolean
+  /** Si con esto se atiende la conversación del hogar (falta en un gateway anterior). */
+  home?: 'isolated' | 'not_isolated' | 'unknown'
 }
 
 export interface UserInput {
@@ -595,6 +602,7 @@ export interface HaEntity {
   exposed: boolean | null
   hidden: boolean
   entity_category: string | null
+  platform?: string | null
   /** El id interno de HA: no cambia al renombrarla. */
   registry_id?: string | null
 }
@@ -618,7 +626,12 @@ export interface HaStateEvent {
   removed?: boolean
 }
 
-export type HaStreamEvent = HaSummary | HaSnapshot | HaStateEvent
+/** El ajuste de una entidad cambió: lo que dicen `/home/ha/controls` y `/home/ha/policies` puede ser otro. */
+export interface HaControlsEvent {
+  type: 'controls'
+}
+
+export type HaStreamEvent = HaSummary | HaSnapshot | HaStateEvent | HaControlsEvent
 
 // Control de la casa (#464): src/fogar_gateway/api/ha_control_routes.py.
 export type HaDecision = 'allow' | 'confirm' | 'deny'

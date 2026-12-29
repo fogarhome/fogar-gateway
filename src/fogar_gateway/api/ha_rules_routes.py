@@ -32,7 +32,7 @@ from fogar_gateway.db.models import DEFAULT_HOME_ID, ClientRecord, HaRuleRecord,
 from fogar_gateway.services.audit import add_audit
 from fogar_gateway.services.authz import ACTIONS, Actor, Decision, Resource
 from fogar_gateway.services.authz.permissions import held, scopes_of
-from fogar_gateway.services.ha import control, store
+from fogar_gateway.services.ha import control, model, store
 from fogar_gateway.services.ha.actions import CATALOG, available
 from fogar_gateway.services.ha.home import HomeAssistantHome
 from fogar_gateway.services.ha.policy import decide_entity, kind_of
@@ -120,14 +120,24 @@ def _text(r: HaRuleRecord) -> str:
     return f"{r.effect} {r.target}" + (f":{'/'.join(values)}" if values else "")
 
 
+def _personal(home: HomeAssistantHome, viewer: Actor) -> set[str]:
+    """Los `entity_id` y `registry_id` personales de la copia (`model.is_personal`), para quien no es la
+    máquina: una regla sobre uno (solo la pone la máquina) no existe para los demás, como la propia
+    entidad, tampoco si HA le cambió el `entity_id` después."""
+    if kind_of(viewer) == "machine" or home.status != "ready":
+        return set()  # shortcut: sin la copia lista no se sabe; el nombre de una regla así se vería
+    return {i for e in home.entities() if model.is_personal(e) for i in (e["entity_id"], e["registry_id"]) if i}
+
+
 @router.get("", dependencies=[gate("home.roles.read")])
-def list_rules() -> dict[str, list[RuleResponse]]:
+def list_rules(request: Request, viewer: Actor = Depends(current_actor)) -> dict[str, list[RuleResponse]]:
+    hidden = _personal(request.app.state.ha_home, viewer)
     with Session(get_engine()) as session:
         rows = session.exec(
             select(HaRuleRecord).where(HaRuleRecord.home_id == DEFAULT_HOME_ID)
             .order_by(col(HaRuleRecord.created_at), col(HaRuleRecord.id))
         ).all()
-        return {"rules": [_view(session, r) for r in rows]}
+        return {"rules": [_view(session, r) for r in rows if not {r.entity_id, r.registry_id} & hidden]}
 
 
 def _decide(session: Session, actor: Actor, who: _Subject, rule_id: str | None, *, loosens: bool) -> Decision:
@@ -193,10 +203,10 @@ def _create(actor: Actor, who: _Subject, row: HaRuleRecord) -> tuple[RuleRespons
         return _view(session, row), _devices(session, who)
 
 
-def _delete(actor: Actor, rule_id: str) -> list[str]:
+def _delete(actor: Actor, rule_id: str, hidden: set[str]) -> list[str]:
     with Session(get_engine()) as session:
         row = session.get(HaRuleRecord, rule_id)
-        if row is None:
+        if row is None or {row.entity_id, row.registry_id} & hidden:
             raise _error(404, "rule_not_found")
         who = _subject(row)
         decision = _decide(session, actor, who, rule_id, loosens=row.effect != "allow")
@@ -245,13 +255,14 @@ async def get_reach(
     if home.status != "ready":
         raise _unavailable(home)
     limited = kind_of(viewer) == "limited"
+    personal_too = kind_of(viewer) == "machine"  # lo personal, solo la máquina (como `/controls`)
     can: list[str] = []
     cannot: list[str] = []
     for entity in home.entities():
         entity_id, exposed = entity["entity_id"], control.exposed(entity)
         specs = available(entity)
-        if not specs or (limited and exposed is not True):  # como en `/controls`
-            continue
+        if not specs or (limited and exposed is not True) or (not personal_too and model.is_personal(entity)):
+            continue  # como en `/controls`
         allowed = any(decide_entity(who, s, entity, exposed, overrides.get(entity_id)).kind != "deny" for s in specs)
         (can if allowed else cannot).append(entity_id)
     return ReachResponse(
@@ -260,7 +271,7 @@ async def get_reach(
     )
 
 
-def _wanted(home: HomeAssistantHome, body: RuleRequest) -> HaRuleRecord:
+def _wanted(home: HomeAssistantHome, body: RuleRequest, personal_too: bool) -> HaRuleRecord:
     """La fila que se pide, o 422 con el campo que falla: nada que no exista, que daría falsa seguridad."""
     if (body.user_id is None) == (body.role is None):
         raise _invalid("subject", "choice")
@@ -273,9 +284,12 @@ def _wanted(home: HomeAssistantHome, body: RuleRequest) -> HaRuleRecord:
         raise _invalid("domain", "choice")
     registry_id = None
     if body.entity_id is not None:
-        registry_id = _entity(home, body.entity_id)["registry_id"]
+        entity = _entity(home, body.entity_id)
+        if not personal_too and model.is_personal(entity):
+            raise _error(404, "entity_not_found")  # como `PUT /home/ha/policies`: no existe para quien no es la máquina
+        registry_id = entity["registry_id"]
     elif body.device_id is not None or body.area_id is not None:
-        copy = home.snapshot()
+        copy = home.snapshot(personal=personal_too)  # los aparatos personales, solo para la máquina
         if copy is None:
             raise _unavailable(home)
         if body.device_id is not None and body.device_id not in {d["id"] for d in copy["devices"]}:
@@ -299,7 +313,7 @@ def _cut(app: FastAPI, devices: list[str]) -> None:
 )
 async def create_rule(request: Request, actor: Actor = Depends(current_actor)) -> RuleResponse:
     body = _parse(RuleRequest, await request.body())
-    row = _wanted(request.app.state.ha_home, body)
+    row = _wanted(request.app.state.ha_home, body, kind_of(actor) == "machine")
     view, devices = await asyncio.to_thread(_create, actor, _Subject(body.user_id, body.role), row)
     _cut(request.app, devices)
     return view
@@ -307,4 +321,5 @@ async def create_rule(request: Request, actor: Actor = Depends(current_actor)) -
 
 @router.delete("/{rule_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[gate("home.roles.write")])
 async def delete_rule(rule_id: str, request: Request, actor: Actor = Depends(current_actor)) -> None:
-    _cut(request.app, await asyncio.to_thread(_delete, actor, rule_id))
+    hidden = _personal(request.app.state.ha_home, actor)
+    _cut(request.app, await asyncio.to_thread(_delete, actor, rule_id, hidden))

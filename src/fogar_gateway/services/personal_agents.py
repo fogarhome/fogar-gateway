@@ -5,6 +5,7 @@ La regla se aplica en `db_client._lookup`, por donde pasan todos los aparatos y 
 
 import re
 from collections.abc import Collection
+from fnmatch import fnmatchcase
 
 from sqlmodel import Session, col, func, select
 
@@ -41,6 +42,16 @@ def groups_of(row: PersonalAgentRecord) -> Groups:
         return ALL_GROUPS
     stored = row.tools.split(",")
     return tuple(g for g in GROUPS if g in stored)
+
+
+def may_use_tool(session: Session, agent_id: str, tool: str) -> bool:
+    """Lo que cierra OpenClaw, mirado también al servir una herramienta: uno de Fogar solo usa sus grupos
+    y solo si está listo (un run que seguía al quitarle «casa» no la toca). Uno que Fogar no gestiona
+    (o que nunca llegó a crear), lo que diga OpenClaw."""
+    row = session.get(PersonalAgentRecord, agent_id.lower())
+    if row is None or only_a_name(row):
+        return True
+    return row.state == READY and any(fnmatchcase(tool, p) for g in groups_of(row) for p in GROUPS[g])
 
 
 def stored_groups(groups: Collection[str]) -> str:

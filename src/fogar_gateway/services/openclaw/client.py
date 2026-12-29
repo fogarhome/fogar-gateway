@@ -78,13 +78,17 @@ APPROVAL_METHODS = frozenset({
 })
 # Conversation groups: OpenClaw's own catalog (`sessions.groups.*`) and a session's `category`.
 # `sessions.patch` also changes the model, archive and admin fields: `request()` refuses it with
-# any key set but one of `PATCH_SHAPES`, so only the group (`category`) or the automatic title
-# (`autoLabel`, never the unique `label`) can ever be changed.
+# any key set but one of `PATCH_SHAPES`, so only the group (`category`), the automatic title
+# (`autoLabel`, never the unique `label`) or restoring an archived session (`archived: false`,
+# never archiving) can ever be changed.
 GROUP_METHODS = frozenset({
     "sessions.groups.list", "sessions.groups.create", "sessions.groups.rename",
     "sessions.groups.delete", "sessions.patch",
 })
-PATCH_SHAPES = frozenset({frozenset({"key", "category"}), frozenset({"key", "autoLabel"})})
+PATCH_SHAPES = frozenset({
+    frozenset({"key", "category"}), frozenset({"key", "autoLabel"}),
+    frozenset({"key", "archived", "expectedSessionId"}),
+})
 # The only params of `sessions.title.prepare` the gateway sends: never `model` (it would pick
 # the model that runs), `catalogId` or `incognito`.
 TITLE_PREPARE_KEYS = frozenset({"agentId", "message"})
@@ -423,7 +427,7 @@ class OpenClawClient:
         # fails on this one (#151). Captured before gateway_info is rebuilt below.
         previous_agents = list(self.gateway_info.agents) if self.gateway_info else []
         limit = _frame_limit(self.gateway_info.max_payload if self.gateway_info else None)
-        self._ws = await websockets.connect(self._uri, max_size=limit)
+        self._ws = await websockets.connect(self._uri, max_size=limit, proxy=None)
         ok = False
         try:
             raw = await asyncio.wait_for(self._ws.recv(), timeout=15.0)
@@ -813,8 +817,10 @@ class OpenClawClient:
         """
         if method not in _REQUEST_METHODS:
             raise ValueError(f"method not allowed: {method}")
-        if method == "sessions.patch" and frozenset(params) not in PATCH_SHAPES:
-            raise ValueError("sessions.patch only takes key and category, or key and autoLabel")
+        if method == "sessions.patch" and (
+            frozenset(params) not in PATCH_SHAPES or params.get("archived", False) is not False
+        ):
+            raise ValueError("sessions.patch only takes a group, an automatic title or a restore")
         if method == "sessions.title.prepare" and frozenset(params) != TITLE_PREPARE_KEYS:
             raise ValueError("sessions.title.prepare only takes agentId and message")
         if method == "config.patch" and not valid_patch(params):
@@ -904,7 +910,8 @@ class OpenClawClient:
             logger.warning(
                 "OpenClaw rejected the turn (code=%s, %s)", _safe_error_code(error), ORCHESTRATOR_ERROR
             )
-            raise OrchestratorError(ORCHESTRATOR_ERROR)
+            details = error.get("details") if isinstance(error, dict) else None
+            raise OrchestratorError(ORCHESTRATOR_ERROR, _safe_error_code(details))
         payload = res.get("payload")
         run_id = payload.get("runId") if isinstance(payload, dict) else None
         if not isinstance(run_id, str) or not run_id:

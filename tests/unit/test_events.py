@@ -238,6 +238,63 @@ async def test_only_a_live_audio_stream_takes_announcements(hub, monkeypatch):
     assert not speaker.speaks_announcements
 
 
+def _drain(listener) -> list[dict]:
+    out = []
+    while not listener.queue.empty():
+        item = listener.queue.get_nowait()
+        if item is not None:
+            out.append(json.loads(item[1].split("data: ", 1)[1]))
+    return out
+
+
+async def test_audio_said_while_its_stream_reopens_arrives_after_the_reopen(hub, monkeypatch):
+    # EF2: the stream is reopened every STREAM_MAX_S; the audio of that gap waits for it.
+    from fogar_gateway.core.config import settings
+    from tests.fakes.speech import FakeTts
+
+    monkeypatch.setattr(settings, "AUDIO_PACING_ENABLED", False)
+    speaker = ev.EventHub(hub).open(_client("speaker"), ClientConfig(), audio=True)
+    speaker.unlisten(speaker.listen())  # the gap: no stream open
+    assert speaker.announce("en el hueco", FakeTts())
+    await asyncio.sleep(0.2)  # its audio is ready, held
+    assert [k for k, _, _ in _kinds(speaker)] == ["turn_start", "token"]
+    back = speaker.listen()  # the reopen
+    for _ in range(50):
+        if "turn_end" in [k for k, _, _ in _kinds(speaker)]:
+            break
+        await asyncio.sleep(0.01)
+    got = [e["type"] for e in _drain(back)]
+    assert got == ["audio", "turn_end"]  # turn_start/token come by the replay; the audio, live
+
+
+async def test_audio_is_not_held_for_a_device_that_does_not_come_back(hub, monkeypatch):
+    from fogar_gateway.core.config import settings
+    from tests.fakes.speech import FakeTts
+
+    monkeypatch.setattr(settings, "AUDIO_PACING_ENABLED", False)
+    monkeypatch.setattr(ev, "AUDIO_HOLD_S", 0.3)
+    speaker = ev.EventHub(hub).open(_client("speaker"), ClientConfig(), audio=True)
+    speaker.unlisten(speaker.listen())
+    start = asyncio.get_running_loop().time()
+    assert speaker.announce("nadie", FakeTts())
+    for _ in range(200):
+        if "turn_end" in [k for k, _, _ in _kinds(speaker)]:
+            break
+        await asyncio.sleep(0.01)
+    took = asyncio.get_running_loop().time() - start
+    assert [k for k, _, _ in _kinds(speaker)] == ["turn_start", "token", "turn_end"]
+    assert 0.2 < took < 1.0  # waited for it, but only AUDIO_HOLD_S
+    # Closing the device frees a held one at once
+    monkeypatch.setattr(ev, "AUDIO_HOLD_S", 30.0)
+    other = ev.EventHub(hub).open(_client("other"), ClientConfig(), audio=True)
+    other.unlisten(other.listen())
+    held = asyncio.create_task(other.wait_listened())
+    await asyncio.sleep(0.05)
+    assert not held.done()
+    other.close()
+    await asyncio.wait_for(held, 1)
+
+
 async def test_events_without_audio_never_takes_the_push_from_its_websocket(session, hub):
     # Revisión 5c: el mismo aparato con /events sin audio en HOME y su WebSocket en OTHER: el
     # aviso suena en el WebSocket (como invitado), no se lo queda el /events mudo.

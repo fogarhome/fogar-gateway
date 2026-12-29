@@ -70,6 +70,10 @@ RESUME_S = 120.0  # cuánto sigue suscrito un aparato tras su último corte
 BUFFER_MAX = 2000  # eventos que guarda un aparato para reanudar
 QUEUE_MAX = 1000  # eventos pendientes de un stream; un lector más lento se corta y reanuda
 KEEPALIVE_S = 15.0
+# Live audio waits this long (since its last stream closed) for the stream to be reopened instead
+# of going to nobody: the `retry: 1000` reconnection of each STREAM_MAX_S plus a slow link, and
+# close to the pacer's lead, so the reopen is not heard; a device that is gone delays only its own.
+AUDIO_HOLD_S = 3.0
 SPEAK_MAX = 256  # mensajes con `speak` recordados por aparato hasta que abre su turno
 
 _ids = time.time_ns() // 1000  # base temporal: los ids suben también entre reinicios
@@ -222,6 +226,9 @@ class _SpeechTurn:
             async for frame in for_frames:
                 if turn.cancel_reason is not None:
                     return  # nada desde que se corta
+                await self._device.wait_listened()  # its stream is being reopened: held, in order
+                if turn.cancel_reason is not None:
+                    return
                 self._device.publish_live({
                     "type": "audio", "turn_id": turn.id, "conversation": turn.conversation_id,
                     "data": base64.b64encode(frame).decode("ascii"),
@@ -421,6 +428,7 @@ class DeviceEvents:
         # hubo WebSocket); el `ready` de su primer stream ya lleva este id o uno mayor.
         self._floor = _next_id()
         self._listeners: set[_Listener] = set()
+        self._listened = asyncio.Event()  # some stream is open, or the device is closed
         self._expiry: asyncio.TimerHandle | None = None
         self._left_at = float("-inf")  # cuándo se cerró su último stream
         self._saying = asyncio.Lock()
@@ -516,7 +524,8 @@ class DeviceEvents:
     # -- eventos ----------------------------------------------------------------------
 
     def publish_live(self, data: dict) -> None:
-        """Sin id ni búfer (el audio): solo a los streams abiertos; en un corte se pierde."""
+        """Sin id ni búfer (el audio): solo a los streams abiertos; sin ninguno se pierde (quien
+        publica audio espera antes a `wait_listened`)."""
         if self.closed:
             return
         line = sse(data)
@@ -567,11 +576,25 @@ class DeviceEvents:
             self._expiry = None
         listener = _Listener()
         self._listeners.add(listener)
+        self._listened.set()
         return listener
+
+    async def wait_listened(self) -> None:
+        """Until a stream of this device is open, at most `AUDIO_HOLD_S` since its last one
+        closed (at once if it has one, is closed or left longer ago)."""
+        while not self._listeners and not self.closed:
+            left = AUDIO_HOLD_S - (time.monotonic() - self._left_at)
+            if left <= 0:
+                return
+            try:
+                await asyncio.wait_for(self._listened.wait(), left)
+            except TimeoutError:
+                return
 
     def unlisten(self, listener: _Listener) -> None:
         self._listeners.discard(listener)
         if not self._listeners and not self.closed:
+            self._listened.clear()
             self._left_at = time.monotonic()
             loop = asyncio.get_running_loop()
             self._expiry = loop.call_later(RESUME_S, self._expire)
@@ -589,6 +612,12 @@ class DeviceEvents:
                 return
             except asyncio.QueueFull:
                 listener.queue.get_nowait()
+
+    def end_streams(self) -> None:
+        """Ends its open streams now, as their own `STREAM_MAX_S` end would: the device, its
+        channels and its buffer stay."""
+        for listener in list(self._listeners):
+            self._wake(listener)
 
     def close(self) -> None:
         """Se desuscribe de todo y corta sus streams (revocado, caducado o apagado)."""
@@ -608,6 +637,15 @@ class DeviceEvents:
         for listener in list(self._listeners):
             self._wake(listener)
         self._listeners.clear()
+        self._listened.set()  # whoever holds audio stops waiting
+
+
+def _sees(device: DeviceEvents, conversation: Conversation) -> bool:
+    client = device.client
+    return conversation.visible_to(client.home_id, client.user_id) and (
+        agent_allowed(device.config, conversation.session_key)
+        or (client.user_id is not None and conversation.owner_user_id == client.user_id)
+    )
 
 
 class EventHub:
@@ -694,18 +732,16 @@ class EventHub:
         (`everyone`) goes to every device with `/events` open (all hold `conversations:read`),
         a conversation that moved only to the devices that can see one of `conversations`."""
         for device in list(self._devices.values()):
-            client = device.client
-            if not device.closed and (
-                everyone or any(
-                    c.visible_to(client.home_id, client.user_id)
-                    and (
-                        agent_allowed(device.config, c.session_key)
-                        or (client.user_id is not None and c.owner_user_id == client.user_id)
-                    )
-                    for c in conversations
-                )
-            ):
+            if not device.closed and (everyone or any(_sees(device, c) for c in conversations)):
                 device.publish({"type": "conversation_groups"})
+
+    @publishes(ACTIONS["conversations.read"])
+    def publish_archived(self, conversation: Conversation, archived: bool) -> None:
+        """`conversation_archived` o `conversation_unarchived`, con su id, a quien la ve."""
+        kind = "conversation_archived" if archived else "conversation_unarchived"
+        for device in list(self._devices.values()):
+            if not device.closed and _sees(device, conversation):
+                device.publish({"type": kind, "conversation": conversation.id})
 
     @publishes(ACTIONS["automations.read"], ACTIONS["notices.read"])
     def publish_seen_by(
@@ -739,6 +775,12 @@ class EventHub:
     def close_all(self) -> None:
         for client_id in list(self._devices):
             self.close_device(client_id)
+
+    def end_streams(self) -> None:
+        """The server is stopping (`core/server_exit`): every open stream ends now, and uvicorn
+        does not wait `STREAM_MAX_S` for it. `close_all` comes later, in the lifespan."""
+        for device in list(self._devices.values()):
+            device.end_streams()
 
 GROUPS_COALESCE_S = 0.5
 

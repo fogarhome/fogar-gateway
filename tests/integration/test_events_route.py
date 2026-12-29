@@ -12,7 +12,7 @@ import pytest
 from fogar_gateway.services import events as ev
 from fogar_gateway.services.openclaw.client import OrchestratorRequestError
 from tests.fakes.orchestrator import OrchestratorEvent
-from tests.integration.conftest import ADMIN_TOKEN, CLIENT_ID, VALID_KEY
+from tests.integration.conftest import ADMIN_TOKEN, CLIENT_ID, ISOLATED_CONFIG, VALID_KEY
 
 BEARER = {"authorization": f"Bearer {VALID_KEY}"}
 
@@ -140,7 +140,7 @@ def test_live_state_and_as_of(client):
 
 
 LIVE_KEYS = {
-    "id", "client_id", "client_name", "agent", "kind", "day", "created_at", "last_turn_at",
+    "id", "client_id", "client_name", "agent", "archived", "kind", "day", "created_at", "last_turn_at",
     "turn_count", "title", "group", "owner_user_id", "message_id", "turn", "pending", "as_of",
 }
 
@@ -198,6 +198,8 @@ def test_a_turn_that_ends_between_the_state_and_the_history_is_not_lost(client, 
         yield OrchestratorEvent(type="status", content="done")
 
     async def request(method, params, timeout=10.0):
+        if method == "config.get":
+            return ISOLATED_CONFIG
         if method != "chat.history":
             return {"sessions": [], "hasMore": False}
         channel = client.app.state.channel_hub.get(params["sessionKey"])

@@ -60,6 +60,7 @@ from typing import Any, Literal
 from fogar_gateway.core.agent_policy import key_permitted
 from fogar_gateway.core.config import settings
 from fogar_gateway.models.schemas import Client, ClientConfig, Handshake
+from fogar_gateway.services.authz.model import SpeakerRole
 from fogar_gateway.services.channel import (
     ChannelError,
     ChannelEvent,
@@ -502,7 +503,7 @@ class TurnController:
         self._worker: asyncio.Task | None = None
         self._inbox = _Inbox()
         self._backlog_peak = 0  # máximo de la cola de push de los canales que ya dejó
-        self._cuts: set[asyncio.Task] = set()  # turn_end de cortes en curso (on_turn_end)
+        self._cuts: set[asyncio.Task] = set()  # cortes en curso: su turn_end o su TTS
         # Una vez puesto no vuelve atrás: ni turnos nuevos (G-09) ni turnos del canal.
         self._closing = False
         # La sesión ya abrió su conversación (`attach`, en claim_conversation, justo antes de
@@ -856,7 +857,10 @@ class TurnController:
 
     # ── Turno del usuario ─────────────────────────────────────────────────
 
-    def submit_send(self, text: str, on_accepted: Callable[[], None] | None = None) -> None:
+    def submit_send(
+        self, text: str, on_accepted: Callable[[], None] | None = None,
+        speaker_role: SpeakerRole | None = None,
+    ) -> None:
         """Un `send` del cliente (el bucle de entrada, 2b.3): a la cola de envíos de la sesión,
         sin esperar. Una sola tarea los envía en su orden de llegada (`start_user_turn`); uno
         que espera (detrás del turno de /v1) no tiene id ni sale nada al cable hasta que se
@@ -866,7 +870,7 @@ class TurnController:
         if self._closing:
             logger.info(f"[{self._client_id}] send ignorado: la sesión se está cerrando.")
             return
-        self._sends.append((text, SendTicket(on_accepted=on_accepted)))
+        self._sends.append((text, SendTicket(on_accepted=on_accepted, speaker_role=speaker_role)))
         if self._send_task is None or self._send_task.done():
             self._send_task = self._spawn(self._send_loop(), "turn_sends")
 
@@ -896,7 +900,7 @@ class TurnController:
                 continue
             self._sending = ticket
             try:
-                await self.start_user_turn(text, ticket=ticket)
+                await self.start_user_turn(text, ticket=ticket, speaker_role=ticket.speaker_role)
             except Exception as e:  # noqa: BLE001 — frontera: un envío roto no para los siguientes
                 # Solo el tipo: el mensaje puede llevar texto del usuario.
                 logger.error(f"[{self._client_id}] send falló: {describe_error(e)}")
@@ -925,7 +929,8 @@ class TurnController:
         await channel.interrupt_now()
 
     async def start_user_turn(
-        self, text: str, *, interrupt: bool = False, ticket: SendTicket | None = None
+        self, text: str, *, interrupt: bool = False, ticket: SendTicket | None = None,
+        speaker_role: SpeakerRole | None = None,
     ) -> None:
         """Envía `text` al canal de la conversación (C3, 2b): entra en la cola de OpenClaw;
         el turno en curso sigue. Con `interrupt` («enviar ahora»), el canal aborta antes el run
@@ -968,7 +973,9 @@ class TurnController:
                 gateway_stats.turn_error(code)
                 await self._refuse_send(code)
                 return
-            result = await channel.send_user_message(self, text, interrupt=interrupt, ticket=ticket)
+            result = await channel.send_user_message(
+                self, text, interrupt=interrupt, ticket=ticket, speaker_role=speaker_role
+            )
             if isinstance(result, str):
                 # OpenClaw no lo tomó (sin conexión, rechazo): solo esta sesión recibe su par
                 # con el código estable; el canal y sus turnos siguen igual.
@@ -1061,8 +1068,9 @@ class TurnController:
 
     async def _cut_finishing(self, reason: EndReason) -> Turn | None:
         """Corta los turnos de la sesión cuyo turno del canal ya terminó solo y que siguen
-        abiertos aquí porque su audio suena (7e, A-r2-2): su turn_end sale ya, sin esperar a
-        cerrar su TTS. Devuelve el primero cortado."""
+        abiertos aquí porque su audio suena (7e, A-r2-2): su turn_end sale ya y su TTS se cierra
+        en su propia tarea (en `_cuts`, que el cierre de la sesión espera con su tope), sin que
+        el mensaje nuevo espere a ese cierre. Devuelve el primero cortado."""
         first: Turn | None = None
         for turn in list(self._live):
             source = turn.channel
@@ -1073,7 +1081,15 @@ class TurnController:
             if turn.tts is None and turn.pending is None:
                 continue  # sin audio que esperar: su fin ya sale tal cual (`done`)
             turn.cancel_reason = reason
-            await self._end(turn, reason)
+            if await self._end(turn, reason, release=False):
+                # Its TTS closes in its own task, like `_cut`'s: the new message behind this cut
+                # never waits for the old TTS socket to close (one TTS round trip, or its timeout).
+                release = asyncio.create_task(
+                    self._release_turn_tts(turn, reason), name="turn_cut_tts"
+                )
+                self._cuts.add(release)
+                release.add_done_callback(self._cuts.discard)
+                self._supervise(release)
             first = first or turn
         return first
 
@@ -1599,12 +1615,13 @@ class TurnController:
             # Su turn_end, tras soltar su TTS (su audio ya no sale); uno que nunca abrió no
             # recibe nada (nunca un turn_end solo).
             await self._close_one(td, turn, "closed", limit)
-        # Los turn_end de cortes en curso, bajo un mismo tope; lo que no acabe se cancela (no
-        # sobrevive a la sesión: están supervisadas, su resultado se recoge igual).
+        # Los cortes en curso (su turn_end o la liberación de su TTS), bajo un mismo tope; lo
+        # que no acabe se cancela (no sobrevive a la sesión: están supervisadas, su resultado
+        # se recoge igual).
         loop = asyncio.get_running_loop()
         deadline = loop.time() + limit
         for task in list(self._cuts):
-            await td.wait(task, "turn_end de un corte", max(0.0, deadline - loop.time()))
+            await td.wait(task, "un corte en curso", max(0.0, deadline - loop.time()))
         for task in list(self._cuts):
             if not task.done():
                 task.cancel()

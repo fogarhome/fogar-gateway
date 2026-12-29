@@ -11,7 +11,9 @@ quiere, lo envía con `POST /conversations/{id}/messages`.
 2. Audio en frames binarios (PCM float32 LE mono a 16 kHz, como `/ws/stream`) y
    `{"type": "end"}` al terminar la toma. Llegan `transcription_partial` y `transcription`.
 3. After `end`, close 1000 as soon as no phrase is left half-said: a final that arrived before
-   `end` is not repeated, and a take without speech closes 1000 with no `transcription`. No audio
+   `end` is not repeated, and a take without speech closes 1000 with no `transcription`. With
+   nothing half-said the route waits up to `SETTLE_S` in case the last audio still gives a final,
+   unless the STT says first that none can come (`on_settled`, ElevenLabs). No audio
    for `IDLE_S`, or past `MAX_S`, ends the take as `end` does. STT `off`, or a half-said phrase
    (with a partial, or with audio and no final if the session sends no partials) without its final
    in `FINAL_S`: 4901. An STT failure: 1011. If the STT reported lost or truncated text during
@@ -24,7 +26,9 @@ quiere, lo envía con `POST /conversations/{id}/messages`.
    `{"type": "dictation_incomplete", "reason", "text_sent"}` (see `_explain`), so a client never
    shows an empty or cut box without saying why.
 4. Un dictado por aparato: uno nuevo cierra el anterior (4901). Retirar, desactivar o rotar la
-   clave del aparato lo cierra ya con 4200 (`revoke`, desde `close_client_sessions`).
+   clave del aparato lo cierra ya con 4200 (`revoke`, desde `close_client_sessions`). Además, como
+   `/ws/stream`, se relee el aparato cada `SESSION_REVALIDATE_INTERVAL_S` (`_watch`): 4200 si ya no
+   vale, 4011 si ya no tiene `conversations:write` (sus scopes, su rol o los permisos del rol).
 
 El texto dictado va solo al cliente, nunca a los logs (solo su longitud a DEBUG).
 """
@@ -41,7 +45,7 @@ from fogar_gateway.api.deps import declares
 from fogar_gateway.core.config import settings
 from fogar_gateway.core.exceptions import ClientInactive, ClientNotFound
 from fogar_gateway.models.close_codes import Close, CloseFrame, send_close
-from fogar_gateway.models.schemas import CREDENTIAL_MAX_LEN, PROTOCOL_VERSION
+from fogar_gateway.models.schemas import CREDENTIAL_MAX_LEN, PROTOCOL_VERSION, Client
 from fogar_gateway.services.audit import audit
 from fogar_gateway.services.authz import ACTIONS, channel_decision, device_actor
 from fogar_gateway.services.db_client import db_client
@@ -58,7 +62,9 @@ IDLE_S = 10.0  # sin audio: la toma termina
 # Una toma, como mucho. Fogar Desktop corta antes, a los 5 minutos (Sito, 2026-12-22).
 MAX_S = 310.0
 FINAL_S = 10.0  # tras `end`, lo que se espera a la final de una frase a medias
-SETTLE_S = 1.5  # tras `end` sin frase a medias: por si el último audio aún da una final
+# Tras `end` sin frase a medias: por si el último audio aún da una final (ElevenLabs lo acorta
+# con `on_settled` cuando ya no puede llegar ninguna).
+SETTLE_S = 1.5
 
 # Los dictados abiertos, uno por aparato: client_id → cierre con un código (`revoke`).
 _live: dict[str, Callable[[CloseFrame, str | None], None]] = {}
@@ -69,6 +75,30 @@ def revoke(client_id: str) -> None:
     stop = _live.get(client_id)
     if stop is not None:
         stop(Close.REVOKED, None)
+
+
+async def _watch(client: Client, stop: Callable[[CloseFrame, str | None], None], trace_id: str) -> None:
+    """Como `/ws/stream` y `/ws/ha`: cada `SESSION_REVALIDATE_INTERVAL_S` relee el aparato. Borrado,
+    desactivado o con otra clave → 4200; sin `conversations:write` (scopes, rol o permisos del rol de
+    ahora) → 4011. Un fallo transitorio se reintenta en el siguiente tick."""
+    while True:
+        await asyncio.sleep(settings.SESSION_REVALIDATE_INTERVAL_S)
+        try:
+            current: Client | None = (await db_client.revalidate(client.key_hash))[0]
+        except (ClientNotFound, ClientInactive):
+            current = None
+        except Exception as e:  # noqa: BLE001 — frontera: un fallo transitorio no corta el dictado
+            logger.warning(f"[{client.id}] dictado: revalidación fallida ({type(e).__name__})")
+            continue
+        if current is None or current.id != client.id:
+            stop(Close.REVOKED, None)
+            return
+        actor = device_actor(current, "ws", trace_id)
+        decision = channel_decision(actor, _DICTATION, CONVERSATIONS_WRITE)
+        if decision.effect != "allow":
+            await audit(actor, decision)
+            stop(Close.MISSING_SCOPE, None)
+            return
 
 
 async def _explain(websocket: WebSocket, reason: str, text_sent: bool) -> None:
@@ -241,6 +271,12 @@ async def dictation(websocket: WebSocket) -> None:
         if answers_end and ended:
             final.set()
 
+    async def on_settled() -> None:
+        # Nothing sent can still bring a final (ElevenLabs): no need to wait SETTLE_S after `end`.
+        # A half-said phrase (`pending`) still waits for its final.
+        if ended and not pending:
+            final.set()
+
     async def on_incomplete(reason: str | None) -> None:
         nonlocal pending, heard, lost
         pending = False
@@ -270,9 +306,11 @@ async def dictation(websocket: WebSocket) -> None:
         callbacks=SttCallbacks(
             on_transcription=on_transcription, on_warning=ignore, on_status=ignore,
             on_incomplete=on_incomplete, on_applied=on_applied, on_server_ended=on_server_ended,
+            on_settled=on_settled,
         ),
     )
     run: asyncio.Task | None = None
+    watch = asyncio.create_task(_watch(client, stop, websocket.state.request_id), name="dictation_watch")
     close: CloseFrame = Close.NORMAL
     why: str | None = None  # why a 4901 close: told to the client just before it
     try:
@@ -301,7 +339,8 @@ async def dictation(websocket: WebSocket) -> None:
         ended = True
         await session.send_end()
         # Con una frase a medias se espera su final; sin ella, solo un momento por si el último
-        # audio (sin parcial aún) da una. Una final de antes de `end` no se repite. Sin parciales
+        # audio (sin parcial aún) da una, salvo que la sesión diga antes que no queda nada por
+        # contestar (`on_settled`). Una final de antes de `end` no se repite. Sin parciales
         # (fogar), el audio sin final es la frase a medias: fogar contesta cada `end` con una final.
         expect = pending or (not session.partials and heard)
         try:
@@ -317,9 +356,10 @@ async def dictation(websocket: WebSocket) -> None:
     finally:
         if _live.get(client.id) is stop:
             del _live[client.id]
+        watch.cancel()
         if run is not None:
             run.cancel()
-            await asyncio.wait({run})
+        await asyncio.wait({watch} if run is None else {watch, run})
         await session.close()
         if tasks:
             await asyncio.wait(tasks)  # el cierre de `stop`, entero

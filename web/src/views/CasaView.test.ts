@@ -11,10 +11,12 @@ import { type Permission, useSessionStore } from '@/stores/session'
 let forbid: () => void = () => {}
 let unauth: () => void = () => {}
 let emit: (e: HaStreamEvent) => void = () => {}
+let open: () => void = () => {}
 const stop = vi.fn()
 vi.mock('@/api/haStream', () => ({
-  followHaStream: vi.fn((o: { onEvent: (e: HaStreamEvent) => void; onForbidden: () => void; onUnauthorized: () => void }) => {
+  followHaStream: vi.fn((o: { onEvent: (e: HaStreamEvent) => void; onOpen: () => void; onForbidden: () => void; onUnauthorized: () => void }) => {
     emit = o.onEvent
+    open = o.onOpen
     forbid = o.onForbidden
     unauth = o.onUnauthorized
     return stop
@@ -275,17 +277,39 @@ async function lista(el: HTMLElement, ...entities: HaEntity[]) {
 }
 
 describe('CasaView: controles (#464)', () => {
-  it('pide los controles al montar y en cada snapshot', async () => {
-    const el = await mount()
+  it('pide los controles al montar, con la primera foto y solo cuando algo que los decide cambia', async () => {
+    const el = await mount('owner')
     expect(getControls).toHaveBeenCalledTimes(1)
+    expect(getPolicies).toHaveBeenCalledTimes(1)
+    open()
     await lista(el, LUZ)
     expect(getControls).toHaveBeenCalledTimes(2)
+    expect(getPolicies).toHaveBeenCalledTimes(2)
     emit({ type: 'state', entity_id: 'light.salon', state: 'on' })
     await tick()
+    emit(casa(LUZ)) // la misma casa otra vez (una lista de HA que no toca a los controles)
+    await tick()
     expect(getControls).toHaveBeenCalledTimes(2)
-    emit(casa(LUZ))
+    emit(casa({ ...LUZ, exposed: !LUZ.exposed })) // otra exposición a Assist
     await tick()
     expect(getControls).toHaveBeenCalledTimes(3)
+    emit({ type: 'state', entity_id: 'light.salon', state: 'off', attributes: { ...LUZ.attributes, supported_features: 99 } })
+    await tick()
+    expect(getControls).toHaveBeenCalledTimes(4) // ahora sabe hacer otras cosas
+    emit({ type: 'controls' }) // otro admin cambió un ajuste
+    await tick()
+    expect(getControls).toHaveBeenCalledTimes(5)
+    expect(getPolicies).toHaveBeenCalledTimes(5)
+    open() // reconecta y reanuda: sin foto, nada que pedir
+    emit(status('ready'))
+    emit({ type: 'state', entity_id: 'light.salon', state: 'on' })
+    await tick()
+    expect(getControls).toHaveBeenCalledTimes(5)
+    open() // reconecta y no puede reanudar (p. ej. le cambiaron los permisos): la foto entera
+    emit(status('ready'))
+    emit(casa({ ...LUZ, exposed: !LUZ.exposed, state: 'on', attributes: { ...LUZ.attributes, supported_features: 99 } })) // igual que la que tenía
+    await tick()
+    expect(getControls).toHaveBeenCalledTimes(6)
   })
 
   it('pinta un interruptor para una luz con allow, y al pulsarlo la enciende', async () => {
@@ -517,6 +541,23 @@ describe('CasaView: controles (#464)', () => {
     expect(getControls.mock.calls.length).toBe(antes + 1)
   })
 
+  it('lo no expuesto a Assist que el gateway deja (a un admin) se ofrece, avisando de que HA puede rechazarlo', async () => {
+    getControls.mockResolvedValue({ 'light.salon': ON_OFF })
+    const el = await lista(await mount(), entidad('light.salon', 'Luz del salón', { exposed: false }), entidad('light.techo', 'Techo', { exposed: null }))
+    expect(fila(el, 'light.salon').querySelector('[role="switch"]')).not.toBeNull()
+    expect(fila(el, 'light.salon').querySelector('[data-testid="sin-assist"]')?.textContent).toContain('Home Assistant puede rechazar sus órdenes')
+    expect(fila(el, 'light.techo').querySelector('[data-testid="sin-assist"]')).toBeNull()
+  })
+
+  it('si Home Assistant la rechaza por no estar expuesta (ha_code not_allowed), lo dice claro', async () => {
+    getControls.mockResolvedValue({ 'light.salon': ON_OFF })
+    postAction.mockRejectedValue(fallo(502, 'ha_action_failed', { ha_code: 'not_allowed' }))
+    const el = await lista(await mount(), entidad('light.salon', 'Luz del salón', { exposed: null }))
+    ;(fila(el, 'light.salon').querySelector('[role="switch"]') as HTMLButtonElement).click()
+    await tick()
+    expect(toasts[0]!.title).toContain('Comprueba que está expuesta a Assist')
+  })
+
   it('un 403 missing_scope avisa sin cerrar la sesión; un 401 la cierra', async () => {
     getControls.mockResolvedValue({ 'light.salon': ON_OFF })
     postAction.mockRejectedValueOnce(new ApiError('forbidden', 403, 'missing_scope'))
@@ -728,12 +769,14 @@ describe('CasaView: ajuste por entidad y actividad, solo para admins (#464)', ()
     getActions.mockResolvedValue([
       accion(3, { actor: 'machine', device: null, action: 'turn_off', outcome: 'ha_timeout' }),
       accion(2, { entity_id: 'lock.vieja', action: 'unlock', outcome: 'denied', reason: 'delicate_requires_admin', user: { id: 'u1', name: 'Ana' } }),
+      accion(1, { outcome: 'ha_action_failed', reason: 'not_allowed' }),
     ])
     const el = await lista(await mount('owner'), LUZ)
     const actividad = el.querySelector('[data-testid="actividad"]') as HTMLElement
     expect(actividad.querySelector('h2')!.textContent).toContain('Actividad de la casa')
     const filas = [...actividad.querySelectorAll('li')].map((li) => li.textContent)
-    expect(filas).toHaveLength(2)
+    expect(filas).toHaveLength(3)
+    expect(filas[2]).toContain('HA la rechazó · ¿expuesta a Assist?')
     expect(filas[0]).toContain('máquina')
     expect(filas[0]).toContain('Apagar')
     expect(filas[0]).toContain('Luz del salón')

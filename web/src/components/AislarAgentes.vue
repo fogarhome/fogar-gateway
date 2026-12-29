@@ -61,6 +61,8 @@ async function aplicar(): Promise<void> {
           <dd>{{ cerrado(a) }}</dd>
         </div>
       </dl>
+      <p v-if="datos?.home === 'not_isolated'" role="alert" data-testid="hogar-parado">Mientras «Leer otras conversaciones» siga abierto, Fogar no atiende la conversación del hogar (la tele, Home Assistant).</p>
+      <p v-else-if="datos?.home === 'unknown'" role="alert" data-testid="hogar-parado">No sé si OpenClaw separa las conversaciones, así que Fogar no atiende la conversación del hogar.</p>
       <p v-if="hechos && datos?.applied" class="fg-meta">Los tres están cerrados.</p>
       <p v-else-if="hechos" role="status">Guardado, pero OpenClaw todavía no lo ha aplicado. <FgBoton tam="sm" @click="cargar">Mirar otra vez</FgBoton></p>
       <div v-else><FgBoton :ocupado="ocupado" data-testid="separar" @click="pregunta = true">Cerrar los tres</FgBoton></div>

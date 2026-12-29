@@ -2,18 +2,21 @@
 modelo o lo que puede usar. Siempre cerrados: lo que no se puede comprobar no habla."""
 
 import json
+from unittest.mock import AsyncMock
 
 import pytest
-from sqlmodel import Session
+from sqlmodel import Session, select
 from starlette.websockets import WebSocketDisconnect
 
 from fogar_gateway.core.config import settings
 from fogar_gateway.db.models import (
     ClientRecord,
+    ConversationRecord,
     HomeRecord,
     MembershipRecord,
     PersonalAgentRecord,
 )
+from fogar_gateway.services import conversations
 from fogar_gateway.services.openclaw import closed_agents
 from tests.integration.test_agent_setup import (
     CHAT,
@@ -24,7 +27,13 @@ from tests.integration.test_agent_setup import (
 )
 from tests.integration.test_agent_setup import oc as oc
 from tests.integration.test_agent_setup import ready as ready
-from tests.integration.test_person_agents import _close_code, _device, _limit_device, _limit_person
+from tests.integration.test_person_agents import (
+    PW,
+    _close_code,
+    _device,
+    _limit_device,
+    _limit_person,
+)
 from tests.integration.test_person_agents import world as world
 
 
@@ -183,6 +192,60 @@ def test_nobody_widens_their_own(client, ready, db_engine, world):
     assert _patch(client, "joan", world.admi, name="Otro").status_code == 200
 
 
+def test_nobody_widens_a_common_one_they_use_without_having_all(client, oc, db_engine, world):
+    """Ampliar un común se lo da también a quien lo pide: pide «todos», como crearlo. Recortarlo, o
+    cambiar nombre y modelo, basta con poder usarlo."""
+    oc.offered = ["reminder_create"]
+    assert _common(client, tools=["reminders"]).status_code == 201
+    oc.step()
+    _limit_person(db_engine, world.ids["admi"], ["cocina"])
+    r = _patch(client, "cocina", world.admi, tools=["web", "tv", "home", "reminders"])
+    assert (r.status_code, r.json()["detail"]) == (403, "agents_not_yours")
+    with Session(db_engine) as s:
+        assert s.get(PersonalAgentRecord, "cocina").tools == "reminders"
+    assert _patch(client, "cocina", world.admi, name="X").status_code == 200
+    _limit_person(db_engine, world.ids["admi"], None)
+    assert _patch(client, "cocina", world.admi, tools=["web", "reminders"]).status_code == 200
+
+
+@pytest.mark.parametrize("change", [{"tools": ["web"]}, {"name": "Otro"}])
+def test_who_gains_power_meanwhile_keeps_their_agent(client, ready, db_engine, world, monkeypatch, change):
+    """`admi` (solo `a`) decide que puede con Joan (solo el suyo); entre decidir y escribir, Joan pasa a
+    poder más (`main`): 409 `user_changed`, sin tocar OpenClaw ni la fila."""
+    from fogar_gateway.api import agent_routes
+
+    _limit_person(db_engine, world.ids["admi"], ["a"])
+    real = agent_routes.check
+
+    def check(*args, **kwargs):
+        decision = real(*args, **kwargs)
+        _limit_person(db_engine, ready.user, ["joan", "main"])
+        return decision
+
+    monkeypatch.setattr(agent_routes, "check", check)
+    before = dict(ready.entries["joan"])
+    r = _patch(client, "joan", world.admi, **change)
+    assert (r.status_code, r.json()["detail"]) == (409, "user_changed"), r.text
+    assert ready.entries["joan"] == before
+    with Session(db_engine) as s:
+        assert s.get(PersonalAgentRecord, "joan").tools == "web,tv,home,reminders"
+
+
+def test_adding_someone_with_their_own_agent_needs_the_agents_permission(client, oc, world):
+    """Dar de alta a alguien con `own_agent` crea un agente en OpenClaw: pide «Crear y cambiar agentes»,
+    como dárselo a quien ya existe. Con «Personas» solo, 403 y nada en OpenClaw."""
+    r = client.post("/home/roles", headers=world.sito, json={
+        "name": "Propio", "permissions": ["house.view", "house.control", "chat", "people"]})
+    assert r.status_code == 201, r.text
+    assert client.patch(f"/home/users/{world.ids['admi']}", headers=world.sito,
+                        json={"role_id": r.json()["id"]}).status_code == 200
+    assert client.post(f"/home/users/{world.ids['ana']}/agent", headers=world.admi, json={}).status_code == 403
+    r = client.post("/home/users", headers=world.admi, json={
+        "username": "pepa", "display_name": "Pepa", "password": PW, "own_agent": {"tools": ["web"]}})
+    oc.step()
+    assert r.status_code == 403 and "pepa" not in oc.entries, r.text
+
+
 def test_who_cannot_be_given_one(client, oc, db_engine, world):
     def give(who, headers=MACHINE):
         return client.post(f"/home/users/{world.ids[who]}/agent", headers=headers, json={})
@@ -190,6 +253,14 @@ def test_who_cannot_be_given_one(client, oc, db_engine, world):
     assert give("admi", world.admi).json()["detail"] == "own_agents"
     assert give("ana", world.ana).status_code == 403
     oc.up = False
+    # Quien no puede lo sabe antes de preguntar a OpenClaw: con OpenClaw caído, 403 y no 503.
+    assert give("admi", world.admi).json()["detail"] == "own_agents"
+    assert give("ana", world.ana).status_code == 403
+    # También con un nombre elegido: ni 503 ni si ese nombre está cogido en OpenClaw.
+    assert client.post(f"/home/users/{world.ids['admi']}/agent", headers=world.admi,
+                       json={"id": "otro"}).json()["detail"] == "own_agents"
+    assert client.post(f"/home/users/{world.ids['ana']}/agent", headers=world.ana,
+                       json={"id": "otro"}).status_code == 403
     assert give("ana").status_code == 503
     with Session(db_engine) as s:
         assert s.get(MembershipRecord, (world.ids["ana"], "home")).allowed_agents is None
@@ -329,3 +400,66 @@ def test_the_ones_from_before_stay_as_they_were(client, ready, db_engine):
     _set(db_engine, PersonalAgentRecord, "joan", tools=None)
     ready.step()
     assert _state(client) == ("ready", None) and len(ready.patches) == 1
+
+
+# --- la lista de conversaciones, con los títulos ya en caché ---
+
+
+def _titled(client, db_engine, mock_orchestrator, *extra: tuple[str, str]) -> None:
+    """Más conversaciones del hogar (id, agente) y OpenClaw con un título y un grupo para cada una."""
+    with Session(db_engine) as s:
+        for cid, agent in extra:
+            s.add(ConversationRecord(id=cid, client_id="salon", owner_user_id=None, home_id="home", agent=agent,
+                                     session_key=f"agent:{agent}:fogar:{cid}", kind="created"))
+        s.commit()
+        keys = [r.session_key for r in s.exec(select(ConversationRecord)).all()]
+
+    async def request(method, params, timeout=10.0):
+        assert method == "sessions.list"
+        rows = [{"key": k, "derivedTitle": f"Título {k.rsplit(':', 1)[1]}", "category": "Grupo"} for k in keys]
+        return {"sessions": rows, "hasMore": False}
+
+    mock_orchestrator.request = AsyncMock(wraps=request)
+
+
+def _listed(client, headers) -> dict[str, str | None]:
+    r = client.get("/conversations", headers=headers)
+    assert r.status_code == 200, r.text
+    assert all(c["title"] == f"Título {c['id']}" for c in r.json())  # el suyo, nunca el de otra
+    return {c["id"]: c["group"] for c in r.json()}
+
+
+def test_titles_only_of_the_agents_one_may_use_also_from_an_aged_cache(
+    client, common, db_engine, world, mock_orchestrator, monkeypatch
+):
+    _titled(client, db_engine, mock_orchestrator, ("de-cocina", "cocina"))
+    ana = f"/home/users/{world.ids['ana']}"
+    assert client.patch(ana, headers=MACHINE, json={"allowed_agents": ["main"], "agent": "main"}).status_code == 200
+    assert set(_listed(client, world.sito)) == {"comun", "de-sito", "de-cocina"}  # la caché, llena
+    assert set(_listed(client, world.ana)) == {"comun", "de-ana"}
+    # Caducada: se sirve lo último leído y se relee detrás; lo que se ve se decide igual en cada lista.
+    monkeypatch.setattr(conversations, "TITLES_TTL_S", 0.0)
+    r = client.get("/conversations", headers=world.ana)
+    assert "de-cocina" not in r.text
+    assert client.patch(ana, headers=MACHINE, json={"allowed_agents": ["main", "cocina"], "agent": "main"}).status_code == 200
+    assert _listed(client, world.ana) == {"comun": "Grupo", "de-ana": "Grupo", "de-cocina": "Grupo"}
+    assert client.patch(ana, headers=MACHINE, json={"allowed_agents": ["main"], "agent": "main"}).status_code == 200
+    assert set(_listed(client, world.ana)) == {"comun", "de-ana"}
+    # El límite del aparato, igual.
+    assert client.patch("/home/devices/salon", headers=MACHINE, json={"allowed_agents": ["cocina"]}).status_code == 200
+    assert set(_listed(client, world.salon)) == {"de-cocina"}
+
+
+def test_a_new_common_agent_and_ones_own_change_the_next_list(client, oc, db_engine, world, mock_orchestrator):
+    ana = world.ids["ana"]
+    _limit_person(db_engine, ana, ["main"])
+    assert _common(client, id="tienda", name="Tienda").status_code == 201  # para quien tiene «todos»
+    oc.step()
+    _titled(client, db_engine, mock_orchestrator, ("de-tienda", "tienda"))
+    assert set(_listed(client, world.ana)) == {"comun", "de-ana"}
+    assert "de-tienda" in _listed(client, world.admi)
+    _limit_person(db_engine, ana, None)  # «todos»
+    assert set(_listed(client, world.ana)) == {"comun", "de-ana", "de-tienda"}
+    # Con uno propio va sin terminal: deja de ver lo de `main`, menos lo suyo, que se sigue leyendo.
+    assert client.post(f"/home/users/{ana}/agent", headers=MACHINE, json={}).status_code == 201
+    assert set(_listed(client, world.ana)) == {"de-ana", "de-tienda"}

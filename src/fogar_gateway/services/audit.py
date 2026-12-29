@@ -50,7 +50,7 @@ DETAIL_KEYS: Final = frozenset({
     "origin", "fp", "suppressed", "role", "was_role", "active", "scopes_added", "scopes_removed",
     "agents", "was_agents", "role_id", "was_role_id", "permissions_added", "permissions_removed",
     "pairing_id", "stt_provider", "tts_provider", "stt_fallback", "stt_address", "tts_address",
-    "subject",
+    "subject", "speaker_role",
 })
 SUPPRESSED_ACTION: Final = "audit.deny.suppressed"
 _GATEWAY: Final = Actor("system", "owner", None, None, None, frozenset(), "http", "audit")
@@ -175,6 +175,8 @@ def _row(
     call_id: str | None = None,
     detail: Mapping[str, Any] | None = None,
 ) -> AuditEventRecord:
+    if actor.speaker is not None:  # quién habló en el aparato del turno (guest/member), nunca un texto
+        detail = {**(detail or {}), "speaker_role": actor.speaker}
     return AuditEventRecord(
         ts=now, trace_id=actor.trace_id[:_TEXT_MAX], home_id=actor.home_id,
         actor_kind=actor.kind, user_id=actor.user_id, role=actor.role, device_id=actor.device_id,

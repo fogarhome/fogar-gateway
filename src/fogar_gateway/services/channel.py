@@ -98,7 +98,7 @@ import time
 import weakref
 from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 from uuid import uuid4
@@ -107,9 +107,15 @@ from fogar_gateway.core.config import settings
 from fogar_gateway.services import orchestration
 from fogar_gateway.services.authz import ACTIONS
 from fogar_gateway.services.authz.declare import publishes
+from fogar_gateway.services.authz.model import SpeakerRole
+from fogar_gateway.services.conversations import is_openclaw_command
 from fogar_gateway.services.openclaw.chat_text import ChatTextTracker, extract_message_text
 from fogar_gateway.services.openclaw.dispatcher import push_route
-from fogar_gateway.services.openclaw.failures import classify_failure, fallback_reason
+from fogar_gateway.services.openclaw.failures import (
+    ORCHESTRATOR_ERROR,
+    classify_failure,
+    fallback_reason,
+)
 from fogar_gateway.services.openclaw.models import ToolCallEvent
 from fogar_gateway.services.openclaw.registry import TurnRegistry
 from fogar_gateway.services.reconnection import describe_error, traceback_no_message
@@ -164,8 +170,14 @@ _PUSH_OPENERS = frozenset({"turn_start", "open", "chat", "tool", "fallback"})
 NOTIFY_DEVICE_READ_TIMEOUT_S = 2.0
 _UNAVAILABLE = "orchestrator_unavailable"
 TURN_TIMEOUT = "turn_timeout"
+# `details.code` of a `chat.send` refused because its session changed while it was authorized.
+_SESSION_CHANGED = "SESSION_MUTATION_AUTHORIZATION_CHANGED"
 # Solo /v1 (2b.3): su run terminó sin abrir turno propio (`steer` lo plegó en otro run).
 TURN_ABSORBED = "turn_absorbed"
+# Una orden de OpenClaw de quien no puede decidir aprobaciones (`_command_refusal`): no sale.
+COMMAND_NOT_PERMITTED = "command_not_permitted"
+# Un invitado (`speaker_role`) en la conversación privada de la persona del aparato: no es suya.
+GUEST_NOT_ALLOWED = "guest_not_allowed"
 
 MessageState = Literal["pending", "delivered", "withdrawn"]
 # `absorbed`: OpenClaw (`steer`) metió su mensaje en el run activo; no tendrá turno propio.
@@ -418,6 +430,18 @@ class ChannelTurn:
     # Its steps (`turn_step`, 5.9): one log for every subscriber, so durations match and a late
     # subscriber gets the steps so far.
     steps: TurnSteps = field(default_factory=TurnSteps, init=False, repr=False)
+    # The devices of other messages OpenClaw may have folded into its run (`steer`): any sent
+    # while it is open or still waiting when it opens. What the agent does in it counts them all.
+    joined: set[str] = field(default_factory=set, init=False, repr=False)
+    # Who speaks in it, as the sender's device said (`send.speaker_role`): the most restricted of its
+    # own message and of those that may have joined it. None: nobody said (the home's member role).
+    speaker_role: SpeakerRole | None = None
+
+    def join(self, client_id: str, speaker_role: SpeakerRole | None) -> None:
+        """A message that OpenClaw may fold into this turn's run counts in it."""
+        self.joined.add(client_id)
+        if speaker_role == "guest":
+            self.speaker_role = "guest"
 
     @property
     def by_session(self) -> ChannelSubscriber | None:
@@ -487,6 +511,19 @@ class _SenderTracker:
             await asyncio.wait({task})
 
 
+@dataclass(frozen=True)
+class RunOrigin:
+    """Who sent one of the channel's own runs, for the agent's calls of that run when its turn is not
+    the open one (it waits behind a push, it was cut): its device, its name and who spoke on it (the
+    most restricted of its message and those that may have joined it). Ids and roles; the name only
+    goes to whoever approves."""
+
+    by_client_id: str
+    by_name: str = field(repr=False)
+    speaker_role: SpeakerRole | None
+    joined: frozenset[str] = frozenset()
+
+
 @dataclass(eq=False)
 class RunInfo:
     """One of the channel's own runs (a `chat.send` it made; decision 5). Ids and states;
@@ -504,6 +541,7 @@ class RunInfo:
     fallback_reason: str | None = None  # the last `fallback_step` failure reason (#397)
     tokens: int = 0
     absorbed_into: str | None = None  # `absorbed`: the run `steer` folded it into
+    speaker_role: SpeakerRole | None = None  # who speaks on its device, as it said (`send`)
     # Tras una caída de OpenClaw, en cola sin confirmar: espera a `pendingInputs` (2b.2).
     unconfirmed: bool = False
     chat_text: ChatTextTracker = field(default_factory=ChatTextTracker, repr=False)
@@ -531,6 +569,7 @@ class SendTicket:
     cut: bool = False
     sending: bool = False
     on_accepted: Callable[[], None] | None = None
+    speaker_role: SpeakerRole | None = None  # who speaks on the device (`send.speaker_role`)
 
 
 class ChannelBusy(RuntimeError):
@@ -587,11 +626,14 @@ class ConversationChannel:
         self._exclusive = 0  # mensajes de /v1 esperando o con su run en marcha (2b.3)
         # Los runs propios sin terminar, en el orden de sus acks (decisión 5).
         self._runs: dict[str, RunInfo] = {}
-        self._done_runs: OrderedDict[str, None] = OrderedDict()
+        # The last finished runs, and who sent each (`run_origin`): a late call of one still counts.
+        self._done_runs: OrderedDict[str, RunOrigin] = OrderedDict()
         # `chat.send` sin ack todavía, y los frames de runs que nadie conoce mientras tanto
         # (decisión 3): el ack dice de quién son.
         self._acks = 0
         self._held: list[tuple[str, dict]] = []
+        # El aparato y quién habla de cada `chat.send` sin ack: ya puede sumarse a un run (`joined`).
+        self._sending_from: list[tuple[str, SpeakerRole | None]] = []
         # Lo que espera a que se cierre el turno abierto (un turno a la vez), en orden.
         self._deferred: deque[tuple[str, Any, str | None]] = deque()
         self._deferred_runs: set[str] = set()
@@ -744,6 +786,7 @@ class ConversationChannel:
         by_name: str | None = None,
         sink: Callable[[ChannelEvent], None] | None = None,
         guests: Sequence[ChannelSubscriber] = (),
+        speaker_role: SpeakerRole | None = None,
     ) -> ChannelTurn:
         """Open the channel's turn and give every subscriber its `on_turn_start`. Raises
         `ChannelBusy` while another turn is open (end it first). `audio_to` (default: the
@@ -768,7 +811,10 @@ class ConversationChannel:
             _sender=weakref.ref(sender) if sender is not None else None,
             _audio=weakref.ref(audio) if audio is not None else None,
             _sink=sink,
+            speaker_role=speaker_role,
         )
+        for client_id, role in self._joinable(run_id):
+            turn.join(client_id, role)
         self.current_turn = turn
         self._started = []
         logger.debug(
@@ -786,6 +832,38 @@ class ConversationChannel:
             if self._subscription(guest) is None:
                 self._start(turn, _Subscription(guest, guest=True))
         return turn
+
+    def run_origin(self, run_id: str | None) -> RunOrigin | None:
+        """Who sent run `run_id` of this channel (unfinished, or among the last finished); without a
+        `run_id`, a guest's unfinished run if there is one (towards the most restricted). None: not
+        one of this channel's runs."""
+        if run_id is None:
+            return next(
+                (o for o in map(self._origin, self._runs.values()) if o.speaker_role == "guest"), None
+            )
+        info = self._runs.get(run_id)
+        return self._origin(info) if info is not None else self._done_runs.get(run_id)
+
+    def _origin(self, info: RunInfo) -> RunOrigin:
+        turn = info.turn
+        if turn is not None:
+            return RunOrigin(info.by_client_id, info.by_name, turn.speaker_role, frozenset(turn.joined))
+        joinable = self._joinable(info.run_id)
+        guest = info.speaker_role == "guest" or any(r == "guest" for _, r in joinable)
+        return RunOrigin(
+            info.by_client_id, info.by_name, "guest" if guest else info.speaker_role,
+            frozenset(c for c, _ in joinable),
+        )
+
+    def _joinable(self, run_id: str | None) -> set[tuple[str, SpeakerRole | None]]:
+        """The devices (and who speaks on them) of the messages OpenClaw may still fold into a run
+        (`steer`): those waiting in its queue (or already folded somewhere) and those whose
+        `chat.send` has no ack yet."""
+        waiting = {
+            (i.by_client_id, i.speaker_role) for i in self._runs.values()
+            if i.run_id != run_id and i.state in ("queued", "absorbed")
+        }
+        return waiting | set(self._sending_from)
 
     def _start(self, turn: ChannelTurn, subscription: _Subscription) -> None:
         # Marked before the call: from here on its `on_turn_end` is owed, even if a callback
@@ -946,6 +1024,7 @@ class ConversationChannel:
         *,
         interrupt: bool = False,
         ticket: SendTicket | None = None,
+        speaker_role: SpeakerRole | None = None,
     ) -> RunInfo | str | None:
         """Send `text` from `sender` to OpenClaw (`chat.send`), never aborting anything first:
         during a turn it waits in OpenClaw's queue. With `interrupt` («send now»), the active
@@ -974,14 +1053,18 @@ class ConversationChannel:
                     if ticket.cut:
                         return None  # un `cancel` lo cubrió antes de salir
                     ticket.sending = True
-                return await self._chat_send(
+                sent = await self._chat_send(
                     text,
                     sender=sender,
                     by_client_id=sender.client.id,
                     by_name=sender.client.name,
                     tracker=sender.tracker,
                     ticket=ticket,
+                    speaker_role=speaker_role,
                 )
+                if isinstance(sent, RunInfo):
+                    self._hub.on_person_wrote(self.conversation)
+                return sent
         finally:
             self._senders -= 1
 
@@ -1163,6 +1246,62 @@ class ConversationChannel:
         self._finish(info, cut=True)
         await self._abort_step(info.run_id, "chat.abort de un run de /v1")
 
+    async def _send_restoring(self, text: str, cut: asyncio.Event) -> str:
+        """`orchestrator.send`, and once more if OpenClaw refused it (nothing was accepted, so it
+        cannot be duplicated) because the session changed at the same time (`_SESSION_CHANGED`),
+        or because it had archived it on its own (30 days unused, `age-retention`): it is
+        restored first. That refusal has no structured field, so the session itself is read.
+        Never once more if its sender left meanwhile (`cut`: retired, disabled, cut) or the
+        channel closed: the first refusal stands."""
+        try:
+            return await self.orchestrator.send(text, self.session_key)
+        except orchestration.OrchestratorError as e:
+            if e.upstream_code != _SESSION_CHANGED and (
+                str(e) != ORCHESTRATOR_ERROR or not await self._restore_archived()
+            ):
+                raise
+            if cut.is_set() or self._closed:
+                raise
+        return await self.orchestrator.send(text, self.session_key)
+
+    async def _restore_archived(self) -> bool:
+        """True if the session was archived; restored or not (someone else may have done it, or
+        replaced the session), the message deserves its one retry."""
+        archived = False
+        try:
+            history = await self.orchestrator.request(
+                "chat.history", {"sessionKey": self.session_key, "limit": 1}
+            )
+            archived = (history.get("sessionInfo") or {}).get("archived") is True
+            if archived:
+                await self.orchestrator.request("sessions.patch", {
+                    "key": self.session_key, "archived": False,
+                    "expectedSessionId": history.get("sessionId"),
+                })
+                logger.info(f"[{self._tag}] archived session restored")
+        except Exception as e:  # noqa: BLE001 — boundary: the send's own stable code is what counts
+            logger.warning(f"[{self._tag}] could not restore the session ({describe_error(e)})")
+        return archived
+
+    async def _command_refusal(
+        self, text: str, by_client_id: str, speaker_role: SpeakerRole | None
+    ) -> str | None:
+        """`COMMAND_NOT_PERMITTED` if OpenClaw would take `text` as an order, directive or `!` command
+        (`is_openclaw_command`) and its sender may not send one: a guest, or no
+        `approvals.resolve.sensitive` in this conversation (a household device never has it); also
+        when unknown."""
+        if not is_openclaw_command(text):
+            return None
+        gate = self._hub.command_gate
+        if speaker_role == "guest" or gate is None:
+            return COMMAND_NOT_PERMITTED
+        try:
+            allowed = await gate(by_client_id, self.conversation)
+        except Exception as e:  # noqa: BLE001 — frontera: sin saberlo, no sale
+            logger.warning(f"[{self._tag}] orden de OpenClaw sin poder mirar quién la manda: {describe_error(e)}")
+            return COMMAND_NOT_PERMITTED
+        return None if allowed else COMMAND_NOT_PERMITTED
+
     async def _chat_send(
         self,
         text: str,
@@ -1174,22 +1313,58 @@ class ConversationChannel:
         sink: Callable[[ChannelEvent], None] | None = None,
         counts_turn: bool = True,
         ticket: SendTicket | None = None,
+        speaker_role: SpeakerRole | None = None,
     ) -> RunInfo | str | None:
         """The `chat.send` itself, with the send lock held: its ack registers the run and
         announces its message (`pending` behind an open turn or another run, else
         `delivered`). A stable code if OpenClaw did not take it; None if the channel closed
-        while waiting for the ack (the run is aborted)."""
+        while waiting for the ack (the run is aborted). A guest's message (`speaker_role`) never
+        leaves in a person's private conversation: it is not theirs (`GUEST_NOT_ALLOWED`). A message
+        of the household conversation does not leave while OpenClaw does not keep conversations
+        apart (`ChannelHub.home_refusal`). A message
+        OpenClaw would take as one of its orders leaves only from whoever may answer a high-risk
+        approval here (`ChannelHub.command_gate`), never from a guest or a household device."""
+        refused_command = await self._command_refusal(text, by_client_id, speaker_role)
+        if refused_command is not None:
+            logger.warning(f"[{self._tag}] orden de OpenClaw de quien no decide aprobaciones: no se envía")
+            if tracker is not None:
+                tracker.start_turn()
+            gateway_stats.turn_started("normal")
+            gateway_stats.turn_error(refused_command)
+            return refused_command
+        if speaker_role == "guest" and self.conversation.owner_user_id is not None:
+            logger.warning(f"[{self._tag}] invitado en una conversación privada: no se envía")
+            if tracker is not None:
+                tracker.start_turn()
+            gateway_stats.turn_started("normal")
+            gateway_stats.turn_error(GUEST_NOT_ALLOWED)
+            return GUEST_NOT_ALLOWED
+        refusal = self._hub.home_refusal
+        if self.conversation.owner_user_id is None and refusal is not None:
+            refused = await refusal()
+            if refused is not None:
+                logger.warning(f"[{self._tag}] hogar sin aislamiento en OpenClaw: no se envía ({refused})")
+                if tracker is not None:
+                    tracker.start_turn()
+                gateway_stats.turn_started("normal")
+                gateway_stats.turn_error(refused)
+                return refused
         recorder = _SenderTracker(self, sender, tracker) if tracker is not None else None
         code: str | None = None
         run_id = ""
         accepted = False
         self._acks += 1
         orphaned = False
-        sending = asyncio.ensure_future(self.orchestrator.send(text, self.session_key))
+        if self.current_turn is not None:
+            self.current_turn.join(by_client_id, speaker_role)
+        self._sending_from.append((by_client_id, speaker_role))
+        cut = asyncio.Event()
+        sending = asyncio.ensure_future(self._send_restoring(text, cut))
         try:
             run_id = await asyncio.shield(sending)
             accepted = True
         except asyncio.CancelledError:
+            cut.set()  # its retry, if any, does not go out
             # Quien envía se va antes del ack (/v1 que se desconecta, un close_all): el
             # `chat.send` ya salió. Su ack, cuando llegue, entierra y aborta ese run; hasta
             # entonces lo retenido sigue retenido (sus frames no son un push).
@@ -1204,6 +1379,7 @@ class ConversationChannel:
             logger.debug(f"[{self._tag}] chat.send: {traceback_no_message(e)}")
             code = "internal_error"
         finally:
+            self._sending_from.remove((by_client_id, speaker_role))
             if not orphaned:
                 self._acks -= 1
                 if not accepted:
@@ -1245,6 +1421,7 @@ class ConversationChannel:
             recorder=recorder,
             sink=sink,
             counts_turn=counts_turn,
+            speaker_role=speaker_role,
             _sender=weakref.ref(sender) if sender is not None else None,
         )
         self._runs[run_id] = info
@@ -1262,12 +1439,11 @@ class ConversationChannel:
         if overflowed:
             self._overflow_run(run_id)
         self._wake()
-        self._title_message(text)
         return info
 
     def _title_message(self, text: str) -> None:
-        """Tells the hub's title hook (#451) of an accepted message. Never raises and never logs
-        the text: titling must not touch the turn."""
+        """Tells the hub's title hook (#451) of a message whose turn opened. Never raises and never
+        logs the text: titling must not touch the turn."""
         hook = self._hub.on_user_message
         if hook is None:
             return
@@ -1854,9 +2030,13 @@ class ConversationChannel:
             by_client_id=info.by_client_id,
             by_name=info.by_name,
             sink=info.sink,
+            speaker_role=info.speaker_role,
         )
         info.turn = turn
         info.state = "running"
+        # Not on the ack: OpenClaw creates a new session between it and the run's first event, and
+        # a `sessions.patch` in between (the title) makes that run fail (2026.12.22).
+        self._title_message(info.text)
         if info.counts_turn:
             self._note_turn()
         gateway_stats.turn_started("normal")
@@ -1971,7 +2151,7 @@ class ConversationChannel:
         self._overflowed.discard(info.run_id)
         # m5: a late frame of it is never a push, even once this channel is dropped.
         self._turn_registry.finish_run(info.run_id)
-        self._done_runs[info.run_id] = None
+        self._done_runs[info.run_id] = self._origin(info)
         while len(self._done_runs) > _DONE_RUNS:
             self._done_runs.popitem(last=False)
         if not info.finished.done():
@@ -2209,6 +2389,7 @@ class ConversationChannel:
         info.state = "absorbed"
         info.absorbed_into = target
         info.unconfirmed = False
+        self._joined_into(target, info)
         logger.debug(f"[{self._tag}] run {info.run_id} absorbido (steer) por {target}")
         if info.message == "pending":
             self._announce(info, "delivered")
@@ -2224,6 +2405,19 @@ class ConversationChannel:
             elif self._push is not None and self._push.run_id == target:
                 self._push_text.new_message()
         self._touch_head()
+
+    def _joined_into(self, target: str, info: RunInfo) -> None:
+        """`info`'s message is now inside own run `target`, also when `target`'s turn was already cut
+        or the run has finished: it counts in who speaks there (`run_origin`)."""
+        owner = self._runs.get(target)
+        if owner is not None and owner.turn is not None:
+            owner.turn.join(info.by_client_id, info.speaker_role)
+        done = self._done_runs.get(target)
+        if done is not None:
+            self._done_runs[target] = replace(
+                done, speaker_role="guest" if info.speaker_role == "guest" else done.speaker_role,
+                joined=done.joined | {info.by_client_id},
+            )
 
     def _settle_absorbed(self, ended_run: str | None) -> None:
         """Al terminar un turno, los runs absorbidos por él (o por uno que ya no es de nadie
@@ -2713,9 +2907,18 @@ class ChannelHub:
         # Chat UI piece 2: whether that conversation has a pending approval (`Approvals.waiting`);
         # its turn does not expire meanwhile.
         self.approval_waiting: Callable[[str], bool] = lambda _session_key: False
-        # #451: told of every user message OpenClaw accepted (`ConversationTitler.note_message`),
+        # #451: told of every user message once its turn opens (`ConversationTitler.note_message`),
         # which titles an untitled conversation in the background.
         self.on_user_message: Callable[[Conversation, str], None] | None = None
+        # A person's message (WebSocket, POST or /v1; never an order nor a push) was accepted:
+        # an archived conversation returns to the list. Synchronous, it cannot fail the send.
+        self.on_person_wrote: Callable[[Conversation], object] = lambda _conversation: None
+        # Whether a message of the household conversation may go to OpenClaw now
+        # (`HomeIsolationGuard.refusal`): a stable code if not. None: always.
+        self.home_refusal: Callable[[], Awaitable[str | None]] | None = None
+        # Whether that client may send OpenClaw an order (`/…`, `! …`) in that conversation
+        # (`store.may_resolve_sensitive`). None: nobody may.
+        self.command_gate: Callable[[str, Conversation], Awaitable[bool]] | None = None
         self._tasks: set[asyncio.Task] = set()
 
     def __len__(self) -> int:

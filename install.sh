@@ -154,7 +154,7 @@ main() {
     command -v uv >/dev/null 2>&1 || fail "$(t "No se ha podido instalar uv." "Could not install uv.")"
   fi
 
-  # FOGAR_SOURCE (solo tests): una ruta local, con sus versiones de uv.lock, o una especificación para uv.
+  # FOGAR_SOURCE (solo tests): una ruta local, con sus versiones de uv.lock.
   if [ -d "${FOGAR_SOURCE:-}" ]; then
     spec=$FOGAR_SOURCE
     constraints=$(mktemp)
@@ -164,8 +164,26 @@ main() {
   else
     resolve_version
     # El wheel de la release lleva la web compilada (M18): sin él no habría panel en /.
-    spec=${FOGAR_SOURCE:-"fogar-gateway @ $REPO/releases/download/v$version/fogar_gateway-$version-py3-none-any.whl"}
-    constraints=$REPO/releases/download/v$version/constraints.txt
+    # El wheel y constraints.txt se comprueban contra el SHA256SUMS de la release (una línea de cada
+    # uno) y uv instala la copia comprobada. Cubre lo descargado, no la release entera (para eso, su
+    # attestation) ni PyPI: uv no comprueba hashes en constraints, las dependencias van por versión.
+    # Las releases anteriores a la v5.4.3 no tienen SHA256SUMS: se instalan sin el instalador (README).
+    assets=$(cd "$(mktemp -d)" && pwd -P)
+    trap 'rm -rf "$assets"' EXIT
+    wheel=fogar_gateway-$version-py3-none-any.whl
+    for f in "$wheel" constraints.txt SHA256SUMS; do
+      curl -fsSL --proto '=https' -o "$assets/$f" "$REPO/releases/download/v$version/$f" ||
+        fail "$(t "No puedo descargar $f de la release v$version (antes de la v5.4.3 no hay SHA256SUMS: mira «Sin el instalador» en el README)." "Cannot download $f from release v$version (releases before v5.4.3 have no SHA256SUMS: see \"Sin el instalador\" in the README).")"
+    done
+    mismatch=$(t "Lo descargado de la release v$version no coincide con su SHA256SUMS: no instalo nada." "What was downloaded from release v$version does not match its SHA256SUMS: nothing installed.")
+    wre=$(printf %s "$wheel" | sed 's/\./\\./g')
+    for re in "$wre" 'constraints\.txt'; do
+      [ "$(grep -cE "^[0-9a-f]{64} [ *]$re\$" "$assets/SHA256SUMS")" = 1 ] || fail "$mismatch"
+    done
+    (cd "$assets" && grep -E "^[0-9a-f]{64} [ *]($wre|constraints\.txt)\$" SHA256SUMS | sha256sum -c -) ||
+      fail "$mismatch"
+    spec="fogar-gateway @ file://$assets/$wheel"
+    constraints=$assets/constraints.txt
     say "$(t "Instalando fogar-gateway v$version…" "Installing fogar-gateway v$version…")"
   fi
   # --compile-bytecode: sin él, el primer arranque compila cientos de .pyc con el servicio

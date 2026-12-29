@@ -334,6 +334,98 @@ def test_dictation_with_elevenlabs_closing_the_phrase_before_end_is_1000(voice, 
         portal.call(fake.stop)
 
 
+def _elevenlabs_dictation(voice, monkeypatch, frames, pause_at=0, pause=0.4, gate="energy", **fake_kw):
+    """A real ElevenLabs STT behind `/speech/dictation` with its default gate: send `frames` (with
+    a `pause` s pause before frame `pause_at`), `end`; return (everything sent
+    until the close, close code, s from `end` to the close, the fake). SETTLE_S is long here, so
+    a take that waits for it shows."""
+    from fogar_gateway.services.speech.elevenlabs import stt as stt_mod
+
+    monkeypatch.setattr(stt_mod, "MIN_COMMIT_GAP_S", 0.0)
+    monkeypatch.setattr(dictation_routes, "SETTLE_S", 5.0)
+    fake = FakeElevenLabsStt(api_key="fake-el-key", **fake_kw)
+    portal = voice.client.portal
+    portal.call(fake.start)
+    try:
+        provider = ElevenLabsSttProvider(settings.model_copy(update={
+            "ELEVENLABS_API_KEY": SecretStr("fake-el-key"),
+            "ELEVENLABS_BASE_URL": fake.url,
+            "STT_AUDIO_GATE": gate,
+        }))
+        voice.client.app.state.speech = SimpleNamespace(stt=provider, tts=voice.tts)
+        with voice.client.websocket_connect("/speech/dictation") as ws:
+            ws.send_json(HELLO)
+            for i, frame in enumerate(frames):
+                if pause_at and i == pause_at:
+                    time.sleep(pause)
+                ws.send_bytes(frame)
+            time.sleep(0.3)  # the finals of the audio before `end` have come
+            ended = time.monotonic()
+            ws.send_json({"type": "end"})
+            got, code = _closes(ws)
+            return got, code, time.monotonic() - ended, fake
+    finally:
+        portal.call(fake.stop)
+
+
+def _texts(got):
+    return [e["text"] for e in got if e["type"] == "transcription"]
+
+
+def test_dictation_with_elevenlabs_and_a_silent_tail_closes_at_once(voice, monkeypatch):
+    """The gate committed the phrase and its final came before `end`: no final can come, so the
+    take closes 1000 at once instead of after SETTLE_S, without repeating the final."""
+    got, code, took, fake = _elevenlabs_dictation(
+        voice, monkeypatch, [_speech()] * 10 + [_quiet()] * 17, on_end=[("hola", True)]
+    )
+    assert code == 1000 and _texts(got) == ["hola"] and fake.commits == 1
+    assert took < 2.5  # SETTLE_S is 5 s here; slack for a loaded CI
+
+
+def test_dictation_with_elevenlabs_and_no_speech_closes_at_once(voice, monkeypatch):
+    got, code, took, fake = _elevenlabs_dictation(voice, monkeypatch, [_quiet()] * 10)
+    assert code == 1000 and got == [] and fake.connections == []
+    assert took < 2.5  # SETTLE_S is 5 s here; slack for a loaded CI
+
+
+def test_dictation_with_elevenlabs_waits_for_the_final_of_a_last_short_word(voice, monkeypatch):
+    """A short word right before `end`, after a phrase whose final already came: `end` commits it
+    and the take waits for its (slow) final, which is delivered before the 1000."""
+    got, code, took, fake = _elevenlabs_dictation(
+        voice, monkeypatch, [_speech()] * 10 + [_quiet()] * 17 + [_speech()] * 2,
+        pause_at=27, pause=0.6, on_end=[("sí", True)], commit_delay_s=0.4,
+    )
+    assert code == 1000 and _texts(got) == ["sí", "sí"] and fake.commits == 2
+    assert 0.3 < took < 2.5  # SETTLE_S is 5 s here; slack for a loaded CI
+
+
+def test_dictation_with_elevenlabs_commit_answered_insufficient_closes_at_once(voice, monkeypatch):
+    """The server's VAD committed the phrase before `end` (its final came by itself) and the
+    commit `end` sends gets `insufficient_audio_activity`: that answers it, close 1000 at once."""
+    got, code, took, fake = _elevenlabs_dictation(
+        voice, monkeypatch, [_speech()] * 10 + [_quiet()] * 3, pause_at=10, pause=0.9,
+        on_audio=[("ho", False), ("hola", True)], on_audio_after_bytes=10 * 3200 + 1,
+        commit_reply="insufficient_audio_activity", commit_delay_s=0.2,
+    )
+    assert code == 1000 and _texts(got) == ["hola"] and fake.commits == 1
+    assert 0.15 < took < 2.5  # SETTLE_S is 5 s here; slack for a loaded CI
+
+
+@pytest.mark.parametrize("text", ["hola", ""])
+def test_dictation_with_elevenlabs_and_no_gate_closes_on_the_answer_to_its_commit(
+    voice, monkeypatch, text
+):
+    """Gate `off`: the trailing silence is sent too, so `end` commits it and the take closes when
+    that commit is answered (with text or an empty `committed_transcript`), not before it and not
+    after SETTLE_S."""
+    got, code, took, fake = _elevenlabs_dictation(
+        voice, monkeypatch, [_speech()] * 10 + [_quiet()] * 5, gate="off",
+        on_end=[(text, True)], commit_delay_s=0.4,
+    )
+    assert code == 1000 and _texts(got) == [text] * bool(text) and fake.commits == 1
+    assert 0.35 < took < 2.5  # SETTLE_S is 5 s here; slack for a loaded CI
+
+
 def test_dictation_with_an_elevenlabs_drop_mid_take_closes_4901_phrase_lost(voice, monkeypatch):
     """#597: ElevenLabs drops on the commit, before its final, with no partial pending. The take must
     not close 1000 (the client would auto-send incomplete text): 4901 with `phrase_lost`."""
@@ -534,6 +626,25 @@ def test_revoking_the_device_closes_its_dictation_4200(voice, admin_headers):
         with pytest.raises(WebSocketDisconnect) as exc:
             ws.receive_text()
     assert (exc.value.code, exc.value.reason) == (4200, "credential revoked")
+    assert dictation_routes._live == {}
+
+
+def test_losing_the_right_to_dictate_closes_an_open_dictation_4011(voice, admin_headers, monkeypatch):
+    """Como `/ws/stream`: un dictado abierto se relee cada `SESSION_REVALIDATE_INTERVAL_S`; sin
+    `conversations:write` (scopes, rol o permisos del rol) se cierra, y no sigue gastando el STT."""
+    monkeypatch.setattr(settings, "SESSION_REVALIDATE_INTERVAL_S", 0.05)
+    with voice.client.websocket_connect("/speech/dictation") as ws:
+        ws.send_json(HELLO)
+        ws.send_bytes(b"\x00" * 8)
+        ws.receive_json()
+        r = voice.client.patch(
+            f"/home/devices/{CLIENT_ID}", json={"scopes": ["conversations:read"]}, headers=admin_headers
+        )
+        assert r.status_code == 200, r.text
+        with pytest.raises(WebSocketDisconnect) as exc:
+            while True:
+                ws.receive_text()
+    assert exc.value.code == 4011
     assert dictation_routes._live == {}
 
 
