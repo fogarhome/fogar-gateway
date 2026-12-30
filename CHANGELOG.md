@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.43.1](https://github.com/fogarhome/fogar-gateway/compare/v5.43.0...v5.43.1) (2026-12-30)
+
+### Bug Fixes
+
+* **web:** avisar de los archivos al eliminar una conversación ([#660](https://github.com/fogarhome/fogar-gateway/issues/660)) ([f2a896c](https://github.com/fogarhome/fogar-gateway/commit/f2a896cf8dbad8ebb9f5530158967f4658835342))
+
 ## [5.43.0](https://github.com/fogarhome/fogar-gateway/compare/v5.42.0...v5.43.0) (2026-12-29)
 
 ### Features
