@@ -744,6 +744,8 @@ def _leave(user_id: str, actor: Actor) -> tuple[list[str], list[str]] | None:
             departures.leave(own, user.purge_at)
             session.add(own)
         live = _retire_devices_of(session, user_id)
+        for device_id in live:  # los avisos de la casa no se quedan 30 días en un aparato que nadie usa
+            clear_notify_device(session, device_id)
         session.add(user)
         add_audit(session, actor, decision, resource_type="person", resource_id=user_id,
                   detail={"was_role": m.role, "was_role_id": m.role_id})

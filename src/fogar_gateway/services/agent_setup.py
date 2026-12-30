@@ -26,6 +26,7 @@ from fogar_gateway.services.openclaw.client import (
 from fogar_gateway.services.openclaw.execution import execution
 from fogar_gateway.services.openclaw.failures import ORCHESTRATOR_ERROR
 from fogar_gateway.services.personal_agents import (
+    ERASING,
     NAME_TAKEN,
     NO_ADMIN,
     PENDING,
@@ -46,6 +47,7 @@ ERASED_ACTION: Final = "home.agents.erase"  # el borrado del todo, pasado su pla
 RETRY_S: Final = 20.0  # con alguno a medias (OpenClaw caído o arrancando)
 WRITE_TIMEOUT_S: Final = 30.0  # `config.patch` tarda unos 5 s en aplicarse
 ERASE_TIMEOUT_S: Final = 120.0  # `agents.delete` espera hasta 15 s a lo que esté en marcha y mueve sus archivos
+APPLY_TRIES: Final = 30  # segundos, como mucho, hasta que OpenClaw aplica lo guardado
 _TRIES: Final = 4  # otro cambió la configuración a la vez: se relee y se repite
 
 AGENT_CHANGED: Final = "agent_changed"  # alguien lo abrió en OpenClaw
@@ -162,15 +164,24 @@ class AgentSetup:
 
     async def erase(self, row: PersonalAgentRecord) -> bool:
         """Borra del todo uno eliminado, con su carpeta. True solo si OpenClaw confirma que no queda nada.
-        Sin su entrada, `agents.delete` no sabría cuál es su carpeta y la dejaría: antes se vuelve a poner."""
+        Sin su entrada, `agents.delete` no sabría cuál es su carpeta y la dejaría: antes se vuelve a poner.
+        `ERASING` se guarda antes de pedirlo: si la respuesta se pierde y la entrada ya no está, se borró, y
+        OpenClaw no dejaría ponerla otra vez."""
         if only_a_name(row):
             return True
         try:
             self._need_admin()
             async with self._writing:
+                if row.reason == ERASING and self._is_gone(row, (await self._read()).config):
+                    return True
                 await self._write(row)
-                if not (await self._read()).applied:
+                for _ in range(APPLY_TRIES):  # si no, el siguiente intento es dentro de una hora
+                    if (await self._read()).applied:
+                        break
+                    await asyncio.sleep(1)
+                else:
                     raise _Later("guardado, sin aplicar")
+                await self._set(row, PENDING, ERASING)
                 await audit_required(
                     system_actor(), Decision("allow", None, "manage", ERASED_ACTION),
                     resource_type="agent", resource_id=row.agent_id,
@@ -178,8 +189,11 @@ class AgentSetup:
                 gone = await self._openclaw.request(
                     "agents.delete", {"agentId": row.agent_id, "deleteFiles": True}, timeout=ERASE_TIMEOUT_S
                 )
-            if gone.get("ok") is not True or gone.get("failed") != []:
-                raise _Later("OpenClaw no confirma que no quede nada")
+            if gone.get("ok") is not True:
+                raise _Later("OpenClaw no lo confirma")
+            if gone.get("failed") != []:  # repetirlo no serviría: sin su entrada, OpenClaw ya no lo conoce
+                logger.error("agente %s borrado, pero OpenClaw dejó archivos suyos: hay que quitarlos a mano",
+                             row.agent_id)
         except _Stop as e:
             await self._set(row, PENDING, e.reason)
             return False
@@ -187,6 +201,13 @@ class AgentSetup:
             logger.warning("agente eliminado %s: aún sin borrar (%s)", row.agent_id, describe_error(e))
             return False
         return True
+
+    @staticmethod
+    def _is_gone(row: PersonalAgentRecord, config: dict) -> bool:
+        entries = closed_agents.entries(config)
+        if not entries:
+            raise _Later("configuración ilegible")
+        return row.agent_id not in entries
 
     async def isolation(self) -> dict[str, Any]:
         """`applied`: OpenClaw ya usa lo que tiene guardado. `home`: si lo guardado aísla las conversaciones

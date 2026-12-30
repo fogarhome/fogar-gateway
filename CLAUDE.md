@@ -45,7 +45,7 @@ fogar-gw logs [-f] [-n N] [--level L] [--session ID]
 fogar-gw clients list | show <ref> | add --name … | edit <ref> | enable|disable|rotate-key|remove <ref>
 fogar-gw pair [--type …] [--set …] [--no-wait]        # pairing code for a client to self-register
 fogar-gw roles list | permissions | add NAME [--from ROLE] [--allow P…] [--deny P…] | edit | remove   # custom roles; remove on a built-in = back to default
-fogar-gw users list | add NAME [--role owner|admin|member|ROLE] [--agent A] (--allow-agent A… | --all-agents) | edit | enable | disable | reset-password | remove   # people (M20); passwords hidden or on stdin
+fogar-gw users list | add NAME [--role owner|admin|member|ROLE] [--agent A] (--allow-agent A… | --all-agents) | edit | enable | disable | reset-password | remove | recover   # people (M20); passwords hidden or on stdin
 docker exec fogar_gateway fogar-gw …                    # inside the container
 ```
 

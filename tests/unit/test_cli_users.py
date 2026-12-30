@@ -97,6 +97,14 @@ def test_remove_asks_first_and_unknown_user_fails(use_api):
     assert run("users", "remove", "nadie").exit_code == 1
 
 
+def test_someone_leaving_is_listed_with_their_date_and_comes_back(use_api):
+    gone = {**ANA, "is_active": False, "purge_at": "2027-01-29T10:00:00Z"}
+    fake = use_api(FakeApi({("GET", "/home/users"): [SITO, gone], ("POST", "/home/users/u-ana/recover"): ANA}))
+    assert "2027-01-29" in run("users", "list").output.replace("\n", "")
+    assert run("users", "recover", "ana").exit_code == 0
+    assert ("POST", "/home/users/u-ana/recover", None) in fake.calls
+
+
 def test_stable_codes_are_explained(use_api):
     from fogar_gateway.cli import api
 

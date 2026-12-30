@@ -16,7 +16,7 @@ from fogar_gateway.db.models import (
     PersonalAgentRecord,
     UserRecord,
 )
-from fogar_gateway.services import departures
+from fogar_gateway.services import agent_setup, departures
 from fogar_gateway.services.openclaw import closed_agents
 from tests.fakes.openclaw_config import down
 from tests.integration.test_agent_management import _agents, _common, _patch, _set, _talks
@@ -168,16 +168,22 @@ def test_nobody_is_erased_while_openclaw_keeps_something_of_theirs(client, db_en
     assert {c.args[0].agent for c in delete.call_args_list} == {"main"}
 
 
-@pytest.mark.parametrize("answer", [{"ok": True, "failed": [{"path": "/x"}]}, {"ok": True}, {}])
-def test_an_erase_openclaw_does_not_confirm_is_tried_again(client, oc, ready, later, answer):
+@pytest.mark.parametrize("done", [False, True])
+def test_an_erase_without_an_answer_is_finished_later(client, oc, ready, later, done):
+    """Haya llegado a borrarlo o no: borrado, OpenClaw ya no deja volver a poner su entrada."""
     _bye(client, f"users/{ready.user}")
     oc.step()
-    real, oc._agents_delete = oc._agents_delete, lambda _: answer
+    real = oc._agents_delete
+    if done:
+        oc.after_erase = down()
+    else:
+        oc._agents_delete = lambda _: {}
     later(31)
     assert _user(client, ready.user)["own_agent"] is not None
     oc._agents_delete = real
     later(31)
     assert len(oc.erased) == 1
+    assert ready.user not in [u["id"] for u in client.get("/home/users", headers=MACHINE).json()]
 
 
 def test_another_agent_in_its_place_is_never_touched(client, db_engine, oc, ready, later):
@@ -210,6 +216,18 @@ def _leave_now(client, user_id: str) -> None:
         s.add(user)
         s.add(own)
         s.commit()
+
+
+def test_the_erase_waits_until_openclaw_applies_the_entry(client, oc, ready, later, monkeypatch):
+    _bye(client, f"users/{ready.user}")
+    oc.step()
+    oc.applied = False
+    monkeypatch.setattr(agent_setup, "APPLY_TRIES", 1)
+    later(31)
+    assert oc.erased == []
+    oc.applied = True
+    later(31)
+    assert len(oc.erased) == 1
 
 
 def test_a_list_added_by_hand_does_not_keep_the_agent_in(client, oc, ready):

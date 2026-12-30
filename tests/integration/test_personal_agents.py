@@ -134,6 +134,7 @@ def test_an_open_session_and_events_lose_it(client, db_engine, owned, monkeypatc
 
 @pytest.mark.parametrize("gone", [False, True])
 def test_deleting_its_person_leaves_it_to_nobody(client, db_engine, owned, gone):
+    _change(db_engine, PersonalAgentRecord, "casa-ana", workspace="/w")
     assert client.delete(f"/home/users/{owned.ids['ana']}", headers=owned.sito).status_code == 204
     if gone:  # las de antes de que hubiera baja
         _erase_person(owned.ids["ana"])

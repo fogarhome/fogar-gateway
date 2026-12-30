@@ -27,6 +27,7 @@ NAME_TAKEN = "name_taken"  # OpenClaw ya tenía uno con ese nombre: no es de Fog
 NO_ADMIN = "no_admin"  # OpenClaw no deja a Fogar cambiar su configuración
 REMOVING = "removing"  # eliminado: falta quitarlo de OpenClaw
 REMOVED = "removed"  # ya no está en OpenClaw; su carpeta y sus conversaciones siguen hasta `purge_at`
+ERASING = "erasing"  # pasado su plazo: el borrado en OpenClaw ya empezó
 PURGED = "purged"  # borrado del todo: solo queda el id, que OpenClaw no deja reutilizar
 
 

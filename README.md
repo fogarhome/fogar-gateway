@@ -283,7 +283,7 @@ fogar-gw roles add NOMBRE [--from ROL] [--allow PERMISO …] [--deny PERMISO …
 fogar-gw roles edit ROL … | remove ROL          # remove en uno de serie: como venía
 fogar-gw users add USUARIO [--name …] [--role owner|admin|member|ROL] [--agent …] (--allow-agent … | --all-agents)   # la contraseña, oculta o por stdin
 fogar-gw users edit USUARIO [--name …] [--role …] [--agent …|--common-agent] [--allow-agent …|--all-agents]
-fogar-gw users enable|disable|remove USUARIO
+fogar-gw users enable|disable|remove|recover USUARIO
 fogar-gw users reset-password USUARIO   # la recuperación, en la máquina del gateway: una provisional
 ```
 

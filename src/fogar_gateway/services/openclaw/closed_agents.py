@@ -171,22 +171,24 @@ def edit_patch(agent_id: str, change: dict[str, str], base_hash: str) -> dict[st
     return _patch({"agents": {"entries": {agent_id: change}}}, base_hash)
 
 
-def close_patch(agent_id: str, entry: dict, groups: Groups, base_hash: str) -> dict[str, Any]:
-    """`config.patch` merges: whatever else someone added under `tools` or `subagents` is removed (null)."""
-    now = {"tools": entry.get("tools"), "subagents": entry.get("subagents")}
-    closed = _over(now, {"tools": _tools(groups), "subagents": _SUBAGENTS})
-    return _patch({"agents": {"entries": {agent_id: closed}}}, base_hash, _lists_of(agent_id))
-
-
 def _arrays(value: Any, path: str) -> list[str]:
+    """OpenClaw refuses to drop a list that `replacePaths` does not name, also one added by hand."""
     if isinstance(value, list):
         return [path]
     return [p for k, v in _dict(value).items() for p in _arrays(v, f"{path}.{k}")]
 
 
+def close_patch(agent_id: str, entry: dict, groups: Groups, base_hash: str) -> dict[str, Any]:
+    """`config.patch` merges: whatever else someone added under `tools` or `subagents` is removed (null)."""
+    now = {"tools": entry.get("tools"), "subagents": entry.get("subagents")}
+    closed = _over(now, {"tools": _tools(groups), "subagents": _SUBAGENTS})
+    root = f"agents.entries.{agent_id}"
+    by_hand = [p for p in _arrays(now, root) if p not in _lists_of(agent_id)]
+    return _patch({"agents": {"entries": {agent_id: closed}}}, base_hash, _lists_of(agent_id) + by_hand)
+
+
 def remove_patch(agent_id: str, entry: dict, base_hash: str) -> dict[str, Any]:
-    """Only the entry just read: creating it again with its folder brings everything back. OpenClaw wants
-    every list that goes named, also the ones someone added by hand."""
+    """Only the entry just read: creating it again with its folder brings everything back."""
     change = {"agents": {"entries": {agent_id: None}}}
     return _patch(change, base_hash, _arrays(entry, f"agents.entries.{agent_id}"))
 
@@ -222,10 +224,12 @@ def valid_patch(params: dict) -> bool:
     [(agent_id, entry)] = found.items()
     if not re.fullmatch(AGENT_ID_PATTERN, agent_id):
         return False
+    if replace is not None and not (isinstance(replace, list) and all(
+        isinstance(p, str) and p.startswith(f"agents.entries.{agent_id}.") for p in replace
+    )):
+        return False
     if entry is None:  # take it out
-        return replace is None or (isinstance(replace, list) and all(
-            isinstance(p, str) and p.startswith(f"agents.entries.{agent_id}.") for p in replace
-        ))
+        return True
     if not isinstance(entry, dict):
         return False
     if replace is None and entry and set(entry) <= _EDITABLE:
@@ -235,6 +239,6 @@ def valid_patch(params: dict) -> bool:
             isinstance(entry[k], str) and entry[k] for k in _TEXTS
         )
     return (  # close it again
-        replace == _lists_of(agent_id) and set(entry) == {"tools", "subagents"}
+        replace[:3] == _lists_of(agent_id) and set(entry) == {"tools", "subagents"}
         and _closed_form(_without_nulls(entry))
     )
