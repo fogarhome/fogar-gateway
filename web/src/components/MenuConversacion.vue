@@ -131,6 +131,7 @@ async function eliminar(): Promise<void> {
       <FgConfirmar v-if="confirmando" :titulo="`¿Eliminar «${titulo}»?`" aceptar="Eliminar" @cancelar="confirmando = false" @aceptar="eliminar">
         Se borran sus mensajes en Fogar y en OpenClaw, y no se puede recuperar.<template v-if="casa"> Es de la casa: deja de estar para todos.</template>
         Si Fogar está contestando, se para. Lo que ya haya apuntado en su memoria no se borra.
+        Los archivos enviados pueden quedar guardados en OpenClaw.
       </FgConfirmar>
     </Teleport>
   </span>
