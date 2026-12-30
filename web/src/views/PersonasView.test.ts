@@ -633,6 +633,58 @@ describe('Personas: la baja', () => {
     expect(admin.retryManagedAgent).toHaveBeenCalledWith('joan')
   })
 
+  it('al acabar de quitarlo lo dice en el mismo sitio, una vez, y sin mover lo de abajo', async () => {
+    vi.useFakeTimers()
+    try {
+      const el = await mount('owner', TODO, [deBaja('removing')])
+      await abrir(el, 'Joan')
+      const zona = el.querySelector('[data-zona=estado]')!
+      const bloques = el.querySelector('.detalle .ficha')!.children.length
+      admin.listUsers.mockResolvedValue([user('yo', 'Yo', { role: 'owner' }), deBaja('removed')])
+      await vi.advanceTimersByTimeAsync(2000)
+      await flush()
+      expect(el.querySelector('[data-zona=estado]')).toBe(zona)
+      expect(zona.textContent).toBe('Quitado de OpenClaw. Conserva su memoria y su carpeta')
+      expect(el.querySelector('.detalle')!.textContent!.split('Quitado de OpenClaw')).toHaveLength(2)
+      expect(el.querySelectorAll('.detalle [aria-live]')).toHaveLength(1)
+      expect(el.querySelector('.detalle .ficha')!.children).toHaveLength(bloques)
+      expect(el.querySelector('.hueco')?.textContent).toContain('Falta quitarlo de OpenClaw')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('con otro agente en su sitio no promete el suyo; con el borrado en marcha no dice que no existió', async () => {
+    let el = await mount('owner', TODO, [deBaja('workspace_changed')])
+    await abrir(el, 'Joan')
+    let ficha = el.querySelector('.detalle')!.textContent!
+    expect(ficha).toContain('Su agente no volverá a contestar hasta que quites el otro en OpenClaw.')
+    for (const no of ['papelera', 'lo mismo que tenía']) expect(ficha).not.toContain(no)
+    quitar?.()
+    el = await mount('owner', TODO, [deBaja('erasing', { purge_at: luego(-0.01) })])
+    await abrir(el, 'Joan')
+    ficha = el.querySelector('.detalle')!.textContent!
+    expect(ficha).toContain('papelera')
+    expect(ficha).not.toContain('no llegó a crearlo')
+    expect(boton(el, 'Recuperar a Joan')).toBeUndefined()
+  })
+
+  it('mientras se da de baja, solo su botón está ocupado y el foco queda en el nombre', async () => {
+    let acabar = () => {}
+    admin.deleteUser.mockReturnValueOnce(new Promise<void>((r) => (acabar = r)))
+    const el = await mount('owner', TODO, [joan()])
+    await abrir(el, 'Joan')
+    boton(el, 'Dar de baja').focus()
+    await pulsar(el, 'Dar de baja')
+    await aceptar(el)
+    expect(boton(el, 'Dar de baja').getAttribute('aria-busy')).toBe('true')
+    expect(boton(el, 'Desactivar').getAttribute('aria-busy')).toBeNull()
+    expect(boton(el, 'Desactivar').disabled).toBe(true)
+    expect(document.activeElement).toBe(el.querySelector('.detalle h2'))
+    acabar()
+    await flush()
+  })
+
   it('si su agente nunca llegó a existir, ni falta quitarlo ni guarda nada', async () => {
     const el = await mount('owner', TODO, [deBaja('name_taken')])
     await abrir(el, 'Joan')

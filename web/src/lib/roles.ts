@@ -27,7 +27,7 @@ export const MOTIVOS: Record<string, string> = {
   user_leaving: 'Está de baja. Recupera antes a esa persona.',
   agent_leaving: 'Ese agente está eliminado. Recupéralo antes.',
   too_late: 'Ya ha pasado el plazo para recuperarlo.',
-  agent_of_home: 'Es el agente de la casa. Elige otro antes.',
+  agent_of_home: 'Es el agente de la casa. Aún no se puede cambiar desde aquí.',
   agent_default: 'Es el agente por defecto de OpenClaw. Pon otro allí antes.',
   agent_only_of_person: 'Es el único que tiene una persona. Dale otro antes en Personas.',
   agent_only_of_device: 'Es el único que puede usar un aparato. Dale otro antes en Clientes.',

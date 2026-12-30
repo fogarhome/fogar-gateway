@@ -31,16 +31,17 @@ it('solo se vuelve a mirar mientras queda algo por quitar y no ha vencido', () =
   const luego = new Date(Date.now() + 86_400_000).toISOString()
   expect(enMarcha(a('removing'), luego)).toBe(true)
   expect(enMarcha(a('removing'), new Date(Date.now() - 1000).toISOString())).toBe(false)
-  for (const r of ['removed', 'workspace_changed', 'name_taken', null]) expect(enMarcha(a(r), luego)).toBe(false)
+  for (const r of ['removed', 'workspace_changed', 'name_taken', 'erasing', null]) expect(enMarcha(a(r), luego)).toBe(false)
   expect(enMarcha(a(null))).toBe(true)
 })
 
 it('dice qué hacer antes de eliminarlo, y qué falta después', () => {
-  expect(porQueSeQueda({ reason: 'agent_of_home', name: null })).toBe('Es el agente de la casa. Elige otro antes.')
-  expect(porQueSeQueda({ reason: 'agent_only_of_person', name: 'Eva' })).toBe('Es el único que tiene Eva. Dale otro antes en Personas.')
-  expect(porQueSeQueda({ reason: 'agent_only_of_device', name: 'Cocina' })).toContain('«Cocina»')
-  for (const reason of ['removed', 'name_taken']) expect(estadoBaja({ state: 'pending', reason }, true)).toBeNull()
-  expect(estadoBaja({ state: 'pending', reason: 'workspace_changed' }, true)?.texto).toContain('Fogar no lo toca')
+  expect(porQueSeQueda({ reason: 'agent_of_home', name: null }, 'common')).toBe('Es el agente de la casa. Aún no se puede cambiar desde aquí.')
+  expect(porQueSeQueda({ reason: 'agent_only_of_person', name: 'Eva' }, 'common')).toBe('Es el único que tiene Eva. Dale otro antes en Personas.')
+  expect(porQueSeQueda({ reason: 'agent_only_of_person', name: 'Mar' }, 'own')).toBe('Es el único que tiene Mar. Añade antes a Mar a uno común, aquí en Agentes.')
+  expect(porQueSeQueda({ reason: 'agent_only_of_device', name: 'Cocina' }, 'common')).toContain('«Cocina»')
+  for (const reason of ['removed', 'name_taken', 'erasing']) expect(estadoBaja({ state: 'pending', reason })).toBeNull()
+  expect(estadoBaja({ state: 'pending', reason: 'workspace_changed' })?.texto).toContain('Fogar no lo toca')
 })
 
 it('uno eliminado se nombra como tal, salvo el que se fue con su persona', () => {

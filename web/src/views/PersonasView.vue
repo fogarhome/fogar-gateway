@@ -216,7 +216,7 @@ const nota = (u: UserRow) =>
           <h2 class="de-baja">De baja</h2>
           <ul>
             <li v-for="u in fuera" :key="u.id">
-              <button type="button" class="entrada persona" :aria-current="actual('persona', u.id)" @click="abrir({ que: 'persona', id: u.id })">
+              <button type="button" class="entrada persona se-va" :aria-current="actual('persona', u.id)" @click="abrir({ que: 'persona', id: u.id })">
                 <b>{{ u.display_name }}</b><small>{{ seBorra(u.purge_at!) }}</small>
               </button>
             </li>
@@ -307,9 +307,18 @@ const nota = (u: UserRow) =>
   padding: 11px 12px;
   font: 600 15px/1.4 var(--font-texto);
 }
+.se-va {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+}
 .lista small {
   overflow-wrap: break-word; /* con un nombre muy largo al lado, no parte la nota por la mitad */
   text-align: right;
+}
+.lista .se-va small {
+  text-align: left;
 }
 .hogar {
   display: flex;

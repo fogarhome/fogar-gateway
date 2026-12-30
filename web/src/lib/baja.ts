@@ -27,7 +27,10 @@ export function seBorra(purgeAt: string, ahora = new Date()): string {
 }
 
 /** Por qué no se puede eliminar un agente y qué hacer antes. */
-export function porQueSeQueda({ reason, name }: NonNullable<AgentRow['stays']>): string {
+export function porQueSeQueda(stays: NonNullable<AgentRow['stays']>, kind: AgentRow['kind']): string {
+  const { reason, name } = stays
+  // A quien tiene uno propio no se le cambian los agentes en su ficha: se le añade desde la de uno común.
+  if (name && reason === 'agent_only_of_person' && kind === 'own') return `Es el único que tiene ${name}. Añade antes a ${name} a uno común, aquí en Agentes.`
   if (name && reason === 'agent_only_of_person') return `Es el único que tiene ${name}. Dale otro antes en Personas.`
   if (name && reason === 'agent_only_of_device') return `Es el único que puede usar «${name}». Dale otro antes en Clientes.`
   return MOTIVOS[reason]!

@@ -27,7 +27,7 @@ from fogar_gateway.db.models import (
     PersonalAgentRecord,
     UserRecord,
 )
-from fogar_gateway.services.agent_setup import WORKSPACE_CHANGED, AgentSetup, system_actor
+from fogar_gateway.services.agent_setup import AgentSetup, system_actor
 from fogar_gateway.services.approvals import Approvals
 from fogar_gateway.services.audit import add_audit
 from fogar_gateway.services.authz import Decision
@@ -216,12 +216,8 @@ class Departures:
             logger.error("bajas: un borrado falló (%s)", describe_error(e))
 
     async def _purge_agent(self, row: PersonalAgentRecord) -> None:
-        if row.reason == WORKSPACE_CHANGED:
-            # Con otro agente en su sitio, en OpenClaw no se toca nada: solo se va lo de Fogar.
-            logger.warning("agente %s: hay otro en su sitio; su carpeta se queda en el servidor", row.agent_id)
-        elif not await self._setup().erase(row):
-            return
-        await self._forget_agent(row)
+        if await self._setup().erase(row):
+            await self._forget_agent(row)
 
     async def _forget_agent(self, row: PersonalAgentRecord) -> None:
         if not only_a_name(row):  # si no, esos chats son del agente de otro que ya tenía ese nombre

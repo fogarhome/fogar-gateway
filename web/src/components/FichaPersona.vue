@@ -155,22 +155,30 @@ async function activar(si: boolean): Promise<void> {
 async function reintentar(): Promise<void> {
   if (await intentar(ocupado, () => retryAgent(antes!.id), 'En ello')) emit('cambiado')
 }
-const botones = useTemplateRef<HTMLElement>('botones')
+const raiz = useTemplateRef<HTMLElement>('raiz')
+const dando = ref(false) // de baja
 const pide = ref<{ aparato?: ClientResponse } | null>(null)
 async function confirmar(): Promise<void> {
   const aparato = pide.value?.aparato
   pide.value = null
   if (aparato) {
     if (await intentar(ocupado, () => deleteClient(aparato.id), `«${aparato.name}» quitado`)) emit('cambiado')
-  } else if (await intentar(ocupado, () => deleteUser(antes!.id), `${antes!.display_name} está de baja`)) {
+    return
+  }
+  const titulo = raiz.value?.querySelector('h2') ?? null
+  dando.value = true
+  void recuperarFoco(null, () => titulo) // el botón se apaga mientras tanto
+  if (await intentar(ocupado, () => deleteUser(antes!.id), `${antes!.display_name} está de baja`)) {
     ocupado.value = true // hasta que la vista relea y enseñe cómo recuperarla
-    emit('guardado', antes!.id)
-  } else await recuperarFoco(null, () => botones.value?.querySelector('button:last-child'))
+    return emit('guardado', antes!.id)
+  }
+  dando.value = false
+  await recuperarFoco(titulo, () => raiz.value?.querySelector('[data-testid=baja]'))
 }
 </script>
 
 <template>
-  <div class="ficha">
+  <div ref="raiz" class="ficha">
     <div>
       <h2 class="nombre" tabindex="-1">{{ persona ? persona.display_name : 'Añadir una persona' }}</h2>
       <p v-if="persona" class="fg-meta">
@@ -260,10 +268,10 @@ async function confirmar(): Promise<void> {
 
       <section>
         <h3>Cuenta</h3>
-        <div ref="botones" class="fila">
+        <div class="fila">
           <template v-if="yo.quita(persona)">
             <FgBoton tam="sm" :disabled="ocupado" @click="activar(!persona.is_active)">{{ persona.is_active ? 'Desactivar' : 'Activar' }}</FgBoton>
-            <FgBoton tam="sm" :disabled="ocupado" @click="pide = {}">Dar de baja</FgBoton>
+            <FgBoton tam="sm" data-testid="baja" :ocupado="dando" :disabled="ocupado" @click="pide = {}">Dar de baja</FgBoton>
           </template>
         </div>
         <p class="fg-meta" data-testid="su-clave">
@@ -282,10 +290,10 @@ async function confirmar(): Promise<void> {
       Deja de poder entrar desde ahí hasta que inicie sesión otra vez.
     </FgConfirmar>
     <FgConfirmar v-else-if="pide" :titulo="`¿Dar de baja a ${antes?.display_name}?`" aceptar="Dar de baja" @aceptar="confirmar" @cancelar="pide = null">
-      Deja de poder entrar ahora mismo y se para lo que tenga en marcha.<br /><br />
-      Hasta el {{ finDePlazo() }} puedes recuperarlo todo como estaba: su cuenta{{ persona?.own_agent ? ', su agente' : '' }} y sus conversaciones. Ese día se borra.<br /><br />
-      Lo que recuerden de {{ antes?.display_name }} los agentes comunes no se borra.
-      <template v-if="hayTele"><br /><br />{{ MANDO }}</template>
+      <p>Deja de poder entrar ahora mismo y se para lo que tenga en marcha.</p>
+      <p>Hasta el {{ finDePlazo() }} puedes recuperarlo todo como estaba: su cuenta{{ persona?.own_agent ? ', su agente' : '' }} y sus conversaciones. Ese día se borra.</p>
+      <p>Lo que recuerden de {{ antes?.display_name }} los agentes comunes no se borra.</p>
+      <p v-if="hayTele">{{ MANDO }}</p>
     </FgConfirmar>
   </div>
 </template>

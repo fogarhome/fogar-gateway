@@ -166,13 +166,19 @@ function anadir(): void {
 const puedoEliminar = computed(() => gestionado && !suyo && (antes?.kind === 'common' ? props.yo.agentes === null : puedoCambiar.value))
 const usuarios = computed(() => quien.value.filter((u) => u.is_active).length)
 const pide = ref(false)
+const eliminando = ref(false)
 async function eliminar(): Promise<void> {
   pide.value = false
   const a = antes!
+  const h2 = titulo() ?? null
+  eliminando.value = true
+  void recuperarFoco(null, () => h2) // el botón se apaga mientras tanto
   if (await intentar(ocupado, () => deleteAgent(a.id), `«${nombreDe(a)}» eliminado`)) {
     ocupado.value = true // hasta que la vista relea y enseñe cómo recuperarlo
-    emit('guardado', a.id)
-  } else await recuperarFoco(null, () => raiz.value?.querySelector('.eliminar button'))
+    return emit('guardado', a.id)
+  }
+  eliminando.value = false
+  await recuperarFoco(h2, () => raiz.value?.querySelector('.eliminar button'))
 }
 </script>
 
@@ -291,9 +297,9 @@ async function eliminar(): Promise<void> {
     <section v-if="agente && puedoEliminar" class="eliminar">
       <h3>Eliminar</h3>
       <div class="fila">
-        <FgBoton tam="sm" :disabled="ocupado || Boolean(agente.stays)" :aria-describedby="agente.stays ? 'se-queda' : undefined" @click="pide = true">Eliminar agente</FgBoton>
+        <FgBoton tam="sm" :ocupado="eliminando" :disabled="ocupado || Boolean(agente.stays)" :aria-describedby="agente.stays ? 'se-queda' : undefined" @click="pide = true">Eliminar agente</FgBoton>
       </div>
-      <p v-if="agente.stays" id="se-queda" class="fg-meta">{{ porQueSeQueda(agente.stays) }}</p>
+      <p v-if="agente.stays" id="se-queda" class="fg-meta">{{ porQueSeQueda(agente.stays, agente.kind) }}</p>
     </section>
 
     <!-- La barra aparece y desaparece: lo que dice se lee desde aquí, que siempre está. -->
@@ -302,15 +308,14 @@ async function eliminar(): Promise<void> {
 
     <FgConfirmar v-if="pide && agente" :titulo="`¿Eliminar «${nombreDe(agente)}»?`" aceptar="Eliminar" @aceptar="eliminar" @cancelar="pide = false">
       <template v-if="agente.kind === 'common'">
-        Deja de contestar ahora mismo. Lo usan {{ usuarios ? `${usuarios === 1 ? 'una persona' : `${usuarios} personas`} y ` : '' }}los aparatos de la casa.<br /><br />
-        Las conversaciones con él, también las privadas de cada uno, no se podrán abrir.
+        <p>Deja de contestar ahora mismo. Lo usan {{ usuarios ? `${usuarios === 1 ? 'una persona' : `${usuarios} personas`} y ` : '' }}los aparatos de la casa.</p>
+        <p>Las conversaciones con él, también las privadas de cada uno, no se podrán abrir.</p>
       </template>
       <template v-else>
-        Deja de contestar ahora mismo. {{ duena?.display_name }} sigue en Fogar y puede hablar con los otros agentes que tiene.<br /><br />
-        Sus conversaciones con él no se podrán abrir.
+        <p>Deja de contestar ahora mismo. {{ duena?.display_name }} sigue en Fogar y puede hablar con los otros agentes que tiene.</p>
+        <p>Sus conversaciones con él no se podrán abrir.</p>
       </template>
-      <br /><br />
-      Hasta el {{ finDePlazo() }} puedes recuperarlo todo. Ese día se borra.
+      <p>Hasta el {{ finDePlazo() }} puedes recuperarlo todo. Ese día se borra.</p>
     </FgConfirmar>
   </div>
 </template>

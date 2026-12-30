@@ -22,14 +22,12 @@ export function estadoPropio(a: Estado): { tono: EstadoTono; texto: string } {
   if (!a.reason) return { tono: 'warn', texto: 'Preparando… Hasta que esté listo no puede hablar. Si OpenClaw está apagado, seguirá solo cuando vuelva.' }
   return { tono: 'bad', texto: PARADO[a.reason] ?? 'No se ha podido preparar. Reintenta.' }
 }
-/** Lo que falta para quitar de OpenClaw uno eliminado; nada si ya no está o nunca llegó a estar. `suyo`, si se cuenta en la ficha de su persona. */
-export function estadoBaja(a: Estado, suyo: boolean): { tono: EstadoTono; texto: string } | null {
-  if (a.reason === 'workspace_changed')
-    return { tono: 'bad', texto: `En OpenClaw hay otro agente con el nombre ${suyo ? 'del suyo' : 'de este'}, y Fogar no lo toca. Quítalo allí y reintenta.` }
-  const falta = suyo ? 'Falta quitar su agente de OpenClaw' : 'Falta quitarlo de OpenClaw'
-  if (a.reason === 'no_admin') return { tono: 'bad', texto: `${falta}, que no deja a Fogar hacerlo. Dale ese permiso y seguirá solo.` }
-  if (a.reason !== 'removing') return null
-  return { tono: 'warn', texto: `${falta}. Si ahora no responde, Fogar lo hará en cuanto vuelva.` }
+/** Lo que falta para quitar de OpenClaw uno eliminado; nada si ya no está o nunca llegó a estar. */
+export function estadoBaja(a: Estado): { tono: EstadoTono; texto: string } | null {
+  if (a.reason === 'workspace_changed') return { tono: 'bad', texto: 'En OpenClaw hay otro agente con su nombre, y Fogar no lo toca. Quítalo allí y reintenta.' }
+  if (a.reason === 'no_admin') return { tono: 'bad', texto: 'Falta quitarlo de OpenClaw, que no deja a Fogar hacerlo. Dale ese permiso y seguirá solo.' }
+  if (a.reason === 'removing') return { tono: 'warn', texto: 'Falta quitarlo de OpenClaw. Si ahora no responde, Fogar lo hará en cuanto vuelva.' }
+  return null
 }
 /** Se está haciendo solo: hay que volver a mirar. Con `purgeAt`, es quitarlo, y pasado el plazo ya no hay nada que ver. */
 export const enMarcha = (a: Estado | null | undefined, purgeAt?: string | null) =>

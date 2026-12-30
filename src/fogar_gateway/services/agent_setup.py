@@ -163,7 +163,8 @@ class AgentSetup:
         self._close.add(agent_id)
 
     async def erase(self, row: PersonalAgentRecord) -> bool:
-        """Borra del todo uno eliminado, con su carpeta. True solo si OpenClaw confirma que no queda nada.
+        """Borra del todo uno eliminado, con su carpeta. True solo si OpenClaw confirma que no queda nada, o si
+        en su sitio hay otro agente, que no se toca.
         Sin su entrada, `agents.delete` no sabría cuál es su carpeta y la dejaría: antes se vuelve a poner.
         `ERASING` se guarda antes de pedirlo: OpenClaw quita la entrada lo primero y no deja ponerla otra vez,
         pero repetirle la orden termina lo que falte, hasta que dice que no lo conoce."""
@@ -197,7 +198,10 @@ class AgentSetup:
             if gone.get("ok") is not True or gone.get("failed") != []:
                 raise _Later("OpenClaw no confirma que no quede nada")
         except _Stop as e:
-            if row.reason != ERASING or e.reason == WORKSPACE_CHANGED:  # si no, se olvidaría que ya empezó
+            if e.reason == WORKSPACE_CHANGED:  # mirado ahora mismo: de OpenClaw no se toca nada
+                logger.warning("agente %s: hay otro en su sitio; su carpeta se queda en el servidor", row.agent_id)
+                return True
+            if row.reason != ERASING:  # si no, se olvidaría que ya empezó
                 await self._set(row, PENDING, e.reason)
             return False
         except (OrchestratorRequestError, AuditUnavailable, _Later) as e:

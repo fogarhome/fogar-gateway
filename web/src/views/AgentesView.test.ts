@@ -474,6 +474,7 @@ describe('Agentes: eliminar', () => {
 
   it('al recuperarlo, dice si mientras tanto le dieron uno con terminal', async () => {
     admin.recoverAgent.mockRejectedValueOnce(new ApiError('invalid', 422, 'own_agent_only'))
+    admin.listUsers.mockResolvedValue([GENTE[0]!, user('joan', 'Joan', ['jota'])])
     admin.listAgents.mockResolvedValue([COCINA, fuera(JOAN)])
     const el = await mount()
     await abrir(el, 'Joan')
@@ -481,6 +482,35 @@ describe('Agentes: eliminar', () => {
     await pulsar(el, 'Recuperar')
     expect(toast).toHaveBeenCalledWith('bad', 'No he podido hacerlo', expect.stringContaining('Mientras tanto le han dado'))
     expect(document.activeElement).toBe(boton(el, 'Recuperar'))
+  })
+
+  it('no ofrece recuperarlo si su persona está de baja o ya tiene otro propio, y dice qué hacer', async () => {
+    const viejo = fuera(agente('viejo', { name: 'Viejo', kind: 'own', user_id: 'joan', household: false }))
+    admin.listAgents.mockResolvedValue([COCINA, JOAN, viejo])
+    let el = await mount()
+    await abrir(el, 'Viejo')
+    expect(boton(el, 'Recuperar')).toBeUndefined()
+    expect(texto(el.querySelector('.detalle'))).toContain('Joan ya tiene otro agente propio')
+    expect(texto(el.querySelector('.detalle'))).toContain('Era de Joan')
+    quitar?.()
+    admin.listUsers.mockResolvedValue([GENTE[0]!, { ...GENTE[2]!, is_active: false, purge_at: luego(3) }])
+    el = await mount()
+    await abrir(el, 'Viejo')
+    expect(boton(el, 'Recuperar')).toBeUndefined()
+    expect(texto(el.querySelector('.detalle'))).toContain('recupera antes a Joan en Personas')
+  })
+
+  it('mientras se elimina, su botón está ocupado y el foco queda en el nombre', async () => {
+    let acabar = () => {}
+    admin.deleteAgent.mockReturnValueOnce(new Promise<void>((r) => (acabar = r)))
+    const el = await mount()
+    boton(el, 'Eliminar agente').focus()
+    await pulsar(el, 'Eliminar agente')
+    await aceptar(el)
+    expect(boton(el, 'Eliminar agente').getAttribute('aria-busy')).toBe('true')
+    expect(document.activeElement).toBe(el.querySelector('.detalle h2'))
+    acabar()
+    await flush()
   })
 
   it('uno eliminado no cuenta como otro con el que hablar', async () => {

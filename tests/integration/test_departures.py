@@ -202,6 +202,26 @@ def test_another_agent_in_its_place_is_never_touched(client, db_engine, oc, read
         assert s.get(UserRecord, ready.user) is None  # su cuenta se va igual
 
 
+def test_once_the_other_agent_is_gone_the_folder_goes_too(client, oc, ready, later):
+    workspace = oc.entries["joan"]["workspace"]
+    _bye(client, f"users/{ready.user}")
+    oc.touch(joan={"workspace": "/srv/otra", "model": "x"})
+    oc.step()
+    del oc.entries["joan"]
+    oc.version += 1
+    later(31)
+    assert oc.erased == [workspace]
+
+
+def test_a_changed_workspace_seen_long_ago_keeps_nothing_while_openclaw_is_down(client, oc, ready, later):
+    _bye(client, f"users/{ready.user}")
+    oc.touch(joan={"workspace": "/srv/otra", "model": "x"})
+    oc.step()
+    oc.up = False
+    later(31)
+    assert _user(client, ready.user)  # sin poder mirarlo no se da por hecho
+
+
 def test_leaving_right_while_the_agent_is_being_created_removes_it(client, oc):
     joan = _new(client).json()["id"]
     oc.before_patch = lambda: _leave_now(client, joan)
@@ -338,9 +358,10 @@ def test_nobody_is_given_an_agent_that_is_leaving(client, db_engine, common, wor
     assert given("", agent="cocina") == given(ana, agent="cocina") == given(ana, allowed_agents=["cocina"]) \
         == given("devices/salon", allowed_agents=["main", "cocina"]) == given("devices/salon", default_agent="cocina") \
         == given("devices", name="X", allowed_agents=["cocina"], default_agent="cocina") \
-        == given("users", username="eva", display_name="Eva", password=PW, allowed_agents=["cocina", "main"]) \
+        == given("users", username="eva", display_name="Eva", password=PW, agent="main",
+                 allowed_agents=["cocina", "main"]) \
         == "agent_leaving"
-    assert given(ana, allowed_agents=["main", "cocina"]) == 200  # donde ya estaba, sigue: por si vuelve
+    assert given(ana, agent="main", allowed_agents=["main", "cocina"]) == 200  # donde ya estaba, sigue: por si vuelve
 
 
 def test_an_agent_someone_depends_on_stays(client, db_engine, common, world):

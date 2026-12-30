@@ -26,20 +26,40 @@ sucio.value = false // si otro la quitó con la ficha abierta, lo que hubiera si
 
 const raiz = useTemplateRef<HTMLElement>('raiz')
 const ocupado = ref(false)
+const reintentando = ref(false)
 const quien = computed(() => (props.persona ?? props.agente)!)
 const nombre = computed(() => (props.persona ? props.persona.display_name : nombreDe(props.agente!)))
 const suAgente = computed(() => props.persona?.own_agent ?? props.agente)
-const pendiente = computed(() => suAgente.value && estadoBaja(suAgente.value, Boolean(props.persona)))
-const quitado = computed(() => suAgente.value?.reason === 'removed')
-const guardado = computed(() =>
-  pendiente.value || quitado.value ? `${quitado.value ? 'Quitado de OpenClaw. ' : ''}Conserva su memoria y su carpeta` : 'Fogar no llegó a crearlo',
-)
+const motivo = computed(() => suAgente.value?.reason)
+const pendiente = computed(() => suAgente.value && estadoBaja(suAgente.value))
+const otroEnSuSitio = computed(() => motivo.value === 'workspace_changed')
+const loSuyo = computed(() => {
+  if (motivo.value === 'name_taken') return 'Fogar no llegó a crearlo'
+  if (motivo.value === 'erasing') return 'Borrándose…'
+  if (otroEnSuSitio.value) return ''
+  return `${motivo.value === 'removed' ? 'Quitado de OpenClaw. ' : ''}Conserva su memoria y su carpeta`
+})
+// Quitarlo termina solo, con la ficha abierta: se guarda el hueco de lo que decía para que nada se mueva.
+const alAbrir = pendiente.value
+const suyoAlAbrir = loSuyo.value
 const conPersona = computed(() => props.agente?.with_person)
 const mio = computed(() => props.agente?.kind === 'own' && props.agente.user_id === props.yo.id)
 const puedo = computed(() => {
   if (props.persona) return props.yo.quita(props.persona)
   if (props.agente!.kind === 'common') return props.yo.agentes === null
   return !mio.value && Boolean(props.duena && props.yo.toca(props.duena))
+})
+// Fallaría seguro: lo que hay que hacer antes.
+const antesHay = computed(() => {
+  const d = props.duena
+  if (d?.purge_at) return `${d.display_name} está de baja. Para recuperar este agente, recupera antes a ${d.display_name} en Personas.`
+  return d?.own_agent ? `${d.display_name} ya tiene otro agente propio. Para recuperar este, elimina antes el otro.` : ''
+})
+const vuelve = computed(() => {
+  const sesion = props.persona ? ' Tendrá que iniciar sesión otra vez en sus aparatos.' : ''
+  if (otroEnSuSitio.value)
+    return `${props.persona ? 'Vuelve con su cuenta y sus conversaciones. Su agente no' : 'No'} volverá a contestar hasta que quites el otro en OpenClaw.${sesion}`
+  return `Vuelve con lo mismo que tenía.${sesion}${props.agente?.kind === 'common' ? ' Quien ahora habla con otro seguirá con ese.' : ''}`
 })
 const n = computed(() => props.persona?.private_conversations ?? 0)
 
@@ -61,9 +81,11 @@ async function recuperar(): Promise<void> {
   } else await recuperarFoco(null, () => raiz.value?.querySelector('.recuperar button'))
 }
 async function reintentar(): Promise<void> {
+  reintentando.value = true
   const bien = await intentar(ocupado, () => retryManagedAgent(suAgente.value!.id), 'En ello')
+  reintentando.value = false
   if (bien) emit('cambiado')
-  await recuperarFoco(null, () => raiz.value?.querySelector(bien ? 'h2' : '.reintentar button'))
+  await recuperarFoco(null, () => raiz.value?.querySelector(bien ? 'h2' : '.reintentar'))
 }
 </script>
 
@@ -72,24 +94,22 @@ async function reintentar(): Promise<void> {
     <div>
       <h2 class="nombre" tabindex="-1">{{ nombre }}</h2>
       <p class="fg-meta">
-        {{ persona ? 'De baja' : 'Eliminado' }}{{ quien.left_at ? ` ${persona ? 'desde el' : 'el'} ${diaDe(quien.left_at)}` : '' }} · {{ seBorra(quien.purge_at!) }}
+        {{ persona ? 'De baja' : 'Eliminado' }}{{ quien.left_at ? ` ${persona ? 'desde el' : 'el'} ${diaDe(quien.left_at)}` : '' }} · {{ seBorra(quien.purge_at!) }}{{ agente?.kind === 'own' && duena ? ` · Era de ${duena.display_name}` : '' }}
       </p>
     </div>
-
-    <section v-if="suAgente" :class="{ 'fg-solo-lector': !pendiente }" data-zona="estado">
-      <p v-if="persona && pendiente">{{ nombre }} ya no puede entrar.</p>
-      <p aria-live="polite"><FgEstado v-if="pendiente" v-bind="pendiente" /><template v-else-if="quitado">Quitado de OpenClaw</template></p>
-      <div v-if="suAgente.reason === 'workspace_changed' && puedo && yo.tiene('agents')" class="reintentar">
-        <FgBoton tam="sm" :ocupado="ocupado" @click="reintentar">Reintentar</FgBoton>
-      </div>
-    </section>
 
     <section v-if="persona">
       <h3>Qué se guarda</h3>
       <ul>
-        <li><span>Su cuenta<small>Nadie puede entrar con ella</small></span></li>
+        <li><span>Su cuenta<small>{{ nombre }} ya no puede entrar</small></span></li>
         <li v-if="persona.own_agent">
-          <span>Su agente, «{{ nombrar?.(persona.own_agent.id) ?? persona.own_agent.id }}»<small>{{ guardado }}</small></span>
+          <span>Su agente, «{{ nombrar?.(persona.own_agent.id) ?? persona.own_agent.id }}»
+            <small class="situacion">
+              <span data-zona="estado" aria-live="polite"><FgEstado v-if="pendiente" v-bind="pendiente" />{{ pendiente && loSuyo ? ' ' : '' }}{{ loSuyo }}</span>
+              <span v-if="alAbrir" class="hueco" aria-hidden="true"><FgEstado v-bind="alAbrir" /> {{ suyoAlAbrir }}</span>
+            </small>
+          </span>
+          <FgBoton v-if="otroEnSuSitio && puedo && yo.tiene('agents')" class="reintentar" tam="sm" :ocupado="reintentando" :disabled="ocupado" @click="reintentar">Reintentar</FgBoton>
         </li>
         <li v-if="n">
           <span>{{ n === 1 ? '1 conversación privada' : `${n} conversaciones privadas` }}<small>No se {{ n === 1 ? 'puede' : 'pueden' }} leer desde Fogar</small></span>
@@ -98,19 +118,26 @@ async function reintentar(): Promise<void> {
     </section>
 
     <p v-if="conPersona">Se fue con {{ duena?.display_name ?? 'su persona' }} y vuelve a la vez: se recupera en Personas.</p>
-    <section v-else-if="!vencido(quien.purge_at!)">
+    <p v-else-if="antesHay">{{ antesHay }}</p>
+    <section v-else-if="!vencido(quien.purge_at!) && motivo !== 'erasing'">
       <template v-if="puedo">
         <div class="fila recuperar">
-          <FgBoton variante="principal" :ocupado="ocupado" @click="recuperar">{{ persona ? `Recuperar a ${nombre}` : 'Recuperar' }}</FgBoton>
+          <FgBoton variante="principal" :ocupado="ocupado && !reintentando" :disabled="ocupado" @click="recuperar">{{ persona ? `Recuperar a ${nombre}` : 'Recuperar' }}</FgBoton>
         </div>
-        <p class="fg-meta">Vuelve con lo mismo que tenía.{{ persona ? ' Tendrá que iniciar sesión otra vez en sus aparatos.' : '' }}</p>
+        <p class="fg-meta">{{ vuelve }}</p>
       </template>
       <p v-else class="fg-meta">
         No {{ persona ? 'la' : 'lo' }} puedes recuperar tú: {{ mio ? 'tu propio agente lo recupera otra persona.' : agente?.kind === 'common' ? 'hace falta poder usar todos los agentes.' : `${persona ? '' : 'su persona '}puede más que tú.` }}
       </p>
     </section>
 
-    <p v-if="pendiente || quitado" class="fg-meta">Al borrarse, los archivos de{{ persona ? ' su agente' : 'l agente' }} pasan a la papelera del servidor. Fogar no la vacía.</p>
+    <p v-if="suAgente && !otroEnSuSitio && motivo !== 'name_taken'" class="fg-meta">Al borrarse, los archivos de{{ persona ? ' su agente' : 'l agente' }} pasan a la papelera del servidor. Fogar no la vacía.</p>
+
+    <!-- Al final: cambia solo, y así no mueve nada. -->
+    <div v-if="agente" class="fila">
+      <p data-zona="estado" aria-live="polite"><FgEstado v-if="pendiente" v-bind="pendiente" /><span v-else-if="motivo === 'removed'" class="fg-meta">Quitado de OpenClaw.</span></p>
+      <FgBoton v-if="otroEnSuSitio && puedo" class="reintentar" tam="sm" :ocupado="reintentando" :disabled="ocupado" @click="reintentar">Reintentar</FgBoton>
+    </div>
   </div>
 </template>
 
@@ -122,7 +149,20 @@ li {
 li small {
   display: block;
 }
-.fila :deep(.boton) {
+.situacion {
+  display: grid;
+}
+.situacion > * {
+  grid-area: 1 / 1;
+}
+.hueco {
+  visibility: hidden;
+}
+.reintentar {
+  flex: none;
+}
+.recuperar :deep(.boton) {
+  padding: 10px 20px;
   height: auto;
   min-height: 44px;
   white-space: normal; /* un nombre muy largo no se sale en el móvil */
