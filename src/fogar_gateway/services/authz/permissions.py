@@ -67,11 +67,13 @@ PERMISSIONS: Final = (
     _p("people", _PEOPLE, "Añadir y cambiar personas", "Nunca a quien pueda más que quien lo hace",
        "home.users.list home.users.create home.users.update home.users.password.set "
        "home.users.agent.models home.users.agent.retry "
-       "home.users.delete home.roles.read home.devices.read home.devices.personal.read"),
+       "home.users.delete home.users.recover home.roles.read home.devices.read home.devices.personal.read"),
     _p("roles", _PEOPLE, "Crear y asignar roles", "Solo con permisos que ya tenga",
        "home.roles.read home.roles.write home.roles.assign", "people"),
-    _p("agents", _PEOPLE, "Crear y cambiar agentes", "Siempre sin terminal ni archivos del servidor",
-       "home.agents.list home.agents.create home.agents.update home.agents.retry home.users.agent.create",
+    _p("agents", _PEOPLE, "Crear, cambiar y eliminar agentes",
+       "Siempre sin terminal ni archivos del servidor. Eliminar uno se lleva los chats de todos con él",
+       "home.agents.list home.agents.create home.agents.update home.agents.retry home.agents.delete "
+       "home.agents.recover home.users.agent.create",
        "people"),
     _p("devices", _PEOPLE, "Emparejar y quitar aparatos", "",
        "home.users.list home.devices.read home.devices.personal.read home.devices.create "

@@ -453,6 +453,11 @@ export interface UserRow {
   own_agent?: OwnAgent | null
   /** Aún no ha elegido la suya: `at_login`, al entrar; `from_device`, desde un aparato donde ya entró. */
   must_change_password?: 'at_login' | 'from_device' | null
+  /** De baja desde entonces, y cuándo se borra. Mientras, no entra y se puede recuperar. */
+  left_at?: string | null
+  purge_at?: string | null
+  /** Las que se guardan; solo de quien está de baja. */
+  private_conversations?: number | null
 }
 
 export interface OwnAgent {
@@ -498,6 +503,13 @@ export interface AgentRow extends Omit<AgentExecution, 'agent'> {
   people: string[]
   /** Los aparatos de la casa pueden usarlo ahora mismo. */
   household: boolean
+  /** Eliminado desde entonces, y cuándo se borra. Mientras, no contesta y se puede recuperar. */
+  left_at?: string | null
+  purge_at?: string | null
+  /** Se fue con su persona: se recupera al recuperarla a ella. */
+  with_person?: boolean
+  /** Por qué no se puede eliminar, y de qué persona o aparato es el único. */
+  stays?: { reason: 'agent_of_home' | 'agent_default' | 'agent_only_of_person' | 'agent_only_of_device'; name: string | null } | null
 }
 
 export interface AgentModels {

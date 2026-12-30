@@ -83,6 +83,7 @@ from fogar_gateway.services.conversations import (
     note_turn_safely,
 )
 from fogar_gateway.services.db_client import db_client
+from fogar_gateway.services.departures import Departures
 from fogar_gateway.services.events import EventHub, GroupChanges
 from fogar_gateway.services.gateway_identity import load_gateway_id
 from fogar_gateway.services.ha import agent_tools as ha_agent_tools
@@ -415,6 +416,12 @@ async def _lifespan_body(app: FastAPI):
         ))
 
     channel_hub.command_gate = _command_gate
+    # Personas y agentes de baja: pasado su plazo, se borra lo suyo.
+    app.state.departures = Departures(
+        lambda: app.state.agent_setup, app.state.conversation_deletion, conversations, events,
+        app.state.conversation_titles,
+    )
+    app.state.departures_task = asyncio.create_task(app.state.departures.run(), name="departures")
     dispatcher.on_config_changed = _openclaw_config_changed
     app.state.agent_setup_task = asyncio.create_task(app.state.agent_setup.run(), name="agent-setup")
     openclaw.on_connected = _openclaw_connected
@@ -503,6 +510,7 @@ async def _lifespan_body(app: FastAPI):
             await td.cancel(app.state.vocabulary_prune, "caducidad del vocabulario")
             await td.step(app.state.vocabulary_pairing.aclose(), "aprendizaje del vocabulario")
             await td.step(candidates_client.aclose(), "cliente de candidatos del transcriptor")
+            await td.cancel(app.state.departures_task, "bajas")
             await td.cancel(app.state.agent_setup_task, "agentes propios")
             app.state.home_isolation.close()
             await td.cancel(app.state.plugin_check, "consulta de versiones del plugin")

@@ -33,6 +33,7 @@ class FakeConfigOpenClaw:
         self.offered = ["web_search", "tv_play"]
         self.patches: list[dict] = []
         self.before_patch = None  # alguien cambia algo justo antes de escribir
+        self.erased: list[str | None] = []  # la carpeta que se llevó cada `agents.delete`
         self.after_patch: Exception | None = None  # guardado, pero la respuesta es un error
         self.gateway_info = GatewayInfo("main", 0, 0, ["main"], ["operator.admin"])
 
@@ -55,7 +56,16 @@ class FakeConfigOpenClaw:
                 "configRevisionHash": v, "appliedConfigHash": v if self.applied else "h0"}
 
     def _agents_list(self, _: dict) -> dict:
-        return {"defaultId": "main", "agents": [{"id": a} for a in self.entries]}
+        return {"defaultId": self.gateway_info.default_agent_id, "agents": [{"id": a} for a in self.entries]}
+
+    def _agents_delete(self, params: dict) -> dict:
+        assert params["deleteFiles"] is True
+        entry = self.entries.pop(params["agentId"], None)
+        if entry is None:
+            raise rejected()
+        self.version += 1
+        self.erased.append(entry.get("workspace"))
+        return {"ok": True, "agentId": params["agentId"], "removed": [], "failed": []}
 
     def _sessions_create(self, _: dict) -> dict:
         return {"ok": True}

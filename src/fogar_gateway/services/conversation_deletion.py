@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 
 ADMIN_REQUIRED: Final = "orchestrator_admin_required"
 UNCONFIRMED: Final = "conversation_delete_unconfirmed"
+AGENT_LEAVING: Final = "agent_leaving"  # se borrará con su agente, o se podrá borrar si lo recuperan
 # 73 s vistos con OpenClaw cargado.
 PURGE_TIMEOUT_S = 240.0
 # Lo que se espera a que OpenClaw responda a lo que ya se le había enviado.
@@ -102,6 +103,8 @@ class ConversationDeletion:
         pending = c.session_key in index.sealed  # un intento anterior quedó sin confirmar
         marked = purging = False
         try:
+            if await self._conversations.agent_leaving(c.agent):
+                raise _Failed(AGENT_LEAVING)
             await self._session_id(c.session_key)  # OpenClaw responde: aún no se ha tocado nada
             await record()
             # Antes de cerrarla: quien llegue sin pedir ninguna ya recibe otra del día.

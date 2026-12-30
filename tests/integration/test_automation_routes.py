@@ -20,6 +20,7 @@ from fogar_gateway.db.models import (
     NoticeRecord,
 )
 from fogar_gateway.services import events as ev
+from fogar_gateway.services.departures import _erase_person
 from fogar_gateway.services.orchestration import OrchestratorError
 from fogar_gateway.services.reconnection import ConnectionState
 from fogar_gateway.services.tools import plugin_link
@@ -245,6 +246,7 @@ def test_deleting_the_person_deletes_what_was_theirs(http, ana, people, admin_he
     _timer(http, ana)
     _fire(http, ana)
     assert http.delete(f"/home/users/{people['ana']}", headers=admin_headers).status_code == 204
+    _erase_person(people["ana"])
     with Session(db_engine) as s:
         assert s.exec(select(AutomationRecord)).all() == [] == s.exec(select(NoticeRecord)).all()
 

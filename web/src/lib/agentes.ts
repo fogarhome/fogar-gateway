@@ -1,4 +1,5 @@
 import type { AgentRow, ToolGroup, UserRow } from '@/api/types'
+import { seBorra } from './baja'
 import { dondeEjecuta } from './ejecucion'
 import { enumerar } from './roles'
 
@@ -11,9 +12,9 @@ export const USOS: { id: ToolGroup; texto: string; pista?: string }[] = [
 
 export const nombreDe = (a: AgentRow) => a.name || a.id
 
-/** Del id al nombre; si dos se llaman igual, con el id. Sin la lista, el id. */
+/** Del id al nombre; si dos se llaman igual, con el id. Uno eliminado sigue en las listas, por si vuelve, y se dice. Sin la lista, el id. */
 export function nombrador(agentes: AgentRow[]): (id: string) => string {
-  const nombres = agentes.map(nombreDe)
+  const nombres = agentes.map((a) => nombreDe(a) + (a.purge_at && !a.with_person ? ' (eliminado)' : ''))
   const de = new Map(agentes.map((a, i) => [a.id, nombres.filter((n) => n === nombres[i]).length > 1 ? `${nombres[i]} (${a.id})` : nombres[i]!]))
   return (id) => de.get(id) ?? id
 }
@@ -24,6 +25,7 @@ export const usan = (a: AgentRow, gente: UserRow[]) =>
 
 /** Lo que se lee bajo su nombre en la lista. */
 export function resumen(a: AgentRow, gente: UserRow[]): string {
+  if (a.purge_at) return seBorra(a.purge_at)
   if (a.kind === 'unmanaged') {
     const donde = a.terminal === 'server' ? 'Abre la terminal del servidor' : dondeEjecuta({ agent: a.id, terminal: a.terminal, files: a.files })
     return a.default ? `Por defecto · ${donde.toLowerCase()}` : donde

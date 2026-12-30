@@ -8,6 +8,7 @@ from starlette.testclient import TestClient
 
 from fogar_gateway.db.models import AutomationRecord, ClientRecord, ConversationRecord, UserRecord
 from fogar_gateway.main import app
+from fogar_gateway.services import departures
 from fogar_gateway.services.auth import verify_password
 from tests.integration.conftest import _configure_app_mocks, chose_her_own
 
@@ -227,6 +228,7 @@ def test_deleting_a_user_takes_their_devices_and_private_conversations(
         s.commit()
     assert http.delete(f"/home/users/{member_id}", headers=admin_headers).status_code == 204
     assert http.get("/auth/me", headers=token).status_code == 401
+    departures._erase_person(member_id)  # pasado el plazo (`test_departures.py`)
     with Session(db_engine) as s:
         assert s.get(UserRecord, member_id) is None
         assert s.exec(select(ClientRecord).where(ClientRecord.user_id == member_id)).all() == []
@@ -365,8 +367,8 @@ def test_a_write_to_a_person_deleted_meanwhile_is_404(
     ana = _create(http, admin_headers, "ana").json()["id"]
     real = home_routes._get
 
-    def read_then_delete(session, user_id):
-        found = real(session, user_id)
+    def read_then_delete(session, user_id, **kw):
+        found = real(session, user_id, **kw)
         with Session(db_engine) as other:
             other.delete(other.get(UserRecord, user_id))
             other.commit()

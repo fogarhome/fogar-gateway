@@ -10,6 +10,9 @@ import PersonasView from './PersonasView.vue'
 vi.mock('@/api/admin', () => ({
   createUser: vi.fn(),
   deleteUser: vi.fn(),
+  recoverUser: vi.fn(),
+  recoverAgent: vi.fn(),
+  retryManagedAgent: vi.fn(),
   updateUser: vi.fn(),
   listUsers: vi.fn(),
   listRoles: vi.fn(),
@@ -273,7 +276,7 @@ describe('Personas: cada persona', () => {
     expect(el.textContent).toContain('No pude leer los agentes de OpenClaw')
   })
 
-  it('contraseña, aparatos y borrar', async () => {
+  it('contraseña y aparatos', async () => {
     const el = await mount()
     await abrir(el, 'Ana')
     // La de otra persona no la pone nadie: solo se dice cómo se recupera, en la máquina.
@@ -287,10 +290,6 @@ describe('Personas: cada persona', () => {
     el.querySelector<HTMLButtonElement>('[data-testid=aceptar]')!.click()
     await flush()
     expect(admin.deleteClient).toHaveBeenCalledWith('m1')
-    await pulsar(el, 'Borrar')
-    await pulsar(el, 'Borrar a Ana')
-    expect(admin.deleteUser).toHaveBeenCalledWith('u1')
-    expect(titulo(el)).toBe('Yo')
   })
 
   it('un administrador no cambia a quien puede más; a otro administrador no lo baja, y a sí mismo tampoco', async () => {
@@ -326,14 +325,14 @@ describe('Personas: cada persona', () => {
 })
 
 describe('Personas: el mando de la tele', () => {
-  it('con una tele en casa, desactivar o borrar a alguien avisa de que su mando sigue valiendo', async () => {
+  it('con una tele en casa, desactivar o dar de baja a alguien avisa de que su mando sigue valiendo', async () => {
     admin.listClients.mockResolvedValue([client('tv', 'Tele', { client_type: 'screen' }), client('m1', 'Móvil', { user_id: 'u1' })])
     admin.updateUser.mockResolvedValue(user('u1', 'Ana', { is_active: false }))
     const el = await mount()
     await abrir(el, 'Ana')
     await pulsar(el, 'Desactivar')
     expect(toast).toHaveBeenCalledWith('warn', 'Su mando de la tele sigue valiendo', expect.stringContaining('quítalo desde la tele'))
-    await pulsar(el, 'Borrar')
+    await pulsar(el, 'Dar de baja')
     expect(document.body.textContent).toContain('quítalo desde la tele')
   })
 
@@ -344,7 +343,7 @@ describe('Personas: el mando de la tele', () => {
     await abrir(el, 'Ana')
     await pulsar(el, 'Desactivar')
     expect(toast).not.toHaveBeenCalledWith('warn', expect.anything(), expect.anything())
-    await pulsar(el, 'Borrar')
+    await pulsar(el, 'Dar de baja')
     expect(document.body.textContent).not.toContain('quítalo desde la tele')
   })
 })
@@ -438,7 +437,7 @@ describe('Personas: el agente propio', () => {
     user('u1', 'Joan', { agent: 'joan', allowed_agents: ['joan'], own_agent: { id: 'joan', state, reason, model: null } })
   const suyo = (el: Element) => el.querySelector('[data-testid=agente-propio]')!
 
-  it('sin «Crear y cambiar agentes» no se ofrece: se elige entre los que hay', async () => {
+  it('sin «Crear, cambiar y eliminar agentes» no se ofrece: se elige entre los que hay', async () => {
     const el = await mount()
     await pulsar(el, 'Añadir una persona')
     expect(el.textContent).not.toContain('Uno propio, sin terminal')
@@ -556,4 +555,96 @@ it('si mientras se relee se abre otra persona, no devuelve a la guardada', async
   soltar([user('yo', 'Yo', { role: 'owner' }), ...gente])
   await flush()
   expect(el.querySelector('.detalle h2')?.textContent).toBe('Leo')
+})
+
+describe('Personas: la baja', () => {
+  const luego = (dias: number) => new Date(Date.now() + dias * 86_400_000).toISOString()
+  const propio = (state: 'pending' | 'ready', reason: string | null) => ({ id: 'joan', state, reason, model: null })
+  const joan = (x: Partial<UserRow> = {}) => user('joan', 'Joan', { allowed_agents: ['joan'], own_agent: propio('ready', null), ...x })
+  const deBaja = (reason = 'removed', x: Partial<UserRow> = {}) =>
+    joan({ is_active: false, left_at: luego(-27), purge_at: luego(3), private_conversations: 14, own_agent: propio('pending', reason), ...x })
+  const dialogo = (el: Element) => el.querySelector('[role=alertdialog]')
+  const aceptar = async (el: Element) => {
+    el.querySelector<HTMLButtonElement>('[data-testid=aceptar]')!.click()
+    await flush()
+  }
+
+  it('dice qué pasa, y al hacerlo enseña cómo recuperarla con el foco en su nombre', async () => {
+    const el = await mount('owner', TODO, [joan()])
+    await abrir(el, 'Joan')
+    await pulsar(el, 'Dar de baja')
+    expect(dialogo(el)?.textContent).toContain('¿Dar de baja a Joan?')
+    expect(dialogo(el)?.textContent).toContain('su cuenta, su agente y sus conversaciones')
+    admin.listUsers.mockResolvedValue([user('yo', 'Yo', { role: 'owner' }), deBaja()])
+    await aceptar(el)
+    expect(admin.deleteUser).toHaveBeenCalledWith('joan')
+    expect(document.activeElement).toBe(el.querySelector('.detalle h2'))
+    expect(boton(el, 'Recuperar a Joan')).toBeDefined()
+  })
+
+  it('sin agente propio no lo menciona; si falla, el foco vuelve al botón', async () => {
+    admin.deleteUser.mockRejectedValueOnce(new ApiError('forbidden', 403, 'beyond_you'))
+    const el = await mount('owner', TODO, [user('u1', 'Ana')])
+    await abrir(el, 'Ana')
+    boton(el, 'Dar de baja').focus()
+    await pulsar(el, 'Dar de baja')
+    expect(dialogo(el)?.textContent).toContain('su cuenta y sus conversaciones')
+    await aceptar(el)
+    expect(toast).toHaveBeenCalledWith('bad', 'No he podido hacerlo', expect.any(String))
+    expect(document.activeElement).toBe(boton(el, 'Dar de baja'))
+  })
+
+  it('sale solo en su grupo, con lo que se guarda, y se recupera', async () => {
+    const el = await mount('owner', TODO, [deBaja()])
+    const secciones = [...el.querySelectorAll('.lista section')]
+    expect(secciones.filter((s) => s.textContent?.includes('Joan')).map((s) => s.textContent)).toEqual(['De bajaJoanSe borra en 3 días'])
+    await abrir(el, 'Miembro')
+    expect(el.querySelector('.detalle')?.textContent).not.toContain('Joan')
+    await abrir(el, 'Joan')
+    const ficha = el.querySelector('.detalle')!
+    expect(ficha.textContent).toContain('Quitado de OpenClaw. Conserva su memoria y su carpeta')
+    expect(ficha.textContent).toMatch(/De baja desde el \d+ de \S+ · Se borra en 3 días/)
+    expect(ficha.textContent).toContain('14 conversaciones privadas')
+    expect(ficha.querySelector('input, select')).toBeNull()
+    admin.listUsers.mockResolvedValue([user('yo', 'Yo', { role: 'owner' }), joan()])
+    await pulsar(el, 'Recuperar a Joan')
+    expect(admin.recoverUser).toHaveBeenCalledWith('joan')
+    expect(boton(el, 'Dar de baja')).toBeDefined()
+  })
+
+  it('si recuperar falla, dice por qué y devuelve el foco', async () => {
+    admin.recoverUser.mockRejectedValueOnce(new ApiError('conflict', 409, 'too_late'))
+    const el = await mount('owner', TODO, [deBaja()])
+    await abrir(el, 'Joan')
+    boton(el, 'Recuperar a Joan').focus()
+    await pulsar(el, 'Recuperar a Joan')
+    expect(toast).toHaveBeenCalledWith('bad', 'No he podido hacerlo', 'Ya ha pasado el plazo para recuperarlo.')
+    expect(document.activeElement).toBe(boton(el, 'Recuperar a Joan'))
+  })
+
+  it('con su agente aún en OpenClaw lo dice; si allí hay otro, deja reintentar', async () => {
+    let el = await mount('owner', TODO, [deBaja('removing')])
+    await abrir(el, 'Joan')
+    expect(el.querySelector('[data-zona=estado]')?.textContent).toContain('Fogar lo hará en cuanto vuelva')
+    quitar?.()
+    el = await mount('owner', [...TODO, 'agents'], [deBaja('workspace_changed')])
+    await abrir(el, 'Joan')
+    await pulsar(el, 'Reintentar')
+    expect(admin.retryManagedAgent).toHaveBeenCalledWith('joan')
+  })
+
+  it('si su agente nunca llegó a existir, ni falta quitarlo ni guarda nada', async () => {
+    const el = await mount('owner', TODO, [deBaja('name_taken')])
+    await abrir(el, 'Joan')
+    const ficha = el.querySelector('.detalle')!
+    expect(ficha.textContent).toContain('Fogar no llegó a crearlo')
+    for (const no of ['Falta quitar', 'memoria', 'papelera', 'Quitado de OpenClaw']) expect(ficha.textContent).not.toContain(no)
+  })
+
+  it('un administrador no recupera a otro', async () => {
+    const el = await mount('admin', TODO, [deBaja('removed', { role: 'admin' })])
+    await abrir(el, 'Joan')
+    expect(boton(el, 'Recuperar a Joan')).toBeUndefined()
+    expect(el.querySelector('.detalle')?.textContent).toContain('No la puedes recuperar tú')
+  })
 })

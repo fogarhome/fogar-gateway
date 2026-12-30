@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { createUser, deleteClient, deleteUser, getAgentModels, retryAgent, updateUser } from '@/api/admin'
 import { ApiError } from '@/api/http'
 import type { AgentExecution, AgentModels, ClientResponse, UserInput, UserRow } from '@/api/types'
 import { estadoPropio } from '@/lib/agentePropio'
+import { finDePlazo } from '@/lib/baja'
 import { dondeEjecuta } from '@/lib/ejecucion'
+import { recuperarFoco } from '@/lib/foco'
 import { comoRol, diferencia, enumerar, intentar, puede, rolDe, type Yo } from '@/lib/roles'
 import { toast } from '@/lib/toasts'
 import { useSessionStore } from '@/stores/session'
@@ -32,7 +34,7 @@ const props = defineProps<{
   hayTele?: boolean
 }>()
 const sucio = defineModel<boolean>('sucio', { required: true })
-const emit = defineEmits<{ guardado: [id: string]; cambiado: []; borrada: []; descartar: []; rol: [id: string] }>()
+const emit = defineEmits<{ guardado: [id: string]; cambiado: []; descartar: []; rol: [id: string] }>()
 const session = useSessionStore()
 
 // Como estaba al abrir: se manda solo lo que cambió quien mira, no lo que cambie otro mientras.
@@ -47,7 +49,7 @@ const susAgentes = ref<string[] | null | undefined>(antes ? antes.allowed_agents
 const suAgente = ref<string | null>(antes?.agent ?? null)
 const ocupado = ref(false)
 // Al dar de alta: un agente nuevo, cerrado, que crea Fogar (lo recomendado), o de los que ya hay.
-// Crear uno pide «Crear y cambiar agentes» (el gateway da 403 sin él).
+// Crear uno pide «Crear, cambiar y eliminar agentes» (el gateway da 403 sin él).
 const propio = ref(!antes && props.yo.tiene('agents'))
 const nombreAgente = ref('')
 const pideNombre = ref(false) // el suyo ya existía en OpenClaw: que elija otro
@@ -153,13 +155,17 @@ async function activar(si: boolean): Promise<void> {
 async function reintentar(): Promise<void> {
   if (await intentar(ocupado, () => retryAgent(antes!.id), 'En ello')) emit('cambiado')
 }
+const botones = useTemplateRef<HTMLElement>('botones')
 const pide = ref<{ aparato?: ClientResponse } | null>(null)
 async function confirmar(): Promise<void> {
   const aparato = pide.value?.aparato
   pide.value = null
   if (aparato) {
     if (await intentar(ocupado, () => deleteClient(aparato.id), `«${aparato.name}» quitado`)) emit('cambiado')
-  } else if (await intentar(ocupado, () => deleteUser(antes!.id), `${antes!.display_name} ya no está`)) emit('borrada')
+  } else if (await intentar(ocupado, () => deleteUser(antes!.id), `${antes!.display_name} está de baja`)) {
+    ocupado.value = true // hasta que la vista relea y enseñe cómo recuperarla
+    emit('guardado', antes!.id)
+  } else await recuperarFoco(null, () => botones.value?.querySelector('button:last-child'))
 }
 </script>
 
@@ -254,10 +260,10 @@ async function confirmar(): Promise<void> {
 
       <section>
         <h3>Cuenta</h3>
-        <div class="fila">
+        <div ref="botones" class="fila">
           <template v-if="yo.quita(persona)">
             <FgBoton tam="sm" :disabled="ocupado" @click="activar(!persona.is_active)">{{ persona.is_active ? 'Desactivar' : 'Activar' }}</FgBoton>
-            <FgBoton tam="sm" :disabled="ocupado" @click="pide = {}">Borrar</FgBoton>
+            <FgBoton tam="sm" :disabled="ocupado" @click="pide = {}">Dar de baja</FgBoton>
           </template>
         </div>
         <p class="fg-meta" data-testid="su-clave">
@@ -275,9 +281,11 @@ async function confirmar(): Promise<void> {
     <FgConfirmar v-if="pide?.aparato" :titulo="`¿Quitar «${pide.aparato.name}»?`" aceptar="Quitar" @aceptar="confirmar" @cancelar="pide = null">
       Deja de poder entrar desde ahí hasta que inicie sesión otra vez.
     </FgConfirmar>
-    <FgConfirmar v-else-if="pide" :titulo="`¿Borrar a ${antes?.display_name}?`" :aceptar="`Borrar a ${antes?.display_name}`" @aceptar="confirmar" @cancelar="pide = null">
-      Se van su cuenta, sus aparatos y sus conversaciones privadas del gateway (en OpenClaw quedan hasta que limpies su agente). No se puede deshacer.
-      <template v-if="hayTele"><br />{{ MANDO }}</template>
+    <FgConfirmar v-else-if="pide" :titulo="`¿Dar de baja a ${antes?.display_name}?`" aceptar="Dar de baja" @aceptar="confirmar" @cancelar="pide = null">
+      Deja de poder entrar ahora mismo y se para lo que tenga en marcha.<br /><br />
+      Hasta el {{ finDePlazo() }} puedes recuperarlo todo como estaba: su cuenta{{ persona?.own_agent ? ', su agente' : '' }} y sus conversaciones. Ese día se borra.<br /><br />
+      Lo que recuerden de {{ antes?.display_name }} los agentes comunes no se borra.
+      <template v-if="hayTele"><br /><br />{{ MANDO }}</template>
     </FgConfirmar>
   </div>
 </template>

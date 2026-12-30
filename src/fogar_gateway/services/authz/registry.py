@@ -112,7 +112,10 @@ _ALL: Final = (
     Action("home.agents.create", "manage"),
     Action("home.agents.update", "manage"),
     Action("home.agents.retry", "manage"),
+    Action("home.agents.delete", "manage"),
+    Action("home.agents.recover", "manage"),
     Action("home.users.delete", "manage"),
+    Action("home.users.recover", "manage"),
     # Roles propios y ajustes de los de serie; asignar uno es `home.roles.assign`.
     Action("home.roles.read", "manage", read_only=True),
     Action("home.roles.write", "manage"),

@@ -1,6 +1,7 @@
-"""The only four changes the gateway makes to OpenClaw's configuration: create an agent already closed
+"""The only five changes the gateway makes to OpenClaw's configuration: create an agent already closed
 (no terminal, no server files, no other conversations), close it again (also with other tool groups),
-change its name or model, and the three settings that keep agents apart. Pure: it builds them, recognises them (`valid_patch`, the guard of `request()`) and reads
+change its name or model, take its entry out (its folder and conversations stay), and the three settings
+that keep agents apart. Pure: it builds them, recognises them (`valid_patch`, the guard of `request()`) and reads
 the answers. See `docs/openclaw-protocol.md`, "Creating an agent already closed"."""
 
 import json
@@ -177,6 +178,19 @@ def close_patch(agent_id: str, entry: dict, groups: Groups, base_hash: str) -> d
     return _patch({"agents": {"entries": {agent_id: closed}}}, base_hash, _lists_of(agent_id))
 
 
+def _arrays(value: Any, path: str) -> list[str]:
+    if isinstance(value, list):
+        return [path]
+    return [p for k, v in _dict(value).items() for p in _arrays(v, f"{path}.{k}")]
+
+
+def remove_patch(agent_id: str, entry: dict, base_hash: str) -> dict[str, Any]:
+    """Only the entry just read: creating it again with its folder brings everything back. OpenClaw wants
+    every list that goes named, also the ones someone added by hand."""
+    change = {"agents": {"entries": {agent_id: None}}}
+    return _patch(change, base_hash, _arrays(entry, f"agents.entries.{agent_id}"))
+
+
 def isolation_patch(base_hash: str) -> dict[str, Any]:
     return _patch({"tools": _ISOLATION}, base_hash)
 
@@ -192,7 +206,7 @@ def _closed_form(entry: dict) -> bool:
 
 
 def valid_patch(params: dict) -> bool:
-    """Whether `params` is one of the four changes above, and nothing else."""
+    """Whether `params` is one of the five changes above, and nothing else."""
     try:
         change = json.loads(params["raw"])
     except (KeyError, TypeError, ValueError):
@@ -206,7 +220,13 @@ def valid_patch(params: dict) -> bool:
     if len(found) != 1 or change != {"agents": {"entries": found}}:
         return False
     [(agent_id, entry)] = found.items()
-    if not re.fullmatch(AGENT_ID_PATTERN, agent_id) or not isinstance(entry, dict):
+    if not re.fullmatch(AGENT_ID_PATTERN, agent_id):
+        return False
+    if entry is None:  # take it out
+        return replace is None or (isinstance(replace, list) and all(
+            isinstance(p, str) and p.startswith(f"agents.entries.{agent_id}.") for p in replace
+        ))
+    if not isinstance(entry, dict):
         return False
     if replace is None and entry and set(entry) <= _EDITABLE:
         return all(isinstance(v, str) and v for v in entry.values())

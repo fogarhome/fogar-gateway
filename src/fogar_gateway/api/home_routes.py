@@ -14,7 +14,9 @@ máquina o el aparato personal de un dueño o administrador que lo pidió).
   PATCH  /home/users/{id}             — nombre, rol, agente, agentes permitidos, activo
   PUT    /home/users/{id}/password    — contraseña provisional, solo la máquina (la recuperación de la
                                         CLI); nadie más, ni sobre la suya (403 `others_credential`)
-  DELETE /home/users/{id}             — borra a la persona, sus aparatos y sus conversaciones
+  DELETE /home/users/{id}             — da de baja a la persona: no entra desde ya y a los 30 días se
+                                        borran su cuenta, su agente propio, sus aparatos y sus chats
+  POST   /home/users/{id}/recover     — la recupera antes de esa fecha (409 `too_late`)
   …      /home/roles                  — los roles (`api/role_routes.py`)
   GET    /home/devices[/{id}]         — aparatos (sin la clave: su huella `key_fp`), con sus scopes
                                         y si están conectados ahora (`connected`, #473)
@@ -44,8 +46,7 @@ Reglas:
 - **Agentes** (`allowed_agents`): nadie da los que no tiene (403 `agents_not_yours`) ni cambia su
   propia lista (403 `own_agents`); un dueño los tiene todos.
 - Desactivar o borrar a alguien cierra ya las sesiones vivas de sus aparatos (4200).
-- Borrar se lleva sus conversaciones privadas del gateway (en OpenClaw quedan hasta que se limpie
-  su agente) y sus aparatos personales.
+- A quien está de baja (`purge_at`) solo se le puede recuperar: lo demás es 409 `user_leaving`.
 """
 
 import asyncio
@@ -63,7 +64,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, 
 from pydantic import BaseModel
 from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session, col, select
+from sqlmodel import Session, col, func, select
 
 from fogar_gateway.api import dictation_routes, openai_routes, system_routes, tools_routes
 from fogar_gateway.api.deps import (
@@ -78,10 +79,12 @@ from fogar_gateway.db.database import get_db_session, get_engine, write_lock
 from fogar_gateway.db.models import (
     DEFAULT_HOME_ID,
     ClientRecord,
+    ConversationRecord,
     DeviceProfileRecord,
     DisabledToolRecord,
     HomeRecord,
     MembershipRecord,
+    PersonalAgentRecord,
     RoleRecord,
     UserRecord,
 )
@@ -99,7 +102,7 @@ from fogar_gateway.models.admin_schemas import (
     UserCreate,
     UserUpdate,
 )
-from fogar_gateway.services import device_feed
+from fogar_gateway.services import departures, device_feed
 from fogar_gateway.services.agent_setup import AgentSetup, NameTaken, UnknownModel
 from fogar_gateway.services.audit import add_audit, audit, audit_sync, list_events
 from fogar_gateway.services.auth import hash_key, hash_password, new_key
@@ -125,7 +128,6 @@ from fogar_gateway.services.personal_agents import (
     id_for,
     of_others,
     of_person,
-    only_a_name,
     reserve,
 )
 from fogar_gateway.services.reconnection import describe_error
@@ -192,6 +194,9 @@ class UserResponse(BaseModel):
     effective_agent: str | None = None  # solo en la lista
     agent_shared: bool | None = None  # solo en la lista
     own_agent: OwnAgentState | None = None  # el que Fogar creó para esta persona
+    left_at: datetime | None = None  # de baja desde; null = no lo está
+    purge_at: datetime | None = None  # de baja: cuándo se borra
+    private_conversations: int | None = None  # de baja: las que se guardan
     must_change_password: str | None = None  # `at_login` | `from_device`: aún no ha elegido la suya
 
 
@@ -256,9 +261,10 @@ def beyond(actor: Actor, reach: Reach) -> bool:
 def _reach_of(session: Session, m: MembershipRecord) -> Reach:
     # Su agente propio no es poder de nadie más: quien tiene unos pocos agentes puede gestionar igual a
     # quien solo tiene el suyo.
-    agents, own = _agents_of(m), of_person(session, m.user_id)
-    if agents is not None and own is not None:
-        agents = [a for a in agents if a.lower() != own.agent_id]
+    agents = _agents_of(m)
+    if agents is not None:
+        own = session.exec(select(PersonalAgentRecord.agent_id).where(PersonalAgentRecord.user_id == m.user_id)).all()
+        agents = [a for a in agents if a.lower() not in own]
     return Reach(m.role, m.role_id, agents, permissions_of(session, m), user_id=m.user_id)
 
 
@@ -338,11 +344,15 @@ def _agents_text(agents: list[str] | None) -> str:
 
 
 def _view(session: Session, user: UserRecord, m: MembershipRecord) -> UserResponse:
-    own = of_person(session, user.id)
+    own = of_person(session, user.id, user.purge_at)
     return UserResponse(
         id=user.id, username=user.username, display_name=user.display_name, role=m.role,
         role_id=m.role_id, agent=m.agent, allowed_agents=_agents_of(m), is_active=user.is_active, created_at=user.created_at,
         must_change_password=user.must_change_password,
+        left_at=user.purge_at and user.purge_at - departures.KEEP, purge_at=user.purge_at,
+        private_conversations=None if user.purge_at is None else session.exec(
+            select(func.count()).select_from(ConversationRecord).where(ConversationRecord.owner_user_id == user.id)
+        ).one(),
         own_agent=None if own is None else OwnAgentState(
             id=own.agent_id, state=own.state, reason=own.reason, model=own.model),
     )
@@ -373,11 +383,14 @@ def _fallback_agent(home: HomeRecord | None, gateway_info: Any) -> str:
     ).lower()
 
 
-def _get(session: Session, user_id: str) -> tuple[UserRecord, MembershipRecord]:
+def _get(session: Session, user_id: str, *, leaving: bool = False) -> tuple[UserRecord, MembershipRecord]:
+    """409 `user_leaving` si está de baja, salvo para recuperarla: reactivarla sin más la borraría igual."""
     user = session.get(UserRecord, user_id)
     membership = session.get(MembershipRecord, (user_id, DEFAULT_HOME_ID))
     if user is None or membership is None:
         raise HTTPException(status_code=404, detail="User not found")
+    if user.purge_at is not None and not leaving:
+        raise HTTPException(status_code=409, detail="user_leaving")
     return user, membership
 
 
@@ -390,13 +403,10 @@ def _lock_if_same[T](session: Session, seen: T, read: Callable[[], T], detail: s
         raise HTTPException(status_code=409, detail=detail)
 
 
-def _person_reach(session: Session, user_id: str) -> Reach:
-    _, m = _get(session, user_id)
-    return _reach_of(session, m)
-
-
-def _lock_person(session: Session, user_id: str, seen: Reach) -> None:
-    _lock_if_same(session, seen, lambda: _person_reach(session, user_id), "user_changed")
+def _lock_person(session: Session, user_id: str, seen: Reach, *, leaving: bool = False) -> None:
+    _lock_if_same(
+        session, seen, lambda: _reach_of(session, _get(session, user_id, leaving=leaving)[1]), "user_changed"
+    )
 
 
 def _other_active_owners(session: Session, user_id: str) -> int:
@@ -441,10 +451,11 @@ def list_users(request: Request) -> list[UserResponse]:
         views = [_view(session, u, m) for u, m in rows]
     fallback = _fallback_agent(home, request.app.state.openclaw.gateway_info)
     effective = [(m.agent or fallback).lower() for _, m in rows]
+    present = [a for (u, _), a in zip(rows, effective, strict=True) if u.purge_at is None]
     for view, agent in zip(views, effective, strict=True):
         view.effective_agent = agent
         view.role_name = names.get(view.role_id or "")
-        view.agent_shared = effective.count(agent) > 1
+        view.agent_shared = view.purge_at is None and present.count(agent) > 1
     return views
 
 
@@ -461,7 +472,7 @@ async def create_user(
         return await asyncio.to_thread(_create, body, actor)
     # Antes de preguntar a OpenClaw: sin el permiso, ni saber qué nombres o modelos tiene.
     await asyncio.to_thread(_may_create_agent, body, actor)
-    agent_id = (body.own_agent.id or id_for(body.username)).lower()
+    agent_id = (body.own_agent.id or await asyncio.to_thread(_free_id, body.username)).lower()
     setup = request.app.state.agent_setup
     try:
         free = await setup.check_new(agent_id, body.own_agent.model)
@@ -472,6 +483,11 @@ async def create_user(
     view = await asyncio.to_thread(_create, body, actor, agent_id, free)
     setup.poke()
     return view
+
+
+def _free_id(username: str) -> str:
+    with Session(get_engine()) as session:
+        return id_for(session, username)
 
 
 def _may_create_agent(body: UserCreate, actor: Actor) -> None:
@@ -703,37 +719,36 @@ def set_password(
         request.app.state.login_limiter.succeeded(f"user:{user.username}")
 
 
-def _delete(user_id: str, actor: Actor) -> tuple[list[str], list[str]]:
-    """Borra a la persona; devuelve (todos sus aparatos, los que no estaban retirados)."""
+def _for_leaving(session: Session, user_id: str, actor: Actor, action: str) -> tuple[UserRecord, MembershipRecord, Decision]:
+    """La persona, si `actor` puede darla de baja o recuperarla, con la escritura tomada."""
+    user, m = _get(session, user_id, leaving=True)
+    seen = _reach_of(session, m)
+    decision = check(
+        actor, ACTIONS[action],  # a un admin también lo quita solo un dueño
+        Resource("person", user_id, owner=m.role in ADMIN_ROLES, beyond=beyond(actor, seen)),
+    )
+    _lock_person(session, user_id, seen, leaving=True)
+    return user, m, decision
+
+
+def _leave(user_id: str, actor: Actor) -> tuple[list[str], list[str]] | None:
+    """La da de baja; devuelve (todos sus aparatos, los que no estaban retirados). None: ya lo estaba."""
     with Session(get_engine()) as session:
-        user, m = _get(session, user_id)
-        seen = _reach_of(session, m)
-        decision = check(
-            actor, ACTIONS["home.users.delete"],  # a un admin también lo quita solo un dueño
-            Resource("person", user_id, owner=m.role in ADMIN_ROLES, beyond=beyond(actor, seen)),
-        )
-        _lock_person(session, user_id, seen)
+        user, m, decision = _for_leaving(session, user_id, actor, "home.users.delete")
+        if user.purge_at is not None:
+            return None  # repetirlo no alarga ni acorta el plazo
         _keep_an_owner(session, user, m)
-        devices = _device_ids(session, user_id)
-        live = list(session.exec(
-            select(ClientRecord.id).where(
-                ClientRecord.user_id == user_id,
-                ClientRecord.retired_at.is_(None),  # type: ignore[union-attr]
-            )
-        ).all())
-        for device_id in devices:  # la FK ya lo pondría a NULL; así no depende del PRAGMA
-            clear_notify_device(session, device_id)
+        user.is_active, user.purge_at = False, departures.now() + departures.KEEP
+        own = of_person(session, user_id)
+        if own is not None:
+            departures.leave(own, user.purge_at)
+            session.add(own)
+        live = _retire_devices_of(session, user_id)
+        session.add(user)
         add_audit(session, actor, decision, resource_type="person", resource_id=user_id,
                   detail={"was_role": m.role, "was_role_id": m.role_id})
-        # Su agente propio sigue reservado, de nadie, mientras exista en OpenClaw; si no llegó a
-        # crearse (o resultó ser ajeno), se suelta el nombre.
-        own = of_person(session, user_id)
-        if own is not None and only_a_name(own):
-            session.delete(own)
-        # ON DELETE CASCADE: sus conversaciones privadas, su pertenencia y sus dispositivos.
-        session.delete(user)
         session.commit()
-        return devices, live
+        return _device_ids(session, user_id), live
 
 
 @router.delete(
@@ -743,15 +758,52 @@ def _delete(user_id: str, actor: Actor) -> tuple[list[str], list[str]]:
 async def delete_user(
     user_id: str, request: Request, actor: Actor = Depends(current_actor)
 ) -> None:
-    devices, live = await asyncio.to_thread(_delete, user_id, actor)
+    """La baja (`services/departures.py`): el acceso se corta ya, esté OpenClaw o no."""
+    app = request.app
+    left = await asyncio.to_thread(_leave, user_id, actor)
+    if left is None:
+        return
+    devices, live = left
     for device_id in devices:
-        close_client_sessions(request.app, device_id)
-    forget_dictations(request.app, user_id=user_id)
-    for device_id in live:  # borrados con su persona; los ya retirados ya se anunciaron
-        device_feed.publish(request.app, device_feed.removed_event(device_id), personal=True)
-    conversations = getattr(request.app.state, "conversations", None)
-    if conversations is not None:
-        await conversations.load()  # el índice de push ya no debe ver las que se fueron
+        if device_id in live:
+            device_retired(app, device_id, personal=True, keep=True)
+        else:
+            close_client_sessions(app, device_id)
+    forget_dictations(app, user_id=user_id)
+    app.state.agent_setup.poke()
+    await departures.stop_turns(
+        app.state.channel_hub, app.state.approvals, lambda c: c.owner_user_id == user_id, frozenset(devices)
+    )
+
+
+def _recover(user_id: str, actor: Actor) -> UserResponse:
+    with Session(get_engine()) as session:
+        user, m, decision = _for_leaving(session, user_id, actor, "home.users.recover")
+        if user.purge_at is None:
+            return _view(session, user, m)
+        if departures.now() >= user.purge_at:
+            raise HTTPException(status_code=409, detail="too_late")
+        own = of_person(session, user_id, user.purge_at)
+        if own is not None:
+            departures.come_back(own)
+            session.add(own)
+        user.is_active, user.purge_at = True, None
+        session.add(user)
+        add_audit(session, actor, decision, resource_type="person", resource_id=user_id)
+        session.commit()
+        return _view(session, user, m)
+
+
+@router.post(
+    "/users/{user_id}/recover", response_model=UserResponse, dependencies=[gate("home.users.recover")]
+)
+async def recover_user(
+    user_id: str, request: Request, actor: Actor = Depends(current_actor)
+) -> UserResponse:
+    """Deshace la baja antes de que venza. Sus aparatos siguen retirados: tiene que volver a entrar."""
+    view = await asyncio.to_thread(_recover, user_id, actor)
+    request.app.state.agent_setup.poke()
+    return view
 
 
 @router.get("/users/agent-models", dependencies=[gate("home.users.agent.models")])

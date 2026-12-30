@@ -13,6 +13,7 @@ from fogar_gateway.api import ha_control_routes
 from fogar_gateway.core.config import settings
 from fogar_gateway.db.models import ClientRecord, HaEntityPolicyRecord, HomeActionRecord, HomeRecord
 from fogar_gateway.services.auth import hash_key
+from fogar_gateway.services.departures import _erase_person
 from fogar_gateway.services.ha import control
 from fogar_gateway.services.ha import home as ha_home
 from fogar_gateway.services.stats import gateway_stats
@@ -589,6 +590,7 @@ def test_deleted_person_is_not_shown_as_the_machine(client, ready, member, owner
     assert r.status_code in (200, 201), r.text
     for name in ("ana", "sito"):
         assert client.delete(f"/home/users/{by_name[name]}", headers=admin_headers).status_code == 204
+        _erase_person(by_name[name])
 
     rows = client.get("/home/ha/actions", headers=admin_headers).json()["actions"]
     assert [(x["actor"], x["device"], x["user"]) for x in rows] == [

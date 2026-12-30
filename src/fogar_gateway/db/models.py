@@ -76,6 +76,8 @@ class UserRecord(SQLModel, table=True):
     failed_logins: int = Field(default=0)
     login_blocked_until: datetime | None = Field(default=None)
     is_active: bool = Field(default=True)
+    # De baja: cuándo se borra todo lo suyo (`services/departures.py`). Hasta entonces se puede recuperar.
+    purge_at: datetime | None = Field(default=None)
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
@@ -127,7 +129,9 @@ class PersonalAgentRecord(SQLModel, table=True):
     """Un agente que creó Fogar, cerrado (`services/personal_agents.py`). Con `user_id`, de una sola
     persona: nadie más lo usa, tampoco con «todos» ni desde un aparato del hogar. Con `shared`, común: de
     quien digan las listas, como uno sin fila, pero solo mientras esté listo. Sin ninguno de los dos, su
-    persona se borró: el agente guarda lo suyo, así que no pasa a nadie."""
+    persona se borró (antes de 5.44): el agente guarda lo suyo, así que no pasa a nadie. Con `purge_at`,
+    eliminado y aún recuperable; borrado del todo, la fila queda sin nadie (`reason` = `purged`): OpenClaw
+    no deja volver a usar ese id."""
 
     __tablename__ = "personal_agents"
     __table_args__ = (CheckConstraint("state IN ('pending', 'ready')", name="ck_personal_agents_state"),)
@@ -143,6 +147,7 @@ class PersonalAgentRecord(SQLModel, table=True):
     reason: str | None = Field(default=None)  # por qué está parado (`services/agent_setup.py`)
     workspace: str | None = Field(default=None)  # la que lo distingue de uno ajeno; NULL = nunca se escribió
     ready_at: datetime | None = Field(default=None)
+    purge_at: datetime | None = Field(default=None)
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
