@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.44.0](https://github.com/fogarhome/fogar-gateway/compare/v5.43.1...v5.44.0) (2026-12-30)
+
+### Features
+
+* dar de baja a personas y eliminar agentes, con 30 días para recuperarlos ([#661](https://github.com/fogarhome/fogar-gateway/issues/661)) ([4c80871](https://github.com/fogarhome/fogar-gateway/commit/4c808716a4dc8a16eef471b31e4469dcf8c82079))
+
 ## [5.43.1](https://github.com/fogarhome/fogar-gateway/compare/v5.43.0...v5.43.1) (2026-12-30)
 
 ### Bug Fixes
