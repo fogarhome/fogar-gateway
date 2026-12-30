@@ -14,9 +14,10 @@ from fogar_gateway.db.models import (
     PersonalAgentRecord,
     UserRecord,
 )
-from fogar_gateway.services import agent_setup
+from fogar_gateway.services import agent_setup, departures
 from fogar_gateway.services.agent_setup import AgentSetup
 from fogar_gateway.services.audit import AuditUnavailable
+from fogar_gateway.services.departures import _erase_person
 from fogar_gateway.services.openclaw import closed_agents
 from fogar_gateway.services.openclaw.client import OrchestratorRequestError
 from tests.fakes.openclaw_config import FakeConfigOpenClaw, down
@@ -183,7 +184,7 @@ def test_one_made_by_hand_in_the_usual_folder_is_not_mistaken_for_its_own(client
 
 
 def test_the_name_a_deleted_person_left_is_free_once_openclaw_does_not_have_it(client, oc, ready):
-    client.delete(f"/home/users/{ready.user}", headers=MACHINE)
+    _erase_person(ready.user)  # como se borraba antes de que hubiera baja
     assert _new(client).json()["detail"] == "agent_name_taken"  # OpenClaw aún lo tiene
     del oc.entries["joan"]
     oc.version += 1
@@ -282,12 +283,16 @@ def test_a_person_deleted_while_it_is_being_created_leaves_it_to_nobody(client, 
     assert oc.step() is False
 
 
-def test_deleting_someone_whose_agent_was_never_created_frees_the_name(client, db_engine, oc):
-    oc.up = False
+def test_deleting_someone_whose_agent_was_never_created_frees_the_name(client, db_engine, oc, monkeypatch):
     joan = _new(client).json()["id"]
     client.delete(f"/home/users/{joan}", headers=MACHINE)
+    oc.step()
+    assert "joan" not in oc.entries and _new(client).status_code == 409
+    monkeypatch.setattr(departures, "now", lambda: departures.datetime.now(departures.UTC) + departures.KEEP)
+    client.portal.call(client.app.state.departures.sweep)
+    assert _new(client).status_code == 201 and oc.erased == []
     with Session(db_engine) as s:
-        assert s.get(PersonalAgentRecord, "joan") is None
+        assert s.get(PersonalAgentRecord, "joan").purge_at is None
 
 
 # --- alguien lo toca en OpenClaw ---

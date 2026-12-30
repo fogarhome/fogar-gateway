@@ -15,6 +15,7 @@ from fogar_gateway.db.models import (
     VocabularyTermRecord,
 )
 from fogar_gateway.services import vocabulary as vocab
+from fogar_gateway.services.departures import _erase_person
 from tests.integration.test_auth import _add_user
 from tests.integration.test_ha_control_api import (  # noqa: F401 — fixtures
     _device,
@@ -268,7 +269,8 @@ def test_deleting_the_person_deletes_their_vocabulary_through_the_api(client, ow
     other = _device(db_engine, "movil-x", ["conversations:write"], _add_user(db_engine, "equis"))
     assert client.post(ME, json={"term": "Suyo"}, headers=other).status_code == 201
     uid = client.get("/auth/me", headers=other).json()["user"]["id"]
-    assert client.delete(f"/home/users/{uid}", headers=owner).status_code in (200, 204)
+    assert client.delete(f"/home/users/{uid}", headers=owner).status_code == 204
+    _erase_person(uid)
     with Session(db_engine) as s:
         assert s.exec(select(VocabularyTermRecord)).all() == []
 

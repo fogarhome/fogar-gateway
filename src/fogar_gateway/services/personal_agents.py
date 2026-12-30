@@ -5,6 +5,7 @@ La regla se aplica en `db_client._lookup`, por donde pasan todos los aparatos y 
 
 import re
 from collections.abc import Collection
+from datetime import datetime
 from fnmatch import fnmatchcase
 
 from sqlmodel import Session, col, func, select
@@ -24,6 +25,10 @@ PENDING = "pending"
 READY = "ready"
 NAME_TAKEN = "name_taken"  # OpenClaw ya tenía uno con ese nombre: no es de Fogar
 NO_ADMIN = "no_admin"  # OpenClaw no deja a Fogar cambiar su configuración
+REMOVING = "removing"  # eliminado: falta quitarlo de OpenClaw
+REMOVED = "removed"  # ya no está en OpenClaw; su carpeta y sus conversaciones siguen hasta `purge_at`
+ERASING = "erasing"  # pasado su plazo: el borrado en OpenClaw ya empezó
+PURGED = "purged"  # borrado del todo: solo queda el id, que OpenClaw no deja reutilizar
 
 
 class AgentTaken(ValueError):
@@ -63,7 +68,7 @@ def foreign_and_waiting(session: Session, user_id: str | None) -> tuple[frozense
     de otros y los comunes sin comprobar, y si espera al suyo: tiene alguno reservado y ninguno listo."""
     rows = session.exec(select(PersonalAgentRecord)).all()
     # Comparado aquí y no en SQL: una fila sin dueño es de nadie, no de quien no tiene persona.
-    mine = [r for r in rows if user_id is not None and r.user_id == user_id]
+    mine = [r for r in rows if user_id is not None and r.user_id == user_id and r.purge_at is None]
 
     def denied(r: PersonalAgentRecord) -> bool:
         if r.shared:
@@ -82,7 +87,7 @@ def not_ready(session: Session, user_id: str | None) -> frozenset[str]:
     merece la pena volver a intentarlo; no da permiso para nada."""
     return frozenset(
         r.agent_id for r in session.exec(select(PersonalAgentRecord)).all()
-        if r.state != READY and r.reason != NAME_TAKEN and (r.shared or (user_id is not None and r.user_id == user_id))
+        if r.state != READY and r.reason != NAME_TAKEN and r.purge_at is None and (r.shared or (user_id is not None and r.user_id == user_id))
     )
 
 
@@ -100,16 +105,25 @@ def common_ids(session: Session) -> frozenset[str]:
     ).all())
 
 
-def of_person(session: Session, user_id: str) -> PersonalAgentRecord | None:
+def of_person(
+    session: Session, user_id: str, purge_at: datetime | None = None
+) -> PersonalAgentRecord | None:
+    """El suyo; uno eliminado no cuenta, salvo que se pida el que se va en esa fecha."""
     return session.exec(
-        select(PersonalAgentRecord).where(PersonalAgentRecord.user_id == user_id)
+        select(PersonalAgentRecord)
+        .where(PersonalAgentRecord.user_id == user_id, col(PersonalAgentRecord.purge_at) == purge_at)
         .order_by(col(PersonalAgentRecord.created_at))
     ).first()
 
 
-def id_for(username: str) -> str:
-    """El nombre de usuario admite puntos y un id de agente no."""
-    return re.sub(r"[^a-z0-9_-]", "-", username.lower())
+def id_for(session: Session, username: str) -> str:
+    """El nombre de usuario admite puntos y un id de agente no. Si ese id ya se borró del todo, el
+    siguiente (`joan-2`)."""
+    base = re.sub(r"[^a-z0-9_-]", "-", username.lower())
+    burned = set(session.exec(
+        select(PersonalAgentRecord.agent_id).where(PersonalAgentRecord.reason == PURGED)
+    ).all())
+    return next(i for i in (base, *(f"{base}-{n}" for n in range(2, len(burned) + 3))) if i not in burned)
 
 
 def reserve(
@@ -123,7 +137,10 @@ def reserve(
     if not re.fullmatch(AGENT_ID_PATTERN, agent_id) or agent_id != agent_id.lower():
         raise ValueError("invalid agent id")
     old = session.get(PersonalAgentRecord, agent_id)
-    if old is not None and old.user_id is None and free and (not old.shared or old.reason == NAME_TAKEN):
+    if (
+        old is not None and old.user_id is None and free and old.reason != PURGED and old.purge_at is None
+        and (not old.shared or old.reason == NAME_TAKEN)
+    ):
         session.delete(old)
         session.flush()
         old = None

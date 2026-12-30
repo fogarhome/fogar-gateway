@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
-import { createAgent, createOwnAgent, listUsers, retryManagedAgent, updateAgent, updateUser } from '@/api/admin'
+import { createAgent, createOwnAgent, deleteAgent, listUsers, retryManagedAgent, updateAgent, updateUser } from '@/api/admin'
 import { ApiError } from '@/api/http'
 import type { AgentModels, AgentRow, ToolGroup, UserRow } from '@/api/types'
 import { estadoPropio } from '@/lib/agentePropio'
 import { ID_VALIDO, idDesde, nombrador, nombreDe, USOS, usan } from '@/lib/agentes'
+import { finDePlazo, porQueSeQueda } from '@/lib/baja'
 import { dondeEjecuta } from '@/lib/ejecucion'
 import { recuperarFoco } from '@/lib/foco'
 import { enumerar, intentar, type Yo } from '@/lib/roles'
 import BarraGuardar from './BarraGuardar.vue'
 import FgBoton from './FgBoton.vue'
 import FgCampo from './FgCampo.vue'
+import FgConfirmar from './FgConfirmar.vue'
 import FgEstado from './FgEstado.vue'
 
 // Un agente (sin `agente`, crear uno). Nombre, modelo y usos esperan a «Guardar»; quién lo usa, al momento.
@@ -133,6 +135,8 @@ async function reintentar(): Promise<void> {
 
 // Quién lo usa.
 const quien = computed(() => (props.agente ? usan(props.agente, props.gente) : []))
+// Los eliminados siguen en las listas por si vuelven, pero no cuentan como otro con el que hablar.
+const quedarian = (ids: string[]) => ids.filter((id) => !props.agentes.some((a) => a.id === id && a.purge_at))
 const editable = (u: UserRow) => u.allowed_agents !== null && u.id !== props.yo.id && props.yo.toca(u)
 const otros = computed(() => (props.agente?.kind === 'common' && puedoCambiar.value ? props.gente.filter((u) => editable(u) && !quien.value.includes(u)) : []))
 async function poner(u: UserRow, si: boolean): Promise<void> {
@@ -142,8 +146,9 @@ async function poner(u: UserRow, si: boolean): Promise<void> {
     const hoy = (await listUsers()).find((x) => x.id === u.id)
     if (!hoy?.allowed_agents) throw new ApiError('conflict', 409, 'user_changed')
     const quedan = si ? [...new Set([...hoy.allowed_agents, id])] : hoy.allowed_agents.filter((a) => a !== id)
-    if (!quedan.length) throw new ApiError('conflict', 409, 'user_changed')
-    await updateUser(u.id, { allowed_agents: quedan, agent: hoy.agent && quedan.includes(hoy.agent) ? hoy.agent : quedan[0]! })
+    const vivos = quedarian(quedan)
+    if (!vivos.length) throw new ApiError('conflict', 409, 'user_changed')
+    await updateUser(u.id, { allowed_agents: quedan, agent: hoy.agent && vivos.includes(hoy.agent) ? hoy.agent : vivos[0]! })
   }
   const pulsado = document.activeElement
   await intentar(ocupado, mandar, si ? `${u.display_name} ya puede usarlo` : `${u.display_name} ya no lo usa`)
@@ -155,6 +160,25 @@ const nueva = ref('')
 function anadir(): void {
   const u = otros.value.find((x) => x.id === nueva.value)
   if (u) void poner(u, true)
+}
+
+// Eliminarlo: uno común quita chats de otros, así que pide poder usarlos todos; el de uno mismo, otra persona.
+const puedoEliminar = computed(() => gestionado && !suyo && (antes?.kind === 'common' ? props.yo.agentes === null : puedoCambiar.value))
+const usuarios = computed(() => quien.value.filter((u) => u.is_active).length)
+const pide = ref(false)
+const eliminando = ref(false)
+async function eliminar(): Promise<void> {
+  pide.value = false
+  const a = antes!
+  const h2 = titulo() ?? null
+  eliminando.value = true
+  void recuperarFoco(null, () => h2) // el botón se apaga mientras tanto
+  if (await intentar(ocupado, () => deleteAgent(a.id), `«${nombreDe(a)}» eliminado`)) {
+    ocupado.value = true // hasta que la vista relea y enseñe cómo recuperarlo
+    return emit('guardado', a.id)
+  }
+  eliminando.value = false
+  await recuperarFoco(h2, () => raiz.value?.querySelector('.eliminar button'))
 }
 </script>
 
@@ -247,9 +271,9 @@ function anadir(): void {
       <h3 class="quien" tabindex="-1">Quién lo usa</h3>
       <ul>
         <li v-for="u in quien" :key="u.id">
-          <span>{{ u.display_name }}<small v-if="!u.is_active"> · cuenta desactivada</small><small v-else-if="u.allowed_agents === null"> · puede usar todos</small><small v-else-if="agente.kind === 'common' && u.allowed_agents.length === 1"> · es el único que tiene</small></span>
+          <span>{{ u.display_name }}<small v-if="!u.is_active"> · cuenta desactivada</small><small v-else-if="u.allowed_agents === null"> · puede usar todos</small><small v-else-if="agente.kind === 'common' && quedarian(u.allowed_agents).length === 1"> · es el único que tiene</small></span>
           <template v-if="agente.kind === 'common' && puedoCambiar && editable(u)">
-            <FgBoton v-if="u.allowed_agents!.length > 1" tam="sm" :disabled="ocupado" :aria-label="`Quitar a ${u.display_name}`" @click="poner(u, false)">Quitar</FgBoton>
+            <FgBoton v-if="quedarian(u.allowed_agents!).length > 1" tam="sm" :disabled="ocupado" :aria-label="`Quitar a ${u.display_name}`" @click="poner(u, false)">Quitar</FgBoton>
             <RouterLink v-else to="/personas" class="enlace">Darle otro en Personas</RouterLink>
           </template>
         </li>
@@ -270,9 +294,29 @@ function anadir(): void {
       <p v-else-if="agente.kind === 'unmanaged'" class="fg-meta">Quién lo usa se cambia en la ficha de cada persona.</p>
     </section>
 
+    <section v-if="agente && puedoEliminar" class="eliminar">
+      <h3>Eliminar</h3>
+      <div class="fila">
+        <FgBoton tam="sm" :ocupado="eliminando" :disabled="ocupado || Boolean(agente.stays)" :aria-describedby="agente.stays ? 'se-queda' : undefined" @click="pide = true">Eliminar agente</FgBoton>
+      </div>
+      <p v-if="agente.stays" id="se-queda" class="fg-meta">{{ porQueSeQueda(agente.stays, agente.kind) }}</p>
+    </section>
+
     <!-- La barra aparece y desaparece: lo que dice se lee desde aquí, que siempre está. -->
     <p class="fg-solo-lector" data-zona="guardar" role="status">{{ barra ? aviso : '' }}</p>
     <BarraGuardar v-if="barra" :aceptar="agente ? 'Guardar' : 'Crear'" :ocupado="ocupado" :falta="falta !== ''" @guardar="guardar" @descartar="emit('descartar')"><span aria-hidden="true">{{ aviso }}</span></BarraGuardar>
+
+    <FgConfirmar v-if="pide && agente" :titulo="`¿Eliminar «${nombreDe(agente)}»?`" aceptar="Eliminar" @aceptar="eliminar" @cancelar="pide = false">
+      <template v-if="agente.kind === 'common'">
+        <p>Deja de contestar ahora mismo. Lo usan {{ usuarios ? `${usuarios === 1 ? 'una persona' : `${usuarios} personas`} y ` : '' }}los aparatos de la casa.</p>
+        <p>Las conversaciones con él, también las privadas de cada uno, no se podrán abrir.</p>
+      </template>
+      <template v-else>
+        <p>Deja de contestar ahora mismo. {{ duena?.display_name }} sigue en Fogar y puede hablar con los otros agentes que tiene.</p>
+        <p>Sus conversaciones con él no se podrán abrir.</p>
+      </template>
+      <p>Hasta el {{ finDePlazo() }} puedes recuperarlo todo. Ese día se borra.</p>
+    </FgConfirmar>
   </div>
 </template>
 

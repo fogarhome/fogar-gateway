@@ -17,6 +17,7 @@ from fogar_gateway.db.models import (
     UserRecord,
 )
 from fogar_gateway.services.authz import Actor
+from fogar_gateway.services.departures import _erase_person
 from fogar_gateway.services.tools import store
 from tests.integration.test_ha_control_api import _act, _state, house, ready  # noqa: F401 — fixtures
 from tests.integration.test_ha_home_api import _until
@@ -106,6 +107,7 @@ def test_a_custom_role_and_deleting_who_had_the_rule(client, h, db_engine):
     assert light(client, h.joan) == (200, None)
     assert client.delete(f"/home/roles/{rid}", headers=h.sito).status_code == 204
     assert client.delete(f"/home/users/{h.joan_id}", headers=h.sito).status_code == 204
+    _erase_person(h.joan_id)
     with Session(db_engine) as s:
         assert s.exec(select(HaRuleRecord)).all() == []
 

@@ -24,7 +24,7 @@ COLUMNS = [
     ("ROL", "role_name"),
     ("AGENTE", "agent_text"),
     ("PUEDE USAR", "allowed_text"),
-    ("ACTIVO", "is_active"),
+    ("ACTIVO", "active_text"),
     ("CONTRASEÑA", "password_text"),
 ]
 # Quien aún no ha elegido la suya (`must_change_password`): la puso otra persona.
@@ -108,6 +108,7 @@ def list_(ctx: click.Context) -> None:
         {**r, "role_name": r.get("role_name") or ROLE_NAMES.get(r["role"], r["role"]),
          "agent_text": f"{r.get('effective_agent') or '?'}{' *' if r.get('agent_shared') else ''}",
          "allowed_text": _allowed_text(r.get("allowed_agents")),
+         "active_text": f"de baja, se borra el {r['purge_at'][:10]}" if r.get("purge_at") else r["is_active"],
          "password_text": PASSWORD_TEXT.get(r.get("must_change_password"), "?")}
         for r in rows
     ])
@@ -236,14 +237,29 @@ def reset_password(ctx: click.Context, ref: str) -> None:
 @click.argument("ref")
 @click.pass_context
 def remove(ctx: click.Context, ref: str) -> None:
-    """Borra a una persona, sus dispositivos y sus conversaciones privadas."""
+    """Da de baja a una persona: deja de entrar y a los 30 días se borra. Hasta entonces, `recover`."""
     client = api.from_context(ctx)
     target = _find(client, ref)
-    confirm(ctx, f"¿Borrar a «{target['username']}»? Se van sus dispositivos y sus conversaciones "
-                 "privadas del gateway (en OpenClaw quedan hasta que limpies su agente).")
+    confirm(ctx, f"¿Dar de baja a «{target['username']}»? Deja de poder entrar ya. Durante 30 días puedes "
+                 "recuperar su cuenta, su agente y sus conversaciones; después se borran.")
     client.request("DELETE", f"/home/users/{target['id']}")
     out = _out(ctx)
     if out.as_json:
         out.json({"id": target["id"], "removed": True})
     else:
-        out.message(f"«{target['username']}» borrado.")
+        out.message(f"«{target['username']}» de baja. Para deshacerlo: fogar-gw users recover {target['username']}")
+
+
+@users.command()
+@click.argument("ref")
+@click.pass_context
+def recover(ctx: click.Context, ref: str) -> None:
+    """Recupera a una persona de baja, con su agente y sus conversaciones."""
+    client = api.from_context(ctx)
+    target = _find(client, ref)
+    user = client.request("POST", f"/home/users/{target['id']}/recover")
+    out = _out(ctx)
+    if out.as_json:
+        out.json(user)
+    else:
+        out.message(f"«{target['username']}» recuperado. Tendrá que iniciar sesión otra vez en sus aparatos.")

@@ -33,6 +33,11 @@ class FakeConfigOpenClaw:
         self.offered = ["web_search", "tv_play"]
         self.patches: list[dict] = []
         self.before_patch = None  # alguien cambia algo justo antes de escribir
+        self.erased: list[str | None] = []  # la carpeta que se llevó cada `agents.delete`
+        self.burned: set[str] = set()  # borrados del todo: OpenClaw no los deja crear otra vez
+        self.unfinished: dict[str, str | None] = {}
+        self.stuck = False
+        self.after_erase: Exception | None = None  # borrado, pero la respuesta no llega
         self.after_patch: Exception | None = None  # guardado, pero la respuesta es un error
         self.gateway_info = GatewayInfo("main", 0, 0, ["main"], ["operator.admin"])
 
@@ -55,7 +60,24 @@ class FakeConfigOpenClaw:
                 "configRevisionHash": v, "appliedConfigHash": v if self.applied else "h0"}
 
     def _agents_list(self, _: dict) -> dict:
-        return {"defaultId": "main", "agents": [{"id": a} for a in self.entries]}
+        return {"defaultId": self.gateway_info.default_agent_id, "agents": [{"id": a} for a in self.entries]}
+
+    def _agents_delete(self, params: dict) -> dict:
+        assert params["deleteFiles"] is True
+        agent = params["agentId"]
+        if agent in self.entries:  # lo primero, su entrada; el id queda quemado
+            self.version += 1
+            self.burned.add(agent)
+            self.unfinished[agent] = self.entries.pop(agent).get("workspace")
+        if agent not in self.unfinished:
+            raise rejected()
+        if self.stuck:  # algo no se deja borrar: repetir la orden lo retoma
+            raise down()
+        self.erased.append(self.unfinished.pop(agent))
+        if self.after_erase is not None:
+            error, self.after_erase = self.after_erase, None
+            raise error
+        return {"ok": True, "agentId": params["agentId"], "removed": [], "failed": []}
 
     def _sessions_create(self, _: dict) -> dict:
         return {"ok": True}
@@ -71,6 +93,8 @@ class FakeConfigOpenClaw:
         if params["baseHash"] != f"h{self.version}":
             raise rejected()
         change = json.loads(params["raw"])
+        if self.burned & set((change.get("agents") or {}).get("entries") or {}):
+            raise rejected()
         self.config = _merge(self.config, change, "", params.get("replacePaths", []))
         self.version += 1
         self.patches.append(change)
@@ -80,13 +104,20 @@ class FakeConfigOpenClaw:
         return {}
 
 
+def _lists(value, path: str) -> list[str]:
+    if isinstance(value, list):
+        return [path]
+    return [p for k, v in value.items() for p in _lists(v, f"{path}.{k}")] if isinstance(value, dict) else []
+
+
 def _merge(old, new, path: str, replace: list[str]):
     if isinstance(new, dict):
         base = dict(old) if isinstance(old, dict) else {}
         for key, value in new.items():
             here = f"{path}.{key}".lstrip(".")
             if value is None:
-                base.pop(key, None)
+                if set(_lists(base.pop(key, None), here)) - set(replace):
+                    raise rejected()  # visto en 2026.12.22: también las listas de lo que se quita entero
             else:
                 base[key] = _merge(base.get(key), value, here, replace)
         return base

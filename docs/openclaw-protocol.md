@@ -2177,6 +2177,21 @@ session it has no answer, so it would say nothing of a new agent.
 - `config.patch` with `null` removes a key; `allow` and `alsoAllow` in the same block are refused.
   Adding an agent does not change `defaultId`. With `ownership: "explicit"`, an OpenClaw without
   `agents.entries` does not start; a fresh install with only the implicit agent was not tried.
+- **Taking an agent out and back (2026-12-30, run on 2026.12.22).** `config.patch` with
+  `agents.entries.<id>: null` takes out only the entry, in about 1 s: `chat.send` answers «Unknown agent id»
+  and the workspace and sessions stay. Creating it again with the same workspace brings the history back.
+  Every list inside the entry (also one added by hand, `skills`) must be in `replacePaths`, or it is
+  `INVALID_REQUEST`.
+- **`agents.delete` (same date).** With `deleteFiles: false` it still retires the conversations, so it is no
+  way to keep an agent. With `true` it answers `{ok, agentId, removedBindings, removed: [{path, method:
+  "trash"|"missing"}], failed: []}` after 3.5 s, waits up to 15 s for active runs and moves the files to the
+  `~/.Trash` of OpenClaw's user, which nothing empties. It takes the folder from the entry, so
+  put that back first. Either way it leaves a tombstone: that id cannot be created again.
+  The entry goes first; if cleaning up fails after that it answers `UNAVAILABLE` and sending `agents.delete`
+  again resumes it, until «not found» (`INVALID_REQUEST`) once done. OpenClaw also resumes it by itself when it starts. **Run** with a
+  folder that could not be moved and with OpenClaw killed right after the entry went: nothing was left.
+- **How the gateway uses it:** an agent removed in Fogar loses only its entry for 30 days; then
+  `AgentSetup.erase` puts it back, closed, and calls `agents.delete` with its files. The id is never reused.
 - Right after starting, `sessions.create` and `tools.effective` answer `UNAVAILABLE` for some seconds.
   Repeating `sessions.create` with the same key is fine.
 - **Run** through the gateway itself: signup, repeated name, OpenClaw stopped and back, an agent opened by
@@ -2312,6 +2327,7 @@ Seen live with a fake model behind `clawd` and the embedded engine.
   restore, and deleting with and without `purge`, on 2026.12.22.
 - **2026-12-28**: a closed agent that exists changes its tools, name or model in place, seen on 2026.12.18 and 2026.12.22;
   creating one closed works the same on 2026.12.22.
+- **2026-12-30**: "Creating an agent already closed": taking one out and back, and `agents.delete`, on 2026.12.22.
 - **2026-12-27**: "How the gateway reads it": agents on `multi-clawd` keep Claude Code's file tools.
 - **2026-12-26**: a closed agent also needs `tools.fs.workspaceOnly` for CLI backends other than
   `claude-cli` (seen live with `clawd`).

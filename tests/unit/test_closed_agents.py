@@ -13,6 +13,7 @@ from fogar_gateway.services.openclaw.closed_agents import (
     is_closed,
     isolation_patch,
     offers_only_allowed,
+    remove_patch,
     valid_patch,
 )
 
@@ -23,7 +24,7 @@ OPEN = {"tools": {"allow": ["exec"], "exec": {"host": "gateway"}, "elevated": {"
 @pytest.mark.parametrize("params", [
     CREATE, close_patch("joan", OPEN, ALL_GROUPS, "h"), isolation_patch("h"),
     create_patch("joan", "Joan", "/w", "m", ("web", "home"), "h"), close_patch("joan", OPEN, ("tv",), "h"),
-    edit_patch("joan", {"name": "J"}, "h"), edit_patch("joan", {"name": "J", "model": "m"}, "h"),
+    remove_patch("joan", OPEN, "h"), remove_patch("joan", {}, "h"), edit_patch("joan", {"name": "J"}, "h"), edit_patch("joan", {"name": "J", "model": "m"}, "h"),
 ])
 def test_its_changes_pass(params):
     assert valid_patch(params)
@@ -53,6 +54,8 @@ JOAN = lambda raw: raw["agents"]["entries"]["joan"]  # noqa: E731
     _with(lambda r: JOAN(r)["tools"].update(allow=["web_search"])),
     edit_patch("joan", {}, "h"), edit_patch("joan", {"model": ""}, "h"), edit_patch("joan", {"workspace": "/"}, "h"),
     edit_patch("joan", {"name": None}, "h"),
+    {**remove_patch("joan", OPEN, "h"), "replacePaths": ["agents.entries.main.tools.allow"]},
+    {**remove_patch("joan", OPEN, "h"), "replacePaths": "agents.entries.joan."},
     {"raw": '{"tools": {"elevated": {"enabled": true}}}', "baseHash": "h"},
 ])
 async def test_anything_else_never_leaves_the_gateway(params):
@@ -65,8 +68,10 @@ async def test_anything_else_never_leaves_the_gateway(params):
     ("sessions.create", {"agentId": "joan", "key": "agent:joan:fogar-1"}),
     ("sessions.create", {"agentId": "joan", "key": "agent:joan:fogar-check", "message": "x"}),
     ("tools.effective", {"sessionKey": "agent:joan:fogar-check"}),
+    ("agents.delete", {"agentId": "joan"}), ("agents.delete", {"agentId": "joan", "deleteFiles": False}),
+    ("agents.delete", {"agentId": "Jo an", "deleteFiles": True}),
 ])
-async def test_the_check_only_uses_its_own_session(method, params):
+async def test_the_check_only_uses_its_own_session_and_an_agent_goes_whole(method, params):
     with pytest.raises(ValueError):
         await OpenClawClient.request(object(), method, params)  # type: ignore[arg-type]
 

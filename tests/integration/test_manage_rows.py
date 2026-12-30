@@ -5,6 +5,7 @@ La lista sale del inventario de rutas: una ruta `manage` de escritura nueva sin 
 rompe `test_every_manage_write_route_has_a_probe` (hay que escribir su petición válida aquí)."""
 
 import json
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import httpx
@@ -16,6 +17,7 @@ from fogar_gateway.db.models import (
     ConversationRecord,
     DeviceProfileRecord,
     PersonalAgentRecord,
+    UserRecord,
 )
 from fogar_gateway.services.agent_setup import AgentSetup
 from fogar_gateway.services.openclaw.closed_agents import ALL_GROUPS, create_patch
@@ -53,6 +55,9 @@ PROBES = {
     "DELETE /home/ha/rules/{rule_id}": lambda c, h, x: c.delete(f"/home/ha/rules/{x['ha_rule']}", headers=h),
     "DELETE /home/pairing/{pairing_id}": lambda c, h, x: c.delete(f"/home/pairing/{x['pairing']}", headers=h),
     "DELETE /home/users/{user_id}": lambda c, h, x: c.delete(f"/home/users/{x['user']}", headers=h),
+    "POST /home/users/{user_id}/recover": lambda c, h, x: c.post(f"/home/users/{x['left']}/recover", headers=h),
+    "DELETE /home/agents/{agent_id}": lambda c, h, x: c.delete("/home/agents/comun", headers=h),
+    "POST /home/agents/{agent_id}/recover": lambda c, h, x: c.post("/home/agents/fuera/recover", headers=h),
     "DELETE /homes/{home_id}/vocabulary/{term_id}": lambda c, h, x: c.delete(
         f"/homes/home/vocabulary/{x['term']}", headers=h),
     "DELETE /homes/{home_id}/vocabulary/replacements/{rule_id}": lambda c, h, x: c.delete(
@@ -167,12 +172,15 @@ def context(client, owner, ready, db_engine, mock_registry, admin_headers, confi
     entry = json.loads(create_patch("comun", "Común", "/w", "m", ALL_GROUPS, "h")["raw"])["agents"]["entries"]
     client.app.state.agent_setup = AgentSetup(FakeConfigOpenClaw({"main": {}, **entry}), AsyncMock())
     monkeypatch.setattr(client.app.state.agent_setup, "isolate", AsyncMock(return_value={"settings": []}))
-    with_agent = _add_user(db_engine, "con-agente")
+    with_agent, left = _add_user(db_engine, "con-agente"), _add_user(db_engine, "se-fue")
+    soon = datetime.now(UTC) + timedelta(days=1)
     with Session(db_engine) as s:
         s.add(PersonalAgentRecord(agent_id="suyo", user_id=with_agent, reason="agent_changed"))
         s.add(ConversationRecord(id="casa", client_id=device, agent="main",
                                  session_key="agent:main:fogar-casa", kind="created"))
         s.add(PersonalAgentRecord(agent_id="comun", shared=True, state="ready", workspace="/w"))
+        s.add(PersonalAgentRecord(agent_id="fuera", shared=True, reason="removed", workspace="/f", purge_at=soon))
+        s.get(UserRecord, left).purge_at = soon
         s.commit()
 
     async def deleted(conversation, record):
@@ -180,7 +188,7 @@ def context(client, owner, ready, db_engine, mock_registry, admin_headers, confi
 
     monkeypatch.setattr(client.app.state.conversation_deletion, "delete", deleted)
     return {
-        "with_agent": with_agent, "role": role, "device": device, "pairing": pairing, "machine": admin_headers, "etag": etag,
+        "with_agent": with_agent, "left": left, "role": role, "device": device, "pairing": pairing, "machine": admin_headers, "etag": etag,
         "user": _add_user(db_engine, "otra"), "term": term, "rule": rule, "ha_rule": ha_rule,
     }
 

@@ -12,6 +12,9 @@ vi.mock('@/api/admin', () => ({
   createAgent: vi.fn(),
   updateAgent: vi.fn(),
   retryManagedAgent: vi.fn(),
+  deleteAgent: vi.fn(),
+  recoverAgent: vi.fn(),
+  recoverUser: vi.fn(),
   createOwnAgent: vi.fn(),
   getAgentModels: vi.fn(),
   listUsers: vi.fn(),
@@ -403,5 +406,130 @@ describe('Agentes: crear', () => {
     const el = await mount('admin')
     await pulsar(el, 'Crear un agente')
     expect(radio(el, 'Común').disabled).toBe(true)
+  })
+})
+
+describe('Agentes: eliminar', () => {
+  const luego = (dias: number) => new Date(Date.now() + dias * 86_400_000).toISOString()
+  const fuera = (a: AgentRow, x: Partial<AgentRow> = {}): AgentRow => ({ ...a, state: 'pending', reason: 'removed', left_at: luego(-27), purge_at: luego(3), ...x })
+  const aceptar = async (el: Element) => {
+    el.querySelector<HTMLButtonElement>('[data-testid=aceptar]')!.click()
+    await flush()
+  }
+
+  it('uno común dice a cuántos afecta; luego sale en «Eliminados» y se recupera', async () => {
+    const el = await mount()
+    expect(texto(el.querySelector('.lista'))).not.toContain('Eliminados')
+    await pulsar(el, 'Eliminar agente')
+    expect(texto(el.querySelector('[role=alertdialog]'))).toContain('Lo usan 2 personas y los aparatos de la casa.')
+    admin.listAgents.mockResolvedValue([fuera(COCINA), JOAN, JOTA])
+    await aceptar(el)
+    expect(admin.deleteAgent).toHaveBeenCalledWith('cocina')
+    expect(texto([...el.querySelectorAll('.lista section')].at(-1)!)).toBe('EliminadosCocinaSe borra en 3 días')
+    expect(document.activeElement).toBe(el.querySelector('.detalle h2'))
+    admin.listAgents.mockResolvedValue([COCINA, JOAN, JOTA])
+    await pulsar(el, 'Recuperar')
+    expect(admin.recoverAgent).toHaveBeenCalledWith('cocina')
+    expect(boton(el, 'Eliminar agente')).toBeDefined()
+  })
+
+  it('el de una persona dice que ella sigue; sin gestionar y huérfanos no se eliminan aquí', async () => {
+    admin.listAgents.mockResolvedValue([JOAN, JOTA, agente('eva', { kind: 'own', household: false })])
+    const el = await mount()
+    await abrir(el, 'Joan')
+    await pulsar(el, 'Eliminar agente')
+    expect(texto(el.querySelector('[role=alertdialog]'))).toContain('Joan sigue en Fogar')
+    await pulsar(el, 'Cancelar')
+    for (const otro of ['Jota', 'eva']) {
+      await abrir(el, otro)
+      expect(boton(el, 'Eliminar agente')).toBeUndefined()
+    }
+  })
+
+  it('si no se puede, el botón se apaga y dice qué hacer antes', async () => {
+    admin.listAgents.mockResolvedValue([{ ...COCINA, stays: { reason: 'agent_only_of_person', name: 'Eva' } }])
+    const el = await mount()
+    expect(boton(el, 'Eliminar agente').disabled).toBe(true)
+    expect(texto(el.querySelector('.eliminar'))).toContain('Es el único que tiene Eva. Dale otro antes en Personas.')
+  })
+
+  it('quien no puede usarlos todos no elimina uno común, ni nadie el suyo', async () => {
+    admin.listUsers.mockResolvedValue([user('yo', 'Yo', ['cocina', 'mio'], { role: 'admin' })])
+    admin.listAgents.mockResolvedValue([COCINA, agente('mio', { kind: 'own', user_id: 'yo' })])
+    const el = await mount('admin')
+    expect(boton(el, 'Eliminar agente')).toBeUndefined()
+    await abrir(el, 'mio')
+    expect(boton(el, 'Eliminar agente')).toBeUndefined()
+  })
+
+  it('el que se fue con su persona no se recupera desde aquí', async () => {
+    admin.listUsers.mockResolvedValue([GENTE[0]!, { ...GENTE[2]!, is_active: false, purge_at: luego(3) }])
+    admin.listAgents.mockResolvedValue([COCINA, fuera(JOAN, { with_person: true })])
+    const el = await mount()
+    expect(texto(el.querySelector('.detalle'))).not.toContain('Joan') // ni en «Quién lo usa»
+    await abrir(el, 'Joan')
+    expect(boton(el, 'Recuperar')).toBeUndefined()
+    expect(texto(el.querySelector('.detalle'))).toContain('Se fue con Joan')
+  })
+
+  it('al recuperarlo, dice si mientras tanto le dieron uno con terminal', async () => {
+    admin.recoverAgent.mockRejectedValueOnce(new ApiError('invalid', 422, 'own_agent_only'))
+    admin.listUsers.mockResolvedValue([GENTE[0]!, user('joan', 'Joan', ['jota'])])
+    admin.listAgents.mockResolvedValue([COCINA, fuera(JOAN)])
+    const el = await mount()
+    await abrir(el, 'Joan')
+    boton(el, 'Recuperar').focus()
+    await pulsar(el, 'Recuperar')
+    expect(toast).toHaveBeenCalledWith('bad', 'No he podido hacerlo', expect.stringContaining('Mientras tanto le han dado'))
+    expect(document.activeElement).toBe(boton(el, 'Recuperar'))
+  })
+
+  it('no ofrece recuperarlo si su persona está de baja o ya tiene otro propio, y dice qué hacer', async () => {
+    const viejo = fuera(agente('viejo', { name: 'Viejo', kind: 'own', user_id: 'joan', household: false }))
+    admin.listAgents.mockResolvedValue([COCINA, JOAN, viejo])
+    let el = await mount()
+    await abrir(el, 'Viejo')
+    expect(boton(el, 'Recuperar')).toBeUndefined()
+    expect(texto(el.querySelector('.detalle'))).toContain('Joan ya tiene otro agente propio')
+    expect(texto(el.querySelector('.detalle'))).toContain('Era de Joan')
+    quitar?.()
+    admin.listUsers.mockResolvedValue([GENTE[0]!, { ...GENTE[2]!, is_active: false, purge_at: luego(3) }])
+    el = await mount()
+    await abrir(el, 'Viejo')
+    expect(boton(el, 'Recuperar')).toBeUndefined()
+    expect(texto(el.querySelector('.detalle'))).toContain('recupera antes a Joan en Personas')
+  })
+
+  it('mientras se elimina, su botón está ocupado y el foco queda en el nombre', async () => {
+    let acabar = () => {}
+    admin.deleteAgent.mockReturnValueOnce(new Promise<void>((r) => (acabar = r)))
+    const el = await mount()
+    boton(el, 'Eliminar agente').focus()
+    await pulsar(el, 'Eliminar agente')
+    await aceptar(el)
+    expect(boton(el, 'Eliminar agente').getAttribute('aria-busy')).toBe('true')
+    expect(document.activeElement).toBe(el.querySelector('.detalle h2'))
+    acabar()
+    await flush()
+  })
+
+  it('uno eliminado no cuenta como otro con el que hablar', async () => {
+    admin.listUsers.mockResolvedValue([GENTE[0]!, user('ana', 'Ana', ['cocina', 'viajes'])])
+    admin.listAgents.mockResolvedValue([COCINA, fuera(agente('viajes'))])
+    const el = await mount()
+    expect(boton(el, 'Quitar a Ana')).toBeUndefined()
+    expect(texto(el.querySelector('.detalle'))).toContain('es el único que tiene')
+  })
+
+  it('mientras se quita de OpenClaw se mira cada poco; quitado, ya no', async () => {
+    vi.useFakeTimers()
+    admin.listAgents.mockResolvedValue([COCINA, fuera(JOAN, { reason: 'removing' })])
+    await mount()
+    admin.listAgents.mockResolvedValue([COCINA, fuera(JOAN)])
+    await vi.advanceTimersByTimeAsync(2000)
+    const veces = admin.listAgents.mock.calls.length
+    expect(veces).toBe(2)
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(admin.listAgents.mock.calls.length).toBe(veces)
   })
 })

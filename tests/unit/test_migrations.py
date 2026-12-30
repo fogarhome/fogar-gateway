@@ -639,7 +639,7 @@ def test_migration_vocabulary(tmp_path, monkeypatch):
 
     _point_at(monkeypatch, tmp_path / "vocabulary.db")
     cfg = database._alembic_config()
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f00021"]
+    assert ScriptDirectory.from_config(cfg).get_heads() == ["50a0e1f00022"]
     command.upgrade(cfg, "50a0e1f0000a")
     engine = database.get_engine()
     new = {"vocabulary_terms", "vocabulary_replacements"}
@@ -1122,3 +1122,25 @@ def test_migration_keeps_the_login_brake_of_each_account(tmp_path, monkeypatch):
         database.run_migrations()
     finally:
         database.dispose_engine()
+
+
+def test_migration_leaving_goes_up_and_down(tmp_path, monkeypatch):
+    """Al subir, nadie está de baja; al bajar, quien lo estaba queda desactivado, no borrado."""
+    from alembic import command
+    from sqlalchemy import text
+
+    _point_at(monkeypatch, tmp_path / "leaving.db")
+    cfg = database._alembic_config()
+    command.upgrade(cfg, "50a0e1f00022")
+    engine = database.get_engine()
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO users (id, username, display_name, password_hash, is_active, created_at, purge_at, failed_logins)"
+                       " VALUES ('u', 'joan', 'Joan', 'h', 0, '2026-12-30', '2027-01-29', 0)"))
+    command.downgrade(cfg, "50a0e1f00021")
+    with engine.connect() as c:
+        for table in ("users", "personal_agents"):
+            assert "purge_at" not in {x["name"] for x in inspect(c).get_columns(table)}
+        assert c.execute(text("SELECT id, is_active FROM users")).all() == [("u", 0)]
+    database.run_migrations()
+    with engine.connect() as c:
+        assert c.execute(text("SELECT purge_at FROM users")).all() == [(None,)]

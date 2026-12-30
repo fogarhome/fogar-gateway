@@ -38,7 +38,7 @@ onBeforeUnmount(() => {
   <div class="telon" @click.self="emit('cancelar')">
     <div ref="dialogo" class="dialogo" role="alertdialog" aria-modal="true" :aria-labelledby="`${id}-h`" :aria-describedby="`${id}-p`">
       <h2 :id="`${id}-h`" class="fg-h2">{{ titulo }}</h2>
-      <p :id="`${id}-p`" class="fg-suave"><slot /></p>
+      <div :id="`${id}-p`" class="cuerpo fg-suave"><slot /></div>
       <div class="dialogo-botones">
         <button ref="botonCancelar" type="button" class="cancelar" @click="emit('cancelar')">Cancelar</button>
         <FgBoton variante="principal" data-testid="aceptar" @click="emit('aceptar')">{{ aceptar }}</FgBoton>
@@ -56,6 +56,7 @@ onBeforeUnmount(() => {
   place-items: center;
   padding: 16px;
   background: rgb(0 0 0 / 0.6);
+  overflow-y: auto; /* en una pantalla baja, los botones siempre se alcanzan */
 }
 .dialogo {
   display: flex;
@@ -67,9 +68,13 @@ onBeforeUnmount(() => {
   background: var(--piedra-alta);
   box-shadow: var(--sombra-vidrio);
 }
-.dialogo h2,
-.dialogo p {
+.dialogo h2 {
   margin: 0;
+}
+.cuerpo {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 .dialogo-botones {
   display: flex;

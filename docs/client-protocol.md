@@ -1294,6 +1294,7 @@ Archivar **solo quita la conversación de la lista**. No borra nada, no para el 
 | `503 orchestrator_admin_required` | El gateway no tiene `operator.admin` en OpenClaw. No se borró nada | Lo arregla quien administra |
 | `502 orchestrator_error` | OpenClaw lo rechazó (uno sin `purge`, por ejemplo). No se borró nada | — |
 | `503 conversation_delete_unconfirmed` | **No se sabe** si se borró: OpenClaw no llegó a contestar. Sigue en la lista con `deleting: true`, cerrada a mensajes | Nada: el gateway lo termina solo la próxima vez que conecte con OpenClaw (o al reiniciarse) y sale `conversation_deleted`. Repetir el `DELETE` lo intenta ya |
+| `409 agent_leaving` | Su agente está eliminado y aún se puede recuperar: OpenClaw no lo tiene y no se podría confirmar el borrado. No se borró nada | Nada: se borra con el agente, o cuando lo recuperen |
 | `503 audit_unavailable` | No se pudo apuntar en la auditoría. No se borró nada | Repetir |
 
 - **Puede tardar** (hasta unos minutos con OpenClaw cargado): dale un tiempo de espera largo. Si cortas la petición, el borrado sigue; repetirla mientras tanto se une a la que está en marcha.

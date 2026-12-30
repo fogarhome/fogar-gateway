@@ -110,6 +110,7 @@ from fogar_gateway.services.audit import audit_required
 from fogar_gateway.services.authz import ACTIONS, Action, Actor, Decision, Resource
 from fogar_gateway.services.authz.model import speaker_role_of
 from fogar_gateway.services.channel import ChannelSubscriber, RunInfo
+from fogar_gateway.services.conversation_deletion import AGENT_LEAVING
 from fogar_gateway.services.conversations import (
     Conversation,
     ConversationClientMissing,
@@ -520,7 +521,8 @@ async def delete_conversation(
         ),
     )
     if failure is not None:
-        raise HTTPException(status_code=502 if failure == ORCHESTRATOR_ERROR else 503, detail=failure)
+        code = {ORCHESTRATOR_ERROR: 502, AGENT_LEAVING: 409}.get(failure, 503)
+        raise HTTPException(status_code=code, detail=failure)
 
 
 async def _send(

@@ -15,6 +15,7 @@ from websockets.exceptions import ConnectionClosed
 
 from fogar_gateway.core.config import settings
 from fogar_gateway.core.logging import fingerprint_key, pin_websockets_logging
+from fogar_gateway.core.session_key import AGENT_ID_PATTERN
 from fogar_gateway.services.attachments import LIMITS, Attachment
 from fogar_gateway.services.openclaw import frames
 from fogar_gateway.services.openclaw.closed_agents import valid_patch
@@ -67,7 +68,8 @@ ORCHESTRATOR_DEVICE_IDENTITY_REQUIRED_ERROR = "orchestrator_device_identity_requ
 
 
 # Métodos que `request()` deja llamar (M19): solo lectura (`operator.read`). De los de admin, solo
-# sale `config.patch`, y solo con uno de los tres cambios de `closed_agents` (`AGENT_METHODS`).
+# salen `config.patch`, solo con uno de los cambios de `closed_agents` (`AGENT_METHODS`), y los borrados
+# (`DELETE_METHODS`).
 # `config.get` llega con los secretos tapados; aun así, su contenido no va a logs ni a clientes.
 READ_METHODS = frozenset({"sessions.list", "chat.history", "config.get", "agents.list"})
 # Una lectura más lenta deja una línea en el log: de ella depende lo que tarda un chat en abrirse.
@@ -108,7 +110,8 @@ TITLE_METHODS = frozenset({"sessions.title.prepare"})
 AGENT_METHODS = frozenset({"config.patch", "sessions.create", "tools.effective"})
 # Eliminar una conversación (`operator.admin`): siempre con `purge` (sin él OpenClaw guarda una copia)
 # y con la sesión que se acaba de leer.
-DELETE_METHODS = frozenset({"sessions.delete"})
+# Un agente entero, con sus archivos (`agents.delete`), solo uno de Fogar y pasado su plazo (`AgentSetup.erase`).
+DELETE_METHODS = frozenset({"sessions.delete", "agents.delete"})
 _REQUEST_METHODS = (
     DELETE_METHODS | READ_METHODS | PLUGIN_METHODS | APPROVAL_METHODS | GROUP_METHODS | TITLE_METHODS | AGENT_METHODS
 )
@@ -844,6 +847,11 @@ class OpenClawClient:
             and all(isinstance(params[k], str) and params[k] for k in ("key", "expectedSessionId"))
         ):
             raise ValueError("sessions.delete only purges one session, by key and sessionId")
+        if method == "agents.delete" and not (
+            set(params) == {"agentId", "deleteFiles"} and params["deleteFiles"] is True
+            and isinstance(params["agentId"], str) and re.fullmatch(AGENT_ID_PATTERN, params["agentId"])
+        ):
+            raise ValueError("agents.delete only erases one agent with its files")
         if method == "sessions.title.prepare" and frozenset(params) != TITLE_PREPARE_KEYS:
             raise ValueError("sessions.title.prepare only takes agentId and message")
         if method == "config.patch" and not valid_patch(params):

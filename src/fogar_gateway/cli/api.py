@@ -26,6 +26,8 @@ TIMEOUT_S = 5.0
 
 # Códigos estables de /admin (M20) en castellano; el resto sale tal cual.
 CODES = {
+    "user_leaving": "Está de baja: antes hay que recuperarla (`fogar-gw users recover`).",
+    "too_late": "Ya ha pasado el plazo para recuperarla.",
     "last_owner": "Es el último dueño activo: el hogar siempre tiene uno. Haz dueño a otra "
                   "persona antes.",
     "beyond_you": "Puede algo que tú no: que lo haga un dueño u otro administrador.",

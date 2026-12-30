@@ -42,6 +42,7 @@ from fogar_gateway.db.models import (
     ConversationRecord,
     HomeRecord,
     NoticeRecord,
+    PersonalAgentRecord,
 )
 from fogar_gateway.services.attachments import stored_attachments
 from fogar_gateway.services.openclaw.chat_text import extract_message_text
@@ -375,6 +376,17 @@ class ConversationService:
             await asyncio.to_thread(write, None, conversation.day)
         except IntegrityError:
             await asyncio.to_thread(write, None, None)
+
+    async def agent_leaving(self, agent: str) -> bool:
+        """¿Está eliminado y aún recuperable? Mientras tanto OpenClaw no lo tiene: sus sesiones siguen en su
+        carpeta aunque parezca que no existen."""
+
+        def read() -> bool:
+            with Session(self._get_engine()) as s:
+                row = s.get(PersonalAgentRecord, agent.lower())
+                return row is not None and row.purge_at is not None
+
+        return await asyncio.to_thread(read)
 
     async def delete(self, conversation: Conversation) -> None:
         """Borra la fila. Lo programado desde ella sigue sin conversación (`ON DELETE SET NULL`) y

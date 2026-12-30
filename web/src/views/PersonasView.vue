@@ -4,10 +4,12 @@ import { getAgentsExecution, getConversationAgents, getHome, listAgents, listCli
 import type { AgentExecution, ClientResponse, Home, OwnAgent, Roles, UserRow } from '@/api/types'
 import AvisosEn from '@/components/AvisosEn.vue'
 import FgBoton from '@/components/FgBoton.vue'
+import FichaBaja from '@/components/FichaBaja.vue'
 import FichaPersona from '@/components/FichaPersona.vue'
 import FichaRol from '@/components/FichaRol.vue'
 import { enMarcha } from '@/lib/agentePropio'
 import { nombrador } from '@/lib/agentes'
+import { seBorra } from '@/lib/baja'
 import { opcionAvisos } from '@/lib/notifyDevice'
 import { rolDe, Yo } from '@/lib/roles'
 import { useSessionStore } from '@/stores/session'
@@ -82,12 +84,15 @@ const yo = computed(
       datos.value,
     ),
 )
+// Quien está de baja ya no cuenta para nada: solo sale en su grupo, para recuperarla.
+const presentes = computed(() => items.value.filter((u) => !u.purge_at))
+const fuera = computed(() => items.value.filter((u) => u.purge_at))
 const grupos = computed(() => {
   const conocidos = new Set(datos.value.roles.map((r) => r.id))
-  const sueltas = items.value.filter((u) => !conocidos.has(rolDe(u)))
+  const sueltas = presentes.value.filter((u) => !conocidos.has(rolDe(u)))
   return datos.value.roles.map((r) => ({
     rol: r,
-    gente: [...items.value.filter((u) => rolDe(u) === r.id), ...(r.id === 'member' ? sueltas : [])],
+    gente: [...presentes.value.filter((u) => rolDe(u) === r.id), ...(r.id === 'member' ? sueltas : [])],
   }))
 })
 
@@ -159,10 +164,10 @@ const opcionesAvisos = computed(() => {
 async function guardarAvisos(id: string | null): Promise<void> {
   home.value = await updateHome({ notify_client_id: id })
 }
-const compartido = computed(() => items.value.some((u) => u.agent_shared))
-// Mientras se prepara el agente de alguien, se mira cada poco cómo va.
+const compartido = computed(() => presentes.value.some((u) => u.agent_shared))
+// Mientras se prepara (o se quita) el agente de alguien, se mira cada poco cómo va.
 const reloj = window.setInterval(async () => {
-  if (!items.value.some((u) => enMarcha(u.own_agent))) return
+  if (!items.value.some((u) => enMarcha(u.own_agent, u.purge_at))) return
   try {
     items.value = await listUsers()
   } catch {
@@ -207,11 +212,31 @@ const nota = (u: UserRow) =>
             <li v-if="!g.gente.length" class="vacio">Nadie todavía</li>
           </ul>
         </section>
+        <section v-if="fuera.length">
+          <h2 class="de-baja">De baja</h2>
+          <ul>
+            <li v-for="u in fuera" :key="u.id">
+              <button type="button" class="entrada persona se-va" :aria-current="actual('persona', u.id)" @click="abrir({ que: 'persona', id: u.id })">
+                <b>{{ u.display_name }}</b><small>{{ seBorra(u.purge_at!) }}</small>
+              </button>
+            </li>
+          </ul>
+        </section>
       </div>
       <div ref="detalle" class="detalle">
         <FgBoton class="volver" tam="sm" @click="volver">‹ Personas</FgBoton>
+        <FichaBaja
+          v-if="elegido?.que === 'persona' && persona?.purge_at"
+          :key="`b${vez}`"
+          v-model:sucio="sucio"
+          :yo="yo"
+          :persona="persona"
+          :nombrar="nombrar"
+          @guardado="guardado('persona', $event)"
+          @cambiado="cargar"
+        />
         <FichaPersona
-          v-if="elegido?.que === 'persona' && (persona || !elegido.id)"
+          v-else-if="elegido?.que === 'persona' && (persona || !elegido.id)"
           :key="`p${vez}`"
           v-model:sucio="sucio"
           :yo="yo"
@@ -224,7 +249,6 @@ const nota = (u: UserRow) =>
           :hay-tele="hayTele"
           @guardado="guardado('persona', $event)"
           @cambiado="cargar(), cargarAparatos()"
-          @borrada="quitado"
           @descartar="descartar"
           @rol="abrir({ que: 'rol', id: $event })"
         />
@@ -235,7 +259,7 @@ const nota = (u: UserRow) =>
           :yo="yo"
           :rol="rol"
           :de="de"
-          :gente="items"
+          :gente="presentes"
           @guardado="guardado('rol', $event)"
           @borrado="quitado"
           @descartar="descartar"
@@ -279,9 +303,22 @@ const nota = (u: UserRow) =>
   font-size: 15px;
   font-weight: 600;
 }
+.de-baja {
+  padding: 11px 12px;
+  font: 600 15px/1.4 var(--font-texto);
+}
+.se-va {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+}
 .lista small {
   overflow-wrap: break-word; /* con un nombre muy largo al lado, no parte la nota por la mitad */
   text-align: right;
+}
+.lista .se-va small {
+  text-align: left;
 }
 .hogar {
   display: flex;
