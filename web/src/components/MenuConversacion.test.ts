@@ -89,7 +89,9 @@ describe('MenuConversacion', () => {
     expect(opcion('eliminar')).not.toBeNull()
     expect(admin.deleteConversation).not.toHaveBeenCalled()
     admin.deleteConversation.mockRejectedValue(new ApiError('not-found', 404, 'Conversation not found'))
-    expect(await confirmar()).toContain('no se puede recuperar')
+    const aviso = await confirmar()
+    expect(aviso).toContain('no se puede recuperar')
+    expect(aviso).toContain('Los archivos enviados pueden quedar guardados en OpenClaw.')
     expect(toasts.map((t) => t.title)).toEqual(['Eliminada'])
   })
 
