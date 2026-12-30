@@ -310,7 +310,7 @@ def with_creator_agents[C: ClientCreate](
             update["default_agent"] = own if own in mine else min(mine)
         body = body.model_copy(update=update)
     with Session(get_engine()) as session:
-        _not_someone_elses(session, None, body.default_agent, *(body.allowed_agents or ()))
+        _may_be_given(session, None, body.default_agent, body.allowed_agents)
     check_device_agents(actor, decision, body.allowed_agents, resource_type)
     default = SCREEN_PAIRING_SCOPES if body.client_type == SCREEN else DEFAULT_SCOPES
     check_device_scopes(
@@ -332,11 +332,20 @@ def _check_person_agents(role: str, agent: str | None, allowed: list[str] | None
         raise HTTPException(status_code=422, detail="agent_not_allowed")
 
 
-def _not_someone_elses(session: Session, user_id: str | None, *agents: str | None) -> None:
-    """422 si alguno es el agente propio de otra persona (`user_id` None = lo pide algo del hogar)."""
-    foreign = of_others(session, user_id)
-    if any(a is not None and a.lower() in foreign for a in agents):
+def _may_be_given(
+    session: Session, user_id: str | None, agent: str | None, agents: list[str] | None = None,
+    had: list[str] | None = None,
+) -> None:
+    """422 si `agent` o alguno de la lista es el propio de otra persona (`user_id` None = lo pide algo del
+    hogar) o está eliminado. Uno eliminado puede seguir en la lista donde ya estaba (`had`), por si vuelve,
+    pero nunca como el único."""
+    foreign, gone = of_others(session, user_id), departures.leaving(session)
+    wanted = {a.lower() for a in (agent, *(agents or ())) if a is not None}
+    if wanted & foreign:
         raise HTTPException(status_code=422, detail="agent_is_personal")
+    listed = {a.lower() for a in agents or ()}
+    if (agent or "").lower() in gone or listed & gone - {a.lower() for a in had or ()} or (listed and listed <= gone):
+        raise HTTPException(status_code=422, detail="agent_leaving")
 
 
 def _agents_text(agents: list[str] | None) -> str:
@@ -513,7 +522,7 @@ def _create(body: UserCreate, actor: Actor, own: str | None = None, free: bool =
         write_lock(session)
         _same_role(session, body.role, body.role_id, given)
         if own is None:
-            _not_someone_elses(session, None, agent, *(allowed or ()))
+            _may_be_given(session, None, agent, allowed)
         user = UserRecord(
             username=body.username, display_name=body.display_name, password_hash=password_hash,
             must_change_password="at_login",  # la pone quien la da de alta: ella elige la suya al entrar
@@ -613,7 +622,7 @@ def _update(
         _lock_person(session, user_id, seen)
         if given is not None:
             _same_role(session, role, role_id, given)
-        _not_someone_elses(session, user_id, patch.get("agent"), *(patch.get("allowed_agents") or ()))
+        _may_be_given(session, user_id, patch.get("agent"), patch.get("allowed_agents"), _agents_of(m))
         loses_owner = role != OWNER or patch.get("is_active") is False
         if loses_owner:
             _keep_an_owner(session, user, m)
@@ -901,7 +910,7 @@ def update_home(
         home = session.get(HomeRecord, DEFAULT_HOME_ID)
         if home is None:
             raise HTTPException(status_code=404, detail="Home not found")
-        _not_someone_elses(session, None, patch.get("agent"))
+        _may_be_given(session, None, patch.get("agent"))
         notify = patch.get("notify_client_id")
         if notify is not None and not home_device_ok(session, home.id, notify):
             raise HTTPException(status_code=422, detail=INVALID_NOTIFY_DEVICE)
@@ -1395,7 +1404,8 @@ def update_client(
     # Solo si el PATCH toca alguno de los dos campos: una fila antigua inconsistente
     # que se edita por otros campos no debe fallar (solo se valida la entrada, #122).
     if "default_agent" in patch or "allowed_agents" in patch:
-        _not_someone_elses(session, rec.user_id, patch.get("default_agent"), *(patch.get("allowed_agents") or ()))
+        _may_be_given(session, rec.user_id, patch.get("default_agent"), patch.get("allowed_agents"),
+                      departures.device_agents(rec))
         _check_agent_consistency(
             patch.get("default_agent", rec.default_agent),
             patch["allowed_agents"]

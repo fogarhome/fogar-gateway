@@ -35,6 +35,8 @@ class FakeConfigOpenClaw:
         self.before_patch = None  # alguien cambia algo justo antes de escribir
         self.erased: list[str | None] = []  # la carpeta que se llevó cada `agents.delete`
         self.burned: set[str] = set()  # borrados del todo: OpenClaw no los deja crear otra vez
+        self.unfinished: dict[str, str | None] = {}
+        self.stuck = False
         self.after_erase: Exception | None = None  # borrado, pero la respuesta no llega
         self.after_patch: Exception | None = None  # guardado, pero la respuesta es un error
         self.gateway_info = GatewayInfo("main", 0, 0, ["main"], ["operator.admin"])
@@ -62,12 +64,16 @@ class FakeConfigOpenClaw:
 
     def _agents_delete(self, params: dict) -> dict:
         assert params["deleteFiles"] is True
-        entry = self.entries.pop(params["agentId"], None)
-        if entry is None:
+        agent = params["agentId"]
+        if agent in self.entries:  # lo primero, su entrada; el id queda quemado
+            self.version += 1
+            self.burned.add(agent)
+            self.unfinished[agent] = self.entries.pop(agent).get("workspace")
+        if agent not in self.unfinished:
             raise rejected()
-        self.version += 1
-        self.erased.append(entry.get("workspace"))
-        self.burned.add(params["agentId"])
+        if self.stuck:  # algo no se deja borrar: repetir la orden lo retoma
+            raise down()
+        self.erased.append(self.unfinished.pop(agent))
         if self.after_erase is not None:
             error, self.after_erase = self.after_erase, None
             raise error

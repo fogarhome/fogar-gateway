@@ -165,46 +165,48 @@ class AgentSetup:
     async def erase(self, row: PersonalAgentRecord) -> bool:
         """Borra del todo uno eliminado, con su carpeta. True solo si OpenClaw confirma que no queda nada.
         Sin su entrada, `agents.delete` no sabría cuál es su carpeta y la dejaría: antes se vuelve a poner.
-        `ERASING` se guarda antes de pedirlo: si la respuesta se pierde y la entrada ya no está, se borró, y
-        OpenClaw no dejaría ponerla otra vez."""
+        `ERASING` se guarda antes de pedirlo: OpenClaw quita la entrada lo primero y no deja ponerla otra vez,
+        pero repetirle la orden termina lo que falte, hasta que dice que no lo conoce."""
         if only_a_name(row):
             return True
         try:
             self._need_admin()
             async with self._writing:
-                if row.reason == ERASING and self._is_gone(row, (await self._read()).config):
-                    return True
-                await self._write(row)
-                for _ in range(APPLY_TRIES):  # si no, el siguiente intento es dentro de una hora
-                    if (await self._read()).applied:
-                        break
-                    await asyncio.sleep(1)
-                else:
-                    raise _Later("guardado, sin aplicar")
-                await self._set(row, PENDING, ERASING)
+                if row.reason != ERASING or not await self._is_gone(row):
+                    await self._write(row)
+                    for _ in range(APPLY_TRIES):  # si no, el siguiente intento es dentro de una hora
+                        if (await self._read()).applied:
+                            break
+                        await asyncio.sleep(1)
+                    else:
+                        raise _Later("guardado, sin aplicar")
+                    if row.reason != ERASING and not await asyncio.to_thread(_save_state, row, PENDING, ERASING):
+                        raise _Later("ha cambiado")
                 await audit_required(
                     system_actor(), Decision("allow", None, "manage", ERASED_ACTION),
                     resource_type="agent", resource_id=row.agent_id,
                 )
-                gone = await self._openclaw.request(
-                    "agents.delete", {"agentId": row.agent_id, "deleteFiles": True}, timeout=ERASE_TIMEOUT_S
-                )
-            if gone.get("ok") is not True:
-                raise _Later("OpenClaw no lo confirma")
-            if gone.get("failed") != []:  # repetirlo no serviría: sin su entrada, OpenClaw ya no lo conoce
-                logger.error("agente %s borrado, pero OpenClaw dejó archivos suyos: hay que quitarlos a mano",
-                             row.agent_id)
+                try:
+                    gone = await self._openclaw.request(
+                        "agents.delete", {"agentId": row.agent_id, "deleteFiles": True}, timeout=ERASE_TIMEOUT_S
+                    )
+                except OrchestratorRequestError as e:
+                    if e.upstream_code == "INVALID_REQUEST" and await self._is_gone(row):
+                        return True  # ya no lo conoce: se terminó en un intento anterior
+                    raise
+            if gone.get("ok") is not True or gone.get("failed") != []:
+                raise _Later("OpenClaw no confirma que no quede nada")
         except _Stop as e:
-            await self._set(row, PENDING, e.reason)
+            if row.reason != ERASING or e.reason == WORKSPACE_CHANGED:  # si no, se olvidaría que ya empezó
+                await self._set(row, PENDING, e.reason)
             return False
         except (OrchestratorRequestError, AuditUnavailable, _Later) as e:
             logger.warning("agente eliminado %s: aún sin borrar (%s)", row.agent_id, describe_error(e))
             return False
         return True
 
-    @staticmethod
-    def _is_gone(row: PersonalAgentRecord, config: dict) -> bool:
-        entries = closed_agents.entries(config)
+    async def _is_gone(self, row: PersonalAgentRecord) -> bool:
+        entries = closed_agents.entries((await self._read()).config)
         if not entries:
             raise _Later("configuración ilegible")
         return row.agent_id not in entries

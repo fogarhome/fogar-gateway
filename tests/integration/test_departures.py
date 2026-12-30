@@ -170,17 +170,22 @@ def test_nobody_is_erased_while_openclaw_keeps_something_of_theirs(client, db_en
 
 @pytest.mark.parametrize("done", [False, True])
 def test_an_erase_without_an_answer_is_finished_later(client, oc, ready, later, done):
-    """Haya llegado a borrarlo o no: borrado, OpenClaw ya no deja volver a poner su entrada."""
+    """Haya acabado o no: quitada la entrada, OpenClaw ya no deja volver a ponerla."""
     _bye(client, f"users/{ready.user}")
     oc.step()
-    real = oc._agents_delete
     if done:
         oc.after_erase = down()
-    else:
-        oc._agents_delete = lambda _: {}
+    oc.stuck = not done
     later(31)
-    assert _user(client, ready.user)["own_agent"] is not None
-    oc._agents_delete = real
+    assert _user(client, ready.user)["own_agent"]["reason"] == "erasing"
+    # Pedir que lo reintente, o que OpenClaw retire el permiso entre medias, no olvida que ya empezó.
+    assert client.post("/home/agents/joan/retry", headers=MACHINE).status_code == 202
+    oc.gateway_info.scopes = ["operator.read"]
+    later(31)
+    oc.gateway_info.scopes = ["operator.admin"]
+    oc.step()
+    assert _user(client, ready.user)["own_agent"]["reason"] == "erasing"
+    oc.stuck = False
     later(31)
     assert len(oc.erased) == 1
     assert ready.user not in [u["id"] for u in client.get("/home/users", headers=MACHINE).json()]
@@ -228,6 +233,30 @@ def test_the_erase_waits_until_openclaw_applies_the_entry(client, oc, ready, lat
     oc.applied = True
     later(31)
     assert len(oc.erased) == 1
+
+
+def test_one_that_fails_does_not_keep_the_others(client, common, ready, later, monkeypatch):
+    _bye(client, "agents/cocina")
+    _bye(client, f"users/{ready.user}")
+    common.step()
+    real = departures._burn
+    monkeypatch.setattr(departures, "_burn", lambda a: 1 / 0 if a == "cocina" else real(a))
+    later(31)
+    assert ready.user not in [u["id"] for u in client.get("/home/users", headers=MACHINE).json()]
+    assert "cocina" in _agents(client)
+
+
+def test_a_common_agent_with_another_in_its_place_does_not_keep_anyone(client, db_engine, common, ready, later):
+    client.patch(f"/home/users/{ready.user}", headers=MACHINE, json={"allowed_agents": ["joan", "cocina"]})
+    _device(db_engine, "joan-tablet", CHAT, ready.user)
+    _chat(db_engine, "joan-tablet", "cocina", ready.user)
+    _bye(client, "agents/cocina")
+    _bye(client, f"users/{ready.user}")
+    common.touch(cocina={"workspace": "/srv/otra", "model": "x"})
+    common.step()
+    later(31)
+    assert ready.user not in [u["id"] for u in client.get("/home/users", headers=MACHINE).json()]
+    assert common.entries["cocina"] == {"workspace": "/srv/otra", "model": "x"}
 
 
 def test_a_list_added_by_hand_does_not_keep_the_agent_in(client, oc, ready):
@@ -296,6 +325,24 @@ def test_erasing_a_common_agent_takes_every_chat_with_it_and_its_name(client, db
     assert _agents(client)["cocina"]["kind"] == "unmanaged"
 
 
+def test_nobody_is_given_an_agent_that_is_leaving(client, db_engine, common, world):
+    _limit_person(db_engine, world.ids["ana"], ["cocina", "main"])
+    _bye(client, "agents/cocina")
+
+    def given(path: str, **body) -> str | int:
+        r = client.request("POST" if path in ("users", "devices") else "PATCH", f"/home/{path}".rstrip("/"),
+                           headers=MACHINE, json=body)
+        return r.status_code if r.is_success else r.json()["detail"]
+
+    ana = f"users/{world.ids['ana']}"
+    assert given("", agent="cocina") == given(ana, agent="cocina") == given(ana, allowed_agents=["cocina"]) \
+        == given("devices/salon", allowed_agents=["main", "cocina"]) == given("devices/salon", default_agent="cocina") \
+        == given("devices", name="X", allowed_agents=["cocina"], default_agent="cocina") \
+        == given("users", username="eva", display_name="Eva", password=PW, allowed_agents=["cocina", "main"]) \
+        == "agent_leaving"
+    assert given(ana, allowed_agents=["main", "cocina"]) == 200  # donde ya estaba, sigue: por si vuelve
+
+
 def test_an_agent_someone_depends_on_stays(client, db_engine, common, world):
     def why():
         stays = _agents(client)["cocina"]["stays"]
@@ -318,6 +365,11 @@ def test_an_agent_someone_depends_on_stays(client, db_engine, common, world):
     _limit_person(db_engine, world.ids["ana"], ["cocina", "main"])
     _limit_device(db_engine, "salon", ["cocina"])
     assert why()[0] == "agent_only_of_device"
+    # A uno personal le valen solo los que además tiene su persona.
+    _limit_device(db_engine, "salon", None)
+    _limit_device(db_engine, "ana", ["cocina", "otro"])
+    assert why()[0] == "agent_only_of_device"
+    _limit_device(db_engine, "ana", None)
     _limit_device(db_engine, "salon", None)
     assert why() == 204
 
@@ -365,7 +417,8 @@ async def test_leaving_stops_what_is_running():
     from types import SimpleNamespace as N
 
     def channel(owner, by, queued=0):
-        c = N(conversation=N(owner_user_id=owner), current_turn=by and N(by_client_id=by), cancel=AsyncMock())
+        c = N(pending_messages=lambda: [N(id="m1", by_client_id=by), N(id="m2", by_client_id="otro")],
+              withdraw=AsyncMock(), conversation=N(owner_user_id=owner), current_turn=by and N(by_client_id=by), cancel=AsyncMock())
         c.cancel_head = AsyncMock(side_effect=[True] * queued + [False])
         return c
 
@@ -377,4 +430,6 @@ async def test_leaving_stops_what_is_running():
         N(channels=lambda: [theirs, house, others]), approvals, lambda c: c.owner_user_id == "ana",
         frozenset({"ana-pc", "ana-movil"}))
     assert theirs.cancel.await_count == 1 and theirs.cancel_head.await_count == 3 and closed == [theirs.conversation]
+    house.withdraw.assert_awaited_once_with("m1")
+    assert not others.withdraw.called
     assert house.cancel.await_count == 1 and not house.cancel_head.called and not others.cancel.called

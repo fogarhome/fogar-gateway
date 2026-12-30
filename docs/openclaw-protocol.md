@@ -2187,6 +2187,8 @@ session it has no answer, so it would say nothing of a new agent.
   "trash"|"missing"}], failed: []}` after 3.5 s, waits up to 15 s for active runs and moves the files to the
   `~/.Trash` of OpenClaw's user, which nothing empties. It needs the entry: without it, «agent not found» and
   the folder stays. Either way it leaves a tombstone: that id cannot be created again.
+  The entry goes first; if cleaning up fails after that it answers `UNAVAILABLE` and sending `agents.delete`
+  again resumes it, until «not found» (`INVALID_REQUEST`) once done (read in the 2026.12.22 code, not run).
 - **How the gateway uses it:** an agent removed in Fogar loses only its entry for 30 days; then
   `AgentSetup.erase` puts it back, closed, and calls `agents.delete` with its files. The id is never reused.
 - Right after starting, `sessions.create` and `tools.effective` answer `UNAVAILABLE` for some seconds.

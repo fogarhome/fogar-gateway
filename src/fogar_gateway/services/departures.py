@@ -9,10 +9,10 @@ sabe de quién es lo que se guarda. Su agente propio se va con ella, con la mism
 import asyncio
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Final
+from typing import Any, Final
 
 from sqlmodel import Session, col, func, select
 
@@ -91,7 +91,7 @@ def agents_of(m: MembershipRecord) -> list[str] | None:
         return []
 
 
-def _device_agents(device: ClientRecord) -> list[str] | None:
+def device_agents(device: ClientRecord) -> list[str] | None:
     """Los de su lista; None sin lista. Una ilegible no concede ninguno."""
     if device.allowed_agents is None:
         return None
@@ -101,7 +101,7 @@ def _device_agents(device: ClientRecord) -> list[str] | None:
         return []
 
 
-def _leaving(session: Session) -> set[str]:
+def leaving(session: Session) -> set[str]:
     return set(session.exec(
         select(PersonalAgentRecord.agent_id).where(col(PersonalAgentRecord.purge_at).is_not(None))
     ).all())
@@ -122,17 +122,21 @@ def why_it_stays(session: Session, agent_id: str, openclaw_default: str | None) 
         return Stays("agent_of_home")
     if agent_id == (openclaw_default or "").lower():
         return Stays("agent_default")
-    gone = _leaving(session)
+    gone = leaving(session)
+    people: dict[str, list[str] | None] = {}
     for user, m in session.exec(
         select(UserRecord, MembershipRecord)
         .join(MembershipRecord, col(MembershipRecord.user_id) == col(UserRecord.id))
         .where(col(UserRecord.purge_at).is_(None))
     ).all():
         agents = agents_of(m)
+        people[user.id] = agents
         if agents is not None and agent_id in agents and not _others(agents, agent_id, gone):
             return Stays("agent_only_of_person", user.display_name)
     for device in _devices(session):
-        agents = _device_agents(device)
+        agents, theirs = device_agents(device), people.get(device.user_id or "")
+        if agents is not None and theirs is not None:  # al personal le valen los que además tiene su persona
+            agents = [a for a in agents if a in theirs]
         if agents is not None and agent_id in agents and not _others(agents, agent_id, gone):
             return Stays("agent_only_of_device", device.name)
     return None
@@ -140,7 +144,7 @@ def why_it_stays(session: Session, agent_id: str, openclaw_default: str | None) 
 
 def move_off(session: Session, agent_id: str) -> None:
     """A quien atendía pasa a atenderlo otro de los que ya tiene; las listas no cambian, por si vuelve."""
-    gone = _leaving(session) | {agent_id}
+    gone = leaving(session) | {agent_id}
     for m in session.exec(select(MembershipRecord)).all():
         if (m.agent or "").lower() == agent_id:
             left = _others(agents_of(m), agent_id, gone)
@@ -149,7 +153,7 @@ def move_off(session: Session, agent_id: str) -> None:
             session.add(m)
     for device in _devices(session):
         if (device.default_agent or "").lower() == agent_id:
-            device.default_agent = next(iter(_others(_device_agents(device), agent_id, gone) or ()), None)
+            device.default_agent = next(iter(_others(device_agents(device), agent_id, gone) or ()), None)
             session.add(device)
 
 
@@ -157,16 +161,20 @@ async def stop_turns(
     hub: ChannelHub, approvals: Approvals, whole: Callable[[Conversation], bool], devices: frozenset[str] = frozenset(),
 ) -> None:
     """Para lo que está en marcha: todo lo de los chats `whole` (también lo que espera en la cola y sus
-    aprobaciones) y, en los demás, el turno que pidió uno de `devices`."""
-    for channel in hub.channels():
+    aprobaciones) y, en los demás, lo que pidió uno de `devices`."""
+    for channel in list(hub.channels()):
         if whole(channel.conversation):
             approvals.close_conversation(channel.conversation)
             await channel.cancel("cancelled")
             for _ in range(_MAX_QUEUED):
                 if not await channel.cancel_head("cancelled"):
                     break
-        elif (turn := channel.current_turn) is not None and turn.by_client_id in devices:
-            await channel.cancel("cancelled", expected=turn)
+        else:
+            for message in channel.pending_messages():
+                if message.by_client_id in devices:
+                    await channel.withdraw(message.id)
+            if (turn := channel.current_turn) is not None and turn.by_client_id in devices:
+                await channel.cancel("cancelled", expected=turn)
 
 
 # -- el borrado, pasado el plazo -------------------------------------------------------
@@ -197,10 +205,23 @@ class Departures:
 
     async def sweep(self) -> None:
         for row in await asyncio.to_thread(_due_agents):
-            if await self._setup().erase(row):
-                await self._forget_agent(row)
+            await self._each(self._purge_agent(row))
         for user_id in await asyncio.to_thread(_due_people):
-            await self._purge_person(user_id)
+            await self._each(self._purge_person(user_id))
+
+    async def _each(self, purge: Coroutine[Any, Any, None]) -> None:
+        try:
+            await purge
+        except Exception as e:  # noqa: BLE001 — frontera: uno que falla no impide borrar a los demás
+            logger.error("bajas: un borrado falló (%s)", describe_error(e))
+
+    async def _purge_agent(self, row: PersonalAgentRecord) -> None:
+        if row.reason == WORKSPACE_CHANGED:
+            # Con otro agente en su sitio, en OpenClaw no se toca nada: solo se va lo de Fogar.
+            logger.warning("agente %s: hay otro en su sitio; su carpeta se queda en el servidor", row.agent_id)
+        elif not await self._setup().erase(row):
+            return
+        await self._forget_agent(row)
 
     async def _forget_agent(self, row: PersonalAgentRecord) -> None:
         if not only_a_name(row):  # si no, esos chats son del agente de otro que ya tenía ese nombre
@@ -212,17 +233,12 @@ class Departures:
         logger.info("agente %s borrado", row.agent_id)
 
     async def _purge_person(self, user_id: str) -> None:
-        own = await asyncio.to_thread(_own_leaving, user_id)
-        if any(r.reason != WORKSPACE_CHANGED for r in own):
+        if await asyncio.to_thread(_has_agent, user_id):
             return  # su agente, antes
-        # Con otro agente en su sitio no se toca nada de OpenClaw: solo se van las filas.
-        skip = {r.agent_id for r in own}
 
         async def recorded() -> None: ...
 
         for c in await asyncio.to_thread(_conversations, ConversationRecord.owner_user_id == user_id):
-            if c.agent.lower() in skip:
-                continue
             failure = await self._deletion.delete(c, recorded)
             if failure is not None:
                 logger.warning("persona de baja id=%s: aún sin borrar (%s)", user_id, failure)
@@ -244,11 +260,9 @@ def _due_people() -> list[str]:
         return list(session.exec(select(UserRecord.id).where(col(UserRecord.purge_at) <= now())).all())
 
 
-def _own_leaving(user_id: str) -> list[PersonalAgentRecord]:
+def _has_agent(user_id: str) -> bool:
     with Session(get_engine()) as session:
-        rows = session.exec(select(PersonalAgentRecord).where(PersonalAgentRecord.user_id == user_id)).all()
-        session.expunge_all()
-        return list(rows)
+        return session.exec(select(PersonalAgentRecord).where(PersonalAgentRecord.user_id == user_id)).first() is not None
 
 
 def _conversations(where: object) -> list[Conversation]:
@@ -274,7 +288,7 @@ def _burn(agent_id: str) -> None:
                 m.agent = None
             session.add(m)
         for device in session.exec(select(ClientRecord)).all():
-            agents = _device_agents(device)
+            agents = device_agents(device)
             if agents is not None and agent_id in agents:
                 device.allowed_agents = json.dumps([a for a in agents if a != agent_id])
             if (device.default_agent or "").lower() == agent_id:

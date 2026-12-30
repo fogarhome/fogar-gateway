@@ -73,9 +73,11 @@ from fogar_gateway.services.openclaw.client import OrchestratorRequestError
 from fogar_gateway.services.openclaw.execution import execution
 from fogar_gateway.services.openclaw.failures import ORCHESTRATOR_ERROR
 from fogar_gateway.services.personal_agents import (
+    ERASING,
     PENDING,
     PURGED,
     READY,
+    REMOVED,
     AgentTaken,
     common_ids,
     foreign_and_waiting,
@@ -314,7 +316,7 @@ async def retry_agent(
     setup = request.app.state.agent_setup
     row, seen = await asyncio.to_thread(partial(_for_change, agent_id, actor, decision, leaving=True))
     await audit_required(actor, decision, resource_type="agent", resource_id=row.agent_id, outcome=row.reason)
-    if row.state != PENDING:
+    if row.state != PENDING or row.reason in (REMOVED, ERASING):
         return _state(row)
     setup.close(row.agent_id)
     view = await asyncio.to_thread(_save, row, {"reason": None}, seen)
