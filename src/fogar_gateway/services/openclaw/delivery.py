@@ -135,7 +135,9 @@ def is_message_tool(name: object) -> bool:
 def shown_args(name: object, args: Any) -> Any:
     """The arguments of a tool call as a client may see them: those of `message` without the paths of what it
     sends. Any other tool shows its own, paths included."""
-    return _shown(args) if is_message_tool(name) else args
+    if not is_message_tool(name):
+        return args
+    return _shown(args) if isinstance(args, dict) else None  # a text is JSON that could not be read
 
 
 def _shown(value: Any) -> Any:

@@ -24,7 +24,7 @@ import logging
 import re
 import time
 import unicodedata
-from collections.abc import Awaitable, Callable, Coroutine, Iterator
+from collections.abc import Awaitable, Callable, Collection, Coroutine, Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, Protocol
@@ -44,8 +44,9 @@ from fogar_gateway.db.models import (
     NoticeRecord,
     PersonalAgentRecord,
 )
-from fogar_gateway.services.attachments import stored_attachments
+from fogar_gateway.services.attachments import Runs, stored_attachments
 from fogar_gateway.services.openclaw.chat_text import extract_message_text
+from fogar_gateway.services.openclaw.delivery import reply_text, shown_args, shown_result
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.schedule import load_zone
 from fogar_gateway.services.teardown import Teardown
@@ -864,7 +865,7 @@ def _apply_result(by_call: dict[str, dict], block: dict) -> None:
         return
     if block.get("isError") is True or block.get("is_error") is True:
         step["state"] = "failed"
-    step["output"] = step_output(_result_text(block.get("content")))
+    step["output"] = step_output(shown_result(step["name"], _result_text(block.get("content"))))
 
 
 def _u16(text: str) -> int:
@@ -894,10 +895,11 @@ def _result_text(content: object) -> str | None:
     return "\n".join(t for t in texts if t) or None
 
 
-def history_messages(raw: object) -> list[dict]:
+def history_messages(raw: object, going: Collection[str] = ()) -> list[dict]:
     """The messages of `chat.history` normalised to `{id, role, text, timestamp}`: only `user` and
-    `assistant` with text, or a `user` one with `attachments` (no notices or empty rows), oldest first.
-    `id` is OpenClaw's (`__openclaw.id`, the same as its `session.message`; 5.0).
+    `assistant` with text or `attachments` (no notices or empty rows), oldest first.
+    `id` is OpenClaw's (`__openclaw.id`, the same as its `session.message`; 5.0). `going`: the runs that are
+    not over (a file one of them hands over is on its way).
 
     Each assistant reply also carries `steps`: the tools used since the previous message (assistant
     `toolCall` parts, spelled `toolcall` by the `claude-cli` runtime; the result is a `toolResult`
@@ -909,6 +911,7 @@ def history_messages(raw: object) -> list[dict]:
     out: list[dict] = []
     steps: list[dict] = []  # los de filas sin texto, que esperan a su respuesta con texto
     by_call: dict[str, dict] = {}
+    runs = Runs(raw, going)
     for message in raw if isinstance(raw, list) else []:
         if not isinstance(message, dict) or message.get("display") is False:
             continue
@@ -922,23 +925,21 @@ def history_messages(raw: object) -> list[dict]:
             continue
         if role not in ("user", "assistant"):
             continue
-        full = extract_message_text(message)
+        full = reply_text(message)[0] if role == "assistant" else extract_message_text(message)
         text = full.strip()
         row: list[dict] = []
         if role == "assistant":
             lead = len(full) - len(full.lstrip())
-            before = ""  # el texto de la fila antes de cada herramienta
-            content = message.get("content")
-            for part in content if isinstance(content, list) else []:
+            parts = content if isinstance(content := message.get("content"), list) else []
+            for n, part in enumerate(parts):
                 if not isinstance(part, dict):
                     continue
                 kind = _part_type(part)
-                if kind == "text" and isinstance(part.get("text"), str):
-                    before += part["text"]
-                elif kind in _TOOL_RESULT_TYPES:
+                if kind in _TOOL_RESULT_TYPES:
                     _apply_result(by_call, part)
                 elif kind in _TOOL_CALL_TYPES and len(steps) + len(row) < MAX_STEPS:
-                    args = _call_args(part)
+                    args = shown_args(part.get("name"), _call_args(part))
+                    before = reply_text({"content": parts[:n]})[0]  # el texto de la fila antes de ella
                     step = {
                         "name": safe_tool_name(part.get("name")), "state": "done",
                         "detail": step_detail(args), "input": step_input(args), "output": None,
@@ -947,7 +948,7 @@ def history_messages(raw: object) -> list[dict]:
                     row.append(step)
                     if (call_id := _tool_id(part)) is not None:
                         by_call[call_id] = step
-        files = stored_attachments(message)  # only a `user` row has them
+        files = stored_attachments(message, runs)
         if not text and not files:
             for step in row:
                 step["at"] = 0
@@ -964,7 +965,7 @@ def history_messages(raw: object) -> list[dict]:
             for step in steps:
                 step["at"] = 0
             item["steps"], steps = steps + row, []
-        elif files:
+        if files:
             item["attachments"] = files
         out.append(item)
     return out

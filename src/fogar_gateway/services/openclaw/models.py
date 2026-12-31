@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from typing import Any, Literal, Optional
 
+from fogar_gateway.services.openclaw.delivery import shown_args, shown_result
 from fogar_gateway.services.openclaw.device import clean_scopes
 
 ADMIN_SCOPE = "operator.admin"
@@ -189,8 +190,8 @@ class ToolCallEvent:
                 name=name,
                 tool_call_id=tool_call_id,
                 result=(
-                    _flatten_tool_result_content(result.get("content"))
-                    if isinstance(result, dict) else result if isinstance(result, str) else None
+                    shown_result(name, _flatten_tool_result_content(result.get("content")))
+                    if isinstance(result, dict) else shown_result(name, result) if isinstance(result, str) else None
                 ),
                 is_error=data.get("isError"),
             )
@@ -199,5 +200,5 @@ class ToolCallEvent:
             phase="start",
             name=name,
             tool_call_id=tool_call_id,
-            args=data.get("args"),
+            args=shown_args(name, data.get("args")),
         )

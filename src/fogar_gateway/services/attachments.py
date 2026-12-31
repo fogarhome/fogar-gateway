@@ -1,17 +1,20 @@
-"""Files a client sends with a message, and how they read back from OpenClaw's history.
+"""Files a client sends with a message, those of a reply, and how both read back from OpenClaw's history.
 
 The gateway keeps no file: the base64 goes on to `chat.send` and OpenClaw stores it. Here: what is
 accepted (by content, never by what the client says it is), the limits, and the public shape
-`{index, name, mime, size, width?, height?}`. A file's name and bytes never go to a log or an error."""
+`{index, name, mime, size, width?, height?, error?}`. A file's name and bytes never go to a log or an error."""
 
 import base64
 import binascii
 import os.path
 import re
+import time
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Any
 
 from fogar_gateway.models.admin_schemas import AttachmentIn
+from fogar_gateway.services.openclaw.delivery import base_name, reply_text
 from fogar_gateway.services.text import clean_display
 
 # Published as they are in `/auth/me` (`attachment_limits`); each key is also the `limit` of its 413.
@@ -56,7 +59,7 @@ class Attachment:
         }
 
 
-def clean_name(value: object) -> str:
+def clean_name(value: object, fallback: str = "file") -> str:
     """A file name safe to show and to pass on: no folders, controls, bidi or markup characters,
     at most `_NAME_MAX` characters with its extension kept."""
     text = value if isinstance(value, str) else ""
@@ -64,7 +67,7 @@ def clean_name(value: object) -> str:
     root, extension = os.path.splitext(name)
     if len(extension) > 10:
         root, extension = name, ""
-    return root[: _NAME_MAX - len(extension)] + extension or "file"
+    return root[: _NAME_MAX - len(extension)] + extension or fallback
 
 
 def accept(files: list[AttachmentIn]) -> list[Attachment]:
@@ -188,50 +191,149 @@ def _webp_size(data: bytes) -> tuple[int, int]:
 # -- reading back (`chat.history`) -------------------------------------------------------
 
 
-def _stored(message: object) -> list[tuple[dict[str, Any], str]]:
+# Why a file of a reply cannot be seen: stable codes, in its `error` and as the route's `detail`.
+TOO_LARGE = "attachment_too_large"
+NOT_ALLOWED = "attachment_not_allowed"
+PENDING = "attachment_pending"
+_NO_NAME = "archivo"
+NOT_DELIVERED = "attachment_not_delivered"
+_REFUSED = {
+    "unsupported-format": NOT_ALLOWED, "invalid-reference": NOT_ALLOWED, "file-too-large": TOO_LARGE,
+}  # OpenClaw's codes; any other did not arrive
+# After its run ends OpenClaw still saves its files: half a second, some seconds with the machine busy.
+# shortcut: OpenClaw's clock against the gateway's; with minutes between them the answer comes early or late.
+_SAVING_MS = 10_000
+
+
+def _stored(message: object, runs: "Runs | None" = None) -> list[tuple[dict[str, Any], str]]:
     """The files of a history row as `(public shape, OpenClaw's source)`. `index` is the place in
-    OpenClaw's own list, which keeps the order they were sent in."""
-    meta = message.get("__openclaw") if isinstance(message, dict) else None
+    OpenClaw's own list, which for a person's message keeps the order they were sent in."""
+    if not isinstance(message, dict):
+        return []
+    if message.get("role") == "assistant":
+        return _of_reply(message, runs or Runs(None))
+    meta = message.get("__openclaw")
     media = meta.get("media") if isinstance(meta, dict) else None
-    if not isinstance(message, dict) or message.get("role") != "user" or not isinstance(media, list):
+    if message.get("role") != "user" or not isinstance(media, list):
         return []
     out = []
     for index, item in enumerate(media):
         source = item.get("url") if isinstance(item, dict) else None
         if not isinstance(source, str) or not source.startswith(_INBOUND):
             continue
-        mime, size = item.get("contentType"), item.get("sizeBytes")
-        shape: dict[str, Any] = {
-            "index": index,
-            "name": clean_name(item.get("fileName")),
-            # Another client of OpenClaw may have sent an SVG or a page: never named as such, since
-            # the panel's own origin serves it.
-            "mime": mime if mime in _SERVED_TYPES else "application/octet-stream",
-            "size": size if _natural(size) else 0,
-        }
-        if _natural(item.get("width")) and _natural(item.get("height")):
-            shape |= {"width": item["width"], "height": item["height"]}
-        out.append((shape, source))
+        out.append((_shape(index, item.get("fileName"), item.get("contentType"), item), source))
     return out
+
+
+def _shape(index: int, name: object, mime: object, sizes: dict, fallback: str = "file") -> dict[str, Any]:
+    size, width, height = (sizes.get(k) for k in ("sizeBytes", "width", "height"))
+    shape: dict[str, Any] = {
+        "index": index,
+        "name": clean_name(name, fallback),
+        # It may be an SVG or a page: never named as such, since the panel's own origin serves it.
+        "mime": mime if isinstance(mime, str) and mime in _SERVED_TYPES else "application/octet-stream",
+        "size": size if _natural(size) else 0,
+    }
+    if _natural(width) and _natural(height):
+        shape |= {"width": width, "height": height}
+    return shape
+
+
+def _of_reply(message: dict, runs: "Runs") -> list[tuple[dict[str, Any], str]]:
+    """What OpenClaw saved of a reply (the source is its `artifactId`) and, behind, what its text still
+    hands over: on its way or never delivered (`Runs.missing`)."""
+    out: list[tuple[dict[str, Any], str]] = []
+    content = message.get("content")
+    for block in content if isinstance(content, list) else []:
+        kind = block.get("type") if isinstance(block, dict) else None
+        if kind in ("attachment", "attachment_error"):
+            block = block.get("attachment")
+        elif kind not in ("image", "audio"):
+            continue
+        if not isinstance(block, dict):
+            continue
+        source = block.get("artifactId")
+        if kind == "attachment_error":
+            code = block.get("code")
+            # An address it refuses has no name, only an English sentence.
+            name = None if code == "invalid-reference" else block.get("label")
+            shape = _shape(len(out), name, block.get("mimeType"), {}, _NO_NAME)
+            out.append((shape | {"error": _REFUSED.get(str(code), NOT_DELIVERED)}, ""))
+        elif isinstance(source, str) and source:  # without one it is not a file OpenClaw hands out
+            name = block.get("alt" if kind == "image" else "fileName" if kind == "audio" else "label")
+            shape = _shape(len(out), name, block.get("mimeType"), block, _NO_NAME)
+            if shape["size"] > LIMITS["total_bytes"]:
+                shape["error"] = TOO_LARGE
+            out.append((shape, source))
+    if (code := runs.missing(message)) is not None:
+        for source in dict.fromkeys(reply_text(message)[1]):
+            index = None if code == PENDING else len(out)
+            out.append((undelivered(source, code) | {"index": index}, ""))
+    return out
+
+
+def undelivered(source: str, code: str = PENDING) -> dict[str, Any]:
+    """A file the agent handed over and OpenClaw has not saved: its name, never its path."""
+    return {
+        "index": None, "name": clean_name(base_name(source), _NO_NAME), "mime": "application/octet-stream",
+        "size": 0, "error": code,
+    }
+
+
+class Runs:
+    """What a history says of its runs, to tell a file on its way from one that never arrived. `going`: the
+    runs the gateway knows are not over."""
+
+    def __init__(self, rows: object, going: Collection[str] = (), now_ms: float | None = None) -> None:
+        self._going = going
+        self._now = time.time() * 1000 if now_ms is None else now_ms
+        self._saved: dict[object, float] = {}
+        self._stopped: set[object] = set()
+        for row in rows if isinstance(rows, list) else []:
+            meta = row.get("__openclaw") if isinstance(row, dict) else None
+            if not isinstance(meta, dict) or not isinstance(run_id := meta.get("runId"), str):
+                continue
+            if row.get("openclawAbort"):
+                self._stopped.add(run_id)
+            saved = meta.get("recordTimestampMs")
+            if isinstance(saved, (int, float)):
+                self._saved[run_id] = max(saved, self._saved.get(run_id, 0))
+
+    def missing(self, message: dict) -> str | None:
+        """Why what its text still hands over is not there; None if its turn was stopped: nothing to say."""
+        meta = message.get("__openclaw")
+        run_id = meta.get("runId") if isinstance(meta, dict) else None
+        if message.get("openclawAbort") or run_id in self._stopped:
+            return None
+        if run_id in self._going or self._now - self._saved.get(run_id, 0) < _SAVING_MS:
+            return PENDING
+        return NOT_DELIVERED
 
 
 def _natural(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
-def stored_attachments(message: object) -> list[dict[str, Any]]:
-    return [shape for shape, _ in _stored(message)]
+def stored_attachments(message: object, runs: Runs | None = None) -> list[dict[str, Any]]:
+    return [shape for shape, _ in _stored(message, runs)]
 
 
-def find_stored(history: dict, message_id: str, index: int) -> tuple[dict[str, Any], str, str] | None:
-    """`(public shape, source, OpenClaw's message id)` of file `index` of a user message still in
-    `history` (said, or waiting in `pendingInputs`). `message_id`: its history id or its send's
-    (`idempotencyKey` `"<runId>:user"`)."""
+def is_reply_source(source: str) -> bool:
+    return not source.startswith(_INBOUND)
+
+
+def find_stored(
+    history: dict, message_id: str, index: int, going: Collection[str] = ()
+) -> tuple[dict[str, Any], str, str] | None:
+    """`(public shape, source, OpenClaw's message id)` of file `index` of a message still in
+    `history` (said, or waiting in `pendingInputs`). `message_id`: its history id or, a person's, its send's
+    (`idempotencyKey` `"<runId>:user"`). A file still on its way has no index: any asks for it."""
     said, pending = history.get("messages"), history.get("pendingInputs")
     items = pending.get("items") if isinstance(pending, dict) else None
     rows = [(row, None) for row in said] if isinstance(said, list) else []
     if isinstance(items, list):
         rows += [(i.get("message"), i.get("runId")) for i in items if isinstance(i, dict)]
+    runs = Runs(said, going)
     for row, run_id in rows:
         meta = row.get("__openclaw") if isinstance(row, dict) else None
         if not isinstance(meta, dict) or row.get("display") is False:
@@ -240,7 +342,7 @@ def find_stored(history: dict, message_id: str, index: int) -> tuple[dict[str, A
             continue
         keys = (row.get("idempotencyKey"), meta.get("idempotencyKey"))
         if message_id in (oc_id, run_id) or f"{message_id}:user" in keys:
-            for shape, source in _stored(row):
-                if shape["index"] == index:
+            for shape, source in _stored(row, runs):
+                if shape["index"] in (index, None):
                     return shape, source, oc_id
     return None
