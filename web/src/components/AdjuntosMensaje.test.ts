@@ -23,9 +23,9 @@ describe('AdjuntosMensaje', () => {
   })
 
   it.each([
-    [{ index: null, size: 0, error: 'attachment_pending' }, 'está llegando'],
+    [{ index: null, size: 0, error: 'attachment_pending' }, 'todavía no ha llegado'],
     [{ error: 'attachment_not_delivered' }, 'no ha llegado'],
-    [{ error: 'attachment_too_large' }, 'pesa demasiado'],
+    [{ error: 'attachment_too_large' }, 'hasta 6 MB'],
     [{ error: 'attachment_not_allowed' }, 'no permite'],
     [{ error: 'uno_nuevo' }, 'no ha llegado'],
   ])('uno que no se puede ver dice qué le pasa y no se pide: %o', async (archivo, frase) => {

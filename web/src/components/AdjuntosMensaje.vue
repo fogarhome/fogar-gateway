@@ -16,8 +16,8 @@ type Guardado = Attachment & { index: number }
 const guardado = (a: Attachment): a is Guardado => a.index !== null && !a.error
 const NO_LLEGO = 'El archivo no ha llegado. Pídeselo otra vez.'
 const PEGAS: Record<string, string> = {
-  attachment_pending: 'El archivo está llegando. Vuelve a abrir la conversación en unos segundos.',
-  attachment_too_large: 'Este archivo pesa demasiado para verlo aquí. Pídele a Fogar uno más pequeño.',
+  attachment_pending: 'El archivo todavía no ha llegado. Vuelve a abrir la conversación en unos segundos.',
+  attachment_too_large: 'Solo se abren archivos de hasta 6 MB. Si lo hizo Fogar, pídele uno más pequeño.',
   attachment_not_allowed: 'OpenClaw no permite este archivo. Puedes probar a pedírselo a Fogar en otro formato.',
 }
 const esImagen = (a: Guardado) => ['image/jpeg', 'image/png', 'image/webp'].includes(a.mime)
