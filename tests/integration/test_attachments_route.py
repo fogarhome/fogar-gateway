@@ -431,7 +431,7 @@ def test_a_title_or_a_preview_never_brings_what_the_agent_wrote(client, mock_orc
     conv = _conversation(client)
     key = client.portal.call(client.app.state.conversations.get, conv["id"]).session_key
     mock_orchestrator.request = AsyncMock(return_value={"sessions": [
-        {"key": key, "derivedTitle": "Hazme el informe", "lastMessagePreview": "MEDIA:/srv/a.pdf", "updatedAt": 1}]})
+        {"key": key, "derivedTitle": "MEDIA:/srv/a.pdf", "displayName": "Hazme el informe", "lastMessagePreview": "MEDIA:/srv/a.pdf", "updatedAt": 1}]})
     client.app.state.conversation_titles.forget()
     r = client.get("/conversations", headers=BEARER)
     assert "Hazme el informe" in r.text and "/srv" not in r.text and "MEDIA" not in r.text

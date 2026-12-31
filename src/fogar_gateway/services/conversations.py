@@ -46,7 +46,12 @@ from fogar_gateway.db.models import (
 )
 from fogar_gateway.services.attachments import Runs, stored_attachments
 from fogar_gateway.services.openclaw.chat_text import extract_message_text
-from fogar_gateway.services.openclaw.delivery import reply_text, shown_args, shown_result
+from fogar_gateway.services.openclaw.delivery import (
+    reply_text,
+    shown_args,
+    shown_result,
+    split_delivery,
+)
 from fogar_gateway.services.reconnection import describe_error
 from fogar_gateway.services.schedule import load_zone
 from fogar_gateway.services.teardown import Teardown
@@ -689,8 +694,8 @@ def session_title(row: dict) -> str | None:
     stores (#451)."""
     for field in ("derivedTitle", "displayName", "label", "autoLabel"):
         value = row.get(field)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
+        if isinstance(value, str) and (title := split_delivery(value)[0].strip()):  # a model may have written it
+            return title
     return None
 
 
@@ -825,7 +830,7 @@ class ConversationTitler:
             logger.info(f"Model title not available ({describe_error(e)})")
             return None
         title = payload.get("title") if isinstance(payload, dict) else None
-        return _clip_title(title) if isinstance(title, str) else None
+        return _clip_title(split_delivery(title)[0]) if isinstance(title, str) else None
 
 
 def session_group(row: dict) -> str | None:
