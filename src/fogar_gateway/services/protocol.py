@@ -38,3 +38,8 @@ class OrchestratorProtocol(Protocol):
         """A file of a message of that session; None if OpenClaw no longer has it. Raises
         `OrchestratorRequestError` with a stable code."""
         ...
+
+    async def artifact(self, artifact_id: str, session_key: str) -> bytes:
+        """A file of a reply of that session. Raises `OrchestratorRequestError` with a stable code, also
+        one of `attachment_*`."""
+        ...

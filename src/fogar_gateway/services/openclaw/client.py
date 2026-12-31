@@ -7,6 +7,7 @@ import time
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 import httpx
 import websockets
@@ -16,7 +17,7 @@ from websockets.exceptions import ConnectionClosed
 from fogar_gateway.core.config import settings
 from fogar_gateway.core.logging import fingerprint_key, pin_websockets_logging
 from fogar_gateway.core.session_key import AGENT_ID_PATTERN
-from fogar_gateway.services.attachments import LIMITS, Attachment
+from fogar_gateway.services.attachments import LIMITS, NOT_ALLOWED, TOO_LARGE, Attachment
 from fogar_gateway.services.openclaw import frames
 from fogar_gateway.services.openclaw.closed_agents import valid_patch
 from fogar_gateway.services.openclaw.device import (
@@ -71,13 +72,21 @@ ORCHESTRATOR_DEVICE_IDENTITY_REQUIRED_ERROR = "orchestrator_device_identity_requ
 # salen `config.patch`, solo con uno de los cambios de `closed_agents` (`AGENT_METHODS`), y los borrados
 # (`DELETE_METHODS`).
 # `config.get` llega con los secretos tapados; aun así, su contenido no va a logs ni a clientes.
-READ_METHODS = frozenset({"sessions.list", "chat.history", "config.get", "agents.list"})
+READ_METHODS = frozenset({
+    "sessions.list", "chat.history", "config.get", "agents.list", "artifacts.download",
+})
 # Una lectura más lenta deja una línea en el log: de ella depende lo que tarda un chat en abrirse.
 SLOW_READ_S = 0.5
-# A file of a message (`media`): the most a client can send, and the time to read it whole.
-# shortcut: a larger one, sent by another client of OpenClaw, is a 502; stream it if anyone needs it.
+# A file of a message (`media`, `artifact`): the most a client can send, and the time to read it whole.
+# shortcut: a larger one is `attachment_too_large`; stream it if anyone needs it.
 MEDIA_MAX_BYTES = LIMITS["total_bytes"]
 _MEDIA_TIMEOUT_S = 20.0
+# Why OpenClaw does not hand out a file of a reply, by the `reason` of its refusal; `unspecified` with an
+# `INVALID_REQUEST` is an OpenClaw without the method.
+_ARTIFACT_REFUSALS = {
+    "artifact_not_found": "attachment_deleted", "artifact_file_expired": "attachment_expired",
+    "artifact_download_unsupported": NOT_ALLOWED, "MISSING_SCOPE": NOT_ALLOWED,
+}
 # Los métodos del plugin «Fogar» de OpenClaw (#480): el enlace de las herramientas de los
 # aparatos (`services/tools/plugin_link.py`). Los registra el plugin, no OpenClaw.
 PLUGIN_METHODS = frozenset({"fogar.hello", "fogar.catalog", "fogar.nextCall", "fogar.result"})
@@ -129,7 +138,8 @@ class OrchestratorRequestError(RuntimeError):
     `code` de OpenClaw saneado (`_safe_error_code`: un identificador o `unspecified`), nunca
     su mensaje. `timed_out` dice que no hubo respuesta a tiempo con la conexión viva (el
     código sigue siendo `orchestrator_unavailable`): no es una caída. `sent` False: seguro que no
-    llegó a salir. `reason`: el `details.reason` del rechazo, saneado como `upstream_code`."""
+    llegó a salir. `reason`: el `details.reason` del rechazo (de un archivo, su `type`
+    o su `code`), saneado como `upstream_code`. Un archivo (`media`, `artifact`) puede dar además un código `attachment_*`."""
 
     def __init__(
         self, code: str, upstream_code: str | None = None, *, timed_out: bool = False,
@@ -896,6 +906,8 @@ class OpenClawClient:
             code = _safe_error_code(error)
             details = error.get("details") if isinstance(error, dict) else None
             reason = details.get("reason") if isinstance(details, dict) else None
+            if method == "artifacts.download" and isinstance(details, dict):
+                reason = details.get("type") or details.get("code")
             logger.warning("OpenClaw rejected %s (code=%s)", method, code)
             raise OrchestratorRequestError(
                 ORCHESTRATOR_ERROR, upstream_code=code, reason=_safe_error_code({"code": reason})
@@ -911,19 +923,60 @@ class OpenClawClient:
         Raises:
             OrchestratorRequestError: a stable code; never the source (it carries the file's name).
         """
-        base = self._uri.replace("ws", "http", 1)  # ws:// → http://, wss:// → https://
+        return await self._read_file(
+            f"{self._http_base()}/__openclaw__/assistant-media",
+            params={"source": source, "sessionKey": session_key, "messageId": message_id},
+            headers={"Authorization": f"Bearer {self._token}"},
+        )
+
+    async def artifact(self, artifact_id: str, session_key: str) -> bytes:
+        """A file of a reply, by the `artifactId` of its block in OpenClaw's own history. OpenClaw answers
+        with an address of its own that carries a short-lived permission: only that origin is asked, with
+        no redirects and without the gateway's token, and the address goes nowhere else.
+
+        Raises:
+            OrchestratorRequestError: a stable code, also `attachment_deleted`, `attachment_expired`,
+                `attachment_not_allowed` and `attachment_too_large`; never the address.
+        """
+        try:
+            answer = await self.request(
+                "artifacts.download", {"sessionKey": session_key, "artifactId": artifact_id}
+            )
+        except OrchestratorRequestError as e:
+            code = _ARTIFACT_REFUSALS.get(e.reason or "")
+            if e.reason == "unspecified" and e.upstream_code == "INVALID_REQUEST":
+                code = NOT_ALLOWED
+            if code is None:
+                raise
+            raise OrchestratorRequestError(code) from None
+        path = answer.get("url")
+        base = httpx.URL(self._http_base())
+        try:
+            url = base.join(path) if isinstance(path, str) and path.startswith("/") else None
+        except httpx.InvalidURL:
+            url = None
+        if url is None or (url.scheme, url.host, url.port) != (base.scheme, base.host, base.port):
+            logger.warning("OpenClaw gave an address for a file that is not its own")
+            raise OrchestratorRequestError(NOT_ALLOWED)
+        data = await self._read_file(url)
+        if data is None:
+            raise OrchestratorRequestError("attachment_deleted")
+        return data
+
+    def _http_base(self) -> str:
+        return self._uri.replace("ws", "http", 1)  # ws:// → http://, wss:// → https://
+
+    async def _read_file(self, url: httpx.URL | str, **request: Any) -> bytes | None:
+        """Whole, counting as it comes and never over MEDIA_MAX_BYTES; None if it is gone."""
         try:
             async with (
                 asyncio.timeout(_MEDIA_TIMEOUT_S),
                 httpx.AsyncClient(
                     trust_env=False,
+                    headers={"Accept-Encoding": "identity"},  # what is counted is what is kept
                     verify=self._ssl_context or False,  # without TLS there is nothing to verify
                 ) as http,
-                http.stream(
-                    "GET", f"{base}/__openclaw__/assistant-media",
-                    params={"source": source, "sessionKey": session_key, "messageId": message_id},
-                    headers={"Authorization": f"Bearer {self._token}"},
-                ) as response,
+                http.stream("GET", url, **request) as response,
             ):
                 if response.status_code in (404, 410):
                     return None
@@ -936,7 +989,7 @@ class OpenClawClient:
                     body += chunk
                     if len(body) > MEDIA_MAX_BYTES:
                         logger.warning("OpenClaw file over %d bytes", MEDIA_MAX_BYTES)
-                        raise OrchestratorRequestError(ORCHESTRATOR_ERROR)
+                        raise OrchestratorRequestError(TOO_LARGE)
                 return bytes(body)
         except (TimeoutError, httpx.HTTPError, OSError) as e:
             logger.warning("OpenClaw file not read (%s)", type(e).__name__)

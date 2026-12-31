@@ -101,10 +101,16 @@ from fogar_gateway.models.schemas import ClientConfig
 from fogar_gateway.services import events as ev
 from fogar_gateway.services.attachments import (
     IMAGE_TYPES,
+    NOT_ALLOWED,
+    NOT_DELIVERED,
+    PENDING,
+    TOO_LARGE,
     Attachment,
     AttachmentError,
     accept,
     find_stored,
+    is_reply_source,
+    served_type,
 )
 from fogar_gateway.services.audit import audit_required
 from fogar_gateway.services.authz import ACTIONS, Action, Actor, Decision, Resource
@@ -204,9 +210,17 @@ async def list_conversations(
 # ---------------------------------------------------------------------------
 
 
+# Por qué no se puede ver un archivo de un mensaje (docs/client-protocol.md §16).
+_FILE_FAILURES = {
+    TOO_LARGE: 413, NOT_ALLOWED: 422, PENDING: 409, NOT_DELIVERED: 404,
+    "attachment_deleted": 410, "attachment_expired": 410,
+}
+
+
 def _orchestrator_failure(e: OrchestratorRequestError) -> HTTPException:
-    code = str(e)  # estable: orchestrator_unavailable | _disconnected | _error
-    return HTTPException(status_code=502 if code == ORCHESTRATOR_ERROR else 503, detail=code)
+    code = str(e)  # estable: orchestrator_unavailable | _disconnected | _error, o uno de un archivo
+    status_code = _FILE_FAILURES.get(code, 502 if code == ORCHESTRATOR_ERROR else 503)
+    return HTTPException(status_code=status_code, detail=code)
 
 
 async def _openclaw(request: Request, method: str, params: dict) -> dict:
@@ -396,7 +410,14 @@ async def _history(
     payload = await _openclaw(
         request, "chat.history", {"sessionKey": conversation.session_key, "limit": limit}
     )
-    return history_messages(payload.get("messages")), bool(payload.get("hasMore"))
+    going = _going(request, conversation)
+    return history_messages(payload.get("messages"), going), bool(payload.get("hasMore"))
+
+
+def _going(request: Request, conversation: Conversation) -> set[str]:
+    """Los runs de la conversación que aún no han acabado: sus archivos pueden estar en camino."""
+    channel = request.app.state.channel_hub.get(conversation.session_key)
+    return channel.going if channel is not None else set()
 
 
 @router.post(
@@ -811,6 +832,8 @@ async def message_speech(
     )
     if message is None or message["role"] != "assistant":
         raise HTTPException(status_code=404, detail="message_not_found")
+    if not message["text"]:  # solo un archivo
+        raise HTTPException(status_code=422, detail="empty_message")
     return await speech_response(request, caller, message["text"])
 
 
@@ -826,26 +849,34 @@ async def message_attachment(
     principal: Principal = Depends(require_scope(CONVERSATIONS_READ)),
     actor: Actor = Depends(current_actor),
 ) -> Response:
-    """A file of a user message, said or still waiting. OpenClaw hands any file to the gateway's
-    token, so the permission is this route's: only what the history of a conversation the caller
+    """A file of a user message, said or still waiting, or of a reply. OpenClaw hands any file to the
+    gateway's token, so the permission is this route's: only what the history of a conversation the caller
     sees names, never a source of theirs."""
     conversation = await _conversation(request, actor, _READ_ACTION, conversation_id)
     history = await _openclaw(
         request, "chat.history",
         {"sessionKey": conversation.session_key, "limit": _HISTORY_WINDOW},
     )
-    found = find_stored(history, message_id, index)
+    found = find_stored(history, message_id, index, _going(request, conversation))
     if found is None:
         raise HTTPException(status_code=404, detail="attachment_not_found")
     file, source, oc_id = found
+    if (error := file.get("error")) is not None:
+        raise HTTPException(status_code=_FILE_FAILURES[error], detail=error)
+    openclaw = request.app.state.openclaw
+    mime = file["mime"]
     try:
-        data = await request.app.state.openclaw.media(source, conversation.session_key, oc_id)
+        if is_reply_source(source):
+            data = await openclaw.artifact(source, conversation.session_key)
+            mime = served_type(file["name"], data)
+        else:
+            data = await openclaw.media(source, conversation.session_key, oc_id)
     except OrchestratorRequestError as e:
         raise _orchestrator_failure(e) from None
     if data is None:
         raise HTTPException(status_code=404, detail="attachment_not_found")
-    shown = "inline" if file["mime"] in IMAGE_TYPES else "attachment"
-    return Response(data, media_type=file["mime"], headers={
+    shown = "inline" if mime in IMAGE_TYPES else "attachment"
+    return Response(data, media_type=mime, headers={
         "Content-Disposition": f"{shown}; filename*=UTF-8''{quote(file['name'], safe='')}",
         "X-Content-Type-Options": "nosniff",
         "Cache-Control": "private",

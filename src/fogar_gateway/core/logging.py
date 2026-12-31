@@ -98,8 +98,10 @@ def configure_logging(fmt: Literal["text", "json"]) -> None:
     handler = logging.StreamHandler()
     handler.setFormatter(formatter)
     logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
-    # httpx logs every URL at INFO: the one of an attachment carries its file name.
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    # httpx logs every URL at INFO: the one of an attachment carries its file name. httpcore, the headers of
+    # the answer at DEBUG, which carry it too.
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
     if fmt == "json":
         # uvicorn configura sus loggers antes de importar la app: reasigna su formatter.
         for name in _UVICORN_LOGGERS:

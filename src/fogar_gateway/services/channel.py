@@ -956,6 +956,12 @@ class ConversationChannel:
             and not self._abort_on_reconnect
         )
 
+    @property
+    def going(self) -> set[str]:
+        """The runs that are not over for whoever is attached: the open turn's and the unfinished ones."""
+        turn = self.current_turn
+        return set(self._runs) | ({turn.run_id} if turn is not None and turn.run_id is not None else set())
+
     # -- state for the sessions (watchdogs, /system/state) ------------------------------
 
     def user_turn_running(self) -> bool:

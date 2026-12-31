@@ -318,6 +318,16 @@ def stored_attachments(message: object, runs: Runs | None = None) -> list[dict[s
     return [shape for shape, _ in _stored(message, runs)]
 
 
+def served_type(name: str, data: bytes) -> str:
+    """What a file is by its bytes, among those that open: the type OpenClaw says may be a lie, and an image
+    opens inside the page."""
+    if (image := _image_type(data)) is not None:
+        return image
+    if data.startswith(b"%PDF-"):
+        return "application/pdf"
+    return _text_type(name, "", data) or "application/octet-stream"
+
+
 def is_reply_source(source: str) -> bool:
     return not source.startswith(_INBOUND)
 
