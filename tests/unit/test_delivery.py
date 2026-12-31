@@ -138,3 +138,18 @@ def test_what_the_message_tool_just_sent_here():
     assert sent_reply({**result(text="a"), "isError": True}) is None
     for data in ({"phase": "result", "result": "texto"}, {"phase": "result", "result": {"details": {}}}, {"phase": "start"}):
         assert sent_reply(data) is None
+
+
+def test_what_the_message_tool_sent_through_claude_cli():
+    """Its result has no `details`; it comes with its `args`, and the text in the reply."""
+    def result(said="Sent visible reply to the current source conversation via internal-ui.", **args):
+        return {"phase": "result", "name": "mcp__openclaw__message", "isError": False, "args": args,
+                "result": {"content": [{"type": "text", "text": said}]}}
+
+    assert sent_reply(result(action="send", message="Toma.", media=P)) == ("", [P])
+    assert sent_reply(result(attachments=[{"media": P}, {"path": "/b.csv"}, 3])) == ("", [P, "/b.csv"])
+    assert sent_reply(result(message="Solo texto.")) == ("", [])
+    assert sent_reply(result("Sent to telegram.", media=P)) is None
+    assert sent_reply({**result(media=P), "isError": True}) is None
+    assert sent_reply({**result(media=P), "name": "read"}) is None
+    assert sent_reply({**result(media=P), "args": None}) == ("", [])

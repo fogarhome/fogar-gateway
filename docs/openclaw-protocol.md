@@ -2353,6 +2353,9 @@ does not exist goes last (3 of 3), and the same file twice gives one block, wher
   message id, no run id. Until then the history has the raw text, line included. A file named before a long tool
   call also waits for the end of the run: its row was still raw 16 s later.
 - `__openclaw.recordTimestampMs` is when a row was saved; `timestamp` can be seconds earlier.
+- **The `message` tool through `claude-cli`** (`mcp__…__message`): the `result` of its `session.tool` has no `details` (no `sourceReply`),
+  only the text «Sent visible reply to the current source conversation via internal-ui.» and the call's `args`; its text does come
+  after, as a `chat` delta (`replace`) and in the `final`.
 - **The `message` tool with a bad file** (missing, or a type it refuses) sends nothing, not even its text or the good files:
   the tool result is an error that the agent reads, and there is no row and no `attachment_error`.
 - **A run that a background command wakes up does not deliver a `MEDIA:` line** (embedded engine, 2 of 2): the

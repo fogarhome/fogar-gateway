@@ -405,3 +405,18 @@ async def test_a_failed_send_is_no_file():
                delta("r1", "No pude."), final("r1", "No pude."))
     assert subscriber.ends == [("done", {})] and orchestrator.reads == []
     await hub.aclose(1.0)
+
+
+async def test_the_message_tool_through_claude_cli():
+    """Its text comes in the reply, once; its file, in the end."""
+    _, hub, channel, subscriber, dispatcher = setup(rows(row("Aquí va.", PDF, oc_id="m1")))
+    await channel.send_user_message(subscriber, "a")
+    args = {"action": "send", "message": "Aquí va.", "media": "/srv/a/informe.pdf"}
+    sent = [{"type": "text", "text": "Sent visible reply to the current source conversation via internal-ui."}]
+    await feed(dispatcher, channel, lifecycle("r1", "start"), tool("start", args=args),
+               tool("result", args=args, isError=False, result={"content": sent}),
+               delta("r1", "Aquí va."), final("r1", "Aquí va."))
+    await wait_until(lambda: subscriber.ends)
+    assert subscriber.text == "Aquí va."
+    assert subscriber.ends == [("done", {"message_id": "m1", "attachments": [{**SAVED, "message_id": "m1"}]})]
+    await hub.aclose(1.0)

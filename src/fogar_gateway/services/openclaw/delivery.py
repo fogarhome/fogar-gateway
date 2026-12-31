@@ -164,13 +164,31 @@ def shown_result(name: object, result: str | None) -> str | None:
     return re.sub(r"(?<![\w:/])(?:~?/|[A-Za-z]:[\\/])[^\s\"'`]+", lambda m: base_name(m[0]), result)
 
 
+_SENT_HERE = "to the current source conversation"
+_SOURCE_ARGS = ("media", "mediaUrl", "path", "filePath", "fileUrl")
+
+
+def _sources(args: Any) -> list[str]:
+    if not isinstance(args, dict):
+        return []
+    several = args.get("attachments")
+    items = [args, *(a for a in several if isinstance(a, dict))] if isinstance(several, list) else [args]
+    return [v for item in items for k in _SOURCE_ARGS if isinstance(v := item.get(k), str) and v]
+
+
 def sent_reply(data: dict) -> tuple[str, list[str]] | None:
     """`(text, sources)` of what the `message` tool just sent to this very conversation, from its
-    `session.tool` result; None if it is another tool, it failed or it went somewhere else."""
+    `session.tool` result; None if it is another tool, it failed or it went somewhere else. Through
+    `claude-cli` the result says only that it was sent here: the sources are in its `args`, and the text comes
+    by itself in the reply (2026.12.22)."""
     result = data.get("result")
     details = result.get("details") if isinstance(result, dict) else None
     reply = details.get("sourceReply") if isinstance(details, dict) else None
-    if data.get("phase") != "result" or data.get("isError") or not isinstance(reply, dict):
+    if data.get("phase") != "result" or data.get("isError") or not isinstance(result, dict):
+        return None
+    if details is None and is_message_tool(data.get("name")) and _SENT_HERE in str(result.get("content")):
+        return "", _sources(data.get("args"))
+    if not isinstance(reply, dict):
         return None
     several = reply.get("mediaUrls")
     sources = several if isinstance(several, list) and several else [reply.get("mediaUrl")]
