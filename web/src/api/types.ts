@@ -360,6 +360,8 @@ export interface Attachment {
   width?: number
   height?: number
   error?: string
+  /** Solo en `turn_end`: el mensaje que lo lleva (un turno puede dejar archivos en varios). */
+  message_id?: string
 }
 
 /** Un archivo al enviar: `data` es base64 sin prefijo. */

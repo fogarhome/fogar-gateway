@@ -33,6 +33,16 @@ describe('ChatLog', () => {
     expect(log.lines.map((l) => [l.text, l.attachments])).toEqual([['', attachments]])
   })
 
+  it('una respuesta se queda con los archivos de su turn_end', () => {
+    const log = new ChatLog('c1')
+    const attachments = [{ message_id: 'a7', index: 0, name: 'a.pdf', mime: 'application/pdf', size: 9 }]
+    log.apply(start('t-1'))
+    log.apply({ type: 'turn_end', turn_id: 't-1', reason: 'done', attachments })
+    log.apply(start('t-2'))
+    log.apply({ type: 'turn_end', turn_id: 't-2', reason: 'done' })
+    expect(log.lines.map((l) => l.attachments)).toEqual([attachments, undefined])
+  })
+
   it('un mensaje absorbido por el turno abierto (steer) queda entre las dos respuestas', () => {
     const log = new ChatLog('c1')
     log.apply(msg('a', 'delivered'))
