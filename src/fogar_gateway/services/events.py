@@ -366,11 +366,13 @@ class _Adapter:
         self._started.discard(turn.id)
         self._phase.pop(turn.id, None)
         self._tools.pop(turn.id, None)
+        speech = self._speech.pop(turn.id, None)
+        if speech is not None and turn.cancel_reason is not None:
+            reason = turn.cancel_reason  # its reply was whole, but someone cut its voice
         end = {
             "type": "turn_end", "turn_id": turn.id, "conversation": turn.conversation_id,
             "reason": reason, **turn.end_fields(reason),
         }
-        speech = self._speech.pop(turn.id, None)
         if speech is not None and reason == "done":
             # Su audio nunca sale después de su turn_end: el turn_end, detrás del audio.
             speech.on_done = lambda: self._device.publish(end)

@@ -1004,10 +1004,14 @@ class ConversationChannel:
         self._closing = turn
         self._hub.spawn(self._read_files(turn, last=True), "reply_files")
 
-    def _settle(self) -> None:
-        """The turn waiting for its files ends now, with what there is."""
-        if self._closing is not None:
-            self.end_turn(self._closing, "done")
+    def settle(self, cut: EndReason | None = None) -> None:
+        """The turn waiting for its files ends now, with what there is. `cut`: a person stopped it. There is
+        nothing left to abort (its reply is whole: `done`), but whoever was hearing it stops, with that reason."""
+        turn = self._closing
+        if turn is not None:
+            if cut is not None:
+                self._mark_cancel(turn, cut)
+            self.end_turn(turn, "done")
 
     async def _read_files(self, turn: ChannelTurn, *, last: bool) -> None:
         """Reads the turn's files from the history until none is missing, at most FILES_WAIT_S. Not `last`:
@@ -1301,9 +1305,10 @@ class ConversationChannel:
 
     @property
     def nothing_ahead(self) -> bool:
-        """No open turn and no unfinished run of the channel's own: a message sent now is the
-        next thing to start (what a client `cancel` stops, like `cancel_head`)."""
-        return self.current_turn is None and not self._runs
+        """No open turn (one that only waits for its files is over) and no unfinished run of the
+        channel's own: a message sent now is the next thing to start (what a client `cancel` stops,
+        like `cancel_head`)."""
+        return self.current_turn is self._closing and not self._runs
 
     @property
     def exclusive_pending(self) -> bool:
@@ -1349,7 +1354,7 @@ class ConversationChannel:
 
     async def _until_quiet(self) -> None:
         loop = asyncio.get_running_loop()
-        self._settle()
+        self.settle()
         self._wants_quiet = True  # one at a time: under the send lock
         try:
             while not self._closed and not self._quiet():
@@ -1605,6 +1610,7 @@ class ConversationChannel:
     async def _interrupt(self) -> None:
         """«Enviar ahora»: aborta el run activo (solo ese, por su runId) y su turno termina
         `interrupted` para todos; la cola de OpenClaw queda como está."""
+        self.settle("interrupted")
         turn = self.current_turn
         if turn is not None:
             await self.cancel("interrupted", expected=turn)
@@ -1621,8 +1627,8 @@ class ConversationChannel:
         turn = expected if expected is not None else self.current_turn
         if turn is None or turn.ended or turn is not self.current_turn:
             return None
-        if turn is self._closing:  # its reply is whole: nothing to stop
-            self._settle()
+        if turn is self._closing:
+            self.settle(reason)
             return None
         if turn.origin == "push":
             return await self._cut_push(turn, reason)
@@ -1968,7 +1974,7 @@ class ConversationChannel:
             if self._closing is None:
                 self._defer(item)
                 return
-            self._settle()  # another turn starts: it does not wait for the files of the last one
+            self.settle()  # another turn starts: it does not wait for the files of the last one
         if kind == "run" and run_id is not None:
             self._run_frame(run_id, arg[0], arg[1])
         elif kind == "fail" and run_id is not None:
@@ -1984,7 +1990,7 @@ class ConversationChannel:
         elif kind == "files":
             closing = self._closing
             if closing is not None and closing is arg[0] and (arg[1] or not closing.missing_files()):
-                self._settle()
+                self.settle()
         else:
             self._push_item(kind, arg, run_id)
 

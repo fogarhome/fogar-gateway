@@ -801,6 +801,8 @@ async def cancel_turn(
         if current is None or current.id != body.turn_id:
             return {"cancelled": False}
         return {"cancelled": await channel.cancel("cancelled", expected=current) is not None}
+    channel.settle("cancelled")  # solo esperaba sus archivos: lo que se para es lo siguiente
+    current = channel.current_turn
     if current is not None:
         return {"cancelled": await channel.cancel("cancelled", expected=current) is not None}
     return {"cancelled": await channel.cancel_head("cancelled")}
