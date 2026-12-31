@@ -602,7 +602,7 @@ Va solo si OpenClaw ya guardó la respuesta (con texto) al cerrarse el turno: lo
   {"message_id": "a7", "index": null, "name": "informe.pdf", "mime": "application/octet-stream", "size": 0, "error": "attachment_pending"}
   ```
 
-  Enseña «El archivo está llegando…» y **vuelve a pedir el historial a los 12 s**: ahí está ya el archivo o su error definitivo (si aún dijera `attachment_pending`, repite). Sustituye **todos** los archivos de ese `message_id` por los del historial, sin emparejarlos: hasta entonces no hay `index` (OpenClaw puede cambiar el orden y juntar los repetidos), y `mime` y `size` no valen. `name` es el nombre que dio el agente, limpio y sin la ruta (`archivo` si no hay ninguno).
+  Enseña «El archivo todavía no ha llegado» y **vuelve a pedir el historial a los 12 s**: ahí está ya el archivo o su error definitivo (si aún dijera `attachment_pending`, repite). Sustituye **todos** los archivos de ese `message_id` por los del historial, sin emparejarlos: hasta entonces no hay `index` (OpenClaw puede cambiar el orden y juntar los repetidos), y `mime` y `size` no valen. `name` es el nombre que dio el agente, limpio y sin la ruta (`archivo` si no hay ninguno).
 - **`message_id` está siempre, salvo quizá en un `attachment_pending`:** falta si el gateway aún no sabe qué mensaje lo lleva. Enséñalo al final del turno y, al releer, quítalo y pinta lo que traiga el historial.
 - Llega igual a todas las sesiones de la conversación y por `/events`, también en un push, con los mismos `message_id` e `index`. Un aparato que no estaba conectado lo ve en el historial.
 - En un turno `cancelled`, `interrupted`, `error` o `timeout` van solo los que ya se habían entregado. En `closed` y `replaced` no van: el turno puede seguir para los demás.
@@ -1541,9 +1541,9 @@ Solo si `features` trae `reply_attachments`. Los archivos que Fogar crea o encue
 | `404 attachment_not_found` | No hay tal archivo en los últimos 1000 mensajes. **En uno de la persona**, también si OpenClaw ya no lo guarda | «Este archivo ya no está disponible.» | No |
 | `410 attachment_deleted` | De una respuesta: el mensaje sigue, pero OpenClaw ya no tiene el archivo | «Este archivo se ha borrado. Pídele a Fogar que lo haga otra vez.» | No |
 | `410 attachment_expired` | De una respuesta: era temporal y OpenClaw dice que caducó | «Este archivo ha caducado. Pídele a Fogar que lo haga otra vez.» | No |
-| `413 attachment_too_large` | Pasa de 6 MiB, o del tope de OpenClaw. De la persona o de una respuesta | «Este archivo pesa demasiado para verlo aquí. Pídele a Fogar uno más pequeño.» | No |
+| `413 attachment_too_large` | Pasa de 6 MiB, o del tope de OpenClaw. De la persona o de una respuesta | «Solo se abren y se guardan archivos de hasta 6 MB. Si lo tienes en el Mac, ábrelo desde ahí; si lo hizo Fogar, pídele uno más pequeño.» | No |
 | `422 attachment_not_allowed` | De una respuesta: OpenClaw no deja entregar o descargar ese archivo (por su tipo, su origen o su configuración) | «OpenClaw no permite este archivo. Puedes probar a pedírselo a Fogar en otro formato.» | No |
-| `409 attachment_pending` | De una respuesta: OpenClaw aún lo está guardando | «El archivo está llegando…» | Los bytes, no: vuelve a pedir el historial a los 12 s |
+| `409 attachment_pending` | De una respuesta: OpenClaw aún lo está guardando | «El archivo todavía no ha llegado» | Los bytes, no: vuelve a pedir el historial a los 12 s |
 | `404 attachment_not_delivered` | De una respuesta: Fogar quiso entregarlo y no llegó (no existía o falló) | «El archivo no ha llegado. Pídeselo otra vez.» | No |
 | `502 orchestrator_error` | OpenClaw rechazó la petición por otra causa | «No se ha podido abrir el archivo.» | Sí, si la persona lo pide |
 | `503 orchestrator_unavailable`, `orchestrator_disconnected` | OpenClaw no responde | «Fogar no puede traer el archivo ahora.» | Sí, pasados unos segundos |
