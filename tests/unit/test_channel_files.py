@@ -2,6 +2,7 @@
 frames and rows of OpenClaw 2026.12.22 (`openclaw_reply_files.json`), through a real dispatcher and channel."""
 
 import asyncio
+import copy
 import json
 import time
 from pathlib import Path
@@ -35,6 +36,7 @@ LINE = "MEDIA:/srv/a/informe.pdf"
 def quick(monkeypatch):
     monkeypatch.setattr(channel_module, "FILES_WAIT_S", 0.3)
     monkeypatch.setattr(channel_module, "FILES_POLL_S", 0.01)
+    monkeypatch.setattr(channel_module, "REPLY_WAIT_S", 0.1)
 
 
 class _Ends(_Subscriber):
@@ -419,4 +421,121 @@ async def test_the_message_tool_through_claude_cli():
     await wait_until(lambda: subscriber.ends)
     assert subscriber.text == "Aquí va."
     assert subscriber.ends == [("done", {"message_id": "m1", "attachments": [{**SAVED, "message_id": "m1"}]})]
+    await hub.aclose(1.0)
+
+
+# -- one reader for a turn, and what comes behind the `message` tool ------------------------
+
+
+async def test_many_sends_are_one_reading_at_a_time():
+    """The `message` tool may send many files: they are read together, never once each."""
+    orchestrator, hub, channel, subscriber, dispatcher = setup(rows())
+    now, most = 0, 0
+
+    async def request(*_, **__):
+        nonlocal now, most
+        now += 1
+        most = max(most, now)
+        await asyncio.sleep(0.01)
+        now -= 1
+        return rows(*(row("", {"type": "attachment", "attachment": {**PDF["attachment"], "label": f"{i}.pdf"}}, oc_id=f"m{i}")
+                      for i in range(30)))
+
+    orchestrator.request = request
+    await channel.send_user_message(subscriber, "a")
+    await feed(dispatcher, channel, lifecycle("r1", "start"), *(
+        tool("result", isError=False, result={"details": {"sourceReply": {"mediaUrl": f"/srv/out/{i}.pdf"}}}) for i in range(30)))
+    await feed(dispatcher, channel, final("r1"))
+    await wait_until(lambda: subscriber.ends)
+    assert most == 1
+    ((reason, fields),) = subscriber.ends
+    assert reason == "done" and [f["name"] for f in fields["attachments"]] == [f"{i}.pdf" for i in range(30)]
+    assert all("error" not in f for f in fields["attachments"])
+    await hub.aclose(1.0)
+
+
+async def test_a_reading_under_way_goes_on_for_the_turn_that_ends():
+    """Its last file is told while an earlier one is being read: the end waits for it, and comes."""
+    orchestrator, hub, channel, subscriber, dispatcher = setup(rows())
+    await _tool_sends(channel, subscriber, dispatcher)
+    assert channel.current_turn._reading
+    await feed(dispatcher, channel, said(f"Toma.\n{LINE}"), final("r1", f"Toma.\n{LINE}"))
+    assert subscriber.ends == []
+    orchestrator.history = rows(row("Aquí va.", PDF, oc_id="m1"), row("Toma.", PDF))
+    await wait_until(lambda: subscriber.ends)
+    assert [f["message_id"] for f in subscriber.ends[0][1]["attachments"]] == ["m1", "a7"]
+    await hub.aclose(1.0)
+
+
+async def test_two_files_with_the_same_name_are_two():
+    _, hub, channel, subscriber, dispatcher = setup(rows(row("Aquí va.", PDF, oc_id="m1")))
+    second = tool("result", isError=False, result={"details": {"sourceReply": {"mediaUrl": "/srv/otra/informe.pdf"}}})
+    await _tool_sends(channel, subscriber, dispatcher)
+    await feed(dispatcher, channel, second, final("r1"))
+    await wait_until(lambda: subscriber.ends)
+    files = subscriber.ends[0][1]["attachments"]
+    assert [(f["name"], f.get("error")) for f in files] == [("informe.pdf", None), ("informe.pdf", "attachment_pending")]
+    assert "/srv" not in str(subscriber.got)
+    await hub.aclose(1.0)
+
+
+async def test_one_file_told_as_a_path_and_as_an_address_is_one():
+    _, hub, channel, subscriber, dispatcher = setup(rows(row("Toma.", PDF)))
+    await channel.send_user_message(subscriber, "a")
+    urls = _event("agent", {"runId": "r1", "stream": "assistant", "data": {"mediaUrls": ["file:///srv/a/mi%20informe.pdf"]}})
+    text = "Toma.\n[x](sandbox:/srv/a/mi%20informe.pdf)"
+    await feed(dispatcher, channel, urls, said(text), final("r1", text))
+    assert list(channel.current_turn.announced) == ["/srv/a/mi informe.pdf"]
+    await wait_until(lambda: subscriber.ends)
+    await hub.aclose(1.0)
+
+
+async def test_a_turn_never_tells_more_than_two_hundred_files():
+    _, hub, channel, subscriber, dispatcher = setup(rows())
+    await channel.send_user_message(subscriber, "a")
+    text = "\n".join(f"MEDIA:/srv/a/{i}.pdf" for i in range(500))
+    await feed(dispatcher, channel, said(text), final("r1", text))
+    await wait_until(lambda: subscriber.ends)
+    assert len(subscriber.ends[0][1]["attachments"]) == 200
+    await hub.aclose(1.0)
+
+
+def _no_run(event):
+    del event["payload"]["message"]["__openclaw"]["runId"]
+    return event
+
+
+def _sent_by(run):
+    event = copy.deepcopy(SENT)
+    event["payload"]["runId"] = run
+    return event
+
+
+async def test_the_reply_of_a_cron_that_used_the_message_tool_is_not_lost():
+    """Its `final` brings no text; its reply comes just behind, perhaps after the copy of what the tool said."""
+    _, hub, channel, subscriber, dispatcher = setup(rows(row("Aquí va.", PDF, oc_id="m1", run="p1")))
+    await feed(dispatcher, channel, lifecycle("p1", "start"), _sent_by("p1"), lifecycle("p1", "end"), final("p1"))
+    assert subscriber.ends == [] and subscriber.text == "Aquí va."
+    await feed(dispatcher, channel, _no_run(said("Aquí va.", PDF, oc_id="m1")), _no_run(said("Buenos días.")))
+    await wait_until(lambda: subscriber.ends)
+    assert subscriber.text == "Aquí va.\n\nBuenos días." and subscriber.kinds == ["start", "end"]
+    await hub.aclose(1.0)
+
+
+async def test_a_cron_that_only_used_the_message_tool_ends_soon():
+    """There is no reply to come: a moment, never TURN_TIMEOUT_S."""
+    _, hub, channel, subscriber, dispatcher = setup(rows(row("Aquí va.", PDF, oc_id="m1", run="p1")))
+    await feed(dispatcher, channel, lifecycle("p1", "start"), _sent_by("p1"), lifecycle("p1", "end"), final("p1"))
+    await wait_until(lambda: subscriber.ends)
+    assert subscriber.text == "Aquí va." and subscriber.ends[0][0] == "done"
+    await hub.aclose(1.0)
+
+
+async def test_a_message_does_not_wait_for_the_reply_of_a_cron(monkeypatch):
+    monkeypatch.setattr(channel_module, "REPLY_WAIT_S", 60)
+    _, hub, channel, subscriber, dispatcher = setup(rows(row("Aquí va.", PDF, oc_id="m1", run="p1")))
+    await feed(dispatcher, channel, lifecycle("p1", "start"), _sent_by("p1"), lifecycle("p1", "end"), final("p1"))
+    await channel.send_user_message(subscriber, "a")
+    await feed(dispatcher, channel, lifecycle("r1", "start"), delta("r1", "Hola."))
+    assert subscriber.kinds == ["start", "end", "start"]
     await hub.aclose(1.0)

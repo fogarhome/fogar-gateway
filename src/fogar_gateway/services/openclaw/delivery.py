@@ -11,6 +11,7 @@ import re
 from collections.abc import Iterator
 from copy import deepcopy
 from typing import Any
+from urllib.parse import unquote
 
 # What OpenClaw takes for a space (JavaScript's `\s`), and what may dress the line up: a list, a quote, bold,
 # code. OpenClaw leaves most dressed lines in the text and delivers nothing: then the file did not arrive,
@@ -380,8 +381,16 @@ _SAFE_ARGS = frozenset({"action", "channel", "message", "text", "caption", "atta
 _STAGED = re.compile(r"---[0-9a-f]{8}-[0-9a-f-]{27}(?=\.|$)", re.IGNORECASE)
 
 
+def local_path(source: str) -> str:
+    """A `file:` or `sandbox:` address as its path, so that one file is told the same way however it came."""
+    if (address := re.match(r"(?:file:(?://)?|sandbox:(?=/))", source, re.IGNORECASE)) is None:
+        return source
+    return unquote(source[address.end():])
+
+
 def base_name(source: str) -> str:
     """The file's own name in a path or an address; "" if it has none."""
+    source = local_path(source)
     if re.match(r"https?:", source, re.IGNORECASE):
         source = re.split(r"[?#]", source.partition("//")[2].partition("/")[2])[0]
     elif re.match(r"data:", source, re.IGNORECASE):

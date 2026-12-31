@@ -89,6 +89,7 @@ def _text(message):
 @pytest.mark.parametrize("name", CASES)
 async def test_nothing_that_leaves_tells_where_a_file_was(make_bridge, monkeypatch, every_log, name, how, one_by_one):
     monkeypatch.setattr(channel_module, "FILES_WAIT_S", 0.05)
+    monkeypatch.setattr(channel_module, "REPLY_WAIT_S", 0.05)
     monkeypatch.setattr(channel_module, "FILES_POLL_S", 0.01)
     case = FIXTURE[name]
     run_id = next(f["payload"]["runId"] for f in case["frames"] if "runId" in f["payload"])

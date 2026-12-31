@@ -96,7 +96,7 @@ import asyncio
 import logging
 import time
 import weakref
-from collections import OrderedDict, deque
+from collections import Counter, OrderedDict, deque
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -106,6 +106,7 @@ from uuid import uuid4
 from fogar_gateway.core.config import settings
 from fogar_gateway.services import orchestration
 from fogar_gateway.services.attachments import (
+    FILES_MAX,
     Attachment,
     delivered_name,
     files_of_turn,
@@ -120,7 +121,7 @@ from fogar_gateway.services.openclaw.chat_text import (
     extract_message_text,
     separator,
 )
-from fogar_gateway.services.openclaw.delivery import reply_text, sent_reply
+from fogar_gateway.services.openclaw.delivery import local_path, reply_text, sent_reply
 from fogar_gateway.services.openclaw.dispatcher import push_route
 from fogar_gateway.services.openclaw.failures import (
     ORCHESTRATOR_ERROR,
@@ -187,6 +188,9 @@ NOTIFY_DEVICE_READ_TIMEOUT_S = 2.0
 FILES_WAIT_S = 2.0
 FILES_POLL_S = 0.15
 _FILES_ROWS = 100
+# A cron that spoke through the `message` tool and whose `final` brings no text: its reply, if there is one,
+# comes just behind (0.2 s, live). Nothing says there is none.
+REPLY_WAIT_S = 2.0
 _UNAVAILABLE = "orchestrator_unavailable"
 TURN_TIMEOUT = "turn_timeout"
 # `details.code` of a `chat.send` refused because its session changed while it was authorized.
@@ -454,24 +458,33 @@ class ChannelTurn:
     # Who speaks in it, as the sender's device said (`send.speaker_role`): the most restricted of its
     # own message and of those that may have joined it. None: nobody said (the home's member role).
     speaker_role: SpeakerRole | None = None
-    # The files it handed over: those OpenClaw saved (as in its `turn_end`) and, by name, the rows of all it
-    # announced (None: not known). Names and ids for the client, never in logs.
+    # Then, until when, if it already said something through the `message` tool.
+    reply_until: float | None = None
+    # The files it handed over: those OpenClaw saved (as in its `turn_end`) and, by path, the rows of all it
+    # announced (None: not known). Names and ids for the client; the paths never leave, nor go to a log.
     files: list[dict] = field(default_factory=list, init=False, repr=False)
     announced: dict[str, str | None] = field(default_factory=dict, init=False, repr=False)
     _saved_rows: set[str] = field(default_factory=set, init=False, repr=False)
     _aside: bool = field(default=False, init=False, repr=False)  # the next text is another message
+    _asides: set[str] = field(default_factory=set, init=False, repr=False)  # what the `message` tool said in it
+    _reading: bool = field(default=False, init=False, repr=False)  # someone is reading its files…
+    _read_until: float = field(default=0.0, init=False, repr=False)  # …until then
 
     def announce(self, sources: Sequence[str], row: str | None) -> None:
         _announce_files(self.announced, sources, row)
 
     def missing_files(self) -> list[dict]:
         """What it announced and OpenClaw has not saved yet."""
-        names = {file["name"] for file in self.files}
-        return [
-            {**({"message_id": row} if row is not None else {}), **undelivered(name)}
-            for name, row in self.announced.items()
-            if (name not in names if row is None else row not in self._saved_rows)
-        ]
+        saved = Counter(file["name"] for file in self.files)
+        saved.subtract(delivered_name(s) for s, row in self.announced.items() if row in self._saved_rows)
+        missing = []
+        for source, row in self.announced.items():
+            file = undelivered(source)
+            if row is None and saved[file["name"]] > 0:
+                saved[file["name"]] -= 1
+            elif row is None or row not in self._saved_rows:
+                missing.append({**({"message_id": row} if row is not None else {}), **file})
+        return missing
 
     def end_fields(self, reason: EndReason) -> dict:
         """What its `turn_end` says of the reply, the same for every client."""
@@ -479,7 +492,7 @@ class ChannelTurn:
         files = [] if reason in ("closed", "replaced") else self.files  # it may go on for others
         if reason == "done":
             files = files + self.missing_files()
-        return fields | ({"attachments": files} if files else {})
+        return fields | ({"attachments": files[:FILES_MAX]} if files else {})
 
     def join(self, client_id: str, speaker_role: SpeakerRole | None) -> None:
         """A message that OpenClaw may fold into this turn's run counts in it."""
@@ -504,9 +517,11 @@ class ChannelTurn:
 
 
 def _announce_files(announced: dict[str, str | None], sources: Sequence[str], row: str | None) -> None:
-    for name in map(delivered_name, sources):
-        if row is not None or name not in announced:
-            announced[name] = row
+    for source in map(local_path, sources):
+        if source in announced:
+            announced[source] = row or announced[source]
+        elif len(announced) < FILES_MAX:
+            announced[source] = row
 
 
 class _SenderTracker:
@@ -1002,7 +1017,7 @@ class ConversationChannel:
             self.end_turn(turn, reason)
             return
         self._closing = turn
-        self._hub.spawn(self._read_files(turn, last=True), "reply_files")
+        self._watch_files(turn)
 
     def settle(self, cut: EndReason | None = None) -> None:
         """The turn waiting for its files ends now, with what there is. `cut`: a person stopped it. There is
@@ -1013,31 +1028,43 @@ class ConversationChannel:
                 self._mark_cancel(turn, cut)
             self.end_turn(turn, "done")
 
-    async def _read_files(self, turn: ChannelTurn, *, last: bool) -> None:
-        """Reads the turn's files from the history until none is missing, at most FILES_WAIT_S. Not `last`:
-        the turn goes on, and only what the `message` tool sent is saved by now."""
+    def _watch_files(self, turn: ChannelTurn) -> None:
+        """Reads the turn's files until they are there, at most FILES_WAIT_S from now: one reader per turn,
+        whatever it hands over meanwhile."""
+        turn._read_until = time.monotonic() + FILES_WAIT_S
+        if not turn._reading:
+            turn._reading = True
+            self._hub.spawn(self._read_files(turn), "reply_files")
+
+    async def _read_files(self, turn: ChannelTurn) -> None:
+        """While the turn goes on, only what the `message` tool sent is saved; the rest, when it is over."""
         try:
-            async with asyncio.timeout(FILES_WAIT_S):
-                while not turn.ended:
+            while not turn.ended:
+                if (left := turn._read_until - time.monotonic()) <= 0:
+                    raise TimeoutError
+                async with asyncio.timeout(left):
                     history = await self.orchestrator.request(
                         "chat.history", {"sessionKey": self.session_key, "limit": _FILES_ROWS}
                     )
-                    if turn.ended:  # each client reads its end when it can: it must not change
-                        return
-                    files, saved, reply_id = files_of_turn(
-                        history.get("messages"), turn.run_id, turn.announced.values()
-                    )
-                    turn.files = files or turn.files
-                    turn._saved_rows |= saved
-                    turn.reply_id = reply_id or turn.reply_id
-                    if not any(last or "message_id" not in file for file in turn.missing_files()):
-                        break
-                    await asyncio.sleep(FILES_POLL_S)
+                if turn.ended:  # each client reads its end when it can: it must not change
+                    return
+                files, saved, reply_id = files_of_turn(
+                    history.get("messages"), turn.run_id, turn.announced.values()
+                )
+                turn.files = files or turn.files
+                turn._saved_rows |= saved
+                turn.reply_id = reply_id or turn.reply_id
+                over = turn is self._closing
+                if not any(over or "message_id" not in file for file in turn.missing_files()):
+                    break
+                await asyncio.sleep(FILES_POLL_S)
         except TimeoutError:
             logger.info(f"[{self._tag}] archivos de la respuesta sin guardar en {FILES_WAIT_S}s")
         except Exception as e:  # noqa: BLE001 — frontera: sin lectura, el turno acaba y el historial los trae
             logger.warning(f"[{self._tag}] archivos de la respuesta sin leer ({describe_error(e)})")
-        self._enqueue(("files", (turn, last), None))
+        finally:
+            turn._reading = False
+        self._enqueue(("files", turn, None))
 
     def _said_aside(self, turn: ChannelTurn, info: RunInfo | None, data: dict) -> None:
         """What the `message` tool sent to this conversation: its text comes in no delta and no `final`."""
@@ -1046,6 +1073,7 @@ class ConversationChannel:
             return
         text, sources = sent
         if text.strip():
+            turn._asides.add(text.strip())
             turn._aside = bool(turn._text)
             if info is not None:
                 self._run_token(info, turn, text)
@@ -1054,7 +1082,7 @@ class ConversationChannel:
             turn._aside = True
         if sources:
             turn.announce(sources, None)
-            self._hub.spawn(self._read_files(turn, last=False), "reply_files")
+            self._watch_files(turn)
 
     def _turn_of_reply(self, run_id: object) -> ChannelTurn | None:
         """The open turn an `assistant` message belongs to: its run's, the push (also one that waits for a
@@ -1989,7 +2017,7 @@ class ConversationChannel:
             self._on_reconnected()
         elif kind == "files":
             closing = self._closing
-            if closing is not None and closing is arg[0] and (arg[1] or not closing.missing_files()):
+            if closing is not None and closing is arg and (not closing._reading or not closing.missing_files()):
                 self.settle()
         else:
             self._push_item(kind, arg, run_id)
@@ -2453,7 +2481,7 @@ class ConversationChannel:
         if left is not None and left <= 0 and push is not None:
             if push.awaits_reply:
                 # Red de seguridad: un run sin texto cuya respuesta nunca llegó acaba vacío.
-                logger.debug(f"[{self._tag}] push: sin respuesta en TURN_TIMEOUT_S, acaba vacío")
+                logger.debug(f"[{self._tag}] push: su respuesta no llegó a tiempo, acaba sin ella")
                 self._close_push(push)
             else:
                 self._push_timed_out()
@@ -2643,7 +2671,10 @@ class ConversationChannel:
         push = self._push
         if push is None or push.ended:
             return None
-        return push.progress_at + settings.TURN_TIMEOUT_S - time.monotonic()
+        until = push.progress_at + settings.TURN_TIMEOUT_S
+        if push.reply_until is not None:
+            until = min(until, push.reply_until)
+        return until - time.monotonic()
 
     def _run_aborted(self, run_id: str | None) -> bool:
         return run_id is not None and self._turn_registry.is_run_aborted(run_id)
@@ -2817,11 +2848,14 @@ class ConversationChannel:
             # La respuesta está completa: llegue antes o después del `end`. Sin texto (cron), su
             # respuesta viene después en un `session.message` de asistente. Sin texto y con archivos,
             # la respuesta son ellos.
-            push.announce(reply_text(payload.get("message"))[1], None)
-            if had_text or delta or push._text or push.announced:
+            files = reply_text(payload.get("message"))[1]
+            push.announce(files, None)
+            if had_text or delta or files or any(push.announced.values()):  # with its row: its own message
                 self._close_push(push)
             else:
                 push.awaits_reply = True
+                if push._text or push.announced:
+                    push.reply_until = time.monotonic() + REPLY_WAIT_S
                 logger.debug(f"[{self._tag}] push: final sin texto, espera su session.message")
 
     def _push_tool(self, data: dict, run_id: str | None = None) -> None:
@@ -2920,7 +2954,9 @@ class ConversationChannel:
         push = self._push
         if push is None or push.ended or not push.awaits_reply or _other_run(push.run_id, run_id):
             return
-        text, _ = reply_text(message)
+        text, files = reply_text(message)
+        if push.reply_until is not None and (text.strip() in push._asides or not (text.strip() or files)):
+            return  # la copia de lo que dijo con la herramienta, o su llamada
         logger.debug(f"[{self._tag}] push: respuesta por session.message tail_len={len(text)}")
         if text:
             self.emit(push, ChannelToken(text))

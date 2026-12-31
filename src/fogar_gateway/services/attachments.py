@@ -35,6 +35,8 @@ _TEXT_BY_EXTENSION = {
 _SERVED_TYPES = IMAGE_TYPES | {"application/pdf"} | set(_TEXT_BY_EXTENSION.values())
 _INBOUND = "media://inbound/"
 _NAME_MAX = 100
+# Of one reply, in the history and in its `turn_end`: the same as the Mac's agent takes.
+FILES_MAX = 200
 
 
 class AttachmentError(ValueError):
@@ -247,7 +249,7 @@ def _of_reply(message: dict, runs: "Runs") -> list[tuple[dict[str, Any], str]]:
         for source in dict.fromkeys(reply_text(message)[1]):
             index = None if code == PENDING else len(out)
             out.append((undelivered(source, code) | {"index": index}, ""))
-    return out
+    return out[:FILES_MAX]
 
 
 def _saved(message: dict) -> list[tuple[dict[str, Any], str]]:
