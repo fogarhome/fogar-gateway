@@ -624,16 +624,24 @@ def test_messages_of_a_run_however_they_arrive():
         for i, text in enumerate(texts):
             if marked and i:
                 t.new_message()
-            at, end = 0, pick.randint(1, len(text)) if tools else len(text)
+            untold = tools and pick.random() < 0.3  # no `session.message` of it: its deltas are all there is
+            at, end = 0, pick.randint(1, len(text)) if tools and not untold else len(text)
+            called = tools and i + 1 < len(texts)  # the channel says so at its start and at its result
             while at < end:
                 to = at + pick.randint(1, 6)
+                if called and at and to >= end and pick.random() < 0.3:
+                    t.tool_called()  # the last letters come behind the tool
                 first = tools and i and not at
                 out += t.feed(_delta(text[at:to], text[:to] if photos or first else None, replace=bool(first)))
                 at = to
             if tools:
-                t.saw_whole(text)
-                alike = text[0] == "".join(texts[i + 1:i + 2])[:1]  # then only the emptied text tells them apart
-                out += t.feed(_delta("", "", replace=True)) if alike or pick.random() < 0.7 else ""
+                steps = [lambda text=text: t.saw_whole(text)] * (not untold) + [t.tool_called] * 2 * called
+                pick.shuffle(steps)
+                for step in steps:
+                    step()
+                out += t.feed(_delta("", "", replace=True)) if pick.random() < 0.7 else ""
+                if called and pick.random() < 0.5:
+                    t.tool_called()  # its result, behind the emptied text
         out += t.feed(_final(pick.choice(["\n\n".join(texts), texts[-1]])))
         whole = clean[0]
         for text in clean[1:]:
@@ -669,6 +677,15 @@ def test_the_emptied_text_may_not_come(second):
     t.saw_whole("Voy a mirarlo.")
     out += t.feed(_delta(second, second, replace=True)) + t.feed(_delta(" y ya."))
     assert out + t.feed(_final(f"Voy a mirarlo.\n\n{second} y ya.")) == f"Voy a mirarlo.\n\n{second} y ya."
+
+
+def test_after_a_tool_a_message_that_starts_like_the_one_before_is_another():
+    t = ChatTextTracker()
+    out = t.feed(_delta("Voy", "Voy"))
+    t.saw_whole("Voy a mirarlo.")
+    t.tool_called()
+    out += t.feed(_delta("Voy a", "Voy a", replace=True)) + t.feed(_delta(" salir."))
+    assert out + t.feed(_final("Voy a mirarlo.\n\nVoy a salir.")) == "Voy a mirarlo.\n\nVoy a salir."
 
 
 def test_a_rewrite_of_the_whole_message_is_not_another():

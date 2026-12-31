@@ -328,9 +328,10 @@ class ChatTextTracker:
             text = snapshot if has_snapshot else delta or ""
             whole = self._whole if self.current and self._whole.startswith(self.current) else ""
             # Con la conexión llena, el vaciado no llega: OpenClaw lo junta con el `replace` del siguiente.
-            # shortcut: si los dos empiezan igual no se nota que es otro; haría falta un id de mensaje en `chat`.
+            # shortcut: sin herramienta en medio, si los dos empiezan igual no se nota que es otro; haría falta
+            # un id de mensaje en `chat`.
             same = text.startswith(self.current) and (whole.startswith(text) or text.startswith(whole))
-            if not text or (whole and not same):
+            if not text or (whole and (self._emptied or not same)):
                 self._whole, self._emptied = "", True
                 if whole:
                     self._set(whole)
