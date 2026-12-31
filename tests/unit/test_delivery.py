@@ -2,11 +2,14 @@
 itself does with that text (`splitMediaFromOutput`, run on 2026-12-31)."""
 
 import json
+import time
 from pathlib import Path
 
 import pytest
 
+from fogar_gateway.services.openclaw import delivery
 from fogar_gateway.services.openclaw.delivery import (
+    DeliveryText,
     base_name,
     reply_text,
     sent_reply,
@@ -56,12 +59,47 @@ DELIVERS = [
     (f"Dos:\n1. MEDIA:{P}\n2. MEDIA:/srv/a/y.pdf", "Dos:\n1.\n2.", [P, "/srv/a/y.pdf"]),
     (f"**MEDIA:** {P}", "", [P]),
     (f"(MEDIA:{P})", "", [P]),
+    ("- MEDIA: informe.pdf", "", ["informe.pdf"]),
+    (f"\u200bMEDIA:{P}", "", [P]),
+    (f"- [x](file://{P})", "", [f"file://{P}"]),
+    (f"[x](file://{P}).", "", [f"file://{P}"]),
+    ("[x](file:///srv/a b.png)", "", ["file:///srv/a b.png"]),
+    ("- MEDIA:/a" + " " * 9 + "b", "", ["/a" + " " * 9 + "b"]),
+    # As OpenClaw does.
+    (f"**[x](file://{P})**", "", [f"file://{P}"]),
+    (f"_[x](file://{P})_", "", [f"file://{P}"]),
+    (f"***[x](file://{P})***", "", [f"file://{P}"]),
+    (f"<file://{P}>", "", [f"file://{P}"]),
+    (f"[a [b] c](file://{P})", "", [f"file://{P}"]),
+    (f"[x\ny](file://{P})\nfin", "fin", [f"file://{P}"]),
+    (f"Va:\n[x](\nfile://{P})", "Va:\n", [f"file://{P}"]),
+    (f'[x](file://{P} "t")', "", [f"file://{P}"]),
+    (f"[x](file://{P}\n)", "", [f"file://{P}"]),
+    ("[x](file:///srv/a/x(1).png)", "", ["file:///srv/a/x(1).png"]),
+    (f"a\rMEDIA:{P}\rb", "a\rb", [P]),
+    (f"\ufeffMEDIA:{P}", "", [P]),
+    (f"- uno\n\n    MEDIA:{P}\n- dos", "- uno\n\n- dos", [P]),
+    (f"10. uno\n\n      MEDIA:{P}", "10. uno\n\n", [P]),
+    (f"- ```\n  a\n  ```\nMEDIA:{P}", "- ```\n  a\n  ```\n", [P]),
+    (f"- ```\nMEDIA:{P}", "- ```\n", [P]),
+    (f"> ```\n> a\nMEDIA:{P}", "> ```\n> a\n", [P]),
+    (f"===\n    MEDIA:{P}", "===\n", [P]),
+    ("MEDIA:https://ejemplo.com/x.png y ya", "y ya", ["https://ejemplo.com/x.png"]),
+    (f"MEDIA:foto {P}", "foto", [P]),
+    ("MEDIA: informe final.pdf", "", ["informe final.pdf"]),
+    ("MEDIA:out/x", "", ["out/x"]),
+    ("- MEDIA:~pepe/x.png", "", ["~pepe/x.png"]),
 ]
 TEXT = [
     "MEDIA:", "MEDIA: la prensa dice", "Media: 3,5 puntos", f"Usa MEDIA:{P} aquí",
     f"```\nMEDIA:{P}\n```", f"```\nMEDIA:{P}", f"~~~\nMEDIA:{P}\n~~~", f"Así:\n\n    MEDIA:{P}\n",
     f"mira [x](file://{P})", "[x](https://ejemplo.com)", "[ ] pendiente\n[x] hecho", "Hola\n\n- uno\n- dos\n1. tres\n",
     "2025 fue bien", "medio\nmed\n12\n!", "", "\n\n", "**Media** docena", "| a | b |\n|---|---|\n",
+    "- **Media:** 7.25", "- Media: 60 km/h", "> Media: 7.25", "1. Media: 7.25", "- Media: TV y/o radio",
+    "- Media: informe final.pdf", "- Media: / 10", "- Media: ~60 km/h", "- Media: ~5/10", "**Media:** 7.25", "* _Media_: 7,5", "[nota\nsigue] y ya", "[nota](\nhola)",
+    "- Media: ver http", f"- uno\n\n      MEDIA:{P}", f"- ```\n  MEDIA:{P}\n  ```", f"> ```\n> MEDIA:{P}\n> ```",
+    # OpenClaw takes these for a file called that; they are a figure, not a path.
+    "Media: 7.25", "Media: 60 km/h", "Media: TV y/o radio", "Media: 120/80", "MEDIA: 60 km/h", "MEDIA: 7.25",
 ]
 
 
@@ -79,11 +117,66 @@ def test_ordinary_text_stays_as_it_is(text):
 def test_a_text_still_arriving_only_grows(text):
     """Cut anywhere: what shows is always the beginning of the final text, so nothing sent is ever taken back."""
     whole, _ = split_delivery(text)
-    shown = ""
+    shown, arriving = "", DeliveryText()
     for cut in range(len(text) + 1):
-        now, _ = split_delivery(text[:cut], partial=True)
+        now = arriving.read(text[:cut])
         assert now.startswith(shown) and whole.startswith(now), text[:cut]
+        assert now == DeliveryText().read(text[:cut])
+        assert arriving.whole(text[:cut]) == split_delivery(text[:cut])
         shown = now
+
+
+LONG = 40_000
+SHAPES = [
+    "- MEDIA:/a" + " " * LONG + "b", "MEDIA:" + " " * LONG, "MEDIA:" + "/a " * (LONG // 3), "MEDIA:/" + "a" * LONG,
+    "MEDIA:/a b" * (LONG // 10), "MEDIA:" + "\"/a\", " * (LONG // 6), "MEDIA:" + "\"" * LONG, "MEDIA:" + "\" ," * (LONG // 3),
+    "MEDIA:'" + "a" * LONG, "MEDIA:" + "[" * LONG, "[" * LONG, "[x" * (LONG // 2), "[" + "\\" * LONG, "[a]" * (LONG // 3),
+    "[x](" + " " * LONG, "[x](file:/a) " * (LONG // 13), "[x](file:" + "(" * LONG, "[x](file:" + "(a)" * (LONG // 3),
+    "[x](file:/a" + " " * LONG + "b", '[x](file:/a "' * (LONG // 13), "<file:" + "a" * LONG, "<" * LONG, ">" * LONG,
+    "- " * (LONG // 2), "- " * 999 + "\n" * LONG, "*" * LONG, "* " * (LONG // 2), "_" * LONG, "`" * LONG, "~" * LONG, "#" * LONG, "=" * LONG,
+    " " * LONG, "\t" * LONG, "1" * LONG, "1." * (LONG // 2), "\\" * LONG, "\n" * LONG, "\r" * LONG, "[x\n" * (LONG // 3),
+    "[x](\n" * (LONG // 5), "[x](file:/a\n" * (LONG // 12), "M" * LONG, "MEDIA:" * (LONG // 6), "a" * LONG, "\u00e1" * LONG,
+]
+
+
+def _seconds(work, text):
+    start = time.process_time()
+    work(text)
+    return time.process_time() - start
+
+
+@pytest.mark.parametrize("text", SHAPES, ids=lambda t: repr(t[:12]))
+def test_no_text_makes_it_slow(text):
+    """Ten times what the slowest takes here; what grew with the square of the text took seconds."""
+    def arriving(text):
+        parts = DeliveryText()
+        for cut in range(0, len(text), 100):
+            parts.read(text[:cut])
+
+    assert _seconds(split_delivery, text) < 0.5
+    assert _seconds(arriving, text) < 1.5
+
+
+def test_a_line_too_long_for_openclaw_goes_whole():
+    """It takes no source over 4096 characters: the line does not show, and the file is said not to have arrived."""
+    path = "/srv/" + "a/" * 5000 + "x.png"
+    for line in (f"MEDIA:{path}", f"- MEDIA:{path}", f"[x](file://{path})", f"[{'x' * 9000}](file://{path})"):
+        text, sources = split_delivery(f"Hola.\n{line}\nfin")
+        assert text == "Hola.\nfin" and [base_name(s) for s in sources] == ["x.png"]
+        arriving = DeliveryText()
+        assert all("srv" not in arriving.read(f"Hola.\n{line}"[:cut]) for cut in range(0, 9000, 7))
+
+
+def test_a_line_is_read_once(monkeypatch):
+    """What arrives costs what is new, not the whole text again."""
+    seen = []
+    real = delivery._Blocks.code
+    monkeypatch.setattr(delivery._Blocks, "code", lambda self, line: seen.append(line) or real(self, line))
+    text = "".join(f"linea {i}\n" for i in range(200))
+    parts = DeliveryText()
+    for cut in range(len(text) + 1):
+        parts.read(text[:cut])
+    assert len(seen) == 200
 
 
 def test_a_whole_message():
@@ -101,6 +194,12 @@ def test_a_whole_message():
     assert said({"type": "audio"}, "Audio reply") == ""
     assert said("Audio reply") == "Audio reply"
     assert reply_text({"content": f"Hola\nMEDIA:{P}"}) == ("Hola\n", [P])
+    # Each block is read by itself: a line does not start in one and end in the next.
+    call = {"type": "toolCall"}
+    assert reply_text({"content": [{"type": "text", "text": "Te lo paso."}, call, {"type": "text", "text": f"MEDIA:{P}"}]}) == (
+        "Te lo paso.", [P])
+    assert said(f"MEDIA:{P}", call, "Listo.") == "Listo."
+    assert said("Va.", call, f"MEDIA:{P}\nListo.") == said(f"Va.\nMEDIA:{P}", call, "Listo.") == "Va.\nListo."
     for odd in (None, {}, {"content": 3}, {"content": [3, {"type": "text", "text": 4}]}):
         assert reply_text(odd) == ("", [])
 

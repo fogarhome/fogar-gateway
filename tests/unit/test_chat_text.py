@@ -6,6 +6,7 @@ tests/integration/test_openclaw_real_ws.py and tests/unit/test_bridge_push.py.
 
 import json
 import logging
+import time
 from pathlib import Path
 
 import pytest
@@ -571,3 +572,21 @@ def test_complete_leaves_the_line_out():
     t = ChatTextTracker()
     assert t.feed(_delta("Voy", "Voy")) == "Voy"
     assert t.complete("Voy allá.\nMEDIA:/srv/a/x.png") == " allá.\n"
+
+
+def test_a_message_in_blocks_never_shows_the_line():
+    def message(*texts):
+        return {"content": [{"type": "text", "text": x} if x else {"type": "toolCall"} for x in texts]}
+
+    line = "MEDIA:/srv/a/x.pdf"
+    for blocks, text in ((("Te lo paso.", "", line), "Te lo paso.\n"), ((line, "", "Listo."), "Listo."), (("una ", "sola"), "una sola")):
+        assert ChatTextTracker().feed({"state": "final", "message": message(*blocks)}) == text
+
+
+def test_many_small_deltas_stay_cheap():
+    for text in ("a" * 40_000, "MEDIA:/" + "a" * 40_000, "[" + "a" * 40_000, "Una línea.\n" * 4_000):
+        t = ChatTextTracker()
+        start = time.process_time()
+        for at in range(0, len(text), 4):
+            t.feed(_delta(text[at:at + 4]))
+        assert time.process_time() - start < 2
