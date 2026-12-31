@@ -168,6 +168,26 @@ async def test_openclaw_that_does_not_answer_holds_nothing():
     await hub.aclose(1.0)
 
 
+async def test_a_read_that_comes_late_does_not_change_the_end():
+    orchestrator, hub, channel, subscriber, dispatcher = setup()
+    answer = asyncio.Event()
+
+    async def slow(*_, **__):
+        await answer.wait()
+        return rows(row("Toma.", PDF))
+
+    orchestrator.request = slow
+    await a_reply_with_a_file(channel, subscriber, dispatcher)
+    turn = channel.current_turn
+    await asyncio.sleep(0)
+    await channel.cancel("cancelled")
+    answer.set()
+    await asyncio.sleep(0.05)
+    assert subscriber.ends == [("done", turn.end_fields("done"))]
+    assert subscriber.ends[0][1]["attachments"] == [WAITING]
+    await hub.aclose(1.0)
+
+
 async def test_another_turn_cuts_the_wait():
     orchestrator, hub, channel, subscriber, dispatcher = setup(rows(row(LINE)))
     await a_reply_with_a_file(channel, subscriber, dispatcher)

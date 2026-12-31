@@ -1016,6 +1016,8 @@ class ConversationChannel:
                     history = await self.orchestrator.request(
                         "chat.history", {"sessionKey": self.session_key, "limit": _FILES_ROWS}
                     )
+                    if turn.ended:  # each client reads its end when it can: it must not change
+                        return
                     files, saved, reply_id = files_of_turn(
                         history.get("messages"), turn.run_id, turn.announced.values()
                     )
