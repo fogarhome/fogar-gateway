@@ -214,9 +214,7 @@ def _str_run_id(payload: dict) -> str | None:
 
 def _final_has_text(payload: dict) -> bool:
     delta = payload.get("deltaText")
-    return (isinstance(delta, str) and bool(delta)) or bool(
-        extract_message_text(payload.get("message"))
-    )
+    return (isinstance(delta, str) and bool(delta)) or bool(reply_text(payload.get("message"))[0])
 
 
 def _ends_run(event: str, payload: dict) -> bool:
