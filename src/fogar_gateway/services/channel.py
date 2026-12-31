@@ -116,9 +116,9 @@ from fogar_gateway.services.authz.declare import publishes
 from fogar_gateway.services.authz.model import SpeakerRole
 from fogar_gateway.services.conversations import is_openclaw_command
 from fogar_gateway.services.openclaw.chat_text import (
-    MESSAGE_SEPARATOR,
     ChatTextTracker,
     extract_message_text,
+    separator,
 )
 from fogar_gateway.services.openclaw.delivery import reply_text, sent_reply
 from fogar_gateway.services.openclaw.dispatcher import push_route
@@ -939,7 +939,7 @@ class ConversationChannel:
             if turn._aside:
                 turn._aside = False
                 if not event.text.startswith("\n"):
-                    event = ChannelToken(MESSAGE_SEPARATOR + event.text)
+                    event = ChannelToken(separator(turn.text) + event.text)
             turn._text.append(event.text)
         elif isinstance(event, ChannelToolCall) and event.step is None:
             event = ChannelToolCall(event.tool_call, turn.steps.apply(event.tool_call))

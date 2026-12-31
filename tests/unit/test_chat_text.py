@@ -6,12 +6,14 @@ tests/integration/test_openclaw_real_ws.py and tests/unit/test_bridge_push.py.
 
 import json
 import logging
+import random
 import time
 from pathlib import Path
 
 import pytest
 
 from fogar_gateway.services.openclaw.chat_text import ChatTextTracker, missing_tail
+from fogar_gateway.services.openclaw.delivery import split_delivery
 
 
 def _m(text):
@@ -572,6 +574,66 @@ def test_complete_leaves_the_line_out():
     t = ChatTextTracker()
     assert t.feed(_delta("Voy", "Voy")) == "Voy"
     assert t.complete("Voy allá.\nMEDIA:/srv/a/x.png") == " allá.\n"
+
+
+# -- two messages in a run, when nothing of the second can be shown yet ---------------------
+
+
+@pytest.mark.parametrize("feed, text", [
+    # A photo of the second: what it says so far could be a line that hands over a file.
+    ([_delta("Voy a mirarlo.", "Voy a mirarlo."), _delta("Me", "Me"), _delta(" parece bien."),
+      _final("Voy a mirarlo.\n\nMe parece bien.")], "Voy a mirarlo.\n\nMe parece bien."),
+    ([_delta("Voy.", "Voy."), _delta("M", "M"), _final("Mañana llueve.")], "Voy.\n\nMañana llueve."),
+    ([_delta("Voy.", "Voy."), None, _delta("M"), _final("Mañana llueve.")], "Voy.\n\nMañana llueve."),
+    ([_delta("Voy.", "Voy."), None, _delta("M"), _final("Voy.\n\nMañana llueve.")], "Voy.\n\nMañana llueve."),
+    ([_delta("Voy.", "Voy."), None, _delta("M"), {"state": "final"}], "Voy.\n\nM"),
+    # It is also how the first starts: only what comes next tells.
+    ([_delta("Mira.", "Mira."), _delta("M", "M"), _delta("añana.", "Mañana."), _final("Mañana.")], "Mira.\n\nMañana."),
+    ([_delta("Mira.", "Mira."), _delta("M", "M"), _delta("Mira. Ya.", "Mira. Ya.")], "Mira. Ya."),
+    # Nothing of the first could be shown either.
+    ([_delta("Med", "Med"), _delta("Otra", "Otra"), _final("Med\n\nOtra")], "Med\n\nOtra"),
+    ([_delta("Voy.", "Voy."), None, _delta("M"), None, _delta("Otra"), _final("Otra")], "Voy.\n\nM\n\nOtra"),
+    ([_delta("Voy.", "Voy."), _delta("M", "M"), None, _delta("Otra"), _final("Otra")], "Voy.\n\nM\n\nOtra"),
+    ([_delta("Voy.", "Voy."), None, _final("Otra cosa")], "Voy."),  # of no message seen: not said again
+])
+def test_a_second_message_comes_apart_and_once(feed, text):
+    t = ChatTextTracker()
+    out = ""
+    for payload in feed:
+        if payload is None:
+            t.new_message()
+        else:
+            out += t.feed(payload)
+    assert out == text
+
+
+def test_messages_of_a_run_however_they_arrive():
+    """Several messages that start like a delivery line, cut anywhere, as OpenClaw sends them (photos of each
+    message, only what is new, or each followed by the mark of another one): all of them, apart, once."""
+    pick = random.Random(7)
+    starts = ["M", "Me", "Mañana llueve", "**Listo**", "- uno\n- dos", "[x] hecho", "`a`", "1. a", "Voy", "MEDIA", "> cita"]
+    for _ in range(3000):
+        texts = [pick.choice(starts) + pick.choice(["", ".", " y ya", "\nMás.", "\nMEDIA:/srv/a/x.png"]) + f" {i}" * pick.randint(0, 1)
+                 for i in range(pick.randint(2, 4))]
+        clean = [split_delivery(text)[0] for text in texts]
+        if any(b.startswith(a) or a.startswith(b) for i, a in enumerate(clean) for b in clean[i + 1:]):
+            continue  # that is the same message, longer or cut
+        photos, marked = pick.choice([(True, False), (True, True), (False, True)])
+        t, out = ChatTextTracker(), ""
+        for i, text in enumerate(texts):
+            if marked and i:
+                t.new_message()
+            at = 0
+            while at < len(text):
+                to = at + pick.randint(1, 6)
+                out += t.feed(_delta(text[at:to], text[:to] if photos else None))
+                at = to
+        out += t.feed(_final(pick.choice(["\n\n".join(texts), texts[-1]])))
+        whole = clean[0]
+        for text in clean[1:]:
+            whole += ("\n" if whole.endswith("\n") else "\n\n") + text
+        assert out == whole, (texts, photos, marked)
+        assert "srv" not in out
 
 
 def test_a_message_in_blocks_never_shows_the_line():
