@@ -8,6 +8,7 @@ import json
 import logging
 import random
 import time
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -635,7 +636,7 @@ def test_messages_of_a_run_however_they_arrive():
                 out += t.feed(_delta(text[at:to], text[:to] if photos or first else None, replace=bool(first)))
                 at = to
             if tools:
-                steps = [lambda text=text: t.saw_whole(text)] * (not untold) + [t.tool_called] * 2 * called
+                steps = [partial(t.saw_whole, text)] * (not untold) + [t.tool_called] * 2 * called
                 pick.shuffle(steps)
                 for step in steps:
                     step()
