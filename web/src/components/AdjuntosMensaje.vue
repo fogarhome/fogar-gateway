@@ -6,21 +6,29 @@ import { toast } from '@/lib/toasts'
 import FgBoton from './FgBoton.vue'
 import FichaArchivo from './FichaArchivo.vue'
 
-// Los archivos de un mensaje enviado: las fotos se ven (y se amplían); lo demás se descarga. Se
-// piden al acercarse a la pantalla: una conversación larga puede llevar muchas.
+// Los archivos de un mensaje: las fotos se ven (y se amplían); lo demás se descarga, y el que no se
+// puede ver dice por qué. Se piden al acercarse a la pantalla: una conversación larga puede llevar muchas.
 const props = defineProps<{ conversacion: string; mensaje: string; adjuntos: Attachment[] }>()
 
 const urls = reactive<Record<number, string>>({})
 const fallidas = reactive(new Set<number>())
-const esImagen = (a: Attachment) => ['image/jpeg', 'image/png', 'image/webp'].includes(a.mime)
+type Guardado = Attachment & { index: number }
+const guardado = (a: Attachment): a is Guardado => a.index !== null && !a.error
+const NO_LLEGO = 'El archivo no ha llegado. Pídeselo otra vez.'
+const PEGAS: Record<string, string> = {
+  attachment_pending: 'El archivo está llegando. Vuelve a abrir la conversación en unos segundos.',
+  attachment_too_large: 'Este archivo pesa demasiado para verlo aquí. Pídele a Fogar uno más pequeño.',
+  attachment_not_allowed: 'OpenClaw no permite este archivo. Puedes probar a pedírselo a Fogar en otro formato.',
+}
+const esImagen = (a: Guardado) => ['image/jpeg', 'image/png', 'image/webp'].includes(a.mime)
 
 const raiz = useTemplateRef<HTMLElement>('raiz')
 let observador: IntersectionObserver | undefined
 function cargar(): void {
   observador?.disconnect()
-  props.adjuntos.filter(esImagen).forEach(pedir)
+  props.adjuntos.filter(guardado).filter(esImagen).forEach(pedir)
 }
-function pedir(a: Attachment): void {
+function pedir(a: Guardado): void {
   fallidas.delete(a.index)
   attachmentUrl(props.conversacion, props.mensaje, a.index).then(
     (url) => (urls[a.index] = url),
@@ -28,7 +36,7 @@ function pedir(a: Attachment): void {
   )
 }
 onMounted(() => {
-  if (!props.adjuntos.some(esImagen)) return
+  if (!props.adjuntos.filter(guardado).some(esImagen)) return
   if (typeof IntersectionObserver === 'undefined') return cargar()
   observador = new IntersectionObserver((vistas) => vistas.some((v) => v.isIntersecting) && cargar(), { rootMargin: '600px' })
   observador.observe(raiz.value!)
@@ -36,14 +44,14 @@ onMounted(() => {
 onBeforeUnmount(() => observador?.disconnect())
 
 const visor = useTemplateRef<HTMLDialogElement>('visor')
-const ampliada = ref<Attachment | null>(null)
-function ampliar(a: Attachment): void {
+const ampliada = ref<Guardado | null>(null)
+function ampliar(a: Guardado): void {
   ampliada.value = a
   visor.value?.showModal()
 }
 
 const bajando = ref<number | null>(null)
-async function descargar(a: Attachment): Promise<void> {
+async function descargar(a: Guardado): Promise<void> {
   if (bajando.value !== null) return
   bajando.value = a.index
   try {
@@ -60,8 +68,9 @@ async function descargar(a: Attachment): Promise<void> {
 
 <template>
   <div ref="raiz" class="adjuntos">
-    <template v-for="a in adjuntos" :key="a.index">
-      <button v-if="esImagen(a) && !fallidas.has(a.index)" type="button" class="foto" :disabled="!urls[a.index]" :aria-label="`Ampliar ${a.name}`" @click="ampliar(a)">
+    <template v-for="(a, i) in adjuntos" :key="i">
+      <FichaArchivo v-if="!guardado(a)" :nombre="a.name" :detalle="PEGAS[a.error ?? ''] ?? NO_LLEGO" :error="a.error !== 'attachment_pending'" />
+      <button v-else-if="esImagen(a) && !fallidas.has(a.index)" type="button" class="foto" :disabled="!urls[a.index]" :aria-label="`Ampliar ${a.name}`" @click="ampliar(a)">
         <img v-if="urls[a.index]" :src="urls[a.index]" :width="a.width" :height="a.height" :alt="a.name" />
         <!-- Ocupa ya su sitio: al llegar la foto no se mueve nada. -->
         <svg v-else class="hueco" :width="a.width || 280" :height="a.height || 210" :viewBox="`0 0 ${a.width || 280} ${a.height || 210}`" aria-hidden="true" />
