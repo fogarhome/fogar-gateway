@@ -2345,6 +2345,9 @@ does not exist goes last (3 of 3), and the same file twice gives one block, wher
   extension, content that is not what the name says), `file-too-large`, `delivery-failed` (an https address
   that did not answer), `invalid-reference` (an http or loopback address; its label is «Media not attached»).
   It can be the whole reply.
+- **A cron that hands over a document with the line** (2026.12.22, live) leaves its name in the text and an
+  `attachment` without `artifactId`, `url` or size, the same whether the file exists or not: there is nothing to
+  read it with, and it goes as not delivered. An image comes whole.
 - **Text around a file** comes in separate text blocks: joined with nothing they lose the line break the live text has.
 - **One turn, several rows.** A file sent before a tool call stays in that row (`stopReason: "toolUse"`), and a
   steered message has its own: the last row of the turn may have none.

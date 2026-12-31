@@ -277,6 +277,10 @@ def _saved(message: dict) -> list[tuple[dict[str, Any], str]]:
             if shape["size"] > LIMITS["total_bytes"]:
                 shape["error"] = TOO_LARGE
             out.append((shape, source))
+        elif kind == "attachment" and (label := _label(block.get("label"))):
+            # A document a cron hands over: OpenClaw keeps its name and nothing to read it with (2026.12.22).
+            shape = _shape(len(out), label, block.get("mimeType"), {})
+            out.append((shape | {"error": NOT_DELIVERED}, ""))
     return out
 
 

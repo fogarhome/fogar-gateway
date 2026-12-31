@@ -84,6 +84,17 @@ def test_odd_blocks():
         {"index": 1, "name": "b.svg", "mime": "application/octet-stream", "size": big, "error": "attachment_too_large"}]
 
 
+def test_a_document_openclaw_only_names():
+    """What a cron leaves of a document (2026.12.22, live): its name and nothing to read it with."""
+    row = said("Toma.\ninforme.pdf", {"type": "attachment", "attachment": {
+        "kind": "document", "label": "informe.pdf", "mimeType": "application/pdf"}})
+    (file,) = stored_attachments(row)
+    assert file == {"index": 0, "name": "informe.pdf", "mime": "application/pdf", "size": 0,
+                    "error": "attachment_not_delivered"}
+    found = find_stored({"messages": [row]}, row["__openclaw"]["id"], 0)
+    assert found is not None and found[:2] == (file, "")  # with nothing to ask OpenClaw for
+
+
 def test_the_message_tool():
     rows = FIXTURE["message_tool"]["history"]
     (reply,) = replies(rows)
