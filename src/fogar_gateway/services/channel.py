@@ -2915,7 +2915,8 @@ class ConversationChannel:
 
     def _complete_message(self, message: dict, run_id: object) -> bool:
         """An `assistant` `session.message` of the run whose turn is open here (its own run or
-        the open push): the tail its streamed text lacks goes out now (`ChatTextTracker.complete`;
+        the open push): the tail its streamed text lacks goes out when OpenClaw ends that message or,
+        with another message waiting, now (`ChatTextTracker.complete`;
         `steer` stops the deltas of the first message when it absorbs another). True if the
         message was this run's. Text never logged."""
         if not isinstance(run_id, str) or not run_id:
@@ -2929,6 +2930,7 @@ class ConversationChannel:
             turn, tracker = push, self._push_text
         else:
             return False
+        tracker.saw_whole(extract_message_text(message))
         # Solo con un mensaje aún en cola (lo que `steer` puede absorber): sin él, un delta
         # tardío tras completar repetiría texto.
         if turn is None or turn.ended or not any(i.state == "queued" for i in self._runs.values()):

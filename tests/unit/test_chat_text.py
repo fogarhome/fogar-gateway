@@ -609,7 +609,8 @@ def test_a_second_message_comes_apart_and_once(feed, text):
 
 def test_messages_of_a_run_however_they_arrive():
     """Several messages that start like a delivery line, cut anywhere, as OpenClaw sends them (photos of each
-    message, only what is new, or each followed by the mark of another one): all of them, apart, once."""
+    message, only what is new, each followed by the mark of another one, or before a tool: its end missing and
+    the text emptied, which may not come): all of them, apart, once."""
     pick = random.Random(7)
     starts = ["M", "Me", "Mañana llueve", "**Listo**", "- uno\n- dos", "[x] hecho", "`a`", "1. a", "Voy", "MEDIA", "> cita"]
     for _ in range(3000):
@@ -618,22 +619,79 @@ def test_messages_of_a_run_however_they_arrive():
         clean = [split_delivery(text)[0] for text in texts]
         if any(b.startswith(a) or a.startswith(b) for i, a in enumerate(clean) for b in clean[i + 1:]):
             continue  # that is the same message, longer or cut
-        photos, marked = pick.choice([(True, False), (True, True), (False, True)])
+        photos, marked, tools = pick.choice([(True, False, False), (True, True, False), (False, True, False), (False, False, True)])
         t, out = ChatTextTracker(), ""
         for i, text in enumerate(texts):
             if marked and i:
                 t.new_message()
-            at = 0
-            while at < len(text):
+            at, end = 0, pick.randint(1, len(text)) if tools else len(text)
+            while at < end:
                 to = at + pick.randint(1, 6)
-                out += t.feed(_delta(text[at:to], text[:to] if photos else None))
+                first = tools and i and not at
+                out += t.feed(_delta(text[at:to], text[:to] if photos or first else None, replace=bool(first)))
                 at = to
+            if tools:
+                t.saw_whole(text)
+                alike = text[0] == "".join(texts[i + 1:i + 2])[:1]  # then only the emptied text tells them apart
+                out += t.feed(_delta("", "", replace=True)) if alike or pick.random() < 0.7 else ""
         out += t.feed(_final(pick.choice(["\n\n".join(texts), texts[-1]])))
         whole = clean[0]
         for text in clean[1:]:
             whole += ("\n" if whole.endswith("\n") else "\n\n") + text
-        assert out == whole, (texts, photos, marked)
+        assert out == whole, (texts, photos, marked, tools)
         assert "srv" not in out
+
+
+@pytest.mark.parametrize("second", ["Mañana llueve.", "**Listo**, ya está.", "- uno\n- dos", "Voy yo.", "Otra cosa."])
+@pytest.mark.parametrize("cut", [1, 2, 30])
+@pytest.mark.parametrize("whole", [True, False])
+def test_a_message_before_a_tool_comes_whole_and_apart(second, cut, whole):
+    """2026.12.22, live: a message that ends fast leaves its last letters out of its deltas (they are in its
+    `session.message`), the tool empties the text with a `replace`, and the next message starts with another."""
+    t = ChatTextTracker()
+    out = t.feed(_delta("Voy a mirarl", "Voy a mirarl"))
+    if whole:
+        t.saw_whole("Voy a mirarlo.")
+    out += t.feed(_delta("", "", replace=True))
+    out += t.feed(_delta(second[:cut], second[:cut], replace=True))
+    for letter in second[cut:]:
+        out += t.feed(_delta(letter))
+    out += t.feed(_delta("", "", replace=True))
+    out += t.feed(_final(f"Voy a mirarlo.\n\n{second}"))
+    assert out == ("Voy a mirarlo." if whole else "Voy a mirarl") + f"\n\n{second}"
+
+
+@pytest.mark.parametrize("second", ["M", "Mañan", "**", "Voy"])
+def test_the_emptied_text_may_not_come(second):
+    """With the connection busy OpenClaw joins it to the `replace` of the next message."""
+    t = ChatTextTracker()
+    out = t.feed(_delta("Voy a mirarl", "Voy a mirarl"))
+    t.saw_whole("Voy a mirarlo.")
+    out += t.feed(_delta(second, second, replace=True)) + t.feed(_delta(" y ya."))
+    assert out + t.feed(_final(f"Voy a mirarlo.\n\n{second} y ya.")) == f"Voy a mirarlo.\n\n{second} y ya."
+
+
+def test_a_rewrite_of_the_whole_message_is_not_another():
+    t = ChatTextTracker()
+    out = t.feed(_delta("Voy a mirarl", "Voy a mirarl"))
+    t.saw_whole("Voy a mirarlo.")
+    out += t.feed(_delta("Voy a mirarlo.", "Voy a mirarlo.", replace=True))
+    assert out + t.feed(_final("Voy a mirarlo.")) == "Voy a mirarlo."
+
+
+def test_a_late_delta_after_the_whole_message_repeats_nothing():
+    t = ChatTextTracker()
+    out = t.feed(_delta("Voy a mirarl", "Voy a mirarl"))
+    t.saw_whole("Voy a mirarlo.")
+    out += t.feed(_delta("o.")) + t.feed(_delta("", "", replace=True)) + t.feed(_delta("Ya.", "Ya.", replace=True))
+    t.saw_whole("Otro texto")  # not the message under way
+    assert out + t.feed(_final("Voy a mirarlo.\n\nYa.")) == "Voy a mirarlo.\n\nYa."
+
+
+def test_an_answer_rewritten_after_being_emptied_is_not_lost():
+    t = ChatTextTracker()
+    assert t.feed(_delta("Hola", "Hola")) + t.feed(_delta("", "", replace=True)) == "Hola"
+    assert t.feed(_final("Adiós")) == "Adiós"
 
 
 def test_a_message_in_blocks_never_shows_the_line():

@@ -195,6 +195,12 @@ What changed versus 2026.6.11/2026.7.1:
 - `delta` events with `replace:true` may appear (empty `deltaText` in the capture). They are
   not a retraction the gateway can honor: tokens already sent to the client cannot be taken
   back. Official semantics below ("Official delta/replace/snapshot semantics", issue #243).
+- **An empty `replace` ends an `assistant` message** (2026.12.22, live): before a tool call and at the
+  end. The next message of the run starts with another `replace:true` carrying its first letters. The last
+  letters of a message that ends fast come in no delta: they are in its `session.message`, just before the
+  empty `replace`, and in the `final`, which joins all the messages with a blank line. When the connection
+  is busy OpenClaw joins the empty `replace` to the next one, so it may not come
+  (`ChatTextTracker.saw_whole`).
 - New `chat` events with `state:"status"` and a `phase` (`preparing_workspace`,
   `preparing_context`, `starting_model`, ...). They carry no text. Since #254 the gateway
   forwards them to the client mapped to its own vocabulary (see "Startup phases and tool

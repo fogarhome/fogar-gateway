@@ -368,6 +368,29 @@ async def test_the_first_message_cut_by_steer_is_completed_before_the_absorbed_o
     await hub.aclose(1.0)
 
 
+async def test_a_message_before_a_tool_comes_whole_before_its_step():
+    """2026.12.22, live: its last letters come in no delta, only in its `session.message`, just before OpenClaw
+    empties the text to call the tool."""
+    def replaced(text):
+        event = delta("r1", text)
+        event["payload"] |= {"replace": True, "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
+        return event
+
+    hub, channel, subscriber, dispatcher = _channel()
+    await channel.send_user_message(subscriber, "a")
+    await feed(dispatcher, channel, lifecycle("r1", "start"), delta("r1", "Voy a mirarl"))
+    subscriber.got.clear()
+    await feed(
+        dispatcher, channel, assistant_message("r1", "Voy a mirarlo."), replaced(""),
+        _event("session.tool", {"runId": "r1", "data": {"phase": "start", "name": "read", "toolCallId": "c", "args": {}}}),
+        replaced("M"), delta("r1", "añana llueve."), assistant_message("r1", "Mañana llueve."), replaced(""),
+        final("r1", message="Voy a mirarlo.\n\nMañana llueve."),
+    )  # fmt: skip
+    assert [g[1] for g in subscriber.got if g[0] == "token"] == ["o.", "\n\nMañana llueve."]
+    assert subscriber.got[0][0] == "token" and subscriber.got[-1] == ("end", "done")
+    await hub.aclose(1.0)
+
+
 async def test_an_assistant_message_after_the_absorption_adds_nothing():
     """Si la copia del 1.er mensaje llegara tras la marca de B, ya iría detrás de B: nada."""
     hub, channel, subscriber, dispatcher = _channel()

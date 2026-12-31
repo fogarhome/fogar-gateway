@@ -114,7 +114,9 @@ class ChatTextTracker:
     - `deltaText` = lo anadido; con `replace:true` es el texto ENTERO de reemplazo.
     - `message` (snapshot) es autoritativo y ya incluye `deltaText`: no se suma dos veces.
     - `final` -> `current` = texto del `message` final.
-    - Un `current` vacio (reemplazo/snapshot vacio) no emite ni retracta lo emitido.
+    - Un `current` vacio (reemplazo/snapshot vacio) no emite ni retracta lo emitido: así cierra OpenClaw un
+      mensaje (antes de una herramienta, al acabar), y el `replace:true` que sigue es ya otro. Lo que los
+      deltas no trajeron de él lo dice su `session.message` (`saw_whole`).
     - `aborted`/`error` no emiten cola de texto (decision deliberada).
     - Un run puede traer varios mensajes de asistente (steer, herramientas): un snapshot sin
       `replace` que no casa con nada, o `new_message()` (el canal absorbió un mensaje en este
@@ -140,6 +142,8 @@ class ChatTextTracker:
         self._clean = DeliveryText()  # `current` sin las líneas que entregan archivos, hasta donde va leído
         self._held = ""  # lo que esperaba de los mensajes anteriores al empezar otro
         self._doubt: str | None = None  # puede haber empezado otro: lo que esperaba del anterior
+        self._emptied = False  # OpenClaw vació el texto: el mensaje acabó
+        self._whole = ""  # el mensaje entero, según su `session.message`
 
     def new_message(self) -> None:
         """Lo que llegue ahora es otro mensaje de asistente del mismo run (steer: el canal
@@ -154,6 +158,11 @@ class ChatTextTracker:
             self.current = ""
             self._surrogates = False
             self._clean = DeliveryText()
+
+    def saw_whole(self, text: str) -> None:
+        """Un mensaje de asistente entero. No se emite ya, que aún puede llegar un delta suyo: lo que falte
+        sale cuando OpenClaw vacíe el texto."""
+        self._whole = text
 
     def _open_message(self, held: str) -> None:
         self._held += held
@@ -298,8 +307,26 @@ class ChatTextTracker:
             self._set(delta, append=True)
             return self._emit_missing()
 
+        replace = payload.get("replace") is True
+        ended = ""
+        if replace:
+            text = snapshot if has_snapshot else delta or ""
+            whole = self._whole if self.current and self._whole.startswith(self.current) else ""
+            # Con la conexión llena, el vaciado no llega: OpenClaw lo junta con el `replace` del siguiente.
+            # shortcut: si los dos empiezan igual no se nota que es otro; haría falta un id de mensaje en `chat`.
+            same = text.startswith(self.current) and (whole.startswith(text) or text.startswith(whole))
+            if not text or (whole and not same):
+                self._whole, self._emptied = "", True
+                if whole:
+                    self._set(whole)
+                    ended = self._emit_missing(final=True)
+            if not text:
+                return ended
+            if self._emptied:
+                has_snapshot, snapshot = True, text
+        replace, self._emptied = replace and not self._emptied, False
         if has_snapshot:
-            if payload.get("replace") is True:
+            if replace:
                 self._doubt = None
             elif self.current and not snapshot.startswith(self.current):
                 if self._new_message or self._is_other() or self._starts_message(snapshot):
@@ -307,10 +334,10 @@ class ChatTextTracker:
                 elif self._doubt is None:
                     self._doubt = self._unsaid()
             self._set(snapshot)  # autoritativo: ya incluye deltaText
-        elif delta is not None and payload.get("replace") is True:
+        elif delta is not None and replace:
             self._set(delta)
         elif delta:
             self._set(delta, append=True)
         else:
-            return ""
-        return self._emit_missing()
+            return ended
+        return ended + self._emit_missing()
