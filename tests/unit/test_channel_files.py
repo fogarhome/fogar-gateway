@@ -188,6 +188,31 @@ async def test_a_read_that_comes_late_does_not_change_the_end():
     await hub.aclose(1.0)
 
 
+async def test_a_v1_message_does_not_wait_for_the_files_of_another_turn():
+    """/v1 waits for calm, and a turn whose run is over is no reason to."""
+    orchestrator, hub, channel, subscriber, dispatcher = setup(rows())
+    await a_reply_with_a_file(channel, subscriber, dispatcher)
+    asked = asyncio.create_task(channel.send_exclusive("b", by_client_id="ha", by_name="HA", sink=lambda e: None))
+    await asyncio.wait_for(wait_until(lambda: "r2" in channel._runs), 0.1)
+    assert subscriber.ends == [("done", {"message_id": "a7", "attachments": [WAITING]})]
+    await feed(dispatcher, channel, delta("r2", "Otra"), final("r2", "Otra"))
+    assert (await asked).error is None and subscriber.kinds == ["start", "end"] * 2
+    await hub.aclose(1.0)
+
+
+async def test_a_v1_message_already_waiting_does_not_wait_for_the_files():
+    orchestrator, hub, channel, subscriber, dispatcher = setup(rows())
+    await channel.send_user_message(subscriber, "a")
+    await feed(dispatcher, channel, delta("r1", "Toma."), said(f"Toma.\n{LINE}"))
+    asked = asyncio.create_task(channel.send_exclusive("b", by_client_id="ha", by_name="HA", sink=lambda e: None))
+    await asyncio.sleep(0.01)
+    await feed(dispatcher, channel, final("r1", "Toma."))
+    await asyncio.wait_for(wait_until(lambda: "r2" in channel._runs), 0.1)
+    await feed(dispatcher, channel, final("r2", "Otra"))
+    assert (await asked).error is None and subscriber.kinds == ["start", "end"] * 2
+    await hub.aclose(1.0)
+
+
 async def test_another_turn_cuts_the_wait():
     orchestrator, hub, channel, subscriber, dispatcher = setup(rows(row(LINE)))
     await a_reply_with_a_file(channel, subscriber, dispatcher)

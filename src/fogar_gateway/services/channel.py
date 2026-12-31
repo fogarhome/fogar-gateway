@@ -719,6 +719,7 @@ class ConversationChannel:
         # 2b.3: los mensajes de /v1 que esperan a que el canal quede en calma
         # (`send_exclusive`); se despiertan cada vez que algo termina.
         self._quiet_waiters: list[asyncio.Future[None]] = []
+        self._wants_quiet = False  # a /v1 message waits for calm (`_until_quiet`)
         # Una vez puesto no vuelve atrás (el hub lo cierra o lo olvida): ni turnos ni avisos.
         self._closed = False
         self._refusal: str | None = None  # con qué código responde ya cerrado (se eliminó)
@@ -994,9 +995,10 @@ class ConversationChannel:
 
     def _finish_turn(self, turn: ChannelTurn, reason: EndReason, *, wait: bool = True) -> None:
         """`end_turn`, once OpenClaw has saved the files the turn handed over. Its run is over: whoever waits
-        for it goes on. Any other turn that wants to start cuts the wait (`_handle`), and with one already
-        waiting there is none."""
-        if not wait or reason != "done" or self._deferred or self._closed or not turn.missing_files():
+        for it goes on. Any other turn that wants to start cuts the wait (`_handle`, `_until_quiet`), and with
+        one already waiting there is none."""
+        waited_for = self._deferred or self._wants_quiet
+        if not wait or reason != "done" or waited_for or self._closed or not turn.missing_files():
             self.end_turn(turn, reason)
             return
         self._closing = turn
@@ -1347,14 +1349,19 @@ class ConversationChannel:
 
     async def _until_quiet(self) -> None:
         loop = asyncio.get_running_loop()
-        while not self._closed and not self._quiet():
-            waiter: asyncio.Future[None] = loop.create_future()
-            self._quiet_waiters.append(waiter)
-            try:
-                await waiter
-            finally:
-                if waiter in self._quiet_waiters:
-                    self._quiet_waiters.remove(waiter)
+        self._settle()
+        self._wants_quiet = True  # one at a time: under the send lock
+        try:
+            while not self._closed and not self._quiet():
+                waiter: asyncio.Future[None] = loop.create_future()
+                self._quiet_waiters.append(waiter)
+                try:
+                    await waiter
+                finally:
+                    if waiter in self._quiet_waiters:
+                        self._quiet_waiters.remove(waiter)
+        finally:
+            self._wants_quiet = False
 
     def _wake_quiet(self) -> None:
         """Something ended: whoever waits for calm looks again (`_until_quiet`)."""
