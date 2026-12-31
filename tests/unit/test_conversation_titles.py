@@ -139,7 +139,7 @@ async def test_the_model_gets_at_most_1000_characters():
     assert len(params["message"]) == 1000
 
 
-@pytest.mark.parametrize("prepared", [None, "", "   ", 7])
+@pytest.mark.parametrize("prepared", [None, "", "   ", 7, "MEDIA:/srv/a.pdf"])
 async def test_no_prepared_title_falls_back_to_the_first_sentence(prepared):
     oc = _Orchestrator(prepared=prepared)
     titler, tasks, _ = _titler(oc)

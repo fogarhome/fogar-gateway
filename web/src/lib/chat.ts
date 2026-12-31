@@ -22,7 +22,7 @@ export type ServerMessage =
   | { type: 'token'; turn_id: string; text: string }
   | { type: 'turn_progress'; turn_id: string; phase: string; tool?: string | null }
   | { type: 'turn_step'; turn_id: string; step: number; name: string | null; state: string; ms: number | null; detail?: string | null; input?: string | null; output?: string | null }
-  | { type: 'turn_end'; turn_id: string; reason?: string }
+  | { type: 'turn_end'; turn_id: string; reason?: string; attachments?: Attachment[] }
   | { type: 'error'; code: string; message: string; fatal: boolean; turn_id?: string }
   | { type: 'status'; service: string; state: string }
   | {
@@ -213,6 +213,7 @@ export class ChatLog {
         if (!line || line.state !== 'streaming') return false
         line.state = 'ended'
         line.reason = m.reason ?? 'done'
+        if (m.attachments) line.attachments = m.attachments
         line.progress = null
         line.endedAt = Date.parse(at)
         const said = endAnnouncement(line.steps ?? [], line.reason, line.startedAt == null ? null : (line.endedAt - line.startedAt) / 1000)

@@ -7,6 +7,7 @@ import logging
 import threading
 import time
 from contextlib import AsyncExitStack
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -17,6 +18,7 @@ from fogar_gateway.api import conversation_routes as routes
 from fogar_gateway.core.slots import Slots
 from fogar_gateway.services.openclaw.client import OrchestratorRequestError
 from fogar_gateway.services.orchestration import OrchestratorError
+from tests.fakes.speech import FakeTts
 from tests.integration.conftest import ADMIN_TOKEN, CLIENT_ID
 from tests.integration.test_events_route import BEARER, _conversation, _read, _reply, short_streams  # noqa: F401
 from tests.unit.test_attachments import png
@@ -300,3 +302,138 @@ def test_a_chat_deleted_while_it_uploads_does_not_send(client, mock_orchestrator
     monkeypatch.setattr(Request, "stream", slow)
     assert _post(client, conv, attachments=_files(("a.png", "image/png", IMAGE))).status_code == status
     mock_orchestrator.send.assert_not_awaited()
+
+
+# -- the files of a reply -------------------------------------------------------------------
+
+REPLY = {"type": "attachment", "attachment": {
+    "artifactId": "art-1", "label": "a\u202e ñ.pdf", "mimeType": "application/pdf", "sizeBytes": 193,
+    "url": "/api/chat/media/outgoing/x"}}
+
+
+def _reply_history(mock_orchestrator, *blocks, run="run-1"):
+    row = {"role": "assistant", "content": list(blocks), "timestamp": 1, "__openclaw": {"id": "a7", "runId": run}}
+    mock_orchestrator.request = AsyncMock(return_value={"messages": [row], "hasMore": False})
+
+
+def _file(client, conv, index=0, headers=BEARER):
+    return client.get(f"/conversations/{conv['id']}/messages/a7/attachments/{index}", headers=headers)
+
+
+def test_a_reply_file_reads_like_a_persons(client, mock_orchestrator):
+    conv = _conversation(client)
+    _reply_history(mock_orchestrator, REPLY)
+    shown = client.get(f"/conversations/{conv['id']}/messages", headers=BEARER)
+    (message,) = shown.json()["messages"]
+    assert (message["id"], message["role"], message["text"]) == ("a7", "assistant", "")
+    assert message["attachments"] == [{"index": 0, "name": "a ñ.pdf", "mime": "application/pdf", "size": 193}]
+    assert "art-1" not in shown.text and "outgoing" not in shown.text
+    mock_orchestrator.artifact = AsyncMock(return_value=b"%PDF-1")
+    r = _file(client, conv)
+    assert r.status_code == 200 and r.content == b"%PDF-1"
+    assert mock_orchestrator.artifact.await_args.args[0] == "art-1"
+    assert {k: r.headers[k] for k in (
+        "content-type", "content-disposition", "x-content-type-options", "cache-control")} == {
+        "content-type": "application/pdf", "content-disposition": "attachment; filename*=UTF-8''a%20%C3%B1.pdf",
+        "x-content-type-options": "nosniff", "cache-control": "private"}
+    r = _file(client, conv, 1)
+    assert (r.status_code, r.json()) == (404, {"detail": "attachment_not_found"})
+    r = client.post(f"/conversations/{conv['id']}/messages/a7/speech", headers=BEARER)
+    assert (r.status_code, r.json()) == (422, {"detail": "empty_message"})
+
+
+@pytest.mark.parametrize("declared, name, data, kind, shown", [
+    ("image/png", "a.png", IMAGE, "image/png", "inline"),
+    ("image/png", "a.png", b"\xff\xd8\xff...", "image/jpeg", "inline"),  # OpenClaw recompresses and keeps the name
+    ("image/png", "a.png", b"<svg onload=alert(1)>", "application/octet-stream", "attachment"),
+    ("application/pdf", "a.pdf", b"<html>", "application/octet-stream", "attachment"),
+    ("text/csv", "a.csv", b"a,b\n", "text/csv; charset=utf-8", "attachment"),
+    ("text/plain", "a.txt", b"\0\1", "application/octet-stream", "attachment"),
+    ("image/svg+xml", "a.svg", b"<svg/>", "application/octet-stream", "attachment"),
+])
+def test_what_a_reply_file_is_by_its_bytes(client, mock_orchestrator, declared, name, data, kind, shown):
+    conv = _conversation(client)
+    _reply_history(mock_orchestrator, {"type": "attachment", "attachment": {
+        "artifactId": "art-1", "label": name, "mimeType": declared}})
+    mock_orchestrator.artifact = AsyncMock(return_value=data)
+    r = _file(client, conv)
+    assert r.headers["content-type"] == kind and r.headers["content-disposition"].startswith(f"{shown};")
+
+
+@pytest.mark.parametrize("code, status", [
+    ("attachment_deleted", 410), ("attachment_expired", 410), ("attachment_too_large", 413),
+    ("attachment_not_allowed", 422), ("orchestrator_error", 502), ("orchestrator_unavailable", 503),
+    ("orchestrator_disconnected", 503),
+])
+def test_each_reason_has_its_answer(client, mock_orchestrator, code, status):
+    conv = _conversation(client)
+    _reply_history(mock_orchestrator, REPLY)
+    mock_orchestrator.artifact = AsyncMock(side_effect=OrchestratorRequestError(code))
+    r = _file(client, conv)
+    assert (r.status_code, r.json()) == (status, {"detail": code})
+
+
+@pytest.mark.parametrize("block, code, status", [
+    ({"type": "attachment_error", "attachment": {"code": "unsupported-format"}}, "attachment_not_allowed", 422),
+    ({"type": "attachment_error", "attachment": {"code": "file-not-found"}}, "attachment_not_delivered", 404),
+    ({"type": "attachment_error", "attachment": {"code": "file-too-large"}}, "attachment_too_large", 413),
+    ({"type": "image", "artifactId": "x", "sizeBytes": 6 * 1024 * 1024 + 1}, "attachment_too_large", 413),
+    ({"type": "text", "text": "MEDIA:/srv/a.pdf"}, "attachment_not_delivered", 404),
+])
+def test_a_file_with_an_error_answers_it_without_asking_openclaw(client, mock_orchestrator, block, code, status):
+    conv = _conversation(client)
+    _reply_history(mock_orchestrator, block)
+    mock_orchestrator.artifact = AsyncMock()
+    (message,) = client.get(f"/conversations/{conv['id']}/messages", headers=BEARER).json()["messages"]
+    assert message["attachments"][0]["error"] == code
+    r = _file(client, conv)
+    assert (r.status_code, r.json()) == (status, {"detail": code})
+    mock_orchestrator.artifact.assert_not_awaited()
+
+
+def test_a_file_on_its_way_while_its_turn_is_open(client, mock_orchestrator):
+    conv = _conversation(client)
+    channel = client.app.state.channel_hub.get_or_create(
+        client.portal.call(client.app.state.conversations.get, conv["id"]))
+    turn = channel.open_turn("user", run_id="run-1")
+    _reply_history(mock_orchestrator, {"type": "text", "text": "MEDIA:/srv/a.pdf"})
+    (message,) = client.get(f"/conversations/{conv['id']}/messages", headers=BEARER).json()["messages"]
+    assert (message["attachments"][0]["index"], message["attachments"][0]["error"]) == (None, "attachment_pending")
+    r = _file(client, conv)
+    assert (r.status_code, r.json()) == (409, {"detail": "attachment_pending"})
+    channel.end_turn(turn, "done")
+    assert _file(client, conv).json() == {"detail": "attachment_not_delivered"}
+
+
+def test_who_cannot_see_the_conversation_learns_nothing_of_its_files(client, mock_orchestrator):
+    conv = _conversation(client)
+    _reply_history(mock_orchestrator, REPLY)
+    mock_orchestrator.artifact = AsyncMock()
+    assert _file(client, conv, headers={}).status_code == 401
+    other = {"id": "no-es-suya"}
+    messages = client.get("/conversations/no-es-suya/messages", headers=BEARER)
+    r = _file(client, other)
+    assert (r.status_code, r.json()) == (messages.status_code, messages.json()) and r.status_code == 404
+    mock_orchestrator.artifact.assert_not_awaited()
+
+
+def test_speech_of_a_reply_never_reads_its_delivery_line(client, mock_orchestrator):
+    conv = _conversation(client)
+    tts = FakeTts()
+    client.app.state.speech = SimpleNamespace(stt=None, tts=tts)
+    _reply_history(mock_orchestrator, {"type": "text", "text": "Toma.\nMEDIA:/srv/a.pdf"})
+    r = client.post(f"/conversations/{conv['id']}/messages/a7/speech", headers=BEARER)
+    assert r.status_code == 200 and "".join(tts.streams[-1].text).strip() == "Toma."
+
+
+def test_a_title_or_a_preview_never_brings_what_the_agent_wrote(client, mock_orchestrator):
+    """The gateway does not ask OpenClaw for the last message, and a row that has it does not show it."""
+    conv = _conversation(client)
+    key = client.portal.call(client.app.state.conversations.get, conv["id"]).session_key
+    mock_orchestrator.request = AsyncMock(return_value={"sessions": [
+        {"key": key, "derivedTitle": "MEDIA:/srv/a.pdf", "displayName": "Hazme el informe", "lastMessagePreview": "MEDIA:/srv/a.pdf", "updatedAt": 1}]})
+    client.app.state.conversation_titles.forget()
+    r = client.get("/conversations", headers=BEARER)
+    assert "Hazme el informe" in r.text and "/srv" not in r.text and "MEDIA" not in r.text
+    asked = [c.args for c in mock_orchestrator.request.await_args_list if c.args[0] == "sessions.list"]
+    assert asked and all("includeLastMessage" not in params for _, params, *_ in asked)

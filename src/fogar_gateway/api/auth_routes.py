@@ -117,6 +117,7 @@ FEATURES = (
     "conversation_archive",
     "conversation_delete",
     "own_password",
+    "reply_attachments",
 )
 
 

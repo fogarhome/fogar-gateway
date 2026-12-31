@@ -596,7 +596,7 @@ class ConversationMessage(BaseModel):
     text: str
     timestamp: datetime | None
     steps: list[HistoryStep] | None = None  # solo las respuestas del asistente; sin él se perdían
-    attachments: list[dict] | None = None  # only a user message with files: {index, name, mime, size, …}
+    attachments: list[dict] | None = None  # its files, if any: {index, name, mime, size, …}
 
 
 class ConversationMessages(BaseModel):

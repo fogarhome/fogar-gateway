@@ -19,7 +19,7 @@ const props = defineProps<{
   quien: string
   propio: boolean
   texto: string
-  /** Cuántos archivos lleva el mensaje de una persona. */
+  /** Cuántos archivos lleva el mensaje. */
   adjuntos?: number
   hora?: string | null
   /** Fogar habló sin que le preguntaran (push). */
@@ -84,7 +84,7 @@ const guardarFoco = (el: Element) => el.contains(document.activeElement) && arti
           :tarjetas="!escribiendo"
         />
       </template>
-      <p v-if="!texto && !aviso && !escribiendo" class="texto fg-tenue">(sin texto)</p>
+      <p v-if="!texto && !aviso && !escribiendo && !adjuntos" class="texto fg-tenue">(sin texto)</p>
     </template>
     <MarkdownTexto v-else-if="!propio && texto" class="texto" :class="{ escribiendo, llega: pila?.modo === 'live' }" :text="texto" :tarjetas="!escribiendo" />
     <!-- No text yet: what it is doing IS the message (no lone caret block above a tiny line); with a
