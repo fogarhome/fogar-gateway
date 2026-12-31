@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from fogar_gateway.services import channel as channel_module
+from fogar_gateway.services.attachments import stored_attachments
 from tests.fakes.bridge import wait_until
 from tests.unit.test_channel_runs import (
     SK,
@@ -505,9 +506,10 @@ def _no_run(event):
     return event
 
 
-def _sent_by(run):
+def _sent_by(run, text="Aquí va."):
     event = copy.deepcopy(SENT)
     event["payload"]["runId"] = run
+    event["payload"]["data"]["result"]["details"]["sourceReply"]["text"] = text
     return event
 
 
@@ -519,6 +521,65 @@ async def test_the_reply_of_a_cron_that_used_the_message_tool_is_not_lost():
     await feed(dispatcher, channel, _no_run(said("Aquí va.", PDF, oc_id="m1")), _no_run(said("Buenos días.")))
     await wait_until(lambda: subscriber.ends)
     assert subscriber.text == "Aquí va.\n\nBuenos días." and subscriber.kinds == ["start", "end"]
+    await hub.aclose(1.0)
+
+
+IMAGE = {"type": "image", "artifactId": "art-2", "alt": "plano.png", "mimeType": "image/png", "width": 9, "height": 7,
+         "sizeBytes": 5}
+NAMED = {"type": "attachment", "attachment": {"kind": "document", "label": "informe.pdf", "mimeType": "application/pdf"}}
+A_CRON = (lifecycle("p1", "start"), lifecycle("p1", "end"), final("p1"))
+
+
+@pytest.mark.parametrize("text, blocks, errors", [
+    ("Toma.", [], []), ("Toma.", [IMAGE], [None]), ("", [IMAGE], [None]),
+    ("Toma.\ninforme.pdf", [NAMED], ["attachment_not_delivered"]),
+    ("Toma.\ninforme.pdf", [IMAGE, NAMED], [None, "attachment_not_delivered"]),
+])
+@pytest.mark.parametrize("used_the_tool", [False, True])
+async def test_the_reply_of_a_cron_ends_with_the_files_of_its_row(text, blocks, errors, used_the_tool, monkeypatch):
+    """Its line is gone and its row comes whole (2026.12.22, live): as in the history, and without waiting."""
+    monkeypatch.setattr(channel_module, "REPLY_WAIT_S", 60)
+    monkeypatch.setattr(channel_module, "FILES_WAIT_S", 60)
+    reply = _no_run(said(*[text] * bool(text), *blocks))
+    tool = row("Aquí va.", PDF, oc_id="m1", run="p1")
+    orchestrator, hub, channel, subscriber, dispatcher = setup(rows(tool, reply["payload"]["message"]))
+    if used_the_tool:
+        await feed(dispatcher, channel, A_CRON[0], _sent_by("p1"))
+        await wait_until(lambda: channel._push.files)
+        await feed(dispatcher, channel, *A_CRON[1:], said("Aquí va.", PDF, oc_id="m1", run="p1"))
+    else:
+        await feed(dispatcher, channel, *A_CRON)
+    assert subscriber.ends == []
+    await feed(dispatcher, channel, reply)
+    ((reason, end),) = subscriber.ends  # at once
+    files = [f for f in end.get("attachments", []) if f["message_id"] == "a7"]
+    assert reason == "done" and [f.get("error") for f in files] == errors
+    assert files == [{"message_id": "a7", **f} for f in stored_attachments(reply["payload"]["message"])]
+    assert len(end.get("attachments", [])) == len(blocks) + used_the_tool
+    if not used_the_tool:
+        assert not [m for m, _ in orchestrator.reads if m == "chat.history"]
+    await hub.aclose(1.0)
+
+
+async def test_what_the_message_tool_sent_is_not_the_reply_of_the_cron():
+    """The late copy of a file sent with no words: its row names the run, a cron's reply names none."""
+    _, hub, channel, subscriber, dispatcher = setup(rows(row(PDF, oc_id="m1", run="p1")))
+    await feed(dispatcher, channel, A_CRON[0], _sent_by("p1", ""), *A_CRON[1:], said(PDF, oc_id="m1", run="p1"))
+    assert subscriber.ends == []
+    await feed(dispatcher, channel, _no_run(said("Buenos días.")))
+    await wait_until(lambda: subscriber.ends)
+    assert subscriber.text == "Buenos días." and [f["message_id"] for f in subscriber.ends[0][1]["attachments"]] == ["m1"]
+    await hub.aclose(1.0)
+
+
+async def test_a_reading_under_way_does_not_drop_the_files_of_the_reply(monkeypatch):
+    """It began before the reply came: what it brings does not have that row."""
+    orchestrator, hub, channel, subscriber, dispatcher = setup(rows())
+    await feed(dispatcher, channel, A_CRON[0], _sent_by("p1"), *A_CRON[1:], _no_run(said("Toma.", IMAGE)))
+    assert subscriber.ends == []  # the other one is not there yet
+    orchestrator.history = rows(row("Aquí va.", PDF, oc_id="m1", run="p1"))
+    await wait_until(lambda: subscriber.ends)
+    assert [f["name"] for f in subscriber.ends[0][1]["attachments"]] == ["informe.pdf", "plano.png"]
     await hub.aclose(1.0)
 
 

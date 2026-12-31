@@ -1051,7 +1051,8 @@ class ConversationChannel:
                 files, saved, reply_id = files_of_turn(
                     history.get("messages"), turn.run_id, turn.announced.values()
                 )
-                turn.files = files or turn.files
+                read = {file["message_id"] for file in files}  # not there: a row newer than this reading
+                turn.files = files + [file for file in turn.files if file["message_id"] not in read]
                 turn._saved_rows |= saved
                 turn.reply_id = reply_id or turn.reply_id
                 over = turn is self._closing
@@ -2952,15 +2953,20 @@ class ConversationChannel:
     def _push_reply(self, message: dict, run_id: object) -> None:
         """An `assistant` `session.message`: the reply of the push whose `final` came without
         text (`awaits_reply`, a cron), unless it names another run (a cron's has no `runId`).
-        Its text goes out as the push's text (and voice), then the push ends `done`. The open run's
+        Its text goes out as the push's text (and voice), then the push ends `done` with the files of
+        that row, which OpenClaw saves whole and without their lines. The open run's
         own message goes to `_complete_message` first; any other `assistant` message is a copy
         of text already sent: ignored. Text never logged."""
         push = self._push
         if push is None or push.ended or not push.awaits_reply or _other_run(push.run_id, run_id):
             return
-        text, files = reply_text(message)
-        if push.reply_until is not None and (text.strip() in push._asides or not (text.strip() or files)):
+        text, sources = reply_text(message)
+        # Una fila que nombra su run es lo que mandó la herramienta: sus archivos ya se leen aparte.
+        own = _as_dict(message.get("__openclaw")).get("id") if run_id is None else None
+        files = files_of_turn([message], None, {own})[0]
+        if push.reply_until is not None and (text.strip() in push._asides or not (text.strip() or sources or files)):
             return  # la copia de lo que dijo con la herramienta, o su llamada
+        push.files = push.files + files
         logger.debug(f"[{self._tag}] push: respuesta por session.message tail_len={len(text)}")
         if text:
             self.emit(push, ChannelToken(text))

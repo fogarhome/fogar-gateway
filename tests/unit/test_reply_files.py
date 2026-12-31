@@ -76,6 +76,7 @@ def test_odd_blocks():
     big = LIMITS["total_bytes"] + 1
     files = stored_attachments(said(
         {"type": "image", "url": "x"}, {"type": "attachment"}, {"type": "attachment", "attachment": {"artifactId": 3}}, 7,
+        {"type": "attachment", "attachment": {"url": "/srv/a/voz.wav", "kind": "audio", "label": "voz.wav"}},
         {"type": "audio", "artifactId": "a-2", "fileName": "voz.wav", "mimeType": "audio/wav", "sizeBytes": 844},
         "Audio reply",
         {"type": "image", "artifactId": "a-3", "alt": "../b.svg", "mimeType": ["raro"], "width": 3, "sizeBytes": big}))
