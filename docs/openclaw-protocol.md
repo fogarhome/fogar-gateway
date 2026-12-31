@@ -2322,7 +2322,8 @@ Not checked with `clawd` nor with a real account. Real shapes, cleaned: `tests/f
 
 The agent delivers a file with a line `MEDIA:<path>` in its text, or with the `message` tool
 (`action: "send"`, `media` or `attachments: [{media}]`). OpenClaw copies it to its managed media and puts a
-block in the assistant row of `chat.history`, where the line was, in the agent's order:
+block in the assistant row of `chat.history`, where the line was. **Not always in the agent's order:** a file that
+does not exist goes last (3 of 3), and the same file twice gives one block, where it was first (2 of 2):
 
 | Block | Fields |
 |---|---|
@@ -2344,12 +2345,16 @@ block in the assistant row of `chat.history`, where the line was, in the agent's
 
 | | Before `final` | `final` | After |
 |---|---|---|---|
-| Embedded engine | `agent` stream `assistant` with `data.mediaUrls` (local paths), 9–55 ms before; `session.message` with the raw text, `MEDIA:` line included | clean text; **no `message`** if there was none | the block, 34–430 ms later (35 runs, up to 40 MB; one read at 845 ms) |
+| Embedded engine | `agent` stream `assistant` with `data.mediaUrls` (local paths), 9–55 ms before; `session.message` with the raw text, `MEDIA:` line included | clean text; **no `message`** if there was none | the block, 34–430 ms later (35 runs, up to 40 MB; one read at 845 ms; once about 2.3 s, with the machine overloaded) |
 | `claude-cli` | no `mediaUrls`; the `MEDIA:` line comes in the deltas, cut anywhere, and in `session.message` | the text **with** the line | the block, 117–258 ms later (3 runs) |
 | `message` tool | its `tool` events; the file and its text go to a row of their own (`model: "delivery-mirror"`), without `session.message` or deltas | no `message` | nothing: the row is already there |
 
 - The only sign that the block is in is `sessions.changed` with `phase: "message"` and the `sessionKey`: no
-  message id, no run id. Until then the history has the raw text, line included.
+  message id, no run id. Until then the history has the raw text, line included. A file named before a long tool
+  call also waits for the end of the run: its row was still raw 16 s later.
+- `__openclaw.recordTimestampMs` is when a row was saved; `timestamp` can be seconds earlier.
+- **The `message` tool with a bad file** (missing, or a type it refuses) sends nothing, not even its text or the good files:
+  the tool result is an error that the agent reads, and there is no row and no `attachment_error`.
 - **A run that a background command wakes up does not deliver a `MEDIA:` line** (embedded engine, 2 of 2): the
   history keeps the raw line for good. The `message` tool does deliver from such a run (1 of 1).
 - `messages.visibleReplies: "message_tool"`: a `MEDIA:` line in the final text is not delivered either, and stays raw;
