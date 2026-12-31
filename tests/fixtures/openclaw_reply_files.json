@@ -1,0 +1,115 @@
+{
+  "_": "Real frames and chat.history rows of OpenClaw 2026.12.22 with a fake model (2026-12-31), only the fields that matter; ids, paths, session key and the person's text are invented, and the split deltas of claude-cli are cut again after that. ms_from_final: time from the chat final of the turn. See docs/openclaw-protocol.md, \"Files in a reply\".",
+  "reply_with_image_and_document": {
+    "frames": [
+      {"ms_from_final": -354, "event": "agent", "payload": {"runId": "00000000-0000-4000-8000-000000000005", "stream": "assistant", "data": {"text": "Los dos.", "delta": "Los dos."}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -354, "event": "chat", "payload": {"runId": "00000000-0000-4000-8000-000000000005", "state": "delta", "deltaText": "Los dos.", "message": {"role": "assistant", "content": [{"type": "text", "text": "Los dos."}]}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -55, "event": "agent", "payload": {"runId": "00000000-0000-4000-8000-000000000005", "stream": "assistant", "data": {"text": "Los dos.", "delta": "", "mediaUrls": ["/srv/agent/work/grafico.png", "/srv/agent/work/informe.pdf"]}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -12, "event": "session.message", "payload": {"messageId": "00000000-0000-4000-8000-000000000004", "message": {"role": "assistant", "content": [{"type": "text", "text": "Los dos.\nMEDIA:/srv/agent/work/grafico.png\nMEDIA:/srv/agent/work/informe.pdf"}], "stopReason": "stop", "model": "guion", "__openclaw": {"id": "00000000-0000-4000-8000-000000000004", "runId": "00000000-0000-4000-8000-000000000005"}}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -12, "event": "chat", "payload": {"runId": "00000000-0000-4000-8000-000000000005", "state": "delta", "deltaText": "", "replace": true, "message": {"role": "assistant", "content": [{"type": "text", "text": ""}]}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": 0, "event": "chat", "payload": {"runId": "00000000-0000-4000-8000-000000000005", "state": "final", "message": {"role": "assistant", "content": [{"type": "text", "text": "Los dos."}]}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": 256, "event": "sessions.changed", "payload": {"phase": "message", "sessionKey": "agent:main:fogar:conv-1"}}
+    ],
+    "history": [
+      {"role": "user", "content": "Hazme el informe", "__openclaw": {"id": "00000000-0000-4000-8000-000000000001"}},
+      {"role": "assistant", "content": [{"type": "text", "text": "Los dos."}, {"type": "image", "artifactId": "artifact_managed_image_00000000-0000-4000-8000-000000000002", "url": "/api/chat/media/outgoing/agent%3Amain%3Afogar%3Aconv-1/00000000-0000-4000-8000-000000000002/full", "openUrl": "/api/chat/media/outgoing/agent%3Amain%3Afogar%3Aconv-1/00000000-0000-4000-8000-000000000002/full", "alt": "grafico.png", "mimeType": "image/png", "width": 320, "height": 200, "sizeBytes": 837}, {"type": "attachment", "attachment": {"artifactId": "artifact_managed_media_00000000-0000-4000-8000-000000000003", "url": "/api/chat/media/outgoing/agent%3Amain%3Afogar%3Aconv-1/00000000-0000-4000-8000-000000000003/full", "kind": "document", "label": "informe.pdf", "mimeType": "application/pdf", "sizeBytes": 193}}], "stopReason": "stop", "model": "guion", "__openclaw": {"id": "00000000-0000-4000-8000-000000000004", "runId": "00000000-0000-4000-8000-000000000005"}}
+    ]
+  },
+  "file_only_reply": {
+    "frames": [
+      {"ms_from_final": -30, "event": "agent", "payload": {"runId": "00000000-0000-4000-8000-000000000004", "stream": "assistant", "data": {"text": "", "delta": "", "mediaUrls": ["/srv/agent/work/informe.pdf"]}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -13, "event": "session.message", "payload": {"messageId": "00000000-0000-4000-8000-000000000003", "message": {"role": "assistant", "content": [{"type": "text", "text": "MEDIA:/srv/agent/work/informe.pdf"}], "stopReason": "stop", "model": "guion", "__openclaw": {"id": "00000000-0000-4000-8000-000000000003", "runId": "00000000-0000-4000-8000-000000000004"}}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": 0, "event": "chat", "payload": {"runId": "00000000-0000-4000-8000-000000000004", "state": "final", "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": 161, "event": "sessions.changed", "payload": {"phase": "message", "sessionKey": "agent:main:fogar:conv-1"}}
+    ],
+    "history": [
+      {"role": "user", "content": "Hazme el informe", "__openclaw": {"id": "00000000-0000-4000-8000-000000000001"}},
+      {"role": "assistant", "content": [{"type": "attachment", "attachment": {"artifactId": "artifact_managed_media_00000000-0000-4000-8000-000000000002", "url": "/api/chat/media/outgoing/agent%3Amain%3Afogar%3Aconv-1/00000000-0000-4000-8000-000000000002/full", "kind": "document", "label": "informe.pdf", "mimeType": "application/pdf", "sizeBytes": 193}}], "stopReason": "stop", "model": "guion", "__openclaw": {"id": "00000000-0000-4000-8000-000000000003", "runId": "00000000-0000-4000-8000-000000000004"}}
+    ]
+  },
+  "some_files_refused": {
+    "frames": [
+      {"ms_from_final": -12, "event": "agent", "payload": {"runId": "00000000-0000-4000-8000-000000000005", "stream": "assistant", "data": {"text": "Tres.", "delta": "Tres."}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -12, "event": "chat", "payload": {"runId": "00000000-0000-4000-8000-000000000005", "state": "delta", "deltaText": "Tres.", "message": {"role": "assistant", "content": [{"type": "text", "text": "Tres."}]}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -12, "event": "agent", "payload": {"runId": "00000000-0000-4000-8000-000000000005", "stream": "assistant", "data": {"text": "Tres.", "delta": "", "mediaUrls": ["/srv/agent/work/dibujo.svg", "/srv/agent/work/grafico.png", "/srv/agent/work/no-existe.pdf", "/srv/agent/work/gastos.csv"]}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -4, "event": "session.message", "payload": {"messageId": "00000000-0000-4000-8000-000000000004", "message": {"role": "assistant", "content": [{"type": "text", "text": "Tres.\nMEDIA:/srv/agent/work/dibujo.svg\nMEDIA:/srv/agent/work/grafico.png\nMEDIA:/srv/agent/work/no-existe.pdf\nMEDIA:/srv/agent/work/gastos.csv"}], "stopReason": "stop", "model": "guion", "__openclaw": {"id": "00000000-0000-4000-8000-000000000004", "runId": "00000000-0000-4000-8000-000000000005"}}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -4, "event": "chat", "payload": {"runId": "00000000-0000-4000-8000-000000000005", "state": "delta", "deltaText": "", "replace": true, "message": {"role": "assistant", "content": [{"type": "text", "text": ""}]}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": 0, "event": "chat", "payload": {"runId": "00000000-0000-4000-8000-000000000005", "state": "final", "message": {"role": "assistant", "content": [{"type": "text", "text": "Tres."}]}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": 100, "event": "sessions.changed", "payload": {"phase": "message", "sessionKey": "agent:main:fogar:conv-1"}}
+    ],
+    "history": [
+      {"role": "user", "content": "Hazme el informe", "__openclaw": {"id": "00000000-0000-4000-8000-000000000001"}},
+      {"role": "assistant", "content": [{"type": "text", "text": "Tres."}, {"type": "attachment_error", "attachment": {"code": "unsupported-format", "kind": "image", "label": "dibujo.svg", "mimeType": "image/svg+xml"}}, {"type": "image", "artifactId": "artifact_managed_image_00000000-0000-4000-8000-000000000002", "url": "/api/chat/media/outgoing/agent%3Amain%3Afogar%3Aconv-1/00000000-0000-4000-8000-000000000002/full", "openUrl": "/api/chat/media/outgoing/agent%3Amain%3Afogar%3Aconv-1/00000000-0000-4000-8000-000000000002/full", "alt": "grafico.png", "mimeType": "image/png", "width": 320, "height": 200, "sizeBytes": 837}, {"type": "attachment", "attachment": {"artifactId": "artifact_managed_media_00000000-0000-4000-8000-000000000003", "url": "/api/chat/media/outgoing/agent%3Amain%3Afogar%3Aconv-1/00000000-0000-4000-8000-000000000003/full", "kind": "document", "label": "gastos.csv", "mimeType": "text/csv", "sizeBytes": 30}}, {"type": "attachment_error", "attachment": {"code": "file-not-found", "kind": "document", "label": "no-existe.pdf", "mimeType": "application/pdf"}}], "stopReason": "stop", "model": "guion", "__openclaw": {"id": "00000000-0000-4000-8000-000000000004", "runId": "00000000-0000-4000-8000-000000000005"}}
+    ]
+  },
+  "file_before_a_tool_call": {
+    "frames": [
+      {"ms_from_final": -42, "event": "agent", "payload": {"runId": "00000000-0000-4000-8000-000000000004", "stream": "assistant", "data": {"text": "Te la dejo.", "delta": "Te la dejo."}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -42, "event": "chat", "payload": {"runId": "00000000-0000-4000-8000-000000000004", "state": "delta", "deltaText": "Te la dejo.", "message": {"role": "assistant", "content": [{"type": "text", "text": "Te la dejo."}]}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -42, "event": "agent", "payload": {"runId": "00000000-0000-4000-8000-000000000004", "stream": "assistant", "data": {"text": "Te la dejo.", "delta": "", "mediaUrls": ["/srv/agent/work/grafico.png"]}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -34, "event": "session.message", "payload": {"messageId": "00000000-0000-4000-8000-000000000003", "message": {"role": "assistant", "content": [{"type": "text", "text": "Te la dejo.\nMEDIA:/srv/agent/work/grafico.png"}, {"type": "toolCall", "id": "call-1", "name": "read", "arguments": {"path": "/srv/agent/work/notas.md"}}], "stopReason": "toolUse", "model": "guion", "__openclaw": {"id": "00000000-0000-4000-8000-000000000003", "runId": "00000000-0000-4000-8000-000000000004"}}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -34, "event": "chat", "payload": {"runId": "00000000-0000-4000-8000-000000000004", "state": "delta", "deltaText": "", "replace": true, "message": {"role": "assistant", "content": [{"type": "text", "text": ""}]}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -12, "event": "agent", "payload": {"runId": "00000000-0000-4000-8000-000000000004", "stream": "assistant", "data": {"text": "Listo.", "delta": "Listo."}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -5, "event": "session.message", "payload": {"messageId": "00000000-0000-4000-8000-000000000006", "message": {"role": "assistant", "content": [{"type": "text", "text": "Listo."}], "stopReason": "stop", "model": "guion", "__openclaw": {"id": "00000000-0000-4000-8000-000000000006", "runId": "00000000-0000-4000-8000-000000000004"}}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": 0, "event": "chat", "payload": {"runId": "00000000-0000-4000-8000-000000000004", "state": "final", "message": {"role": "assistant", "content": [{"type": "text", "text": "Te la dejo.\n\nListo."}]}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": 65, "event": "sessions.changed", "payload": {"phase": "message", "sessionKey": "agent:main:fogar:conv-1"}}
+    ],
+    "history": [
+      {"role": "user", "content": "Hazme el informe", "__openclaw": {"id": "00000000-0000-4000-8000-000000000001"}},
+      {"role": "assistant", "content": [{"type": "text", "text": "Te la dejo."}, {"type": "image", "artifactId": "artifact_managed_image_00000000-0000-4000-8000-000000000002", "url": "/api/chat/media/outgoing/agent%3Amain%3Afogar%3Aconv-1/00000000-0000-4000-8000-000000000002/full", "openUrl": "/api/chat/media/outgoing/agent%3Amain%3Afogar%3Aconv-1/00000000-0000-4000-8000-000000000002/full", "alt": "grafico.png", "mimeType": "image/png", "width": 320, "height": 200, "sizeBytes": 837}, {"type": "toolCall", "id": "call-1", "name": "read", "arguments": {"path": "/srv/agent/work/notas.md"}}], "stopReason": "toolUse", "model": "guion", "__openclaw": {"id": "00000000-0000-4000-8000-000000000003", "runId": "00000000-0000-4000-8000-000000000004"}},
+      {"role": "toolResult", "content": [{"type": "text", "text": "# hola\n"}], "__openclaw": {"id": "00000000-0000-4000-8000-000000000005", "runId": "00000000-0000-4000-8000-000000000004"}},
+      {"role": "assistant", "content": [{"type": "text", "text": "Listo."}], "stopReason": "stop", "model": "guion", "__openclaw": {"id": "00000000-0000-4000-8000-000000000006", "runId": "00000000-0000-4000-8000-000000000004"}}
+    ]
+  },
+  "message_tool": {
+    "frames": [
+      {"ms_from_final": -482, "event": "session.message", "payload": {"messageId": "00000000-0000-4000-8000-000000000002", "message": {"role": "assistant", "content": [{"type": "toolCall", "id": "call-1", "name": "message", "arguments": {"action": "send", "message": "Aquí va el PDF.", "media": "/srv/agent/work/informe.pdf"}}], "stopReason": "toolUse", "model": "guion", "__openclaw": {"id": "00000000-0000-4000-8000-000000000002", "runId": "00000000-0000-4000-8000-000000000003"}}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -171, "event": "sessions.changed", "payload": {"phase": "message", "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": 0, "event": "chat", "payload": {"runId": "00000000-0000-4000-8000-000000000003", "state": "final", "sessionKey": "agent:main:fogar:conv-1"}}
+    ],
+    "history": [
+      {"role": "user", "content": "Hazme el informe", "__openclaw": {"id": "00000000-0000-4000-8000-000000000001"}},
+      {"role": "assistant", "content": [{"type": "toolCall", "id": "call-1", "name": "message", "arguments": {"action": "send", "message": "Aquí va el PDF.", "media": "/srv/agent/work/informe.pdf"}}], "stopReason": "toolUse", "model": "guion", "__openclaw": {"id": "00000000-0000-4000-8000-000000000002", "runId": "00000000-0000-4000-8000-000000000003"}},
+      {"role": "assistant", "content": [{"type": "text", "text": "Aquí va el PDF."}, {"type": "attachment", "attachment": {"artifactId": "artifact_managed_media_00000000-0000-4000-8000-000000000004", "url": "/api/chat/media/outgoing/agent%3Amain%3Afogar%3Aconv-1/00000000-0000-4000-8000-000000000004/full", "kind": "document", "label": "informe.pdf", "mimeType": "application/pdf", "sizeBytes": 193}}], "stopReason": "stop", "model": "delivery-mirror", "__openclaw": {"id": "00000000-0000-4000-8000-000000000005", "runId": "00000000-0000-4000-8000-000000000003"}},
+      {"role": "toolResult", "content": [{"type": "text", "text": "Sent visible reply to the current source conversation via internal-ui."}], "__openclaw": {"id": "00000000-0000-4000-8000-000000000006", "runId": "00000000-0000-4000-8000-000000000003"}}
+    ]
+  },
+  "claude_cli_two_files": {
+    "frames": [
+      {"ms_from_final": -385, "event": "agent", "payload": {"runId": "00000000-0000-4000-8000-000000000005", "stream": "assistant", "data": {"text": "Dos.\nMEDIA:/", "delta": "Dos.\nMEDIA:/"}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -385, "event": "chat", "payload": {"runId": "00000000-0000-4000-8000-000000000005", "state": "delta", "deltaText": "Dos.\nMEDIA:/", "message": {"role": "assistant", "content": [{"type": "text", "text": "Dos.\nMEDIA:/"}]}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -309, "event": "agent", "payload": {"runId": "00000000-0000-4000-8000-000000000005", "stream": "assistant", "data": {"delta": "srv/agent/wo"}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -309, "event": "chat", "payload": {"runId": "00000000-0000-4000-8000-000000000005", "state": "delta", "deltaText": "srv/agent/wo", "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -233, "event": "agent", "payload": {"runId": "00000000-0000-4000-8000-000000000005", "stream": "assistant", "data": {"delta": "rk/grafico.p"}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -233, "event": "chat", "payload": {"runId": "00000000-0000-4000-8000-000000000005", "state": "delta", "deltaText": "rk/grafico.p", "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -158, "event": "agent", "payload": {"runId": "00000000-0000-4000-8000-000000000005", "stream": "assistant", "data": {"delta": "ng\nMEDIA:/s"}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -158, "event": "chat", "payload": {"runId": "00000000-0000-4000-8000-000000000005", "state": "delta", "deltaText": "ng\nMEDIA:/sr", "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -82, "event": "agent", "payload": {"runId": "00000000-0000-4000-8000-000000000005", "stream": "assistant", "data": {"delta": "rv/agent/wor"}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -82, "event": "chat", "payload": {"runId": "00000000-0000-4000-8000-000000000005", "state": "delta", "deltaText": "v/agent/work", "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -20, "event": "session.message", "payload": {"messageId": "00000000-0000-4000-8000-000000000004", "message": {"role": "assistant", "content": [{"type": "text", "text": "Dos.\nMEDIA:/srv/agent/work/grafico.png\nMEDIA:/srv/agent/work/gastos.csv"}], "stopReason": "stop", "model": "claude-sonnet-5", "__openclaw": {"id": "00000000-0000-4000-8000-000000000004", "runId": "00000000-0000-4000-8000-000000000005"}}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -20, "event": "chat", "payload": {"runId": "00000000-0000-4000-8000-000000000005", "state": "delta", "deltaText": "", "replace": true, "message": {"role": "assistant", "content": [{"type": "text", "text": ""}]}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -12, "event": "agent", "payload": {"runId": "00000000-0000-4000-8000-000000000005", "stream": "assistant", "data": {"text": "Dos.\nMEDIA:/srv/agent/work/grafico.png\nMEDIA:/srv/agent/work/gastos.csv", "delta": "k/gastos.csv"}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -12, "event": "agent", "payload": {"runId": "00000000-0000-4000-8000-000000000005", "stream": "assistant", "data": {"text": "Dos.\nMEDIA:/srv/agent/work/grafico.png\nMEDIA:/srv/agent/work/gastos.csv"}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": 0, "event": "chat", "payload": {"runId": "00000000-0000-4000-8000-000000000005", "state": "final", "message": {"role": "assistant", "content": [{"type": "text", "text": "Dos.\nMEDIA:/srv/agent/work/grafico.png\nMEDIA:/srv/agent/work/gastos.csv"}]}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": 242, "event": "sessions.changed", "payload": {"phase": "message", "sessionKey": "agent:main:fogar:conv-1"}}
+    ],
+    "history": [
+      {"role": "user", "content": "Hazme el informe", "__openclaw": {"id": "00000000-0000-4000-8000-000000000001"}},
+      {"role": "assistant", "content": [{"type": "text", "text": "Dos."}, {"type": "image", "artifactId": "artifact_managed_image_00000000-0000-4000-8000-000000000002", "url": "/api/chat/media/outgoing/agent%3Amain%3Afogar%3Aconv-1/00000000-0000-4000-8000-000000000002/full", "openUrl": "/api/chat/media/outgoing/agent%3Amain%3Afogar%3Aconv-1/00000000-0000-4000-8000-000000000002/full", "alt": "grafico.png", "mimeType": "image/png", "width": 320, "height": 200, "sizeBytes": 837}, {"type": "attachment", "attachment": {"artifactId": "artifact_managed_media_00000000-0000-4000-8000-000000000003", "url": "/api/chat/media/outgoing/agent%3Amain%3Afogar%3Aconv-1/00000000-0000-4000-8000-000000000003/full", "kind": "document", "label": "gastos.csv", "mimeType": "text/csv", "sizeBytes": 30}}], "stopReason": "stop", "model": "claude-sonnet-5", "__openclaw": {"id": "00000000-0000-4000-8000-000000000004", "runId": "00000000-0000-4000-8000-000000000005"}}
+    ]
+  },
+  "background_run_never_delivered": {
+    "frames": [
+      {"ms_from_final": -146, "event": "sessions.changed", "payload": {"phase": "message", "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -56, "event": "agent", "payload": {"runId": "00000000-0000-4000-8000-000000000007", "stream": "assistant", "data": {"text": "Ya está.", "delta": "Ya está."}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -56, "event": "chat", "payload": {"runId": "00000000-0000-4000-8000-000000000007", "state": "delta", "deltaText": "Ya está.", "message": {"role": "assistant", "content": [{"type": "text", "text": "Ya está."}]}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -44, "event": "agent", "payload": {"runId": "00000000-0000-4000-8000-000000000007", "stream": "assistant", "data": {"text": "Ya está.", "delta": "", "mediaUrls": ["/srv/agent/work/informe.pdf"]}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -22, "event": "session.message", "payload": {"messageId": "00000000-0000-4000-8000-000000000006", "message": {"role": "assistant", "content": [{"type": "text", "text": "Ya está.\nMEDIA:/srv/agent/work/informe.pdf"}], "stopReason": "stop", "model": "guion", "__openclaw": {"id": "00000000-0000-4000-8000-000000000006", "runId": "00000000-0000-4000-8000-000000000007"}}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": -22, "event": "chat", "payload": {"runId": "00000000-0000-4000-8000-000000000007", "state": "delta", "deltaText": "", "replace": true, "message": {"role": "assistant", "content": [{"type": "text", "text": ""}]}, "sessionKey": "agent:main:fogar:conv-1"}},
+      {"ms_from_final": 0, "event": "chat", "payload": {"runId": "00000000-0000-4000-8000-000000000007", "state": "final", "message": {"role": "assistant", "content": [{"type": "text", "text": "Ya está."}]}, "sessionKey": "agent:main:fogar:conv-1"}}
+    ],
+    "history": [
+      {"role": "assistant", "content": [{"type": "text", "text": "Ya está.\nMEDIA:/srv/agent/work/informe.pdf"}], "stopReason": "stop", "model": "guion", "__openclaw": {"id": "00000000-0000-4000-8000-000000000006", "runId": "00000000-0000-4000-8000-000000000007"}}
+    ]
+  }
+}

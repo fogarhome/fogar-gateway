@@ -2315,8 +2315,74 @@ Seen live with a fake model behind `clawd` and the embedded engine.
   `media` and `idempotencyKey` in the history, next to `steerTargetRunId`, and its image reaches the model.
 - `sessions.list` derives no title from a first message without text.
 
+## Files in a reply (2026-12-31, server 2026.12.22)
+
+Seen live on a throwaway OpenClaw with a fake model: the embedded engine and, where it says so, `claude-cli`.
+Not checked with `clawd` nor with a real account. Real shapes, cleaned: `tests/fixtures/openclaw_reply_files.json`.
+
+The agent delivers a file with a line `MEDIA:<path>` in its text, or with the `message` tool
+(`action: "send"`, `media` or `attachments: [{media}]`). OpenClaw copies it to its managed media and puts a
+block in the assistant row of `chat.history`, where the line was, in the agent's order:
+
+| Block | Fields |
+|---|---|
+| `image` | `artifactId`, `alt` (the name), `mimeType`, `width`, `height`, `sizeBytes`, `url`, `openUrl` |
+| `attachment` | `attachment: {artifactId, kind: "document", label (the name), mimeType, sizeBytes, url}` |
+| `audio` | `artifactId`, `fileName`, `mimeType`, `sizeBytes`, `playback`, `url`, `openUrl`, plus a text block «Audio reply» OpenClaw adds |
+| `attachment_error` | `attachment: {code, kind, label, mimeType?}`: that file was not delivered |
+
+- **`attachment_error` codes seen:** `file-not-found`, `unsupported-format` (svg, html, unknown binary, no
+  extension, content that is not what the name says), `file-too-large`, `delivery-failed` (an https address
+  that did not answer), `invalid-reference` (an http or loopback address; its label is «Media not attached»).
+  It can be the whole reply.
+- **Text around a file** comes in separate text blocks: joined with nothing they lose the line break the live text has.
+- **One turn, several rows.** A file sent before a tool call stays in that row (`stopReason: "toolUse"`), and a
+  steered message has its own: the last row of the turn may have none.
+- `MEDIA:` inside a sentence or a code fence is ordinary text.
+
+**When it arrives.** Never in the `final`, and never in a second `session.message`:
+
+| | Before `final` | `final` | After |
+|---|---|---|---|
+| Embedded engine | `agent` stream `assistant` with `data.mediaUrls` (local paths), 9–55 ms before; `session.message` with the raw text, `MEDIA:` line included | clean text; **no `message`** if there was none | the block, 34–430 ms later (35 runs, up to 40 MB; one read at 845 ms) |
+| `claude-cli` | no `mediaUrls`; the `MEDIA:` line comes in the deltas, cut anywhere, and in `session.message` | the text **with** the line | the block, 117–258 ms later (3 runs) |
+| `message` tool | its `tool` events; the file and its text go to a row of their own (`model: "delivery-mirror"`), without `session.message` or deltas | no `message` | nothing: the row is already there |
+
+- The only sign that the block is in is `sessions.changed` with `phase: "message"` and the `sessionKey`: no
+  message id, no run id. Until then the history has the raw text, line included.
+- **A run that a background command wakes up does not deliver a `MEDIA:` line** (embedded engine, 2 of 2): the
+  history keeps the raw line for good. The `message` tool does deliver from such a run (1 of 1).
+- `messages.visibleReplies: "message_tool"`: a `MEDIA:` line in the final text is not delivered either, and stays raw;
+  the turn then runs once more.
+- **Cancelled:** with `chat.abort` after the line, the row keeps the partial text without it and no file.
+  Aborting right after the `final` answers `aborted: false` and the file arrives.
+- Another connected client gets the same frames and the same blocks.
+
+**Limits.** `agents.defaults.mediaMaxMb` (default 5 MiB) caps a document: 5 242 677 bytes pass, 5 243 077 give
+`file-too-large`. A larger image is recompressed without a word: 6.3 MB of PNG became 2.9 MB of JPEG that is
+still called `.png`, and 5000×50 became 2000×20. So `mimeType` may not match the name's extension. The name
+comes as it is: accents, emoji and 180 characters kept, `<` and `>` lost. An empty file has `sizeBytes: 0`.
+
+**Download: `artifacts.download {sessionKey, artifactId}`** (`operator.read`). It never gave base64: always
+`{artifact: {…, download: {mode: "url"}}, url, expiresAt}`, a path on OpenClaw's own HTTP with a ticket that lasts
+5 minutes. Up to 41 943 235 bytes came back identical (sha256). `url` and `openUrl` of a block are never for a client.
+
+| What happens | Answer |
+|---|---|
+| Another conversation's file, unknown id, deleted from the disk, conversation reset or purged | `INVALID_REQUEST`, `details.type: "artifact_not_found"` |
+| No `operator.read` | `FORBIDDEN`, `details.code: "MISSING_SCOPE"` |
+| An OpenClaw without the method | `INVALID_REQUEST`, `unknown method: …`, without `details` |
+| A temporary file OpenClaw no longer keeps (**read in its build, not seen**) | `details.type: "artifact_file_expired"` |
+| A source it does not hand out (**read in its build, not seen**) | `details.type: "artifact_download_unsupported"` |
+
+**What lasts.** The block and its bytes survive a restart and archiving. If the file is deleted from the disk the
+block stays and the download fails. `sessions.reset` and `sessions.delete` with `purge` take the block away, and the
+file cannot be downloaded, although it may stay on the disk for a while. `attachments.ttlHours` skips these files (read in its
+build), so an ordinary delivered file does not expire with time.
+
 ## Change log of this file
 
+- **2026-12-31**: "Files in a reply": blocks, when they arrive, limits, download and what lasts, on 2026.12.22.
 - **2026-12-28**: "Files in a message": sending, history, `pendingInputs`, download and what is lost on the
   way to the model, on 2026.12.22.
 - **2026-12-28**: "Archived and deleted sessions": purging in detail (absent, wrong id, scope, running and
