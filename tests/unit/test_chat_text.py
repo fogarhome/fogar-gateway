@@ -534,10 +534,10 @@ def test_a_real_reply_with_files_never_shows_the_line(name, text):
 
 
 @pytest.mark.parametrize("snapshots", [True, False])
-@pytest.mark.parametrize("line", ["MEDIA:/srv/a/x.png", "[x](file:///srv/a/x.png)", '1. MEDIA:"/srv/a b/x.png"'])
+@pytest.mark.parametrize("line", ["MEDIA:/srv/a/x.png", "[x](file:///srv/a/x.png)", '- MEDIA:"/srv/a b/x.png"'])
 def test_the_line_cut_anywhere_never_shows(line, snapshots):
     """`claude-cli`: the first delta brings a snapshot and the rest only what they add."""
-    text = f"Toma.\n{line}\nY esto 12\n{line}"
+    text = f"Toma.\n{line}\nY esto\n{line}"
     for cut in range(1, len(text)):
         t = ChatTextTracker()
         out = t.feed(_delta(text[:cut], text[:cut]))
@@ -545,26 +545,26 @@ def test_the_line_cut_anywhere_never_shows(line, snapshots):
             piece = text[end:end + 3]
             out += t.feed(_delta(piece, text[:end + 3] if snapshots else None))
             assert "/srv" not in out and "MEDIA" not in out and "file:" not in out
-        assert (out + t.feed(_final(text))) == "Toma.\nY esto 12\n"
+        assert (out + t.feed(_final(text))) == "Toma.\nY esto\n"
 
 
 def test_a_last_line_that_could_have_been_one_comes_with_the_final():
-    for final in (_final("Son\n12"), {"state": "final"}):
+    for final in (_final("Son\nMed"), {"state": "final"}):
         t = ChatTextTracker()
-        assert t.feed(_delta("Son\n12", "Son\n12")) == "Son\n"
-        assert t.feed(final) == "12"
+        assert t.feed(_delta("Son\nMed", "Son\nMed")) == "Son\n"
+        assert t.feed(final) == "Med"
 
 
-@pytest.mark.parametrize("first, shown", [("Son\n12", "Son\n"), ("12", "")])
+@pytest.mark.parametrize("first, shown", [("Son\nMed", "Son\n"), ("Med", "")])
 def test_what_waited_is_not_lost_when_another_message_starts(first, shown):
     t = ChatTextTracker()
     assert t.feed(_delta(first, first)) == shown
     t.new_message()
-    assert t.feed(_delta("Otra", "Otra")) == "12\n\nOtra"
+    assert t.feed(_delta("Otra", "Otra")) == "Med\n\nOtra"
     assert t.feed(_final(f"{first}\n\nOtra")) == ""
     t.feed(_delta(first, first))
     t.new_message()
-    assert t.feed({"state": "final"}) == "12"
+    assert t.feed({"state": "final"}) == "Med"
 
 
 def test_complete_leaves_the_line_out():

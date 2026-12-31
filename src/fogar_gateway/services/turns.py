@@ -1501,8 +1501,8 @@ class TurnController:
         if opened:
             try:
                 end: dict = {"type": "turn_end", "turn_id": turn.turn_id, "reason": reason}
-                if turn.channel is not None and turn.channel.reply_id is not None:
-                    end["message_id"] = turn.channel.reply_id  # #465: el que acepta /speech
+                if turn.channel is not None:
+                    end |= turn.channel.end_fields(reason)
                 await self._sender.send_json(end)
             except Exception as e:  # noqa: BLE001 — frontera: envío a un cliente que puede haberse ido
                 self._send_failed("turn_end", e)

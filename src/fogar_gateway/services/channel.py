@@ -105,12 +105,22 @@ from uuid import uuid4
 
 from fogar_gateway.core.config import settings
 from fogar_gateway.services import orchestration
-from fogar_gateway.services.attachments import Attachment
+from fogar_gateway.services.attachments import (
+    Attachment,
+    delivered_name,
+    files_of_turn,
+    undelivered,
+)
 from fogar_gateway.services.authz import ACTIONS
 from fogar_gateway.services.authz.declare import publishes
 from fogar_gateway.services.authz.model import SpeakerRole
 from fogar_gateway.services.conversations import is_openclaw_command
-from fogar_gateway.services.openclaw.chat_text import ChatTextTracker, extract_message_text
+from fogar_gateway.services.openclaw.chat_text import (
+    MESSAGE_SEPARATOR,
+    ChatTextTracker,
+    extract_message_text,
+)
+from fogar_gateway.services.openclaw.delivery import reply_text, sent_reply
 from fogar_gateway.services.openclaw.dispatcher import push_route
 from fogar_gateway.services.openclaw.failures import (
     ORCHESTRATOR_ERROR,
@@ -170,6 +180,13 @@ _DISCONNECTED = "orchestrator_disconnected"
 # dispositivo de avisos (una lectura por clave primaria en SQLite, en un hilo).
 _PUSH_OPENERS = frozenset({"turn_start", "open", "chat", "tool", "fallback"})
 NOTIFY_DEVICE_READ_TIMEOUT_S = 2.0
+# A turn that handed over files ends when OpenClaw has saved them (normally under half a second after its last
+# word), at most FILES_WAIT_S later; the history is read every FILES_POLL_S.
+# shortcut: read again and again instead of waiting for `sessions.changed`, which names no message; listen to it
+# if the reads weigh.
+FILES_WAIT_S = 2.0
+FILES_POLL_S = 0.15
+_FILES_ROWS = 100
 _UNAVAILABLE = "orchestrator_unavailable"
 TURN_TIMEOUT = "turn_timeout"
 # `details.code` of a `chat.send` refused because its session changed while it was authorized.
@@ -439,6 +456,32 @@ class ChannelTurn:
     # Who speaks in it, as the sender's device said (`send.speaker_role`): the most restricted of its
     # own message and of those that may have joined it. None: nobody said (the home's member role).
     speaker_role: SpeakerRole | None = None
+    # The files it handed over: those OpenClaw saved (as in its `turn_end`) and, by name, the rows of all it
+    # announced (None: not known). Names and ids for the client, never in logs.
+    files: list[dict] = field(default_factory=list, init=False, repr=False)
+    announced: dict[str, str | None] = field(default_factory=dict, init=False, repr=False)
+    _saved_rows: set[str] = field(default_factory=set, init=False, repr=False)
+    _aside: bool = field(default=False, init=False, repr=False)  # the next text is another message
+
+    def announce(self, sources: Sequence[str], row: str | None) -> None:
+        _announce_files(self.announced, sources, row)
+
+    def missing_files(self) -> list[dict]:
+        """What it announced and OpenClaw has not saved yet."""
+        names = {file["name"] for file in self.files}
+        return [
+            {**({"message_id": row} if row is not None else {}), **undelivered(name)}
+            for name, row in self.announced.items()
+            if (name not in names if row is None else row not in self._saved_rows)
+        ]
+
+    def end_fields(self, reason: EndReason) -> dict:
+        """What its `turn_end` says of the reply, the same for every client."""
+        fields: dict = {} if self.reply_id is None else {"message_id": self.reply_id}  # #465
+        files = [] if reason in ("closed", "replaced") else self.files  # it may go on for others
+        if reason == "done":
+            files = files + self.missing_files()
+        return fields | ({"attachments": files} if files else {})
 
     def join(self, client_id: str, speaker_role: SpeakerRole | None) -> None:
         """A message that OpenClaw may fold into this turn's run counts in it."""
@@ -460,6 +503,12 @@ class ChannelTurn:
     def text(self) -> str:
         """The text the turn has carried so far (tokens), for a late subscriber (2a.3)."""
         return "".join(self._text)
+
+
+def _announce_files(announced: dict[str, str | None], sources: Sequence[str], row: str | None) -> None:
+    for name in map(delivered_name, sources):
+        if row is not None or name not in announced:
+            announced[name] = row
 
 
 class _SenderTracker:
@@ -549,6 +598,7 @@ class RunInfo:
     # Tras una caída de OpenClaw, en cola sin confirmar: espera a `pendingInputs` (2b.2).
     unconfirmed: bool = False
     chat_text: ChatTextTracker = field(default_factory=ChatTextTracker, repr=False)
+    announced: dict[str, str | None] = field(default_factory=dict, repr=False)  # its turn's, also before it opens
     recorder: _SenderTracker | None = field(default=None, repr=False)
     # 2b.3, a /v1 message: who collects its turn's events (`send_exclusive`), and whether the
     # channel counts its turn when it opens (/v1 counts it on the ack, `on_accepted`).
@@ -648,6 +698,7 @@ class ConversationChannel:
         self._defer_push = False
         self._replaying = False
         self._push: ChannelTurn | None = None
+        self._closing: ChannelTurn | None = None  # the open turn, its run over, waiting for its files
         # `session.message` (2b.2): oc_message_id → runId de su `chat.send`.
         self._oc_messages: OrderedDict[str, str] = OrderedDict()
         # Tras una caída: hasta cuándo esperan los runs sin confirmar, y con qué código fallan.
@@ -886,6 +937,10 @@ class ConversationChannel:
             )
             return False
         if isinstance(event, ChannelToken):
+            if turn._aside:
+                turn._aside = False
+                if not event.text.startswith("\n"):
+                    event = ChannelToken(MESSAGE_SEPARATOR + event.text)
             turn._text.append(event.text)
         elif isinstance(event, ChannelToolCall) and event.step is None:
             event = ChannelToolCall(event.tool_call, turn.steps.apply(event.tool_call))
@@ -919,7 +974,7 @@ class ConversationChannel:
             return False
         turn.ended = True
         turn.end_reason = reason
-        self.current_turn = None
+        self.current_turn = self._closing = None
         started, self._started = self._started, []
         logger.debug(
             "Channel turn end: conversation=%s turn=%s reason=%s text_len=%d subscribers=%d",
@@ -936,6 +991,76 @@ class ConversationChannel:
         self._replay()
         self._wake_quiet()
         return True
+
+    # -- a turn's files -------------------------------------------------------------------
+
+    def _finish_turn(self, turn: ChannelTurn, reason: EndReason, *, wait: bool = True) -> None:
+        """`end_turn`, once OpenClaw has saved the files the turn handed over. Its run is over: whoever waits
+        for it goes on. Any other turn that wants to start cuts the wait (`_handle`), and with one already
+        waiting there is none."""
+        if not wait or reason != "done" or self._deferred or self._closed or not turn.missing_files():
+            self.end_turn(turn, reason)
+            return
+        self._closing = turn
+        self._hub.spawn(self._read_files(turn, last=True), "reply_files")
+
+    def _settle(self) -> None:
+        """The turn waiting for its files ends now, with what there is."""
+        if self._closing is not None:
+            self.end_turn(self._closing, "done")
+
+    async def _read_files(self, turn: ChannelTurn, *, last: bool) -> None:
+        """Reads the turn's files from the history until none is missing, at most FILES_WAIT_S. Not `last`:
+        the turn goes on, and only what the `message` tool sent is saved by now."""
+        try:
+            async with asyncio.timeout(FILES_WAIT_S):
+                while not turn.ended:
+                    history = await self.orchestrator.request(
+                        "chat.history", {"sessionKey": self.session_key, "limit": _FILES_ROWS}
+                    )
+                    files, saved, reply_id = files_of_turn(
+                        history.get("messages"), turn.run_id, turn.announced.values()
+                    )
+                    turn.files = files or turn.files
+                    turn._saved_rows |= saved
+                    turn.reply_id = reply_id or turn.reply_id
+                    if not any(last or "message_id" not in file for file in turn.missing_files()):
+                        break
+                    await asyncio.sleep(FILES_POLL_S)
+        except TimeoutError:
+            logger.info(f"[{self._tag}] archivos de la respuesta sin guardar en {FILES_WAIT_S}s")
+        except Exception as e:  # noqa: BLE001 — frontera: sin lectura, el turno acaba y el historial los trae
+            logger.warning(f"[{self._tag}] archivos de la respuesta sin leer ({describe_error(e)})")
+        self._enqueue(("files", (turn, last), None))
+
+    def _said_aside(self, turn: ChannelTurn, info: RunInfo | None, data: dict) -> None:
+        """What the `message` tool sent to this conversation: its text comes in no delta and no `final`."""
+        sent = sent_reply(data)
+        if sent is None:
+            return
+        text, sources = sent
+        if text.strip():
+            turn._aside = bool(turn._text)
+            if info is not None:
+                self._run_token(info, turn, text)
+            else:
+                self.emit(turn, ChannelToken(text))
+            turn._aside = True
+        if sources:
+            turn.announce(sources, None)
+            self._hub.spawn(self._read_files(turn, last=False), "reply_files")
+
+    def _turn_of_reply(self, run_id: object) -> ChannelTurn | None:
+        """The open turn an `assistant` message belongs to: its run's, the push (also one that waits for a
+        cron's reply, which has no `runId`) or the one waiting for its files."""
+        info = self._runs.get(run_id) if isinstance(run_id, str) and run_id else None
+        if info is not None and info.turn is not None:
+            return info.turn
+        push = self._push
+        if push is not None and (push.run_id == run_id or (run_id is None and push.awaits_reply)):
+            return push
+        closing = self._closing
+        return closing if closing is not None and closing.run_id == run_id else None
 
     @property
     def idle(self) -> bool:
@@ -1489,6 +1614,9 @@ class ConversationChannel:
         turn = expected if expected is not None else self.current_turn
         if turn is None or turn.ended or turn is not self.current_turn:
             return None
+        if turn is self._closing:  # its reply is whole: nothing to stop
+            self._settle()
+            return None
         if turn.origin == "push":
             return await self._cut_push(turn, reason)
         run_id = turn.run_id
@@ -1829,9 +1957,11 @@ class ConversationChannel:
         kind, arg, run_id = item
         if kind == "tick":
             return
-        if self._must_defer(kind, arg, run_id):
-            self._defer(item)
-            return
+        while self._must_defer(kind, arg, run_id):
+            if self._closing is None:
+                self._defer(item)
+                return
+            self._settle()  # another turn starts: it does not wait for the files of the last one
         if kind == "run" and run_id is not None:
             self._run_frame(run_id, arg[0], arg[1])
         elif kind == "fail" and run_id is not None:
@@ -1844,6 +1974,10 @@ class ConversationChannel:
             self._reconcile(arg)
         elif kind == "reconnected":
             self._on_reconnected()
+        elif kind == "files":
+            closing = self._closing
+            if closing is not None and closing is arg[0] and (arg[1] or not closing.missing_files()):
+                self._settle()
         else:
             self._push_item(kind, arg, run_id)
 
@@ -1863,21 +1997,22 @@ class ConversationChannel:
             if kind == "fail":
                 return True
             event, payload = arg
-            if not (_opens_run(event, payload) or _lifecycle_error(event, payload)):
+            only_files = bool(info.announced) and event == "chat" and payload.get("state") == "final"
+            if not (_opens_run(event, payload) or _lifecycle_error(event, payload) or only_files):
                 return False
             push = self._push
             if push is not None and self.current_turn is push and push.run_ended and push.awaits_reply:
                 # Su run acabó del todo (`end` y `final` sin texto) y solo esperaba la respuesta
                 # de un cron: un turno de usuario no espera por ella.
-                self._close_push(push)
+                self._close_push(push, wait=False)
                 return False
             return True
-        if kind in ("lost", "smsg", "reconcile", "reconnected"):
+        if kind in ("lost", "smsg", "reconcile", "reconnected", "files"):
             return False
         if self._defer_push:
             return True
         current = self.current_turn
-        return current is not None and current.origin == "user" and self._push_opens(kind, arg, run_id)
+        return current is not None and current is not self._push and self._push_opens(kind, arg, run_id)
 
     def _push_opens(self, kind: str, arg: Any, run_id: str | None) -> bool:
         """Este evento de push abriría un push (no hay ninguno abierto): su primer evento."""
@@ -2019,9 +2154,12 @@ class ConversationChannel:
             if delta:
                 self._run_token(info, turn, delta)
         elif event == "session.tool":
-            tool_call = ToolCallEvent.from_session_tool_payload(_as_dict(payload.get("data")))
+            data = _as_dict(payload.get("data"))
+            tool_call = ToolCallEvent.from_session_tool_payload(data)
             if tool_call is not None:
-                self.emit(self._open_run(info), ChannelToolCall(tool_call))
+                turn = self._open_run(info)
+                self.emit(turn, ChannelToolCall(tool_call))
+                self._said_aside(turn, info, data)
         elif event == "agent":
             data = _as_dict(payload.get("data"))
             if payload.get("stream") == "error" and data.get("reason") == "seq gap":
@@ -2029,6 +2167,8 @@ class ConversationChannel:
                 # cola. No es un fallo: no abre nada.
                 logger.debug(f"[{self._tag}] run {run_id}: aviso seq gap")
                 return
+            if payload.get("stream") == "assistant" and isinstance(urls := data.get("mediaUrls"), list):
+                _announce_files(info.announced, [u for u in urls if isinstance(u, str)], None)
             if payload.get("stream") in (None, "lifecycle") and data.get("phase") == "fallback_step":
                 # #397: la razón del fallo de su run, para clasificar su error después.
                 info.fallback_reason = fallback_reason(data, info.fallback_reason)
@@ -2054,6 +2194,7 @@ class ConversationChannel:
             speaker_role=info.speaker_role,
         )
         info.turn = turn
+        turn.announced = info.announced
         info.state = "running"
         # Not on the ack: OpenClaw creates a new session between it and the run's first event, and
         # a `sessions.patch` in between (the title) makes that run fail (2026.12.22).
@@ -2082,18 +2223,22 @@ class ConversationChannel:
         `steer`, o vacío) no abre nada y su mensaje queda `delivered`; un `final` con texto
         (p. ej. la respuesta de un comando `/queue …`) abre, emite su texto y cierra en el
         acto; `aborted` no abre nada (si era un pendiente, `withdrawn`); `error` abre y cierra
-        con su TURN_ERROR, para que un pendiente que falla no desaparezca en silencio."""
+        con su TURN_ERROR, para que un pendiente que falla no desaparezca en silencio. Un `final` sin
+        texto de un run que entregó archivos es una respuesta: abre también."""
+        if state == "final":
+            _announce_files(info.announced, reply_text(payload.get("message"))[1], None)
         if info.turn is None:
             if state == "final":
                 text = info.chat_text.feed(payload)
-                if not text:
+                if not text and not info.announced:
                     # Sin evento propio ni texto: absorbido por el run activo, o vacío.
                     if info.message == "pending":
                         self._announce(info, "delivered")
                     self._finish(info)
                     return
                 turn = self._open_run(info)
-                self._run_token(info, turn, text)
+                if text:
+                    self._run_token(info, turn, text)
                 self._end_run(info, "done")
                 return
             if state == "aborted":
@@ -2159,7 +2304,7 @@ class ConversationChannel:
             info.recorder.record_soon("llm_done", token_count=info.tokens)
         self._finish(info)
         if turn is not None and not turn.ended:
-            self.end_turn(turn, reason)
+            self._finish_turn(turn, reason)
 
     def _finish(self, info: RunInfo, *, cut: bool = False) -> None:
         """El run terminó. `cut`: lo cortó el gateway (cancel, interrupt, withdraw, cierre):
@@ -2387,18 +2532,20 @@ class ConversationChannel:
     def _note_reply(self, payload: dict, message: dict, run_id: object) -> None:
         """#465: an `assistant` `session.message` with text names the history id of its run's
         open turn (the push waiting for a cron's reply when it has no `runId`); the last one
-        wins. The same rule as `history_messages`, so `/speech` finds it. Text never logged."""
+        wins. The same rule as `history_messages`, so `/speech` finds it. Its delivery lines announce
+        the files of that row. Text never logged."""
         oc_id = payload.get("messageId", _as_dict(message.get("__openclaw")).get("id"))
-        if not isinstance(oc_id, str) or not oc_id or not extract_message_text(message).strip():
+        if not isinstance(oc_id, str) or not oc_id:
             return
+        text, sources = reply_text(message)
         info = self._runs.get(run_id) if isinstance(run_id, str) and run_id else None
-        turn = info.turn if info is not None else None
-        push = self._push
-        if turn is None and push is not None and (
-            push.run_id == run_id or (run_id is None and push.awaits_reply)
-        ):
-            turn = push
-        if turn is not None and not turn.ended:
+        if info is not None:  # its turn may not be open yet
+            _announce_files(info.announced, sources, oc_id)
+        turn = self._turn_of_reply(run_id)
+        if turn is None or turn.ended:
+            return
+        turn.announce(sources, oc_id)
+        if text.strip():
             turn.reply_id = oc_id
 
     def _absorb(self, info: RunInfo, target: str) -> None:
@@ -2655,8 +2802,10 @@ class ConversationChannel:
             self._close_push(push, reason="cancelled")
         elif state == "final":
             # La respuesta está completa: llegue antes o después del `end`. Sin texto (cron), su
-            # respuesta viene después en un `session.message` de asistente.
-            if had_text or delta:
+            # respuesta viene después en un `session.message` de asistente. Sin texto y con archivos,
+            # la respuesta son ellos.
+            push.announce(reply_text(payload.get("message"))[1], None)
+            if had_text or delta or push._text or push.announced:
                 self._close_push(push)
             else:
                 push.awaits_reply = True
@@ -2670,6 +2819,7 @@ class ConversationChannel:
         tool_call = ToolCallEvent.from_session_tool_payload(data)
         if tool_call is not None:
             self.emit(push, ChannelToolCall(tool_call))
+            self._said_aside(push, None, data)
 
     def _push_fallback(self, data: dict, run_id: str | None) -> None:
         """#397: un `fallback_step` del run del push (abierto por él si no lo estaba): su
@@ -2701,7 +2851,8 @@ class ConversationChannel:
         push.progress_at = time.monotonic()
 
     def _close_push(
-        self, push: ChannelTurn, failure: dict | None = None, reason: EndReason | None = None
+        self, push: ChannelTurn, failure: dict | None = None, reason: EndReason | None = None,
+        *, wait: bool = True,
     ) -> None:
         if failure is not None:
             code = classify_failure(failure, fallback_reason=push.fallback_reason)
@@ -2713,7 +2864,7 @@ class ConversationChannel:
             # Lo que llegue tarde de su run (un `run_status`, una fase) no abre otro push, ni
             # aquí ni en un canal nuevo de la clave si este se suelta (en el registro del hub).
             self._turn_registry.end_push(push.run_id)
-        self.end_turn(push, reason or ("done" if failure is None else "error"))
+        self._finish_turn(push, reason or ("done" if failure is None else "error"), wait=wait)
 
     def _complete_message(self, message: dict, run_id: object) -> bool:
         """An `assistant` `session.message` of the run whose turn is open here (its own run or
@@ -2756,7 +2907,7 @@ class ConversationChannel:
         push = self._push
         if push is None or push.ended or not push.awaits_reply or _other_run(push.run_id, run_id):
             return
-        text = extract_message_text(message)
+        text, _ = reply_text(message)
         logger.debug(f"[{self._tag}] push: respuesta por session.message tail_len={len(text)}")
         if text:
             self.emit(push, ChannelToken(text))
@@ -2771,7 +2922,7 @@ class ConversationChannel:
         if push is None or push.ended or not (push.run_ended or push.awaits_reply):
             return False
         if run_id is not None and run_id != push.run_id and kind in _PUSH_OPENERS:
-            self._close_push(push)
+            self._close_push(push, wait=False)
             return False
         if (
             kind == "chat"
@@ -2877,7 +3028,7 @@ class ConversationChannel:
             await td.cancel(self._push_worker, "push worker", limit)
             current = self.current_turn
             if runs is None:
-                own = current is not None and current.origin == "user" and current.run_id is not None
+                own = current is not None and current.origin == "user" and current.run_id in self._runs
                 runs = [current.run_id] if own else []  # type: ignore[union-attr,list-item]
             for run_id in runs:
                 self._abort_run(run_id)

@@ -53,7 +53,7 @@ DELIVERS = [
     # OpenClaw leaves these as text, path and all; not here.
     (f"- MEDIA:{P}", "", [P]),
     (f"> MEDIA:{P}", "", [P]),
-    (f"Dos:\n1. MEDIA:{P}\n2. MEDIA:/srv/a/y.pdf", "Dos:\n", [P, "/srv/a/y.pdf"]),
+    (f"Dos:\n1. MEDIA:{P}\n2. MEDIA:/srv/a/y.pdf", "Dos:\n1.\n2.", [P, "/srv/a/y.pdf"]),
     (f"**MEDIA:** {P}", "", [P]),
     (f"(MEDIA:{P})", "", [P]),
 ]

@@ -10,7 +10,8 @@ from typing import Any
 
 # Lines the agent dresses up (a list, bold, code) count too: OpenClaw does not take all of them, and then the
 # file did not arrive, which is what the person needs to know.
-_LEAD = r"(?:\d{1,3}[.)])?[\s`*_\"'(\\>-]*"
+_LEAD = r"[\s`*_\"'(\\>-]*"
+_NUMBER = re.compile(r"\d{1,3}[.)]")  # it stays: a number alone may already be out when the rest comes
 _DIRECTIVE = re.compile(rf"{_LEAD}MEDIA:\s*(\S.*)", re.IGNORECASE)
 _FILE_LINK = re.compile(rf"{_LEAD}!?\[[^\]]*\]\(\s*<?((?:file:|sandbox:).*)\)\s*", re.IGNORECASE)
 _LINK_START = re.compile(r"\)\s*!?\[[^\]]*\]\(\s*<?(?=file:|sandbox:)", re.IGNORECASE)
@@ -25,7 +26,7 @@ def _so_far(word: str, then: str = "") -> str:
 
 
 _MAY_DELIVER = re.compile(
-    rf"\d{{1,3}}|{_LEAD}(?:{_so_far('MEDIA:', '.*')}"
+    rf"{_LEAD}(?:{_so_far('MEDIA:', '.*')}"
     rf"|!|!?\[[^\]]*(?:\](?:\(\s*<?(?:{_so_far('file:', '.*')}|{_so_far('sandbox:', '.*')})?)?)?)?",
     re.IGNORECASE,
 )
@@ -71,11 +72,15 @@ def split_delivery(text: str, *, partial: bool = False) -> tuple[str, list[str]]
             if len(closing) >= len(fence) and not closing.strip(fence[0]):
                 fence = ""
             continue
-        if last and partial and _MAY_DELIVER.fullmatch(line):
+        number = found[0] if (found := _NUMBER.match(line)) is not None else ""
+        if last and partial and _MAY_DELIVER.fullmatch(line, len(number)):
+            kept.append(number)
             break
         code = blank and _CODE_INDENT.match(line) is not None
-        if not code and (found := _delivered(line)):
-            sources += found
+        if not code and (handed := _delivered(line[len(number):])):
+            sources += handed
+            if number:
+                kept.append(number + whole[len(line):])
             continue
         if (opening := _FENCE.match(line)) is not None:
             fence = opening[1]

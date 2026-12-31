@@ -240,8 +240,18 @@ def _shape(index: int, name: object, mime: object, sizes: dict, fallback: str = 
 
 
 def _of_reply(message: dict, runs: "Runs") -> list[tuple[dict[str, Any], str]]:
-    """What OpenClaw saved of a reply (the source is its `artifactId`) and, behind, what its text still
-    hands over: on its way or never delivered (`Runs.missing`)."""
+    """The files OpenClaw saved of a reply and, behind, what its text still hands over: on its way or never
+    delivered (`Runs.missing`)."""
+    out = _saved(message)
+    if (code := runs.missing(message)) is not None:
+        for source in dict.fromkeys(reply_text(message)[1]):
+            index = None if code == PENDING else len(out)
+            out.append((undelivered(source, code) | {"index": index}, ""))
+    return out
+
+
+def _saved(message: dict) -> list[tuple[dict[str, Any], str]]:
+    """The file blocks of a reply; the source is their `artifactId`, "" in one OpenClaw refused."""
     out: list[tuple[dict[str, Any], str]] = []
     content = message.get("content")
     for block in content if isinstance(content, list) else []:
@@ -265,17 +275,13 @@ def _of_reply(message: dict, runs: "Runs") -> list[tuple[dict[str, Any], str]]:
             if shape["size"] > LIMITS["total_bytes"]:
                 shape["error"] = TOO_LARGE
             out.append((shape, source))
-    if (code := runs.missing(message)) is not None:
-        for source in dict.fromkeys(reply_text(message)[1]):
-            index = None if code == PENDING else len(out)
-            out.append((undelivered(source, code) | {"index": index}, ""))
     return out
 
 
 def undelivered(source: str, code: str = PENDING) -> dict[str, Any]:
     """A file the agent handed over and OpenClaw has not saved: its name, never its path."""
     return {
-        "index": None, "name": clean_name(base_name(source), _NO_NAME), "mime": "application/octet-stream",
+        "index": None, "name": delivered_name(source), "mime": "application/octet-stream",
         "size": 0, "error": code,
     }
 
@@ -316,6 +322,35 @@ def _natural(value: object) -> bool:
 
 def stored_attachments(message: object, runs: Runs | None = None) -> list[dict[str, Any]]:
     return [shape for shape, _ in _stored(message, runs)]
+
+
+def delivered_name(source: str) -> str:
+    """The name a client sees of what the agent hands over."""
+    return clean_name(base_name(source), _NO_NAME)
+
+
+def files_of_turn(
+    rows: object, run_id: str | None, ids: Collection[str | None]
+) -> tuple[list[dict[str, Any]], set[str], str | None]:
+    """What the history has of a turn, by its run or by the rows it was seen in: its files saved so far (as in
+    `turn_end`, with their `message_id`), the rows OpenClaw is done with, and its last row with text."""
+    files: list[dict[str, Any]] = []
+    done: set[str] = set()
+    last_text = None
+    for row in rows if isinstance(rows, list) else []:
+        meta = row.get("__openclaw") if isinstance(row, dict) else None
+        if not isinstance(meta, dict) or row.get("role") != "assistant" or row.get("display") is False:
+            continue
+        oc_id = meta.get("id")
+        if not isinstance(oc_id, str) or not (oc_id in ids or (run_id is not None and meta.get("runId") == run_id)):
+            continue
+        text, waiting = reply_text(row)
+        if text.strip():
+            last_text = oc_id
+        if not waiting:
+            done.add(oc_id)
+        files += [{"message_id": oc_id, **shape} for shape, _ in _saved(row)]
+    return files, done, last_text
 
 
 def served_type(name: str, data: bytes) -> str:
