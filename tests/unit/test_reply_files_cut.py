@@ -111,6 +111,15 @@ async def test_a_cut_is_the_same_with_files_on_their_way(make_bridge, how, audio
     assert len([m for m in ws.sent if isinstance(m, bytes)]) == heard
 
 
+async def test_a_send_that_is_refused_cuts_nothing_of_the_others(make_bridge):
+    _, bridge, ws, channel, _, _ = await scene(make_bridge, files=True, audio=False)
+    waiting = channel._closing
+    bridge.turns.denied_agents = ["main"]
+    await bridge.turns.start_user_turn("c", interrupt=True)
+    await wait_until(lambda: ws.of("turn_end")[-1:] and ws.of("turn_end")[-1]["reason"] == "error")
+    assert channel._closing is waiting and not waiting.ended
+
+
 async def test_what_was_said_keeps_its_files_when_it_is_only_read(make_bridge):
     _, bridge, ws, _, _, _ = await scene(make_bridge, files=True, audio=False)
     await bridge.turns.cancel("cancelled")

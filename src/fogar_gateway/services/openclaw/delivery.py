@@ -410,7 +410,7 @@ def base_name(source: str) -> str:
         source = re.split(r"[?#]", source.partition("//")[2].partition("/")[2])[0]
     elif re.match(r"data:", source, re.IGNORECASE):
         return ""
-    return _STAGED.sub("", re.split(r"[/\\]", source.rstrip("/\\"))[-1])
+    return _STAGED.sub("", re.split(r"[/\\]|%2f|%5c", source.rstrip("/\\"), flags=re.IGNORECASE)[-1])
 
 
 def is_message_tool(name: object) -> bool:

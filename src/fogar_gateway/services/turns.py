@@ -960,8 +960,8 @@ class TurnController:
                 # 7e: cortar deja atrás el audio de todo turno anterior en esta sesión: lo que
                 # aún suena de uno que ya terminó en su canal se corta, y los que aún esperan
                 # su turn_start en la cola reciben su par y su texto, pero sin voz.
-                if self._channel is not None:
-                    self._channel.settle("interrupted")
+                if self._channel is not None and self.agent_allowed(self._channel.session_key):
+                    self._channel.settle("interrupted")  # es de todos: un envío que se va a rechazar no lo toca
                 for turn in self._live:
                     turn.silent = True
                 await self._cut_finishing("interrupted")

@@ -233,7 +233,7 @@ def test_a_message_with_many_tools_is_read_once(monkeypatch):
     ("https://ejemplo.com/a/x.png?token=1#z", "x.png"), ("https://ejemplo.com", ""), ("data:image/png;base64,AA/BB", ""),
     ("/srv/out/grafico---00000000-0000-4000-8000-000000000002.png", "grafico.png"), ("/srv/carpeta/", "carpeta"),
     ("file:///srv/a%2Fmi%20informe.pdf", "mi informe.pdf"), ("sandbox:/srv/mi%20informe.pdf", "mi informe.pdf"),
-    ("/srv/100%25.pdf", "100%25.pdf"),
+    ("/srv/100%25.pdf", "100%25.pdf"), ("https://ejemplo.com/f/srv%2Fa%2fx.png?t=1", "x.png"), ("C:%5Ca%5cx.png", "x.png"),
 ])
 def test_the_name_of_a_source(source, name):
     assert base_name(source) == name
