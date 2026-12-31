@@ -615,7 +615,7 @@ def test_messages_of_a_run_however_they_arrive():
     pick = random.Random(7)
     starts = ["M", "Me", "Mañana llueve", "**Listo**", "- uno\n- dos", "[x] hecho", "`a`", "1. a", "Voy", "MEDIA", "> cita"]
     for _ in range(3000):
-        texts = [pick.choice(starts) + pick.choice(["", ".", " y ya", "\nMás.", "\nMEDIA:/srv/a/x.png"]) + f" {i}" * pick.randint(0, 1)
+        texts = [pick.choice(starts) + pick.choice(["", ".", " y ya", "\nMás.", "\n", "\nMEDIA:/srv/a/x.png"]) + f" {i}" * pick.randint(0, 1)
                  for i in range(pick.randint(2, 4))]
         clean = [split_delivery(text)[0] for text in texts]
         if any(b.startswith(a) or a.startswith(b) for i, a in enumerate(clean) for b in clean[i + 1:]):
@@ -645,8 +645,8 @@ def test_messages_of_a_run_however_they_arrive():
                     t.tool_called()  # its result, behind the emptied text
         out += t.feed(_final(pick.choice(["\n\n".join(texts), texts[-1]])))
         whole = clean[0]
-        for text in clean[1:]:
-            whole += ("\n" if whole.endswith("\n") else "\n\n") + text
+        for before, text in zip(texts, clean[1:], strict=False):
+            whole += ("\n" if "MEDIA:/" in before else "\n\n") + text
         assert out == whole, (texts, photos, marked, tools)
         assert "srv" not in out
 
@@ -678,6 +678,18 @@ def test_the_emptied_text_may_not_come(second):
     t.saw_whole("Voy a mirarlo.")
     out += t.feed(_delta(second, second, replace=True)) + t.feed(_delta(" y ya."))
     assert out + t.feed(_final(f"Voy a mirarlo.\n\n{second} y ya.")) == f"Voy a mirarlo.\n\n{second} y ya."
+
+
+@pytest.mark.parametrize("last", ["```", "---"])
+@pytest.mark.parametrize("first, apart", [
+    ("Uno.\n", "Uno.\n\n\n"), ("Uno.\nMEDIA:/srv/a/x.png", "Uno.\n\n"), ("Uno.\nMEDIA:/srv/a/x.png\n", "Uno.\n\n\n"),
+])
+def test_a_last_line_of_marks_is_not_lost_behind_another_message(first, apart, last):
+    t = ChatTextTracker()
+    out = t.feed(_delta(first, first))
+    t.new_message()
+    out += t.feed(_delta(f"Dos.\n{last}"))
+    assert out + t.feed(_final(f"{first}\n\nDos.\n{last}")) == f"{apart}Dos.\n{last}"
 
 
 LONG = "".join(f"Frase {i}. " for i in range(900))[:8060]

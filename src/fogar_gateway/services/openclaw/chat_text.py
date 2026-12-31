@@ -141,6 +141,7 @@ class ChatTextTracker:
         self._multi = False  # el run ya tuvo más de un mensaje de asistente
         self._clean = DeliveryText()  # `current` sin las líneas que entregan archivos, hasta donde va leído
         self._held = ""  # lo que esperaba de los mensajes anteriores al empezar otro
+        self._file_last = False  # el mensaje anterior acababa en la línea de un archivo
         self._doubt: str | None = None  # puede haber empezado otro: lo que esperaba del anterior
         self._emptied = False  # el mensaje acabó: OpenClaw vació el texto o llamó a una herramienta
         self._whole = ""  # el mensaje entero, según su `session.message`
@@ -152,7 +153,8 @@ class ChatTextTracker:
             self._open_message(self._doubt)  # lo que estaba en duda era otro, y ya acabó
         held = self._unsaid()
         if held and self._new_message:
-            held = separator(self.all_out + self._held) + held  # de ese mensaje no salió nada: tampoco su separador
+            held = self._gap(self.all_out + self._held) + held  # de ese mensaje no salió nada: tampoco su separador
+        self._note_end()
         if self.all_out or self._held or held:
             self._open_message(held)
             self.current = ""
@@ -168,6 +170,14 @@ class ChatTextTracker:
         """Un `replace` detrás de una herramienta es ya otro mensaje; un delta puede seguir al de antes
         (`claude-cli` los junta)."""
         self._emptied = True
+
+    def _note_end(self) -> None:
+        """`current` acaba aquí: si lo último era la línea de un archivo, de ella queda el salto de antes."""
+        if shown := self._shown(partial=False):
+            self._file_last = shown.endswith("\n") and not self.current.endswith("\n")
+
+    def _gap(self, said: str) -> str:
+        return separator(said) if self._file_last else MESSAGE_SEPARATOR
 
     def _open_message(self, held: str) -> None:
         self._held += held
@@ -282,7 +292,7 @@ class ChatTextTracker:
             self.all_out += held
             return held
         self._new_message = False
-        out = held + (hit[1] if hit is not None and follows else separator(self.all_out + held) + current)
+        out = held + (hit[1] if hit is not None and follows else self._gap(self.all_out + held) + current)
         self.emitted = current
         self.all_out += out
         return out
@@ -352,6 +362,7 @@ class ChatTextTracker:
                     self.new_message()
                 elif self._doubt is None:
                     self._doubt = self._unsaid()
+                    self._note_end()
             self._set(snapshot)  # autoritativo: ya incluye deltaText
         elif delta is not None and replace:
             self._set(delta)
