@@ -337,9 +337,12 @@ class DeliveryText:
             yield " ".join(filter(None, (number, words))) + ending
 
 
+_ANY = re.compile(rf"{_WORD}|{_LOCAL}", re.IGNORECASE)  # without one of these no line hands anything over
+
+
 def split_delivery(text: str) -> tuple[str, list[str]]:
     """`text` without its delivery lines, and what they hand over. In doubt a line stays; a path is no doubt."""
-    return DeliveryText().whole(text)
+    return DeliveryText().whole(text) if _ANY.search(text) is not None else (text, [])
 
 
 # The blocks OpenClaw puts in a reply where the line was.
@@ -350,19 +353,28 @@ _AUDIO_CAPTION = "Audio reply"  # OpenClaw's own words next to an `audio` block,
 def reply_text(message: object) -> tuple[str, list[str]]:
     """The text of a whole `assistant` message as the person reads it, and what its delivery lines hand over
     (still there: OpenClaw has not saved those files, or never will)."""
+    return reply_parts(message)[:2]
+
+
+def reply_parts(message: object) -> tuple[str, list[str], list[int]]:
+    """`reply_text`, and how long the text before each block is, as if the message ended there."""
     content = message.get("content") if isinstance(message, dict) else None
     if isinstance(content, str):
-        return split_delivery(content)
-    blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
-    audio = any(b.get("type") == "audio" for b in blocks)
+        return *split_delivery(content), []
+    blocks = content if isinstance(content, list) else []
+    audio = next((n for n, b in enumerate(blocks) if isinstance(b, dict) and b.get("type") == "audio"), None)
     joined = ""
     sources: list[str] = []
+    before: list[int] = []
     after_file = False
     for block in blocks:
+        before.append(len(joined))
+        if not isinstance(block, dict):
+            continue
         if block.get("type") in FILE_BLOCKS:
             after_file = True
         text = block.get("text")
-        if block.get("type") != "text" or not isinstance(text, str) or (audio and text == _AUDIO_CAPTION):
+        if block.get("type") != "text" or not isinstance(text, str) or (audio is not None and text == _AUDIO_CAPTION):
             continue
         first = _line(text, 0, False)[0]
         text, handed = split_delivery(text)  # each block on its own: a line never goes on in the next one
@@ -372,7 +384,10 @@ def reply_text(message: object) -> tuple[str, list[str]]:
             joined += "\n"  # the line break went away with the line
         joined += text
         after_file = apart and not text
-    return joined, sources
+    if audio is not None:  # up to it, that caption is still text
+        early, _, lengths = reply_parts({"content": blocks[:audio]})
+        before[: audio + 1] = [*lengths, len(early)]
+    return joined, sources, before
 
 
 # -- the `message` tool: the other way to hand over a file -------------------------------

@@ -2,6 +2,7 @@
 itself does with that text (`splitMediaFromOutput`, run on 2026-12-31)."""
 
 import json
+import random
 import time
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from fogar_gateway.services.openclaw import delivery
 from fogar_gateway.services.openclaw.delivery import (
     DeliveryText,
     base_name,
+    reply_parts,
     reply_text,
     sent_reply,
     shown_args,
@@ -201,6 +203,29 @@ def test_a_whole_message():
     assert said("Va.", call, f"MEDIA:{P}\nListo.") == said(f"Va.\nMEDIA:{P}", call, "Listo.") == "Va.\nListo."
     for odd in (None, {}, {"content": 3}, {"content": [3, {"type": "text", "text": 4}]}):
         assert reply_text(odd) == ("", [])
+
+
+def test_the_length_before_each_block_is_that_of_the_message_cut_there():
+    pick = random.Random(7)
+    texts = ["Hola.", "Hola.\n", "\nSigo.", "Audio reply", "", " ", "12.", "[x](", "\r", "Media: 9.5", f"MEDIA:{P}", f"\nMEDIA:{P}\nY ya.",
+             f"[x](file://{P})", "[a\n", f"b](sandbox:{P})\n", f"```\nMEDIA:{P}\n```", f"1. mEdİa:{P}", f"<\u017fandbox:{P}>", "file:"]
+    others = [{"type": t} for t in ("toolCall", "image", "audio", "attachment", "thinking")] + [3, {"type": "text", "text": 4}]
+    for _ in range(4000):
+        content = [pick.choice(others) if pick.random() < 0.5 else {"type": "text", "text": "".join(pick.choices(texts, k=pick.randint(1, 3)))}
+                   for _ in range(pick.randint(0, 8))]
+        text, sources, before = reply_parts({"content": content})
+        assert (text, sources) == reply_text({"content": content})
+        assert before == [len(reply_text({"content": content[:n]})[0]) for n in range(len(content))], content
+        for block in content:
+            if isinstance(block, dict) and isinstance(said := block.get("text"), str):
+                assert split_delivery(said) == DeliveryText().whole(said)
+
+
+def test_a_message_with_many_tools_is_read_once(monkeypatch):
+    read = []
+    monkeypatch.setattr(delivery, "split_delivery", lambda text: read.append(text) or (text, []))
+    reply_parts({"content": [{"type": "text", "text": "Hola."}, {"type": "toolCall"}] * 50})
+    assert len(read) == 50
 
 
 @pytest.mark.parametrize("source, name", [

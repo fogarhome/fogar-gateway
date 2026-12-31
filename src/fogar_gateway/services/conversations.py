@@ -48,7 +48,7 @@ from fogar_gateway.services.attachments import Runs, stored_attachments
 from fogar_gateway.services.openclaw.chat_text import extract_message_text
 from fogar_gateway.services.openclaw.delivery import (
     is_message_tool,
-    reply_text,
+    reply_parts,
     shown_args,
     split_delivery,
 )
@@ -932,7 +932,7 @@ def history_messages(raw: object, going: Collection[str] = ()) -> list[dict]:
             continue
         if role not in ("user", "assistant"):
             continue
-        full = reply_text(message)[0] if role == "assistant" else extract_message_text(message)
+        full, _, before = reply_parts(message) if role == "assistant" else (extract_message_text(message), [], [])
         text = full.strip()
         row: list[dict] = []
         if role == "assistant":
@@ -946,11 +946,10 @@ def history_messages(raw: object, going: Collection[str] = ()) -> list[dict]:
                     _apply_result(by_call, part)
                 elif kind in _TOOL_CALL_TYPES and len(steps) + len(row) < MAX_STEPS:
                     args = shown_args(part.get("name"), _call_args(part))
-                    before = reply_text({"content": parts[:n]})[0]  # el texto de la fila antes de ella
                     step = {
                         "name": safe_tool_name(part.get("name")), "state": "done",
                         "detail": step_detail(args), "input": step_input(args), "output": None,
-                        "at": _u16(text[: max(0, len(before) - lead)]),
+                        "at": _u16(text[: max(0, before[n] - lead)]),
                     }
                     row.append(step)
                     if (call_id := _tool_id(part)) is not None:
