@@ -231,6 +231,7 @@ Content-Type: application/json
 | `conversation_archive` | `PUT` y `DELETE /conversations/{id}/archive`, `?archived=true` y los eventos `conversation_archived`/`conversation_unarchived` (§14, «Archivar conversaciones») |
 | `conversation_delete` | `DELETE /conversations/{id}`, el permiso `chat.delete` y el evento `conversation_deleted` (§14, «Eliminar conversaciones») |
 | `own_password` | `PUT /auth/me/password` |
+| `reply_attachments` | Archivos en las respuestas de Fogar: `attachments` en sus mensajes del historial y en `turn_end`, y sus bytes por la misma ruta que los de la persona (§16, «Archivos en una respuesta») |
 
 Elegir la contraseña al entrar (`new_password` en el login) no tiene nombre aquí: se decide antes de tener sesión, y la señal es el propio `403 password_change_required`, que solo manda un gateway que lo admite.
 
@@ -585,6 +586,19 @@ Trata cualquier otro valor como `error`: la lista puede crecer.
 ```
 
 Va solo si OpenClaw ya guardó la respuesta (con texto) al cerrarse el turno: lo normal en `done`, y puede ir en `cancelled`/`interrupted` si quedó texto guardado. Sin él (no hubo respuesta, o el gateway aún no conocía su id), el campo no va y nunca es un id que dé 404; búscala entonces en el historial. Con varias respuestas en un turno (herramientas, un mensaje absorbido), es la última. Es el mismo en `/ws/stream` y en `/events`.
+
+**`attachments` (opcional, con `reply_attachments` en `features`):** los archivos que Fogar entregó en ese turno, para enseñarlos sin volver a pedir el historial:
+
+```json
+{ "type": "turn_end", "turn_id": "t-1", "reason": "done", "message_id": "a7", "attachments": [
+  {"message_id": "a7", "index": 0, "name": "informe.pdf", "mime": "application/pdf", "size": 48213}] }
+```
+
+- Solo está si hubo archivos. Cada uno es como en el historial (§16, «Archivos en una respuesta») más **`message_id`**, el mensaje que lo lleva: un turno puede dejar archivos en varios, y no siempre en el último. Usa ese, no el `message_id` del turno, que sigue siendo el de la última respuesta **con texto** y no va si Fogar solo mandó un archivo.
+- **`turn_end` espera al archivo, como mucho unos 2 s.** OpenClaw lo guarda un momento después de la última palabra (lo normal, menos de medio segundo). Solo esperan los turnos con archivos, y la espera se corta si empieza otro turno. Si aun así no ha llegado, su archivo va con `error: "attachment_not_delivered"`: vuelve a pedir el historial una vez, pasados unos segundos. No hay otro aviso, y **el historial manda**.
+- Llega igual a todas las sesiones de la conversación y por `/events`, también en un push, con los mismos `message_id` e `index`. Un aparato que no estaba conectado lo ve en el historial.
+- En un turno `cancelled`, `interrupted`, `error` o `timeout` van solo los que ya se habían entregado. En `closed` y `replaced` no van: el turno puede seguir para los demás.
+- El texto nunca lleva la línea con la que el agente entrega el archivo (la ruta en su servidor): ni en `token`, ni en el historial, ni en un aviso.
 
 **Varias sesiones en una conversación (5.0).** Si la conversación está abierta en otras sesiones a la vez (otra pestaña, otro aparato; §14), cada turno de la conversación llega a cada una con su propio par: su `turn_id` y su `turn_seq` (cada sesión numera los suyos), su `turn_start` y su `turn_end`, y su texto según su `output_mode`. El audio solo suena en la sesión que envió el turno (en un push, en la del dispositivo de avisos, §10). Una sesión que entra con un turno ya en marcha recibe su `turn_start` y, si pide `"text"`, un único `token` con lo que el turno llevaba dicho; después, lo que siga (sin audio). Que una sesión se vaya (o se cierre) a mitad de un turno no lo corta para las demás: recibe su propio `turn_end` (`closed`) y el turno sigue en las otras.
 
@@ -1111,7 +1125,7 @@ El cliente escribe; el gateway sintetiza audio con el texto de la respuesta.
 | `turn_start` | `{"type":"turn_start","turn_id":"t-N","turn_seq":N mod 65536,"conversation":"..."\|null,"origin":"user"\|"push","by":{"device_id":"...","name":"...","self":bool}\|null}` | Inicio de cada turno |
 | `message` | `{"type":"message","id":"...","conversation":"...","text":"...","from":{"source":"device","device_id":"...","name":"...","self":bool},"state":"pending"\|"delivered"\|"withdrawn"}` | Cada mensaje de usuario aceptado de la conversación y cada cambio de su estado, a todas las sesiones (§5). Nuevo en 5.0 |
 | `token` | `{"type":"token","turn_id":"t-N","text":"..."}` | `"text"` en `output_mode` — tokens en streaming |
-| `turn_end` | `{"type":"turn_end","turn_id":"t-N","reason":"done"\|"error"\|"cancelled"\|"interrupted"\|"replaced"\|"timeout"\|"closed","message_id"?:"…"}` | Fin de cada turno (§5); `message_id`, el de la respuesta en el historial, si se conoce (#465) |
+| `turn_end` | `{"type":"turn_end","turn_id":"t-N","reason":"done"\|"error"\|"cancelled"\|"interrupted"\|"replaced"\|"timeout"\|"closed","message_id"?:"…","attachments"?:[{"message_id":"…","index":N,"name":"…","mime":"…","size":N,"width"?:N,"height"?:N,"error"?:"…"}]}` | Fin de cada turno (§5); `message_id`, el de la respuesta en el historial, si se conoce (#465); `attachments`, los archivos que entregó, si los hay |
 | `tool_call` | `{"type":"tool_call","turn_id":"t-N","phase":"start"\|"result","name":"...","tool_call_id":"...","args":{...}\|null,"result":"..."\|null,"is_error":bool\|null}` | Solo si `tool_calls_enabled=True` para el cliente — uso de herramientas del agente |
 | `turn_progress` | `{"type":"turn_progress","turn_id":"t-N","phase":"preparing"\|"thinking"\|"tool","tool":"..."\|null}` | Solo con `"status"` en `output_mode`: en qué está el turno mientras no llega texto (§5). Nuevo en #254 |
 | `turn_step` | `{"type":"turn_step","turn_id":"t-N","step":1,"name":"..."\|null,"state":"running"\|"done"\|"failed","ms":1840\|null,"detail":"..."\|null,"input":"..."\|null,"output":"..."\|null}` | Solo con `"status"` en `output_mode`: cada paso (herramienta) del turno, su cambio, lo que hizo y lo que devolvió (§5). Nuevo en 5.9; `detail`/`input`/`output` en 5.10 |
@@ -1246,6 +1260,7 @@ Las reglas son las mismas para todos los clientes; el gateway no mira el tipo de
 - **Sin `conversation` en el handshake**, la sesión cae en la **conversación del día**: una por cliente, agente y día. El día empieza a las `CONVERSATION_DAY_START_HOUR` (5:00 por defecto) en la zona horaria del hogar (`timezone` en `GET /home`) o, si no la ha elegido, a la hora local del gateway. Se evalúa **al empezar cada turno tuyo**: una sesión que sigue abierta al pasar el corte (una tele con el socket abierto días) pasa a la conversación del día nuevo en su primer turno después, y lo verás en `turn_start.conversation`. `ready.conversation` es la del momento de conectar. Un push no cambia la conversación de la sesión.
 - **Con `"conversation": "new"`**, el gateway crea una conversación nueva para tu cliente (solo si la sesión llega a `ready`: un handshake que acaba en 1011 no deja una conversación vacía); **con el `id` de una de tus conversaciones** (el que te dio `ready.conversation.id`), la retomas: OpenClaw sigue el hilo. Una sesión que eligió conversación **no cambia nunca de día** por sí sola. Solo puedes pedir conversaciones de tu propio cliente: cualquier otro id cierra con 4100 (`conversation not found`). Una conversación fija su agente (§1).
 - **Varias sesiones en una conversación (5.0).** Una conversación puede estar abierta en varias sesiones a la vez (la misma del día en dos aparatos, el mismo id en dos pestañas, una reconexión antes de que caiga el socket viejo): ninguna cierra a otra (el 4102 se retiró, §9). Cada turno de la conversación, lo envíe quien lo envíe, llega a cada sesión con su propio `turn_start`/`turn_end` (su `turn_id`, su `turn_seq`); el audio, solo a la sesión que lo envió (el de un push, al dispositivo de avisos, §10). Una sesión que entra con un turno en marcha recibe su `turn_start` y el texto acumulado en un `token` (§5). Una sesión que se va no corta el turno para las demás. Un `cancel` («Parar») desde cualquiera de las sesiones para el turno de la conversación para todas (todas reciben su `turn_end` `cancelled`). La voz no corta nada (5.0, §7): ni una parcial ni una final cortan el turno, ni el de esa sesión ni el de otra, ni un push; un cliente de voz que oye la tele no le corta su turno. Un `send` durante un turno no lo corta: espera en la cola de OpenClaw y todas las sesiones ven su `message` `pending` (§4, §5); con `interrupt` corta el turno en curso (todas reciben su `turn_end` `interrupted`); `withdraw` quita un pendiente, sea de quien sea. Una sesión que entra recibe también los mensajes pendientes. Solo te adjuntas a conversaciones que puedes ver (abajo).
+- **Archivos de Fogar:** el `turn_end` de cada sesión trae los mismos (§5), y quien entra después los ve en el historial (§16). Los ve quien puede ver la conversación, nadie más.
 - **Push:** su texto llega a todas las sesiones que tienen abierta su conversación (cada una con su par); su audio, solo al dispositivo de avisos de la conversación (el de su dueña si es privada, el del hogar si es común). Si nadie la tiene abierta (o si suena en él), el texto llega también a la sesión del dispositivo de avisos, como un push de otra conversación, en cola detrás de su turno abierto (§10). Sin dispositivo de avisos, no suena en ningún sitio; sin nadie a quien llegar, se descarta.
 - **Home Assistant (`/v1`)** sigue la misma regla del día para su cliente (con `Authorization: Bearer`).
 
@@ -1416,7 +1431,7 @@ data: {"type":"turn_start","turn_id":"9f3c…","conversation":"c1","origin":"use
 {"id": "c1", "...": "...", "turn": null, "pending": [], "as_of": 1795689600000003, "messages": [{"id": "a1", "role": "assistant", "text": "Hecho.", "timestamp": "2026-12-23T10:00:00Z", "steps": null}], "has_more": true}
 ```
 
-- **El gateway lee primero el estado (`turn`, `pending`, `as_of`) y después el historial.** Un turno que acaba entre las dos lecturas sale en `turn` y su respuesta también en `messages`; su `turn_end` llega por `/events` con `id` > `as_of`. No se pierde nada, pero no lo pintes dos veces: si trae `message_id` (§5), es el `id` de esa respuesta en `messages`.
+- **El gateway lee primero el estado (`turn`, `pending`, `as_of`) y después el historial.** Un turno que acaba entre las dos lecturas sale en `turn` y su respuesta también en `messages`; su `turn_end` llega por `/events` con `id` > `as_of`. No se pierde nada, pero no lo pintes dos veces: si trae `message_id` (§5), es el `id` de esa respuesta en `messages`; si no lo trae pero sí `attachments` (solo mandó archivos), es el `message_id` de cada uno.
 - **Errores:** si OpenClaw no da el historial, falla la petición entera como `/messages`: `503 orchestrator_unavailable` / `orchestrator_disconnected` o `502 orchestrator_error`. Sin `messages` el estado se sigue pudiendo leer.
 - Sin el parámetro, la respuesta no cambia. Un gateway anterior lo ignora: si la respuesta no trae `messages`, pide `/messages`, después del estado.
 
@@ -1484,7 +1499,48 @@ Antes de un `429` o un `503` el gateway espera hasta 10 s a que quede un hueco. 
 
 `text` puede ser `""`: **no pintes una burbuja vacía**. `name` admite hasta 1024 caracteres al enviar y llega limpio (sin rutas ni caracteres de control, 100 caracteres como mucho) y puede no ser el que enviaste; un archivo que entró por otra vía puede traer `mime` `application/octet-stream` y `size` 0.
 
-**Verlos: `GET /conversations/{id}/messages/{message_id}/attachments/{index}`** (`conversations:read`), con el `Bearer` de siempre (un `<img src>` no lo manda: pide los bytes y píntalos tú). `message_id` es el `id` del historial o el que te dio el `POST`, también mientras el mensaje espera su turno. Devuelve los bytes. Las imágenes van `inline`; lo demás, como descarga. `404 attachment_not_found` si no existe, si OpenClaw ya lo limpió o si el mensaje no está entre los últimos 1000; `503 orchestrator_unavailable` / `orchestrator_disconnected` con OpenClaw caído y `502 orchestrator_error` si lo rechaza o si el archivo pasa de 6 MiB (solo si entró por otra vía). Baja como mucho 2 a la vez: `429` y `503 transfers_busy`, como al enviar. Guarda una copia en tu app si quieres enseñarlos siempre: OpenClaw no promete conservarlos.
+**Verlos: `GET /conversations/{id}/messages/{message_id}/attachments/{index}`** (`conversations:read`), con el `Bearer` de siempre (un `<img src>` no lo manda: pide los bytes y píntalos tú). `message_id` es el `id` del historial o el que te dio el `POST`, también mientras el mensaje espera su turno. Devuelve los bytes. Las imágenes van `inline`; lo demás, como descarga. Baja como mucho 2 a la vez. Los errores, y qué enseñar en cada uno, en «Si un archivo no se puede ver». Guarda una copia en tu app si quieres enseñarlos siempre: OpenClaw no promete conservarlos.
+
+### Archivos en una respuesta
+
+Solo si `features` trae `reply_attachments`. Los archivos que Fogar crea o encuentra para la persona (una gráfica, un PDF, una tabla) van en su mensaje del historial con la forma de los de la persona, y `null` sin ellos; en vivo, en `turn_end` (§5):
+
+```json
+{"id": "a7", "role": "assistant", "text": "Aquí lo tienes.", "steps": null, "attachments": [
+  {"index": 0, "name": "gastos.png", "mime": "image/png", "size": 83211, "width": 1280, "height": 720},
+  {"index": 1, "name": "plano.svg", "mime": "application/octet-stream", "size": 0, "error": "attachment_not_allowed"}]}
+```
+
+- **`index` lo pone el gateway:** el orden en que Fogar los entregó dentro de ese mensaje, desde 0, contando también los que fallaron. No cambia mientras el mensaje exista: guarda tu copia por conversación, `message_id` e `index`.
+- **`text` puede ser `""`:** una respuesta que es solo un archivo es un mensaje entero, con sus `steps`. No pintes una burbuja vacía ni ofrezcas escucharla (`/speech` da `422 empty_message`).
+- **El sitio del archivo dentro del texto no viaja:** píntalos detrás del texto.
+- **`name`** llega limpio, como los de la persona. **`mime`** es `image/jpeg`, `image/png`, `image/webp`, `application/pdf`, `text/plain`, `text/markdown`, `text/csv`, `application/json` o, para lo demás (Word, Excel, audio…), `application/octet-stream`: eso se descarga, no se abre. Decide por `mime`, no por la extensión: OpenClaw puede convertir una imagen grande a JPEG y dejarle el nombre `.png`. `size` 0: vacío o sin saber.
+- **Puede haber más de 4.** Los topes de `attachment_limits` son para enviar.
+- **`error`** solo está si ese archivo no se puede ver, con un código de la tabla de abajo: enséñalo con su nombre y la frase, sin pedir los bytes. Trata uno que no conozcas como `attachment_not_delivered`.
+- Los bytes, por la misma ruta, con el mismo permiso y las mismas cabeceras.
+
+> **Cambio aditivo.** Un cliente que no conoce `attachments` en una respuesta lo ignora. Lo único nuevo para él: una respuesta que es solo un archivo, que antes no salía en el historial, ahora sale con `text: ""`.
+
+### Si un archivo no se puede ver
+
+`detail` es siempre uno de estos textos, estable, y nunca repite el nombre ni da más pistas. Los de `error` son los mismos.
+
+| Respuesta | Qué ha pasado | Qué enseñar | ¿Reintentar? |
+|---|---|---|---|
+| `404 attachment_not_found` | No hay tal archivo en los últimos 1000 mensajes. **En uno de la persona**, también si OpenClaw ya no lo guarda | «Este archivo ya no está disponible.» | No |
+| `410 attachment_deleted` | De una respuesta: el mensaje sigue, pero OpenClaw ya no tiene el archivo | «Este archivo se ha borrado. Pídele a Fogar que lo haga otra vez.» | No |
+| `410 attachment_expired` | De una respuesta: era temporal y OpenClaw dice que caducó | «Este archivo ha caducado. Pídele a Fogar que lo haga otra vez.» | No |
+| `413 attachment_too_large` | Pasa de 6 MiB, o del tope de OpenClaw. De la persona o de una respuesta | «Este archivo pesa demasiado para verlo aquí. Pídele a Fogar uno más pequeño.» | No |
+| `502 attachment_not_allowed` | De una respuesta: OpenClaw no deja entregar o descargar ese archivo (por su tipo, su origen o su configuración) | «OpenClaw no permite este archivo. Puedes probar a pedírselo a Fogar en otro formato.» | No |
+| `404 attachment_not_delivered` | De una respuesta: Fogar quiso entregarlo y no llegó (no existía, falló o no dio tiempo) | «El archivo no ha llegado. Pídeselo otra vez.» | Los bytes, no. Recién acabado el turno, vuelve a pedir el historial una vez |
+| `502 orchestrator_error` | OpenClaw rechazó la petición por otra causa | «No se ha podido abrir el archivo.» | Sí, si la persona lo pide |
+| `503 orchestrator_unavailable`, `orchestrator_disconnected` | OpenClaw no responde | «Fogar no puede traer el archivo ahora.» | Sí, pasados unos segundos |
+| `429 too_many_transfers`, `503 transfers_busy` | Demasiadas descargas a la vez | Nada: sigue cargando | Sí, tras `Retry-After` |
+
+- **Borrado y caducado casi nunca se distinguen.** De un archivo normal, OpenClaw solo dice que no lo encuentra: es `attachment_deleted`. `attachment_expired` queda para cuando lo diga él.
+- **Quien no puede ver la conversación** recibe lo mismo que en cualquiera de sus rutas, exista o no el archivo.
+- Un código que no conozcas: enséñalo como `orchestrator_error`.
+- **Cambio:** antes, un archivo de la persona de más de 6 MiB daba `502 orchestrator_error`.
 
 **Eliminar no borra los archivos.** Viven en OpenClaw, no en el gateway: quitar un mensaje o eliminar una conversación no garantiza que se borren de su disco.
 
@@ -1531,7 +1587,7 @@ With no audio for 10 s, or past 310 s (120 s until 5.19), the take ends as with 
 - Como el `turn_end` de un turno con voz espera a su audio, el `turn_start` del siguiente turno de la misma conversación puede llegar antes. Separa por `turn_id` (por WebSocket esto nunca pasa).
 - **Avisos con voz:** abre el stream con **`/events?audio=1`**. Si tu aparato es el dispositivo de avisos de una conversación (§10), su aviso suena ahí. También suenan ahí las frases de `POST /home/devices/{id}/say` (§18), con `conversation: null`. `audio` vale para el aparato: si abre dos streams, manda el último.
 
-**Escuchar una respuesta ya terminada: `POST /conversations/{id}/messages/{message_id}/speech`**, con el `id` de esa respuesta en el historial: el `message_id` de su `turn_end` (§5, #465) si lo trae, o si no el de `GET …/messages`. El `message_id` de un `POST …/messages` (y el `id` de su `message` por `/events`) es el de tu mensaje, no el de la respuesta, y aquí da 404. Devuelve en streaming el audio como cuerpo de la respuesta (`audio/L16;rate=24000;channels=1`, el mismo PCM). No pasa por `/events`. El TTS solo se paga cuando alguien pulsa «escuchar». `404 message_not_found` si no es una respuesta del agente que puedas ver; `503 tts_unavailable` con el TTS `off` o caído. Si el TTS deja de dar audio 30 s (`PUSH_TTS_DRAIN_TIMEOUT_S`), el cuerpo termina ahí.
+**Escuchar una respuesta ya terminada: `POST /conversations/{id}/messages/{message_id}/speech`**, con el `id` de esa respuesta en el historial: el `message_id` de su `turn_end` (§5, #465) si lo trae, o si no el de `GET …/messages`. El `message_id` de un `POST …/messages` (y el `id` de su `message` por `/events`) es el de tu mensaje, no el de la respuesta, y aquí da 404. Devuelve en streaming el audio como cuerpo de la respuesta (`audio/L16;rate=24000;channels=1`, el mismo PCM). No pasa por `/events`. El TTS solo se paga cuando alguien pulsa «escuchar». `404 message_not_found` si no es una respuesta del agente que puedas ver; `422 empty_message` si es solo un archivo, sin texto; `503 tts_unavailable` con el TTS `off` o caído. Si el TTS deja de dar audio 30 s (`PUSH_TTS_DRAIN_TIMEOUT_S`), el cuerpo termina ahí.
 
 ### Learning: the gateway pairs a dictation with the message it became
 
