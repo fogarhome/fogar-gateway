@@ -7,6 +7,7 @@ import logging
 import threading
 import time
 from contextlib import AsyncExitStack
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -17,6 +18,7 @@ from fogar_gateway.api import conversation_routes as routes
 from fogar_gateway.core.slots import Slots
 from fogar_gateway.services.openclaw.client import OrchestratorRequestError
 from fogar_gateway.services.orchestration import OrchestratorError
+from tests.fakes.speech import FakeTts
 from tests.integration.conftest import ADMIN_TOKEN, CLIENT_ID
 from tests.integration.test_events_route import BEARER, _conversation, _read, _reply, short_streams  # noqa: F401
 from tests.unit.test_attachments import png
@@ -413,3 +415,25 @@ def test_who_cannot_see_the_conversation_learns_nothing_of_its_files(client, moc
     r = _file(client, other)
     assert (r.status_code, r.json()) == (messages.status_code, messages.json()) and r.status_code == 404
     mock_orchestrator.artifact.assert_not_awaited()
+
+
+def test_speech_of_a_reply_never_reads_its_delivery_line(client, mock_orchestrator):
+    conv = _conversation(client)
+    tts = FakeTts()
+    client.app.state.speech = SimpleNamespace(stt=None, tts=tts)
+    _reply_history(mock_orchestrator, {"type": "text", "text": "Toma.\nMEDIA:/srv/a.pdf"})
+    r = client.post(f"/conversations/{conv['id']}/messages/a7/speech", headers=BEARER)
+    assert r.status_code == 200 and "".join(tts.streams[-1].text).strip() == "Toma."
+
+
+def test_a_title_or_a_preview_never_brings_what_the_agent_wrote(client, mock_orchestrator):
+    """The gateway does not ask OpenClaw for the last message, and a row that has it does not show it."""
+    conv = _conversation(client)
+    key = client.portal.call(client.app.state.conversations.get, conv["id"]).session_key
+    mock_orchestrator.request = AsyncMock(return_value={"sessions": [
+        {"key": key, "derivedTitle": "Hazme el informe", "lastMessagePreview": "MEDIA:/srv/a.pdf", "updatedAt": 1}]})
+    client.app.state.conversation_titles.forget()
+    r = client.get("/conversations", headers=BEARER)
+    assert "Hazme el informe" in r.text and "/srv" not in r.text and "MEDIA" not in r.text
+    asked = [c.args for c in mock_orchestrator.request.await_args_list if c.args[0] == "sessions.list"]
+    assert asked and all("includeLastMessage" not in params for _, params, *_ in asked)
