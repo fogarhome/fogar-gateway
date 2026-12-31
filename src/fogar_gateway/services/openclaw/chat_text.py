@@ -8,6 +8,8 @@ que en cada actualización se emite únicamente la parte que falta.
 import logging
 import re
 
+from fogar_gateway.services.openclaw.delivery import DELIVERY_HINT, split_delivery
+
 logger = logging.getLogger(__name__)
 
 
@@ -112,6 +114,9 @@ class ChatTextTracker:
       `replace` que no casa con nada, o `new_message()` (el canal absorbió un mensaje en este
       run), abre uno nuevo: se emite `MESSAGE_SEPARATOR` y solo su texto. Con varios mensajes,
       un `final` que no casa no se reemite (nunca se repite texto, tampoco por voz).
+    - Lo que se compara y se emite va sin las líneas con las que el agente entrega un archivo
+      (`delivery.py`); `current` las guarda, porque llegan partidas entre deltas. Una última línea que aún
+      podría ser una espera a que se sepa.
     """
 
     def __init__(self) -> None:
@@ -124,14 +129,19 @@ class ChatTextTracker:
         self._surrogates = False  # `current` trae alguna mitad de surrogate
         self._new_message = False  # el próximo texto empieza otro mensaje del run
         self._multi = False  # el run ya tuvo más de un mensaje de asistente
+        self._delivers = False  # `current` puede traer una línea que entrega un archivo
+        self._held = ""  # lo que esperaba del mensaje anterior al empezar otro
 
     def new_message(self) -> None:
         """Lo que llegue ahora es otro mensaje de asistente del mismo run (steer: el canal
         absorbió un mensaje en este run). Sin nada emitido aún no cambia nada."""
-        if self.all_out:
+        hit = _tail(self.emitted, self._shown(partial=False))
+        held = hit[1] if hit is not None else ""
+        if self.all_out or held:
+            self._held = self._held or held
             self.emitted = ""
             self.current = ""
-            self._surrogates = False
+            self._surrogates = self._delivers = False
             self._new_message = True
             self._multi = True
 
@@ -148,11 +158,12 @@ class ChatTextTracker:
         emitido y aún no empezó otro mensaje; si no, nada (copia de lo ya enviado, o tarde)."""
         if self._multi or not self.emitted:
             return ""
-        hit = _tail(self.emitted, _paired(text))
+        shown, _ = split_delivery(_paired(text))
+        hit = _tail(self.emitted, shown)
         if hit is None or hit[0] != "ok" or not hit[1]:
             return ""
         self._set(text)
-        self.emitted = _paired(text)
+        self.emitted = shown
         self.all_out += hit[1]
         return hit[1]
 
@@ -167,29 +178,42 @@ class ChatTextTracker:
         else:
             scan, extends = text, False
         self._surrogates = (extends and self._surrogates) or bool(_SURROGATE.search(scan))
+        # Desde el principio de la línea a medias: el trozo que la completa puede no decir nada solo.
+        line = self.current.rfind("\n") + 1 if extends else 0
+        self._delivers = (extends and self._delivers) or bool(
+            DELIVERY_HINT.search(self.current[line:] + scan if extends else scan)
+        )
         self.current = self.current + text if append else text
 
+    def _shown(self, partial: bool) -> str:
+        """`current` ya limpio (sin surrogates sueltos, B-r4-1, ni líneas que entregan archivos): lo que
+        se compara y se emite. `partial`: puede llegar más."""
+        text = _paired(self.current) if self._surrogates else self.current
+        if self._delivers:
+            return split_delivery(text, partial=partial)[0]
+        if not partial:
+            return text
+        line = text.rfind("\n") + 1
+        return text[:line] + split_delivery(text[line:], partial=True)[0]
+
     def _emit_missing(self, final: bool = False) -> str:
-        # `current` guarda el texto tal cual llega (con surrogates sueltos, B-r4-1); se
-        # compara y se emite ya limpio.
-        current = _paired(self.current) if self._surrogates else self.current
-        if not current:
+        current = self._shown(partial=not final)
+        if not current and not (final and self._held):
             return ""
         if self._new_message:
-            hit = _tail(self.all_out, current)
-            if hit is None or hit[0] != "ok":
-                if final:
-                    logger.info(_MULTI_FINAL_MSG)
-                    return ""
-                # El texto del mensaje nuevo, separado del anterior.
-                out = MESSAGE_SEPARATOR + current
-                self._new_message = False
-                self.emitted = current
-                self.all_out += out
-                return out
-            self._new_message = False  # snapshot acumulado: sigue lo emitido
-        else:
-            hit = _tail(self.emitted, current) or _tail(self.all_out, current)
+            held, self._held = self._held, ""
+            hit = _tail(self.all_out + held, current) if current else None
+            if final and (hit is None or hit[0] != "ok"):
+                logger.info(_MULTI_FINAL_MSG)
+                self.all_out += held
+                return held
+            self._new_message = False
+            # El texto del mensaje nuevo, separado del anterior; o un snapshot acumulado, que lo sigue.
+            out = held + (hit[1] if hit is not None and hit[0] == "ok" else MESSAGE_SEPARATOR + current)
+            self.emitted = current
+            self.all_out += out
+            return out
+        hit = _tail(self.emitted, current) or _tail(self.all_out, current)
         if hit is None and self._multi:
             logger.info(_MULTI_FINAL_MSG)
             return ""
@@ -211,7 +235,9 @@ class ChatTextTracker:
     def _starts_message(self, snapshot: str) -> bool:
         """Un snapshot sin `replace` que no sigue ni a lo emitido ni a todo lo dicho: otro
         mensaje de asistente del run (OpenClaw manda `replace:true` en toda reescritura)."""
-        text = _paired(snapshot)
+        if self.current and snapshot.startswith(self.current):
+            return False  # lo de siempre: el mismo mensaje, que crece
+        text, _ = split_delivery(_paired(snapshot), partial=True)
         return bool(text) and bool(self.all_out) and not self._new_message and (
             _tail(self.emitted, text) is None and _tail(self.all_out, text) is None
         )

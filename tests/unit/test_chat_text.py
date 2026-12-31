@@ -4,7 +4,9 @@ The stream (`stream_response`) and push (`deliver_push`) wiring keep two tests e
 tests/integration/test_openclaw_real_ws.py and tests/unit/test_bridge_push.py.
 """
 
+import json
 import logging
+from pathlib import Path
 
 import pytest
 
@@ -511,3 +513,61 @@ def test_growing_snapshot_scans_only_its_new_tail_for_surrogates(monkeypatch):
     # A half emoji in the new tail is still found; the one in the prefix is remembered.
     assert t.feed(_delta("", message=text + "bc\ud83d")) == ""
     assert t.feed(_delta("", message=text + "bc\U0001f600")) == "\U0001f600"
+
+
+# -- lines that hand over a file (`delivery.py`) -------------------------------------------
+
+
+def _reply(name):
+    fixture = json.loads((Path(__file__).parents[1] / "fixtures/openclaw_reply_files.json").read_text())
+    return [f["payload"] for f in fixture[name]["frames"] if f["event"] == "chat"]
+
+
+@pytest.mark.parametrize("name, text", [
+    ("claude_cli_two_files", "Dos."), ("reply_with_image_and_document", "Los dos."), ("file_only_reply", ""),
+    ("file_before_a_tool_call", "Te la dejo.\n\nListo."), ("background_run_never_delivered", "Ya está."),
+])
+def test_a_real_reply_with_files_never_shows_the_line(name, text):
+    t = ChatTextTracker()
+    out = [t.feed(p) for p in _reply(name)]
+    assert "".join(out).rstrip() == text
+
+
+@pytest.mark.parametrize("snapshots", [True, False])
+@pytest.mark.parametrize("line", ["MEDIA:/srv/a/x.png", "[x](file:///srv/a/x.png)", '1. MEDIA:"/srv/a b/x.png"'])
+def test_the_line_cut_anywhere_never_shows(line, snapshots):
+    """`claude-cli`: the first delta brings a snapshot and the rest only what they add."""
+    text = f"Toma.\n{line}\nY esto 12\n{line}"
+    for cut in range(1, len(text)):
+        t = ChatTextTracker()
+        out = t.feed(_delta(text[:cut], text[:cut]))
+        for end in range(cut, len(text), 3):
+            piece = text[end:end + 3]
+            out += t.feed(_delta(piece, text[:end + 3] if snapshots else None))
+            assert "/srv" not in out and "MEDIA" not in out and "file:" not in out
+        assert (out + t.feed(_final(text))) == "Toma.\nY esto 12\n"
+
+
+def test_a_last_line_that_could_have_been_one_comes_with_the_final():
+    for final in (_final("Son\n12"), {"state": "final"}):
+        t = ChatTextTracker()
+        assert t.feed(_delta("Son\n12", "Son\n12")) == "Son\n"
+        assert t.feed(final) == "12"
+
+
+@pytest.mark.parametrize("first, shown", [("Son\n12", "Son\n"), ("12", "")])
+def test_what_waited_is_not_lost_when_another_message_starts(first, shown):
+    t = ChatTextTracker()
+    assert t.feed(_delta(first, first)) == shown
+    t.new_message()
+    assert t.feed(_delta("Otra", "Otra")) == "12\n\nOtra"
+    assert t.feed(_final(f"{first}\n\nOtra")) == ""
+    t.feed(_delta(first, first))
+    t.new_message()
+    assert t.feed({"state": "final"}) == "12"
+
+
+def test_complete_leaves_the_line_out():
+    t = ChatTextTracker()
+    assert t.feed(_delta("Voy", "Voy")) == "Voy"
+    assert t.complete("Voy allá.\nMEDIA:/srv/a/x.png") == " allá.\n"
