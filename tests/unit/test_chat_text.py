@@ -680,6 +680,24 @@ def test_the_emptied_text_may_not_come(second):
     assert out + t.feed(_final(f"Voy a mirarlo.\n\n{second} y ya.")) == f"Voy a mirarlo.\n\n{second} y ya."
 
 
+LONG = "".join(f"Frase {i}. " for i in range(900))[:8060]
+
+
+@pytest.mark.parametrize("live, stored, final", [
+    ("Aquí tienes. ", "Aquí tienes. [[audio_as_voice]]", "Aquí tienes. "),
+    ("Vale.", "Vale.[[tts:text]]hola[[/tts:text]]", "Vale."),
+    ("Hola. ", "Hola. [[reply_to_current]]", "Hola. "),
+    (LONG[:7980], LONG[:8000] + "\n...(truncated)...", LONG),
+], ids=["audio_as_voice", "tts", "reply_to_current", "display-cap"])
+def test_what_only_the_stored_message_has_is_not_said(live, stored, final):
+    """`session.message` keeps OpenClaw's own tags and is cut at 8,000 characters; the `chat` frames are not."""
+    t = ChatTextTracker()
+    out = t.feed(_delta(live, live))
+    t.saw_whole(stored)
+    out += t.feed(_delta("", "", replace=True))
+    assert out + t.feed(_final(final)) == final
+
+
 def test_after_a_tool_a_message_that_starts_like_the_one_before_is_another():
     t = ChatTextTracker()
     out = t.feed(_delta("Voy", "Voy"))

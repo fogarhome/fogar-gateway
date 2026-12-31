@@ -161,8 +161,8 @@ class ChatTextTracker:
 
     def saw_whole(self, text: str) -> None:
         """Un mensaje de asistente entero. No se emite ya, que aún puede llegar un delta suyo: lo que falte
-        sale cuando OpenClaw vacíe el texto."""
-        self._whole = text
+        sale cuando OpenClaw vacíe el texto. Cortado para mostrarlo (8.000 caracteres) no vale: queda para el `final`."""
+        self._whole = "" if text.endswith("\n...(truncated)...") else text
 
     def tool_called(self) -> None:
         """Un `replace` detrás de una herramienta es ya otro mensaje; un delta puede seguir al de antes
@@ -327,6 +327,8 @@ class ChatTextTracker:
         if replace:
             text = snapshot if has_snapshot else delta or ""
             whole = self._whole if self.current and self._whole.startswith(self.current) else ""
+            if "[[" in whole[len(self.current):]:
+                whole = ""  # etiquetas internas de OpenClaw, que `chat` no trae: lo que falte queda para el `final`
             # Con la conexión llena, el vaciado no llega: OpenClaw lo junta con el `replace` del siguiente.
             # shortcut: sin herramienta en medio, si los dos empiezan igual no se nota que es otro; haría falta
             # un id de mensaje en `chat`.
