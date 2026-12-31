@@ -595,7 +595,15 @@ Va solo si OpenClaw ya guardó la respuesta (con texto) al cerrarse el turno: lo
 ```
 
 - Solo está si hubo archivos. Cada uno es como en el historial (§16, «Archivos en una respuesta») más **`message_id`**, el mensaje que lo lleva: un turno puede dejar archivos en varios, y no siempre en el último. Usa ese, no el `message_id` del turno, que sigue siendo el de la última respuesta **con texto** y no va si Fogar solo mandó un archivo.
-- **`turn_end` espera al archivo, como mucho unos 2 s.** OpenClaw lo guarda un momento después de la última palabra (lo normal, menos de medio segundo). Solo esperan los turnos con archivos, y la espera se corta si empieza otro turno. Si aun así no ha llegado, su archivo va con `error: "attachment_not_delivered"`: vuelve a pedir el historial una vez, pasados unos segundos. No hay otro aviso, y **el historial manda**.
+- **`turn_end` espera al archivo, como mucho unos 2 s.** OpenClaw lo guarda un momento después de la última palabra (lo normal, menos de medio segundo). Solo esperan los turnos con archivos, y la espera se corta si empieza otro turno. No hay otro aviso, y **el historial manda**.
+- **Si a los 2 s no ha llegado**, `turn_end` sale igual y el archivo va como pendiente:
+
+  ```json
+  {"message_id": "a7", "index": null, "name": "informe.pdf", "mime": "application/octet-stream", "size": 0, "error": "attachment_pending"}
+  ```
+
+  Enseña «El archivo está llegando…» y **vuelve a pedir el historial a los 12 s**: ahí está ya el archivo o su error definitivo (si aún dijera `attachment_pending`, repite). Sustituye **todos** los archivos de ese `message_id` por los del historial, sin emparejarlos: hasta entonces no hay `index` (OpenClaw puede cambiar el orden y juntar los repetidos), y `mime` y `size` no valen. `name` es el nombre que dio el agente, limpio y sin la ruta (`archivo` si no hay ninguno).
+- **`message_id` está siempre, salvo quizá en un `attachment_pending`:** falta si el gateway aún no sabe qué mensaje lo lleva. Enséñalo al final del turno y, al releer, quítalo y pinta lo que traiga el historial.
 - Llega igual a todas las sesiones de la conversación y por `/events`, también en un push, con los mismos `message_id` e `index`. Un aparato que no estaba conectado lo ve en el historial.
 - En un turno `cancelled`, `interrupted`, `error` o `timeout` van solo los que ya se habían entregado. En `closed` y `replaced` no van: el turno puede seguir para los demás.
 - El texto nunca lleva la línea con la que el agente entrega el archivo (la ruta en su servidor): ni en `token`, ni en el historial, ni en un aviso.
@@ -1125,7 +1133,7 @@ El cliente escribe; el gateway sintetiza audio con el texto de la respuesta.
 | `turn_start` | `{"type":"turn_start","turn_id":"t-N","turn_seq":N mod 65536,"conversation":"..."\|null,"origin":"user"\|"push","by":{"device_id":"...","name":"...","self":bool}\|null}` | Inicio de cada turno |
 | `message` | `{"type":"message","id":"...","conversation":"...","text":"...","from":{"source":"device","device_id":"...","name":"...","self":bool},"state":"pending"\|"delivered"\|"withdrawn"}` | Cada mensaje de usuario aceptado de la conversación y cada cambio de su estado, a todas las sesiones (§5). Nuevo en 5.0 |
 | `token` | `{"type":"token","turn_id":"t-N","text":"..."}` | `"text"` en `output_mode` — tokens en streaming |
-| `turn_end` | `{"type":"turn_end","turn_id":"t-N","reason":"done"\|"error"\|"cancelled"\|"interrupted"\|"replaced"\|"timeout"\|"closed","message_id"?:"…","attachments"?:[{"message_id":"…","index":N,"name":"…","mime":"…","size":N,"width"?:N,"height"?:N,"error"?:"…"}]}` | Fin de cada turno (§5); `message_id`, el de la respuesta en el historial, si se conoce (#465); `attachments`, los archivos que entregó, si los hay |
+| `turn_end` | `{"type":"turn_end","turn_id":"t-N","reason":"done"\|"error"\|"cancelled"\|"interrupted"\|"replaced"\|"timeout"\|"closed","message_id"?:"…","attachments"?:[{"message_id"?:"…","index":N\|null,"name":"…","mime":"…","size":N,"width"?:N,"height"?:N,"error"?:"…"}]}` | Fin de cada turno (§5); `message_id`, el de la respuesta en el historial, si se conoce (#465); `attachments`, los archivos que entregó, si los hay |
 | `tool_call` | `{"type":"tool_call","turn_id":"t-N","phase":"start"\|"result","name":"...","tool_call_id":"...","args":{...}\|null,"result":"..."\|null,"is_error":bool\|null}` | Solo si `tool_calls_enabled=True` para el cliente — uso de herramientas del agente |
 | `turn_progress` | `{"type":"turn_progress","turn_id":"t-N","phase":"preparing"\|"thinking"\|"tool","tool":"..."\|null}` | Solo con `"status"` en `output_mode`: en qué está el turno mientras no llega texto (§5). Nuevo en #254 |
 | `turn_step` | `{"type":"turn_step","turn_id":"t-N","step":1,"name":"..."\|null,"state":"running"\|"done"\|"failed","ms":1840\|null,"detail":"..."\|null,"input":"..."\|null,"output":"..."\|null}` | Solo con `"status"` en `output_mode`: cada paso (herramienta) del turno, su cambio, lo que hizo y lo que devolvió (§5). Nuevo en 5.9; `detail`/`input`/`output` en 5.10 |
@@ -1511,12 +1519,15 @@ Solo si `features` trae `reply_attachments`. Los archivos que Fogar crea o encue
   {"index": 1, "name": "plano.svg", "mime": "application/octet-stream", "size": 0, "error": "attachment_not_allowed"}]}
 ```
 
-- **`index` lo pone el gateway:** el orden en que Fogar los entregó dentro de ese mensaje, desde 0, contando también los que fallaron. No cambia mientras el mensaje exista: guarda tu copia por conversación, `message_id` e `index`.
+- **`index` lo pone el gateway:** el orden de los archivos en el mensaje ya guardado, desde 0, contando también los que fallaron. Es `null` solo en `attachment_pending`; en cuanto es un número, no cambia mientras el mensaje exista: guarda tu copia por conversación, `message_id` e `index`.
 - **`text` puede ser `""`:** una respuesta que es solo un archivo es un mensaje entero, con sus `steps`. No pintes una burbuja vacía ni ofrezcas escucharla (`/speech` da `422 empty_message`).
 - **El sitio del archivo dentro del texto no viaja:** píntalos detrás del texto.
 - **`name`** llega limpio, como los de la persona. **`mime`** es `image/jpeg`, `image/png`, `image/webp`, `application/pdf`, `text/plain`, `text/markdown`, `text/csv`, `application/json` o, para lo demás (Word, Excel, audio…), `application/octet-stream`: eso se descarga, no se abre. Decide por `mime`, no por la extensión: OpenClaw puede convertir una imagen grande a JPEG y dejarle el nombre `.png`. `size` 0: vacío o sin saber.
 - **Puede haber más de 4.** Los topes de `attachment_limits` son para enviar.
-- **`error`** solo está si ese archivo no se puede ver, con un código de la tabla de abajo: enséñalo con su nombre y la frase, sin pedir los bytes. Trata uno que no conozcas como `attachment_not_delivered`.
+- **`error`** solo está si ese archivo no se puede ver, con un código de la tabla de abajo: enséñalo con su nombre y la frase, sin pedir los bytes. Trata uno que no conozcas como `attachment_not_delivered`. Con `error`, `mime` puede ser `application/octet-stream` y `size` 0, sin medidas.
+- **Un archivo anunciado nunca desaparece sin más,** salvo en un turno que se paró, que ya lo dice con su `reason`. Si el agente lo entregó y OpenClaw no lo guardó, el mensaje lleva su nombre (nunca la ruta) con uno de estos dos errores:
+  - `attachment_pending`: el turno sigue abierto, o acabó hace menos de 10 s. Aún puede llegar: usa lo que traiga su `turn_end` y, si sigue pendiente o ya no lo esperas, vuelve a pedir el historial a los 12 s.
+  - `attachment_not_delivered`: pasó ese tiempo y no está. No sigas esperándolo.
 - Los bytes, por la misma ruta, con el mismo permiso y las mismas cabeceras.
 
 > **Cambio aditivo.** Un cliente que no conoce `attachments` en una respuesta lo ignora. Lo único nuevo para él: una respuesta que es solo un archivo, que antes no salía en el historial, ahora sale con `text: ""`.
@@ -1531,8 +1542,9 @@ Solo si `features` trae `reply_attachments`. Los archivos que Fogar crea o encue
 | `410 attachment_deleted` | De una respuesta: el mensaje sigue, pero OpenClaw ya no tiene el archivo | «Este archivo se ha borrado. Pídele a Fogar que lo haga otra vez.» | No |
 | `410 attachment_expired` | De una respuesta: era temporal y OpenClaw dice que caducó | «Este archivo ha caducado. Pídele a Fogar que lo haga otra vez.» | No |
 | `413 attachment_too_large` | Pasa de 6 MiB, o del tope de OpenClaw. De la persona o de una respuesta | «Este archivo pesa demasiado para verlo aquí. Pídele a Fogar uno más pequeño.» | No |
-| `502 attachment_not_allowed` | De una respuesta: OpenClaw no deja entregar o descargar ese archivo (por su tipo, su origen o su configuración) | «OpenClaw no permite este archivo. Puedes probar a pedírselo a Fogar en otro formato.» | No |
-| `404 attachment_not_delivered` | De una respuesta: Fogar quiso entregarlo y no llegó (no existía, falló o no dio tiempo) | «El archivo no ha llegado. Pídeselo otra vez.» | Los bytes, no. Recién acabado el turno, vuelve a pedir el historial una vez |
+| `422 attachment_not_allowed` | De una respuesta: OpenClaw no deja entregar o descargar ese archivo (por su tipo, su origen o su configuración) | «OpenClaw no permite este archivo. Puedes probar a pedírselo a Fogar en otro formato.» | No |
+| `409 attachment_pending` | De una respuesta: OpenClaw aún lo está guardando | «El archivo está llegando…» | Los bytes, no: vuelve a pedir el historial a los 12 s |
+| `404 attachment_not_delivered` | De una respuesta: Fogar quiso entregarlo y no llegó (no existía o falló) | «El archivo no ha llegado. Pídeselo otra vez.» | No |
 | `502 orchestrator_error` | OpenClaw rechazó la petición por otra causa | «No se ha podido abrir el archivo.» | Sí, si la persona lo pide |
 | `503 orchestrator_unavailable`, `orchestrator_disconnected` | OpenClaw no responde | «Fogar no puede traer el archivo ahora.» | Sí, pasados unos segundos |
 | `429 too_many_transfers`, `503 transfers_busy` | Demasiadas descargas a la vez | Nada: sigue cargando | Sí, tras `Retry-After` |
