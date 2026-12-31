@@ -172,7 +172,8 @@ def test_find_by_history_id_send_id_or_while_it_waits():
     history = {"messages": [row("m0", "run-0"), row(media=MEDIA)],
                "pendingInputs": {"items": [None, {"runId": "run-2", "message": waiting}]}}
     for message_id, oc_id in (("m1", "m1"), ("run-1", "m1"), ("run-2", "pending:p1"), ("pending:p1", "pending:p1")):
-        shape, source, found = find_stored(history, message_id, 1)
+        shape, source, found, by_agent = find_stored(history, message_id, 1)
+        assert not by_agent
         assert (shape["name"], source, found) == ("a.jpg", "media://inbound/a---1.jpg", oc_id)
     for message_id, index in (("m1", 0), ("m1", 9), ("m1", -1), ("m0", 1), ("otro", 1)):
         assert find_stored(history, message_id, index) is None

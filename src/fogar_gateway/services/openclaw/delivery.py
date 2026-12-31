@@ -343,7 +343,7 @@ def split_delivery(text: str) -> tuple[str, list[str]]:
 
 
 # The blocks OpenClaw puts in a reply where the line was.
-FILE_BLOCKS = frozenset({"image", "audio", "attachment", "attachment_error"})
+FILE_BLOCKS = ("image", "audio", "attachment", "attachment_error")  # a `type` may be anything
 _AUDIO_CAPTION = "Audio reply"  # OpenClaw's own words next to an `audio` block, not the agent's
 
 
@@ -377,7 +377,7 @@ def reply_text(message: object) -> tuple[str, list[str]]:
 
 # -- the `message` tool: the other way to hand over a file -------------------------------
 
-_SAFE_ARGS = frozenset({"action", "channel", "message", "text", "caption", "attachments"})
+_SAFE_ARGS = frozenset({"action", "channel", "message", "text", "caption"})
 _STAGED = re.compile(r"---[0-9a-f]{8}-[0-9a-f-]{27}(?=\.|$)", re.IGNORECASE)
 
 
@@ -405,7 +405,7 @@ def is_message_tool(name: object) -> bool:
 
 def shown_args(name: object, args: Any) -> Any:
     """The arguments of a tool call as a client may see them: those of `message` without the paths of what it
-    sends. Any other tool shows its own, paths included."""
+    sends (its result is not shown: it may name them). Any other tool shows its own, paths included."""
     if not is_message_tool(name):
         return args
     return _shown(args) if isinstance(args, dict) else None  # a text is JSON that could not be read
@@ -421,13 +421,6 @@ def _shown(value: Any) -> Any:
     if isinstance(value, list):
         return [base_name(v) if isinstance(v, str) else _shown(v) for v in value]
     return value
-
-
-def shown_result(name: object, result: str | None) -> str | None:
-    """What a tool answered as a client may see it: `message` may name the path it was given."""
-    if result is None or not is_message_tool(name):
-        return result
-    return re.sub(r"(?<![\w:/])(?:~?/|[A-Za-z]:[\\/])[^\s\"'`]+", lambda m: base_name(m[0]), result)
 
 
 _SENT_HERE = "to the current source conversation"
@@ -452,7 +445,9 @@ def sent_reply(data: dict) -> tuple[str, list[str]] | None:
     reply = details.get("sourceReply") if isinstance(details, dict) else None
     if data.get("phase") != "result" or data.get("isError") or not isinstance(result, dict):
         return None
-    if details is None and is_message_tool(data.get("name")) and _SENT_HERE in str(result.get("content")):
+    if not is_message_tool(data.get("name")):
+        return None
+    if details is None and _SENT_HERE in str(result.get("content")):
         return "", _sources(data.get("args"))
     if not isinstance(reply, dict):
         return None

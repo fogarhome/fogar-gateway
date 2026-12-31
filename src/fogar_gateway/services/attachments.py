@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from fogar_gateway.models.admin_schemas import AttachmentIn
-from fogar_gateway.services.openclaw.delivery import base_name, reply_text
+from fogar_gateway.services.openclaw.delivery import base_name, local_path, reply_text
 from fogar_gateway.services.text import clean_display
 
 # Published as they are in `/auth/me` (`attachment_limits`); each key is also the `limit` of its 413.
@@ -246,7 +246,7 @@ def _of_reply(message: dict, runs: "Runs") -> list[tuple[dict[str, Any], str]]:
     delivered (`Runs.missing`)."""
     out = _saved(message)
     if (code := runs.missing(message)) is not None:
-        for source in dict.fromkeys(reply_text(message)[1]):
+        for source in dict.fromkeys(map(local_path, reply_text(message)[1])):
             index = None if code == PENDING else len(out)
             out.append((undelivered(source, code) | {"index": index}, ""))
     return out[:FILES_MAX]
@@ -269,15 +269,19 @@ def _saved(message: dict) -> list[tuple[dict[str, Any], str]]:
             code = block.get("code")
             # An address it refuses has no name, only an English sentence.
             name = None if code == "invalid-reference" else block.get("label")
-            shape = _shape(len(out), name, block.get("mimeType"), {}, _NO_NAME)
+            shape = _shape(len(out), _label(name), block.get("mimeType"), {}, _NO_NAME)
             out.append((shape | {"error": _REFUSED.get(str(code), NOT_DELIVERED)}, ""))
         elif isinstance(source, str) and source:  # without one it is not a file OpenClaw hands out
             name = block.get("alt" if kind == "image" else "fileName" if kind == "audio" else "label")
-            shape = _shape(len(out), name, block.get("mimeType"), block, _NO_NAME)
+            shape = _shape(len(out), _label(name), block.get("mimeType"), block, _NO_NAME)
             if shape["size"] > LIMITS["total_bytes"]:
                 shape["error"] = TOO_LARGE
             out.append((shape, source))
     return out
+
+
+def _label(value: object) -> str:
+    return base_name(value) if isinstance(value, str) else ""
 
 
 def undelivered(source: str, code: str = PENDING) -> dict[str, Any]:
@@ -310,10 +314,15 @@ class Runs:
     def missing(self, message: dict) -> str | None:
         """Why what its text still hands over is not there; None if its turn was stopped: nothing to say."""
         meta = message.get("__openclaw")
-        run_id = meta.get("runId") if isinstance(meta, dict) else None
+        meta = meta if isinstance(meta, dict) else {}
+        saved: Any
+        if isinstance(run_id := meta.get("runId"), str):
+            saved = self._saved.get(run_id, 0)
+        else:  # the reply of a cron names none
+            run_id, saved = None, meta.get("recordTimestampMs")
         if message.get("openclawAbort") or run_id in self._stopped:
             return None
-        if run_id in self._going or self._now - self._saved.get(run_id, 0) < _SAVING_MS:
+        if run_id in self._going or (isinstance(saved, (int, float)) and self._now - saved < _SAVING_MS):
             return PENDING
         return NOT_DELIVERED
 
@@ -365,14 +374,10 @@ def served_type(name: str, data: bytes) -> str:
     return _text_type(name, "", data) or "application/octet-stream"
 
 
-def is_reply_source(source: str) -> bool:
-    return not source.startswith(_INBOUND)
-
-
 def find_stored(
     history: dict, message_id: str, index: int, going: Collection[str] = ()
-) -> tuple[dict[str, Any], str, str] | None:
-    """`(public shape, source, OpenClaw's message id)` of file `index` of a message still in
+) -> tuple[dict[str, Any], str, str, bool] | None:
+    """`(public shape, source, OpenClaw's message id, whether it is of a reply)` of file `index` of a message still in
     `history` (said, or waiting in `pendingInputs`). `message_id`: its history id or, a person's, its send's
     (`idempotencyKey` `"<runId>:user"`). A file still on its way has no index: any asks for it."""
     said, pending = history.get("messages"), history.get("pendingInputs")
@@ -391,5 +396,5 @@ def find_stored(
         if message_id in (oc_id, run_id) or f"{message_id}:user" in keys:
             for shape, source in _stored(row, runs):
                 if shape["index"] in (index, None):
-                    return shape, source, oc_id
+                    return shape, source, oc_id, row.get("role") == "assistant"
     return None

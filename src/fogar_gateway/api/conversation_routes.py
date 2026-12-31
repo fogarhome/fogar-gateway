@@ -109,7 +109,6 @@ from fogar_gateway.services.attachments import (
     AttachmentError,
     accept,
     find_stored,
-    is_reply_source,
     served_type,
 )
 from fogar_gateway.services.audit import audit_required
@@ -862,13 +861,13 @@ async def message_attachment(
     found = find_stored(history, message_id, index, _going(request, conversation))
     if found is None:
         raise HTTPException(status_code=404, detail="attachment_not_found")
-    file, source, oc_id = found
+    file, source, oc_id, of_reply = found
     if (error := file.get("error")) is not None:
         raise HTTPException(status_code=_FILE_FAILURES[error], detail=error)
     openclaw = request.app.state.openclaw
     mime = file["mime"]
     try:
-        if is_reply_source(source):
+        if of_reply:
             data = await openclaw.artifact(source, conversation.session_key)
             mime = served_type(file["name"], data)
         else:

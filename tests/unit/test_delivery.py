@@ -14,7 +14,6 @@ from fogar_gateway.services.openclaw.delivery import (
     reply_text,
     sent_reply,
     shown_args,
-    shown_result,
     split_delivery,
 )
 
@@ -208,6 +207,8 @@ def test_a_whole_message():
     (P, "x.png"), ("C:\\a\\x.png", "x.png"), ("file:///srv/a/x.png", "x.png"), ("x.png", "x.png"),
     ("https://ejemplo.com/a/x.png?token=1#z", "x.png"), ("https://ejemplo.com", ""), ("data:image/png;base64,AA/BB", ""),
     ("/srv/out/grafico---00000000-0000-4000-8000-000000000002.png", "grafico.png"), ("/srv/carpeta/", "carpeta"),
+    ("file:///srv/a%2Fmi%20informe.pdf", "mi informe.pdf"), ("sandbox:/srv/mi%20informe.pdf", "mi informe.pdf"),
+    ("/srv/100%25.pdf", "100%25.pdf"),
 ])
 def test_the_name_of_a_source(source, name):
     assert base_name(source) == name
@@ -222,9 +223,7 @@ def test_the_message_tool_shows_names_and_never_paths():
                          "attachments": [{"media": "y.pdf", "name": "y.pdf"}], "mediaUrls": ["x.png"]}
     assert shown_args("read", {"path": P}) == {"path": P}  # a tool that works with files says which
     assert shown_args("message", None) is None
-    error = f'{{"error":"No.\\nFile not found: {P} (https://ejemplo.com/a/b)"}}'
-    assert shown_result("message", error) == '{"error":"No.\\nFile not found: x.png (https://ejemplo.com/a/b)"}'
-    assert shown_result("read", P) == P and shown_result("message", None) is None
+    assert "/srv" not in str(shown_args("message", {"attachments": f'[{{"media": "{P}", "caption": "Toma."}}]'}))
 
 
 def test_what_the_message_tool_just_sent_here():
@@ -235,6 +234,7 @@ def test_what_the_message_tool_just_sent_here():
     assert sent_reply(result(text="Dos.", mediaUrl=P, mediaUrls=[P, "/b.csv"])) == ("Dos.", [P, "/b.csv"])
     assert sent_reply(result()) == ("", [])
     assert sent_reply({**result(text="a"), "isError": True}) is None
+    assert sent_reply({**result(text="a", mediaUrl=P), "name": "read"}) is None
     for data in ({"phase": "result", "result": "texto"}, {"phase": "result", "result": {"details": {}}}, {"phase": "start"}):
         assert sent_reply(data) is None
 

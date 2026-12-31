@@ -1560,6 +1560,7 @@ for a calm channel instead (5.0 PR 2b.3), which also held live.
     only waits for a cron's reply ends `done`, empty, with no error; any other ends with
     `turn_timeout` and its run is aborted. Case left to it: a run without text whose reply never
     comes as a `session.message` (no other signal says "no reply"), unless a turn arrives first.
+    A cron that already spoke through the `message` tool waits only `REPLY_WAIT_S` for it.
   - An `assistant` message of another run, or while no push waits for one (the copy of a reply
     already streamed), is ignored, except the open run's own message while another run waits
     (see "mode `steer`": it completes the run's first message).

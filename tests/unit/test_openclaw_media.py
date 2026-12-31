@@ -1,6 +1,7 @@
 """`OpenClawClient.media` against a real HTTP server, and files in `chat.send`."""
 
 import asyncio
+import gzip
 import json
 import logging
 import ssl
@@ -188,7 +189,7 @@ async def test_a_reply_file_is_asked_to_openclaw_s_own_address_and_no_log_tells_
 
 @pytest.mark.parametrize("url", [
     "http://127.0.0.1:1/x", "//ejemplo.com/x", "https://127.0.0.1:PORT/x", "@ejemplo.com/x", "x", "", None, 7,
-    "/\x00", "file:///etc/passwd", "//127.0.0.1:1/x",
+    "/\x00", "file:///etc/passwd", "//127.0.0.1:1/x", "//alguien:clave@127.0.0.1:PORT/x",
 ])
 async def test_an_address_of_anywhere_else_is_never_asked(url):
     assert await _artifact(_url(url)) == ("attachment_not_allowed", [])
@@ -198,6 +199,8 @@ async def test_an_address_of_anywhere_else_is_never_asked(url):
     (_answer(302, extra="location: http://127.0.0.1:1/\r\n"), "orchestrator_error"),
     (_answer(200, b"<html>", "text/html"), "orchestrator_error"), (_answer(500), "orchestrator_error"),
     (_answer(404), "attachment_deleted"), (_answer(410), "attachment_deleted"), (b"", "orchestrator_unavailable"),
+    (_answer(200, gzip.compress(b"a"), extra="content-encoding: gzip\r\n"), "orchestrator_error"),
+    (_answer(200, b"a", extra="content-encoding: identity\r\n"), b"a"),
     (b"HTTP/1.1 200 X\r\nconnection: close\r\n\r\n" + bytes(MEDIA_MAX_BYTES + 1), "attachment_too_large"),
     (b"HTTP/1.1 200 X\r\nconnection: close\r\n\r\n" + bytes(MEDIA_MAX_BYTES), bytes(MEDIA_MAX_BYTES)),
 ])

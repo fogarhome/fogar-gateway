@@ -47,9 +47,9 @@ from fogar_gateway.db.models import (
 from fogar_gateway.services.attachments import Runs, stored_attachments
 from fogar_gateway.services.openclaw.chat_text import extract_message_text
 from fogar_gateway.services.openclaw.delivery import (
+    is_message_tool,
     reply_text,
     shown_args,
-    shown_result,
     split_delivery,
 )
 from fogar_gateway.services.reconnection import describe_error
@@ -694,7 +694,7 @@ def session_title(row: dict) -> str | None:
     stores (#451)."""
     for field in ("derivedTitle", "displayName", "label", "autoLabel"):
         value = row.get(field)
-        if isinstance(value, str) and (title := split_delivery(value)[0].strip()):  # a model may have written it
+        if isinstance(value, str) and (title := " ".join(split_delivery(value)[0].split())):  # a model may have written it
             return title
     return None
 
@@ -862,15 +862,17 @@ def _tool_id(block: dict, fields: tuple[str, ...] = _TOOL_ID_FIELDS) -> str | No
     return next((v for f in fields if isinstance(v := block.get(f), str) and v), None)
 
 
-def _apply_result(by_call: dict[str, dict], block: dict) -> None:
-    """Close the step a tool result (a `toolResult` row or a `tool_result` part) belongs to."""
+def _apply_result(by_call: dict[str, tuple[object, dict]], block: dict) -> None:
+    """Close the step a tool result (a `toolResult` row or a `tool_result` part) belongs to. Each step comes
+    with its tool's own name: what `message` answers may name what it sent, and is not shown."""
     call_id = _tool_id(block, _RESULT_ID_FIELDS)
-    step = by_call.get(call_id) if call_id is not None else None
-    if step is None:
+    if call_id is None or call_id not in by_call:
         return
+    name, step = by_call[call_id]
     if block.get("isError") is True or block.get("is_error") is True:
         step["state"] = "failed"
-    step["output"] = step_output(shown_result(step["name"], _result_text(block.get("content"))))
+    if not is_message_tool(name):
+        step["output"] = step_output(_result_text(block.get("content")))
 
 
 def _u16(text: str) -> int:
@@ -915,7 +917,7 @@ def history_messages(raw: object, going: Collection[str] = ()) -> list[dict]:
     OpenClaw does not store when each one started (5.9)."""
     out: list[dict] = []
     steps: list[dict] = []  # los de filas sin texto, que esperan a su respuesta con texto
-    by_call: dict[str, dict] = {}
+    by_call: dict[str, tuple[object, dict]] = {}
     runs = Runs(raw, going)
     for message in raw if isinstance(raw, list) else []:
         if not isinstance(message, dict) or message.get("display") is False:
@@ -952,7 +954,7 @@ def history_messages(raw: object, going: Collection[str] = ()) -> list[dict]:
                     }
                     row.append(step)
                     if (call_id := _tool_id(part)) is not None:
-                        by_call[call_id] = step
+                        by_call[call_id] = part.get("name"), step
         files = stored_attachments(message, runs)
         if not text and not files:
             for step in row:

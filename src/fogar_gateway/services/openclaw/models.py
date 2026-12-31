@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from typing import Any, Literal, Optional
 
-from fogar_gateway.services.openclaw.delivery import shown_args, shown_result
+from fogar_gateway.services.openclaw.delivery import is_message_tool, shown_args
 from fogar_gateway.services.openclaw.device import clean_scopes
 
 ADMIN_SCOPE = "operator.admin"
@@ -184,14 +184,14 @@ class ToolCallEvent:
 
         if phase == "result":
             # A bare string when the call never ran (an approval that expired, checked live 2026.12.18).
-            result = data.get("result")
+            result = None if is_message_tool(name) else data.get("result")
             return cls(
                 phase="result",
                 name=name,
                 tool_call_id=tool_call_id,
                 result=(
-                    shown_result(name, _flatten_tool_result_content(result.get("content")))
-                    if isinstance(result, dict) else shown_result(name, result) if isinstance(result, str) else None
+                    _flatten_tool_result_content(result.get("content"))
+                    if isinstance(result, dict) else result if isinstance(result, str) else None
                 ),
                 is_error=data.get("isError"),
             )

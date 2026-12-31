@@ -10,7 +10,6 @@ from fogar_gateway.services.attachments import (
     LIMITS,
     Runs,
     find_stored,
-    is_reply_source,
     stored_attachments,
 )
 from fogar_gateway.services.conversations import history_messages
@@ -99,11 +98,24 @@ def test_the_live_step_of_the_message_tool():
     end = ToolCallEvent.from_session_tool_payload({
         "phase": "result", "name": "message", "toolCallId": "c", "isError": True,
         "result": {"content": [{"type": "text", "text": "File not found: /srv/a/x.png"}]}})
-    assert start.args == {"action": "send", "media": "x.png"} and end.result == "File not found: x.png"
+    assert start.args == {"action": "send", "media": "x.png"} and (end.result, end.is_error) == (None, True)
     # An argument text that is not JSON could carry anything.
     row = {"role": "assistant", "content": [
         {"type": "toolCall", "id": "c", "name": "message", "arguments": '{"media": "/srv/a'}, {"type": "text", "text": "a"}]}
     assert history_messages([row])[0]["steps"][0]["input"] is None
+
+
+@pytest.mark.parametrize("name", ["message", "mcp__openclaw__message", "mcp__mi servidor__message"])
+def test_the_step_of_the_message_tool_says_only_how_it_went(name):
+    """By the tool's own name, also when a client gets none of it."""
+    (reply,) = history_messages([
+        {"role": "assistant", "content": [{"type": "toolCall", "id": "c", "name": name, "arguments": {"media": "/srv/a/x.png"}}]},
+        {"role": "toolResult", "toolCallId": "c", "isError": True, "content": "Not found: x.png in \\\\srv\\a, media://a"},
+        {"role": "assistant", "content": [{"type": "text", "text": "No pude."}]}])
+    (step,) = reply["steps"]
+    assert (step["state"], step["output"]) == ("failed", None) and "srv" not in str(step)
+    live = ToolCallEvent.from_session_tool_payload({"phase": "result", "name": name, "toolCallId": "c", "result": "/srv/a"})
+    assert live.result is None
 
 
 NOW = 1_000_000
@@ -120,6 +132,43 @@ def test_a_line_openclaw_did_not_take_yet_or_never_will(saved, going, error):
         {"index": None if error == "attachment_pending" else n, "name": name,
          "mime": "application/octet-stream", "size": 0, "error": error}
         for n, name in enumerate(("x.png", "y.pdf"))]
+
+
+@pytest.mark.parametrize("ago, error", [(9_000, "attachment_pending"), (10_000, "attachment_not_delivered")])
+def test_a_row_that_names_no_run_counts_from_itself(ago, error):
+    """The reply of a cron."""
+    row, other = said("Toma.\nMEDIA:/srv/a/x.png", saved=NOW - ago), said("Otra.", saved=NOW)
+    del row["__openclaw"]["runId"]
+    assert stored_attachments(row, Runs([row, other], (), NOW))[0]["error"] == error
+
+
+@pytest.mark.parametrize("label, name", [
+    ("file:///srv/a%2Fmi%20informe.pdf", "mi informe.pdf"), ("https://ejemplo.com/x.pdf?token=1", "x.pdf"),
+    ("/srv/a/x.pdf", "x.pdf"), ("100%25.pdf", "100%25.pdf"), ("", "archivo"),
+])
+def test_the_name_of_a_file_is_only_its_name(label, name):
+    for kind, more in (("attachment", {"artifactId": "a"}), ("attachment_error", {"code": "read-failed"})):
+        (file,) = stored_attachments(said({"type": kind, "attachment": {"label": label, **more}}))
+        assert file["name"] == name
+
+
+def test_one_file_handed_over_in_two_ways_is_one():
+    row = said("MEDIA:/srv/a/mi informe.pdf\n[x](file:///srv/a/mi%20informe.pdf)", saved=0)
+    assert len(stored_attachments(row, Runs([row], (), NOW))) == 1
+
+
+def test_a_reply_of_too_many_files():
+    row = said("\n".join(f"MEDIA:/srv/a/{i}.pdf" for i in range(300)), saved=0)
+    assert len(stored_attachments(row, Runs([row], (), NOW))) == 200
+
+
+def test_fields_of_another_type_break_nothing():
+    for odd in ([], {}, 7):
+        row = said("Toma.\nMEDIA:/srv/a/x.png", saved=0)
+        row["__openclaw"]["runId"] = odd
+        row["content"] += [{"type": odd, "text": "x"}, {"type": "attachment", "attachment": {"artifactId": odd, "mimeType": odd}}]
+        (reply,) = history_messages([row])
+        assert reply["text"] == "Toma." and [a["name"] for a in reply["attachments"]] == ["x.png"]
 
 
 def test_the_ten_seconds_count_from_the_last_row_of_its_run():
@@ -162,9 +211,9 @@ def test_finding_one_by_the_index_the_history_gave():
     history = {"messages": FIXTURE["some_files_refused"]["history"]}
     (reply,) = replies(history["messages"])
     for file in reply["attachments"]:
-        shape, source, oc_id = find_stored(history, reply["id"], file["index"])
+        shape, source, oc_id, by_agent = find_stored(history, reply["id"], file["index"])
         assert shape == file and oc_id == reply["id"] and bool(source) == ("error" not in file)
-        assert is_reply_source(source)
+        assert by_agent
     assert find_stored(history, reply["id"], 4) is None and find_stored(history, reply["id"], -1) is None
     waiting = {"messages": [said("MEDIA:/srv/a/x.png")]}
     assert find_stored(waiting, "m1", 0, {RUN})[0]["error"] == "attachment_pending"

@@ -955,7 +955,9 @@ class OpenClawClient:
             url = base.join(path) if isinstance(path, str) and path.startswith("/") else None
         except httpx.InvalidURL:
             url = None
-        if url is None or (url.scheme, url.host, url.port) != (base.scheme, base.host, base.port):
+        if url is None or (
+            (url.scheme, url.host, url.port, url.userinfo) != (base.scheme, base.host, base.port, base.userinfo)
+        ):
             logger.warning("OpenClaw gave an address for a file that is not its own")
             raise OrchestratorRequestError(NOT_ALLOWED)
         data = await self._read_file(url)
@@ -983,6 +985,9 @@ class OpenClawClient:
                 # HTML: the Control UI's page, not the file (a `basePath` of its own).
                 if response.status_code != 200 or "text/html" in response.headers.get("content-type", ""):
                     logger.warning("OpenClaw refused a file (status=%s)", response.status_code)
+                    raise OrchestratorRequestError(ORCHESTRATOR_ERROR)
+                if response.headers.get("content-encoding", "identity").lower() != "identity":
+                    logger.warning("OpenClaw sent a file compressed, which was not asked for")
                     raise OrchestratorRequestError(ORCHESTRATOR_ERROR)
                 body = bytearray()
                 async for chunk in response.aiter_bytes():
