@@ -142,7 +142,7 @@ class ChatTextTracker:
         self._clean = DeliveryText()  # `current` sin las líneas que entregan archivos, hasta donde va leído
         self._held = ""  # lo que esperaba de los mensajes anteriores al empezar otro
         self._doubt: str | None = None  # puede haber empezado otro: lo que esperaba del anterior
-        self._emptied = False  # OpenClaw vació el texto: el mensaje acabó
+        self._emptied = False  # el mensaje acabó: OpenClaw vació el texto o llamó a una herramienta
         self._whole = ""  # el mensaje entero, según su `session.message`
 
     def new_message(self) -> None:
@@ -163,6 +163,11 @@ class ChatTextTracker:
         """Un mensaje de asistente entero. No se emite ya, que aún puede llegar un delta suyo: lo que falte
         sale cuando OpenClaw vacíe el texto."""
         self._whole = text
+
+    def tool_called(self) -> None:
+        """Un `replace` detrás de una herramienta es ya otro mensaje; un delta puede seguir al de antes
+        (`claude-cli` los junta)."""
+        self._emptied = True
 
     def _open_message(self, held: str) -> None:
         self._held += held
@@ -240,6 +245,8 @@ class ChatTextTracker:
         if hit is None and self._multi:
             logger.info(_MULTI_FINAL_MSG)
             return ""
+        if hit is None and final:
+            hit = self._last_said(current)
         if hit is None:
             if self.all_out.strip():
                 logger.warning(_DIVERGED_MSG)
@@ -255,6 +262,14 @@ class ChatTextTracker:
         self.emitted = current
         self.all_out += out
         return out
+
+    def _last_said(self, final: str) -> tuple[str, str] | None:
+        """Lo que falta de un `final` que trae solo el último de los mensajes que los deltas juntaron."""
+        for gap in re.finditer(MESSAGE_SEPARATOR, self.all_out):
+            at = gap.end()
+            if final.startswith(self.all_out[at:at + 40]) and final.startswith(self.all_out[at:]):
+                return "ok", final[len(self.all_out) - at:]
+        return None
 
     def _emit_new(self, current: str, unknown: bool) -> str:
         """El texto del mensaje nuevo, separado del anterior; o un snapshot acumulado, que lo sigue.
@@ -324,8 +339,9 @@ class ChatTextTracker:
                 return ended
             if self._emptied:
                 has_snapshot, snapshot = True, text
-        replace, self._emptied = replace and not self._emptied, False
+        replace = replace and not self._emptied
         if has_snapshot:
+            self._emptied = False
             if replace:
                 self._doubt = None
             elif self.current and not snapshot.startswith(self.current):

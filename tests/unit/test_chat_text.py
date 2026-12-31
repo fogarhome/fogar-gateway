@@ -679,6 +679,28 @@ def test_a_rewrite_of_the_whole_message_is_not_another():
     assert out + t.feed(_final("Voy a mirarlo.")) == "Voy a mirarlo."
 
 
+@pytest.mark.parametrize("said, final", [
+    ("Voy a mirarlo.\n\nMañana llueve.", "Mañana llueve."), ("Voy.\n\nUno.\n\nMañana llu", "Uno.\n\nMañana llueve."),
+    ("Voy.\n\nM", "Mañana llueve."), ("Voy.\n\nToma.\nMEDIA:/srv/a/x.pdf", "Toma.\nMEDIA:/srv/a/x.pdf"),
+])
+def test_a_final_of_only_the_last_message_repeats_nothing(said, final):
+    """`claude-cli` joins its messages in the deltas and ends with the last one (2026.12.22, live)."""
+    t = ChatTextTracker()
+    out = t.feed(_delta(said[:3], said[:3]))
+    t.tool_called()
+    out += t.feed(_delta(said[3:])) + t.feed(_delta("", "", replace=True)) + t.feed(_final(final))
+    assert out == said.partition("\n\n")[0] + "\n\n" + split_delivery(final)[0]
+
+
+def test_after_a_tool_a_replace_is_another_message():
+    """`claude-cli` with the `message` tool: no emptied text and no message of its own before it."""
+    t = ChatTextTracker()
+    out = t.feed(_delta("Voy a mirarl", "Voy a mirarl"))
+    t.tool_called()
+    out += t.feed(_delta("o.")) + t.feed(_delta("Aquí va.", "Aquí va.", replace=True))
+    assert out + t.feed(_final("Aquí va.")) == "Voy a mirarlo.\n\nAquí va."
+
+
 def test_a_late_delta_after_the_whole_message_repeats_nothing():
     t = ChatTextTracker()
     out = t.feed(_delta("Voy a mirarl", "Voy a mirarl"))

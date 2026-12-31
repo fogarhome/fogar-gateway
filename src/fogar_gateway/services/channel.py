@@ -2199,6 +2199,7 @@ class ConversationChannel:
             tool_call = ToolCallEvent.from_session_tool_payload(data)
             if tool_call is not None:
                 turn = self._open_run(info)
+                info.chat_text.tool_called()
                 self.emit(turn, ChannelToolCall(tool_call))
                 self._said_aside(turn, info, data)
         elif event == "agent":
@@ -2865,6 +2866,7 @@ class ConversationChannel:
         push.progress_at = time.monotonic()
         tool_call = ToolCallEvent.from_session_tool_payload(data)
         if tool_call is not None:
+            self._push_text.tool_called()
             self.emit(push, ChannelToolCall(tool_call))
             self._said_aside(push, None, data)
 

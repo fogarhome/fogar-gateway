@@ -200,7 +200,9 @@ What changed versus 2026.6.11/2026.7.1:
   letters of a message that ends fast come in no delta: they are in its `session.message`, just before the
   empty `replace`, and in the `final`, which joins all the messages with a blank line. When the connection
   is busy OpenClaw joins the empty `replace` to the next one, so it may not come
-  (`ChatTextTracker.saw_whole`).
+  (`ChatTextTracker.saw_whole`). `claude-cli` does it another way: its deltas join the messages with a blank
+  line and its `final` brings only the last one, and what its `message` tool said comes in a `replace:true`
+  right after the tool, with no empty one before.
 - New `chat` events with `state:"status"` and a `phase` (`preparing_workspace`,
   `preparing_context`, `starting_model`, ...). They carry no text. Since #254 the gateway
   forwards them to the client mapped to its own vocabulary (see "Startup phases and tool
