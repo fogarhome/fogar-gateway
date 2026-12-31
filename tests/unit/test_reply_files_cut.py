@@ -159,3 +159,30 @@ async def test_the_voice_of_a_device_without_websocket_stops_too(reason):
     await wait_until(lambda: all(s.closed for s in voice.streams))
     assert channel.current_turn is None
     device.close()
+
+
+async def test_a_cut_turn_that_fails_tells_its_failure(make_bridge):
+    """Only a whole reply takes the reason of the cut."""
+    _, bridge, ws, channel, _, _ = await scene(make_bridge, files=True, audio=True)
+    turn = channel._closing
+    channel._mark_cancel(turn, "cancelled")
+    channel.end_turn(turn, "error")
+    await wait_until(lambda: ws.of("turn_end"))
+    assert ws.of("turn_end")[0]["reason"] == "error"
+
+
+async def test_a_cut_turn_that_fails_tells_its_failure_without_websocket():
+    hub, _, dispatcher = gateway(_Orchestrator(history={"messages": []}))
+    events = ev.EventHub(hub, tts=_Endless)
+    device = events.open(Client(id="web", key_hash="k", is_active=True, home_id=CONVERSATION.home_id), ClientConfig())
+    channel = hub.get_or_create(CONVERSATION)
+    device.attach(channel)
+    await channel.send_user_message(device.adapter_for(channel), "a")
+    device.mark_speak("r1", channel)
+    await feed(dispatcher, channel, lifecycle("r1", "start"), delta("r1", "Toma."))
+    turn = channel.current_turn
+    channel._mark_cancel(turn, "cancelled")
+    channel.end_turn(turn, "error")
+    await wait_until(lambda: any('"turn_end"' in line for _, line in device._buffer))
+    assert '"reason":"error"' in next(line for _, line in device._buffer if '"turn_end"' in line).replace(": ", ":")
+    device.close()

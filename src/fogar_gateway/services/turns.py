@@ -611,7 +611,7 @@ class TurnController:
         local = self._by_channel.get(turn.id)
         if local is None or local.ended:
             return
-        if turn.cancel_reason is not None and self.wants_audio and turn.audio_session is self:
+        if reason == "done" and turn.cancel_reason and self.wants_audio and turn.audio_session is self:
             reason = turn.cancel_reason  # its reply was whole, but someone cut its voice here
         local.end_queued = True
         self._put(("turn_end", local, reason))
