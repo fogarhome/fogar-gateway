@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.45.0](https://github.com/fogarhome/fogar-gateway/compare/v5.44.0...v5.45.0) (2027-01-01)
+
+### Features
+
+* los archivos que crea el agente llegan en su respuesta ([#662](https://github.com/fogarhome/fogar-gateway/issues/662)) ([7c9b65e](https://github.com/fogarhome/fogar-gateway/commit/7c9b65e67993114b97166698292fff01996abd28))
+
 ## [5.44.0](https://github.com/fogarhome/fogar-gateway/compare/v5.43.1...v5.44.0) (2026-12-30)
 
 ### Features
