@@ -280,6 +280,7 @@ def test_cancel_and_withdraw_without_anything_running(client):
         (None, {"turn_id": "T1"}, False, False),  # ya acabó: el pendiente no se toca
         (None, None, True, True),  # sin campo, como antes: el siguiente sin empezar
         ("T1", None, True, False),
+        ("solo espera sus archivos", None, True, True),  # ya acabó: el siguiente, como sin turno
     ],
 )
 def test_cancel_with_turn_id_only_stops_that_turn(client, monkeypatch, open_turn, body, cancelled, head):
@@ -293,12 +294,14 @@ def test_cancel_with_turn_id_only_stops_that_turn(client, monkeypatch, open_turn
         cancel=AsyncMock(return_value=turn),
         cancel_head=AsyncMock(return_value=True),
     )
+    waiting = open_turn is not None and open_turn.startswith("solo")
+    channel.settle = lambda reason: setattr(channel, "current_turn", None) if waiting else None
     monkeypatch.setattr(client.app.state.channel_hub, "get", lambda key: channel)
     kwargs = {"json": body} if body is not None else {}
     r = client.post(f"/conversations/{conv['id']}/cancel", headers=BEARER, **kwargs)
     assert r.status_code == 200 and r.json() == {"cancelled": cancelled}
     assert channel.cancel_head.await_count == (1 if head else 0)
-    assert channel.cancel.await_count == (1 if open_turn and (body is None or open_turn == "T1") else 0)
+    assert channel.cancel.await_count == (1 if open_turn == "T1" else 0)
 
 
 def test_cancel_rejects_unknown_fields(client):

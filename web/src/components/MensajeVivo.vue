@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import type { Attachment } from '@/api/types'
 import { endReasonText, progressText, type ChatLine } from '@/lib/chat'
 import { formatClock } from '@/lib/format'
 import AdjuntosMensaje from './AdjuntosMensaje.vue'
@@ -32,6 +33,15 @@ const pila = computed<Pila | null>(() => {
   if (l.role !== 'assistant' || !l.steps) return null
   return { rows: l.steps, modo: l.state === 'streaming' ? 'live' : 'done', startedAt: l.startedAt ?? null, endedAt: l.endedAt ?? null }
 })
+// Los de una respuesta pueden ser de varios mensajes, y cada uno se pide con el suyo; uno pendiente quizá no lo diga.
+const archivos = computed(() => {
+  const grupos = new Map<string, Attachment[]>()
+  for (const a of props.linea.attachments ?? []) {
+    const id = a.message_id ?? props.linea.messageId ?? ''
+    grupos.set(id, [...(grupos.get(id) ?? []), a])
+  }
+  return grupos
+})
 const hora = computed(() => (props.linea.at ? formatClock(props.linea.at, props.ahora) : null))
 </script>
 
@@ -50,8 +60,8 @@ const hora = computed(() => (props.linea.at ? formatClock(props.linea.at, props.
     :pila="pila"
   >
     <!-- Uno quitado no llegó a OpenClaw: no hay de dónde leer sus archivos. -->
-    <template v-if="linea.messageId && linea.messageState !== 'withdrawn'" #adjuntos>
-      <AdjuntosMensaje :conversacion="conversacion" :mensaje="linea.messageId" :adjuntos="linea.attachments ?? []" />
+    <template v-if="linea.messageState !== 'withdrawn'" #adjuntos>
+      <AdjuntosMensaje v-for="[mensaje, adjuntos] in archivos" :key="mensaje" :conversacion="linea.otherConversation ?? conversacion" :mensaje="mensaje" :adjuntos="adjuntos" />
     </template>
   </MensajeConversacion>
   <div v-if="linea.messageState === 'pending' && linea.messageId" class="acciones">

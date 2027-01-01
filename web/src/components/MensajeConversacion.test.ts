@@ -48,6 +48,14 @@ describe('MensajeConversacion: Markdown', () => {
     )
   })
 
+  it('una respuesta que es solo un archivo no dice «(sin texto)», tampoco con sus pasos', () => {
+    const paso: StepRow = { kind: 'step', step: 1, name: 'message', state: 'done', ms: null, since: 0, at: 0 } as StepRow
+    for (const pila of [undefined, { rows: [paso], modo: 'history' as const }]) {
+      expect(mount({ adjuntos: 1, pila }).el.textContent).not.toContain('(sin texto)')
+      expect(mount({ pila }).el.textContent).toContain('(sin texto)')
+    }
+  })
+
   it('lo de la persona sale tal cual', () => {
     const { el } = mount({ propio: true, quien: 'Tú', texto: md })
     expect(el.querySelector('.texto')?.textContent).toBe(md)

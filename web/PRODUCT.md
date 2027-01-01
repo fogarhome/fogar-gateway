@@ -48,6 +48,7 @@ Fuente: Obsidian, «JGW Decisión 2026-12-09 - Reglas de diseño de Sito» (all�
 - **El movimiento es crítico.** Entradas, apariciones y despliegues completos, sin cortes y rápidos; curva, origen y parámetros elegidos con las skills (emil-design-eng, animate, choreograph, animation-performance) y medidos en el navegador.
 - **Responsive en todas partes:** 390, 1440 y 2560 px.
 - **No le hagas elegir lo que no puede juzgar: recomienda y sigue.** La sala de revisión enseña lo que se va a ver, en palabras llanas; lo técnico (WCAG, cableado, datos) no se pregunta. Si Sito solo dice qué le gusta, valen las recomendaciones del juez y se construye.
+- **Lo que ya está resuelto no se pregunta: mira cómo lo hace Claude.** Ante una duda de cómo debe funcionar una pantalla, mira cómo lo hace la app de Claude; si es por comodidad de quien la usa y no por capricho, se hace así, sin montar una sala para algo obvio (`docs/ui/chat-files.md`, 31 dic de 2026).
 
 ## Accessibility & Inclusion
 WCAG AA en oscuro. Siempre se respeta «reducir movimiento». Todo funciona con teclado y lector de pantalla.

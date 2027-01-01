@@ -211,6 +211,12 @@ class ReconnectingOpenClawClient:
             raise OrchestratorRequestError(ORCHESTRATOR_UNAVAILABLE_ERROR)
         return await self._client.media(source, session_key, message_id)
 
+    async def artifact(self, artifact_id: str, session_key: str) -> bytes:
+        """`OpenClawClient.artifact`; sin conexión, `orchestrator_unavailable`."""
+        if self.state != ConnectionState.CONNECTED:
+            raise OrchestratorRequestError(ORCHESTRATOR_UNAVAILABLE_ERROR)
+        return await self._client.artifact(artifact_id, session_key)
+
     def status(self) -> ServiceStatus:
         return self._health.status()
 

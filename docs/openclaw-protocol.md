@@ -195,6 +195,18 @@ What changed versus 2026.6.11/2026.7.1:
 - `delta` events with `replace:true` may appear (empty `deltaText` in the capture). They are
   not a retraction the gateway can honor: tokens already sent to the client cannot be taken
   back. Official semantics below ("Official delta/replace/snapshot semantics", issue #243).
+- **An empty `replace` ends an `assistant` message** (2026.12.22, live): before a tool call and at the
+  end. The next message of the run starts with another `replace:true` carrying its first letters. The last
+  letters of a message that ends fast come in no delta: they are in its `session.message`, just before the
+  empty `replace`, and in the `final`, which joins all the messages with a blank line. When the connection
+  is busy OpenClaw joins the empty `replace` to the next one, so it may not come
+  (`ChatTextTracker.saw_whole`). That `session.message` is not the same text: it keeps OpenClaw's own tags
+  (`[[audio_as_voice]]`, `[[tts:text]]…[[/tts:text]]`, `[[reply_to_current]]`), which `chat` never carries, and
+  past 8,000 characters it is cut and ends with `\n...(truncated)...` (`__openclaw.truncated: true`,
+  `reason: "display-cap"`). In both cases the gateway does not use it: what is missing is left to the `final`.
+  `claude-cli` does it another way: its deltas join the messages with a blank line and its `final` brings only
+  the last one, and what its `message` tool said comes in a `replace:true` right after the tool, with no empty
+  one before.
 - New `chat` events with `state:"status"` and a `phase` (`preparing_workspace`,
   `preparing_context`, `starting_model`, ...). They carry no text. Since #254 the gateway
   forwards them to the client mapped to its own vocabulary (see "Startup phases and tool
@@ -1560,6 +1572,7 @@ for a calm channel instead (5.0 PR 2b.3), which also held live.
     only waits for a cron's reply ends `done`, empty, with no error; any other ends with
     `turn_timeout` and its run is aborted. Case left to it: a run without text whose reply never
     comes as a `session.message` (no other signal says "no reply"), unless a turn arrives first.
+    A cron that already spoke through the `message` tool waits only `REPLY_WAIT_S` for it.
   - An `assistant` message of another run, or while no push waits for one (the copy of a reply
     already streamed), is ignored, except the open run's own message while another run waits
     (see "mode `steer`": it completes the run's first message).
@@ -2315,8 +2328,87 @@ Seen live with a fake model behind `clawd` and the embedded engine.
   `media` and `idempotencyKey` in the history, next to `steerTargetRunId`, and its image reaches the model.
 - `sessions.list` derives no title from a first message without text.
 
+## Files in a reply (2026-12-31, server 2026.12.22)
+
+Seen live on a throwaway OpenClaw with a fake model: the embedded engine and, where it says so, `claude-cli`.
+Not checked with `clawd` nor with a real account. Real shapes, cleaned: `tests/fixtures/openclaw_reply_files.json`.
+
+The agent delivers a file with a line `MEDIA:<path>` in its text, or with the `message` tool
+(`action: "send"`, `media` or `attachments: [{media}]`). OpenClaw copies it to its managed media and puts a
+block in the assistant row of `chat.history`, where the line was. **Not always in the agent's order:** a file that
+does not exist goes last (3 of 3), and the same file twice gives one block, where it was first (2 of 2):
+
+| Block | Fields |
+|---|---|
+| `image` | `artifactId`, `alt` (the name), `mimeType`, `width`, `height`, `sizeBytes`, `url`, `openUrl` |
+| `attachment` | `attachment: {artifactId, kind: "document", label (the name), mimeType, sizeBytes, url}` |
+| `audio` | `artifactId`, `fileName`, `mimeType`, `sizeBytes`, `playback`, `url`, `openUrl`, plus a text block «Audio reply» OpenClaw adds |
+| `attachment_error` | `attachment: {code, kind, label, mimeType?}`: that file was not delivered |
+
+- **`attachment_error` codes seen:** `file-not-found`, `unsupported-format` (svg, html, unknown binary, no
+  extension, content that is not what the name says), `file-too-large`, `delivery-failed` (an https address
+  that did not answer), `invalid-reference` (an http or loopback address; its label is «Media not attached»).
+  It can be the whole reply.
+- **A cron that hands over a document with the line** (2026.12.22, live) leaves its name in the text and an
+  `attachment` without `artifactId`, `url` or size, the same whether the file exists or not: there is nothing to
+  read it with, and it goes as not delivered. Audio, the same; an image comes whole. All of it is already in its
+  `session.message`. A reply being saved never shows that block: 25,568 reads of `chat.history` over 48 turns
+  (image, documents, audio; `claude-cli` too) went from the line to the block with its `artifactId`.
+- **Text around a file** comes in separate text blocks: joined with nothing they lose the line break the live text has.
+- **One turn, several rows.** A file sent before a tool call stays in that row (`stopReason: "toolUse"`), and a
+  steered message has its own: the last row of the turn may have none.
+- `MEDIA:` inside a sentence or a code fence is ordinary text.
+
+**When it arrives.** Never in the `final`, and never in a second `session.message`:
+
+| | Before `final` | `final` | After |
+|---|---|---|---|
+| Embedded engine | `agent` stream `assistant` with `data.mediaUrls` (local paths), 9–55 ms before; `session.message` with the raw text, `MEDIA:` line included | clean text; **no `message`** if there was none | the block, 34–430 ms later (35 runs, up to 40 MB; one read at 845 ms; once about 2.3 s, with the machine overloaded) |
+| `claude-cli` | no `mediaUrls`; the `MEDIA:` line comes in the deltas, cut anywhere, and in `session.message` | the text **with** the line | the block, 117–258 ms later (3 runs) |
+| `message` tool | its `tool` events; the file and its text go to a row of their own (`model: "delivery-mirror"`), without `session.message` or deltas | no `message` | nothing: the row is already there |
+
+- The only sign that the block is in is `sessions.changed` with `phase: "message"` and the `sessionKey`: no
+  message id, no run id. Until then the history has the raw text, line included. A file named before a long tool
+  call also waits for the end of the run: its row was still raw 16 s later.
+- `__openclaw.recordTimestampMs` is when a row was saved; `timestamp` can be seconds earlier.
+- **The `message` tool through `claude-cli`** (`mcp__…__message`): the `result` of its `session.tool` has no `details` (no `sourceReply`),
+  only the text «Sent visible reply to the current source conversation via internal-ui.» and the call's `args`; its text does come
+  after, as a `chat` delta (`replace`) and in the `final`.
+- **The `message` tool with a bad file** (missing, or a type it refuses) sends nothing, not even its text or the good files:
+  the tool result is an error that the agent reads, and there is no row and no `attachment_error`.
+- **A run that a background command wakes up does not deliver a `MEDIA:` line** (embedded engine, 2 of 2): the
+  history keeps the raw line for good. The `message` tool does deliver from such a run (1 of 1).
+- `messages.visibleReplies: "message_tool"`: a `MEDIA:` line in the final text is not delivered either, and stays raw;
+  the turn then runs once more.
+- **Cancelled:** with `chat.abort` after the line, the row keeps the partial text without it and no file.
+  Aborting right after the `final` answers `aborted: false` and the file arrives.
+- Another connected client gets the same frames and the same blocks.
+
+**Limits.** `agents.defaults.mediaMaxMb` (default 5 MiB) caps a document: 5 242 677 bytes pass, 5 243 077 give
+`file-too-large`. A larger image is recompressed without a word: 6.3 MB of PNG became 2.9 MB of JPEG that is
+still called `.png`, and 5000×50 became 2000×20. So `mimeType` may not match the name's extension. The name
+comes as it is: accents, emoji and 180 characters kept, `<` and `>` lost. An empty file has `sizeBytes: 0`.
+
+**Download: `artifacts.download {sessionKey, artifactId}`** (`operator.read`). It never gave base64: always
+`{artifact: {…, download: {mode: "url"}}, url, expiresAt}`, a path on OpenClaw's own HTTP with a ticket that lasts
+5 minutes. Up to 41 943 235 bytes came back identical (sha256). `url` and `openUrl` of a block are never for a client.
+
+| What happens | Answer |
+|---|---|
+| Another conversation's file, unknown id, deleted from the disk, conversation reset or purged | `INVALID_REQUEST`, `details.type: "artifact_not_found"` |
+| No `operator.read` | `FORBIDDEN`, `details.code: "MISSING_SCOPE"` |
+| An OpenClaw without the method | `INVALID_REQUEST`, `unknown method: …`, without `details` |
+| A temporary file OpenClaw no longer keeps (**read in its build, not seen**) | `details.type: "artifact_file_expired"` |
+| A source it does not hand out (**read in its build, not seen**) | `details.type: "artifact_download_unsupported"` |
+
+**What lasts.** The block and its bytes survive a restart and archiving. If the file is deleted from the disk the
+block stays and the download fails. `sessions.reset` and `sessions.delete` with `purge` take the block away, and the
+file cannot be downloaded, although it may stay on the disk for a while. `attachments.ttlHours` skips these files (read in its
+build), so an ordinary delivered file does not expire with time.
+
 ## Change log of this file
 
+- **2026-12-31**: "Files in a reply": blocks, when they arrive, limits, download and what lasts, on 2026.12.22.
 - **2026-12-28**: "Files in a message": sending, history, `pendingInputs`, download and what is lost on the
   way to the model, on 2026.12.22.
 - **2026-12-28**: "Archived and deleted sessions": purging in detail (absent, wrong id, scope, running and

@@ -351,14 +351,17 @@ export interface Conversation {
   deleting?: boolean
 }
 
-/** Un archivo de un mensaje de una persona. */
+/** Un archivo de un mensaje. Con `error` no se puede ver, y sin `index` aún está llegando. */
 export interface Attachment {
-  index: number
+  index: number | null
   name: string
   mime: string
   size: number
   width?: number
   height?: number
+  error?: string
+  /** Solo en `turn_end`: el mensaje que lo lleva (un turno puede dejar archivos en varios). */
+  message_id?: string
 }
 
 /** Un archivo al enviar: `data` es base64 sin prefijo. */

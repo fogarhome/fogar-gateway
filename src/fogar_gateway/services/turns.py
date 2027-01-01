@@ -611,6 +611,8 @@ class TurnController:
         local = self._by_channel.get(turn.id)
         if local is None or local.ended:
             return
+        if reason == "done" and turn.cancel_reason and self.wants_audio and turn.audio_session is self:
+            reason = turn.cancel_reason  # its reply was whole, but someone cut its voice here
         local.end_queued = True
         self._put(("turn_end", local, reason))
         self._release_parked()
@@ -929,6 +931,7 @@ class TurnController:
         channel = self._channel
         if self._closing or channel is None or not self.agent_allowed(channel.session_key):
             return
+        channel.settle("interrupted")
         for turn in self._live:
             turn.silent = True
         await self._cut_finishing("interrupted")
@@ -957,6 +960,8 @@ class TurnController:
                 # 7e: cortar deja atrás el audio de todo turno anterior en esta sesión: lo que
                 # aún suena de uno que ya terminó en su canal se corta, y los que aún esperan
                 # su turn_start en la cola reciben su par y su texto, pero sin voz.
+                if self._channel is not None and self.agent_allowed(self._channel.session_key):
+                    self._channel.settle("interrupted")  # es de todos: un envío que se va a rechazar no lo toca
                 for turn in self._live:
                     turn.silent = True
                 await self._cut_finishing("interrupted")
@@ -1036,9 +1041,15 @@ class TurnController:
         es siempre explícito, `cancel` o `send` con `interrupt`). Devuelve (cancelado, su
         turn_id en esta sesión)."""
         channel = self._channel
+        if channel is not None:
+            channel.settle(reason)  # si solo esperaba sus archivos, acabó: lo que se para es lo siguiente
         current = channel.current_turn if channel is not None else None
         mine = self._by_channel.get(current.id) if current is not None else None
-        shown = next((t for t in self._live if t.opened and not t.ended), None)
+        # El que ya acabó en su canal y no suena no es lo que muestra: su turn_end va en camino.
+        shown = next((
+            t for t in self._live
+            if t.opened and not t.ended and not (t.end_queued and t.tts is None and t.pending is None)
+        ), None)
         if shown is not None and shown is not mine:
             if shown.cancel_reason is not None:
                 return False, None  # ya se está cortando aquí (su turn_end va en camino)
@@ -1501,8 +1512,8 @@ class TurnController:
         if opened:
             try:
                 end: dict = {"type": "turn_end", "turn_id": turn.turn_id, "reason": reason}
-                if turn.channel is not None and turn.channel.reply_id is not None:
-                    end["message_id"] = turn.channel.reply_id  # #465: el que acepta /speech
+                if turn.channel is not None:
+                    end |= turn.channel.end_fields(reason)
                 await self._sender.send_json(end)
             except Exception as e:  # noqa: BLE001 — frontera: envío a un cliente que puede haberse ido
                 self._send_failed("turn_end", e)

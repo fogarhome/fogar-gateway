@@ -4,11 +4,17 @@ The stream (`stream_response`) and push (`deliver_push`) wiring keep two tests e
 tests/integration/test_openclaw_real_ws.py and tests/unit/test_bridge_push.py.
 """
 
+import json
 import logging
+import random
+import time
+from functools import partial
+from pathlib import Path
 
 import pytest
 
 from fogar_gateway.services.openclaw.chat_text import ChatTextTracker, missing_tail
+from fogar_gateway.services.openclaw.delivery import split_delivery
 
 
 def _m(text):
@@ -511,3 +517,266 @@ def test_growing_snapshot_scans_only_its_new_tail_for_surrogates(monkeypatch):
     # A half emoji in the new tail is still found; the one in the prefix is remembered.
     assert t.feed(_delta("", message=text + "bc\ud83d")) == ""
     assert t.feed(_delta("", message=text + "bc\U0001f600")) == "\U0001f600"
+
+
+# -- lines that hand over a file (`delivery.py`) -------------------------------------------
+
+
+def _reply(name):
+    fixture = json.loads((Path(__file__).parents[1] / "fixtures/openclaw_reply_files.json").read_text())
+    return [f["payload"] for f in fixture[name]["frames"] if f["event"] == "chat"]
+
+
+@pytest.mark.parametrize("name, text", [
+    ("claude_cli_two_files", "Dos."), ("reply_with_image_and_document", "Los dos."), ("file_only_reply", ""),
+    ("file_before_a_tool_call", "Te la dejo.\n\nListo."), ("background_run_never_delivered", "Ya está."),
+])
+def test_a_real_reply_with_files_never_shows_the_line(name, text):
+    t = ChatTextTracker()
+    out = [t.feed(p) for p in _reply(name)]
+    assert "".join(out).rstrip() == text
+
+
+@pytest.mark.parametrize("snapshots", [True, False])
+@pytest.mark.parametrize("line", ["MEDIA:/srv/a/x.png", "[x](file:///srv/a/x.png)", '- MEDIA:"/srv/a b/x.png"'])
+def test_the_line_cut_anywhere_never_shows(line, snapshots):
+    """`claude-cli`: the first delta brings a snapshot and the rest only what they add."""
+    text = f"Toma.\n{line}\nY esto\n{line}"
+    for cut in range(1, len(text)):
+        t = ChatTextTracker()
+        out = t.feed(_delta(text[:cut], text[:cut]))
+        for end in range(cut, len(text), 3):
+            piece = text[end:end + 3]
+            out += t.feed(_delta(piece, text[:end + 3] if snapshots else None))
+            assert "/srv" not in out and "MEDIA" not in out and "file:" not in out
+        assert (out + t.feed(_final(text))) == "Toma.\nY esto\n"
+
+
+def test_a_last_line_that_could_have_been_one_comes_with_the_final():
+    for final in (_final("Son\nMed"), {"state": "final"}):
+        t = ChatTextTracker()
+        assert t.feed(_delta("Son\nMed", "Son\nMed")) == "Son\n"
+        assert t.feed(final) == "Med"
+
+
+@pytest.mark.parametrize("first, shown", [("Son\nMed", "Son\n"), ("Med", "")])
+def test_what_waited_is_not_lost_when_another_message_starts(first, shown):
+    t = ChatTextTracker()
+    assert t.feed(_delta(first, first)) == shown
+    t.new_message()
+    assert t.feed(_delta("Otra", "Otra")) == "Med\n\nOtra"
+    assert t.feed(_final(f"{first}\n\nOtra")) == ""
+    t.feed(_delta(first, first))
+    t.new_message()
+    assert t.feed({"state": "final"}) == "Med"
+
+
+def test_complete_leaves_the_line_out():
+    t = ChatTextTracker()
+    assert t.feed(_delta("Voy", "Voy")) == "Voy"
+    assert t.complete("Voy allá.\nMEDIA:/srv/a/x.png") == " allá.\n"
+
+
+# -- two messages in a run, when nothing of the second can be shown yet ---------------------
+
+
+@pytest.mark.parametrize("feed, text", [
+    # A photo of the second: what it says so far could be a line that hands over a file.
+    ([_delta("Voy a mirarlo.", "Voy a mirarlo."), _delta("Me", "Me"), _delta(" parece bien."),
+      _final("Voy a mirarlo.\n\nMe parece bien.")], "Voy a mirarlo.\n\nMe parece bien."),
+    ([_delta("Voy.", "Voy."), _delta("M", "M"), _final("Mañana llueve.")], "Voy.\n\nMañana llueve."),
+    ([_delta("Voy.", "Voy."), None, _delta("M"), _final("Mañana llueve.")], "Voy.\n\nMañana llueve."),
+    ([_delta("Voy.", "Voy."), None, _delta("M"), _final("Voy.\n\nMañana llueve.")], "Voy.\n\nMañana llueve."),
+    ([_delta("Voy.", "Voy."), None, _delta("M"), {"state": "final"}], "Voy.\n\nM"),
+    # It is also how the first starts: only what comes next tells.
+    ([_delta("Mira.", "Mira."), _delta("M", "M"), _delta("añana.", "Mañana."), _final("Mañana.")], "Mira.\n\nMañana."),
+    ([_delta("Mira.", "Mira."), _delta("M", "M"), _delta("Mira. Ya.", "Mira. Ya.")], "Mira. Ya."),
+    # Nothing of the first could be shown either.
+    ([_delta("Med", "Med"), _delta("Otra", "Otra"), _final("Med\n\nOtra")], "Med\n\nOtra"),
+    ([_delta("Voy.", "Voy."), None, _delta("M"), None, _delta("Otra"), _final("Otra")], "Voy.\n\nM\n\nOtra"),
+    ([_delta("Voy.", "Voy."), _delta("M", "M"), None, _delta("Otra"), _final("Otra")], "Voy.\n\nM\n\nOtra"),
+    ([_delta("Voy.", "Voy."), None, _final("Otra cosa")], "Voy."),  # of no message seen: not said again
+])
+def test_a_second_message_comes_apart_and_once(feed, text):
+    t = ChatTextTracker()
+    out = ""
+    for payload in feed:
+        if payload is None:
+            t.new_message()
+        else:
+            out += t.feed(payload)
+    assert out == text
+
+
+def test_messages_of_a_run_however_they_arrive():
+    """Several messages that start like a delivery line, cut anywhere, as OpenClaw sends them (photos of each
+    message, only what is new, each followed by the mark of another one, or before a tool: its end missing and
+    the text emptied, which may not come): all of them, apart, once."""
+    pick = random.Random(7)
+    starts = ["M", "Me", "Mañana llueve", "**Listo**", "- uno\n- dos", "[x] hecho", "`a`", "1. a", "Voy", "MEDIA", "> cita"]
+    for _ in range(3000):
+        texts = [pick.choice(starts) + pick.choice(["", ".", " y ya", "\nMás.", "\n", "\nMEDIA:/srv/a/x.png"]) + f" {i}" * pick.randint(0, 1)
+                 for i in range(pick.randint(2, 4))]
+        clean = [split_delivery(text)[0] for text in texts]
+        if any(b.startswith(a) or a.startswith(b) for i, a in enumerate(clean) for b in clean[i + 1:]):
+            continue  # that is the same message, longer or cut
+        photos, marked, tools = pick.choice([(True, False, False), (True, True, False), (False, True, False), (False, False, True)])
+        t, out = ChatTextTracker(), ""
+        for i, text in enumerate(texts):
+            if marked and i:
+                t.new_message()
+            untold = tools and pick.random() < 0.3  # no `session.message` of it: its deltas are all there is
+            at, end = 0, pick.randint(1, len(text)) if tools and not untold else len(text)
+            called = tools and i + 1 < len(texts)  # the channel says so at its start and at its result
+            while at < end:
+                to = at + pick.randint(1, 6)
+                if called and at and to >= end and pick.random() < 0.3:
+                    t.tool_called()  # the last letters come behind the tool
+                first = tools and i and not at
+                out += t.feed(_delta(text[at:to], text[:to] if photos or first else None, replace=bool(first)))
+                at = to
+            if tools:
+                steps = [partial(t.saw_whole, text)] * (not untold) + [t.tool_called] * 2 * called
+                pick.shuffle(steps)
+                for step in steps:
+                    step()
+                out += t.feed(_delta("", "", replace=True)) if pick.random() < 0.7 else ""
+                if called and pick.random() < 0.5:
+                    t.tool_called()  # its result, behind the emptied text
+        out += t.feed(_final(pick.choice(["\n\n".join(texts), texts[-1]])))
+        whole = clean[0]
+        for before, text in zip(texts, clean[1:], strict=False):
+            whole += ("\n" if "MEDIA:/" in before else "\n\n") + text
+        assert out == whole, (texts, photos, marked, tools)
+        assert "srv" not in out
+
+
+@pytest.mark.parametrize("second", ["Mañana llueve.", "**Listo**, ya está.", "- uno\n- dos", "Voy yo.", "Otra cosa."])
+@pytest.mark.parametrize("cut", [1, 2, 30])
+@pytest.mark.parametrize("whole", [True, False])
+def test_a_message_before_a_tool_comes_whole_and_apart(second, cut, whole):
+    """2026.12.22, live: a message that ends fast leaves its last letters out of its deltas (they are in its
+    `session.message`), the tool empties the text with a `replace`, and the next message starts with another."""
+    t = ChatTextTracker()
+    out = t.feed(_delta("Voy a mirarl", "Voy a mirarl"))
+    if whole:
+        t.saw_whole("Voy a mirarlo.")
+    out += t.feed(_delta("", "", replace=True))
+    out += t.feed(_delta(second[:cut], second[:cut], replace=True))
+    for letter in second[cut:]:
+        out += t.feed(_delta(letter))
+    out += t.feed(_delta("", "", replace=True))
+    out += t.feed(_final(f"Voy a mirarlo.\n\n{second}"))
+    assert out == ("Voy a mirarlo." if whole else "Voy a mirarl") + f"\n\n{second}"
+
+
+@pytest.mark.parametrize("second", ["M", "Mañan", "**", "Voy"])
+def test_the_emptied_text_may_not_come(second):
+    """With the connection busy OpenClaw joins it to the `replace` of the next message."""
+    t = ChatTextTracker()
+    out = t.feed(_delta("Voy a mirarl", "Voy a mirarl"))
+    t.saw_whole("Voy a mirarlo.")
+    out += t.feed(_delta(second, second, replace=True)) + t.feed(_delta(" y ya."))
+    assert out + t.feed(_final(f"Voy a mirarlo.\n\n{second} y ya.")) == f"Voy a mirarlo.\n\n{second} y ya."
+
+
+@pytest.mark.parametrize("last", ["```", "---"])
+@pytest.mark.parametrize("first, apart", [
+    ("Uno.\n", "Uno.\n\n\n"), ("Uno.\nMEDIA:/srv/a/x.png", "Uno.\n\n"), ("Uno.\nMEDIA:/srv/a/x.png\n", "Uno.\n\n\n"),
+])
+def test_a_last_line_of_marks_is_not_lost_behind_another_message(first, apart, last):
+    t = ChatTextTracker()
+    out = t.feed(_delta(first, first))
+    t.new_message()
+    out += t.feed(_delta(f"Dos.\n{last}"))
+    assert out + t.feed(_final(f"{first}\n\nDos.\n{last}")) == f"{apart}Dos.\n{last}"
+
+
+LONG = "".join(f"Frase {i}. " for i in range(900))[:8060]
+
+
+@pytest.mark.parametrize("live, stored, final", [
+    ("Aquí tienes. ", "Aquí tienes. [[audio_as_voice]]", "Aquí tienes. "),
+    ("Vale.", "Vale.[[tts:text]]hola[[/tts:text]]", "Vale."),
+    ("Hola. ", "Hola. [[reply_to_current]]", "Hola. "),
+    (LONG[:7980], LONG[:8000] + "\n...(truncated)...", LONG),
+], ids=["audio_as_voice", "tts", "reply_to_current", "display-cap"])
+def test_what_only_the_stored_message_has_is_not_said(live, stored, final):
+    """`session.message` keeps OpenClaw's own tags and is cut at 8,000 characters; the `chat` frames are not."""
+    t = ChatTextTracker()
+    out = t.feed(_delta(live, live))
+    t.saw_whole(stored)
+    out += t.feed(_delta("", "", replace=True))
+    assert out + t.feed(_final(final)) == final
+
+
+def test_after_a_tool_a_message_that_starts_like_the_one_before_is_another():
+    t = ChatTextTracker()
+    out = t.feed(_delta("Voy", "Voy"))
+    t.saw_whole("Voy a mirarlo.")
+    t.tool_called()
+    out += t.feed(_delta("Voy a", "Voy a", replace=True)) + t.feed(_delta(" salir."))
+    assert out + t.feed(_final("Voy a mirarlo.\n\nVoy a salir.")) == "Voy a mirarlo.\n\nVoy a salir."
+
+
+def test_a_rewrite_of_the_whole_message_is_not_another():
+    t = ChatTextTracker()
+    out = t.feed(_delta("Voy a mirarl", "Voy a mirarl"))
+    t.saw_whole("Voy a mirarlo.")
+    out += t.feed(_delta("Voy a mirarlo.", "Voy a mirarlo.", replace=True))
+    assert out + t.feed(_final("Voy a mirarlo.")) == "Voy a mirarlo."
+
+
+@pytest.mark.parametrize("said, final", [
+    ("Voy a mirarlo.\n\nMañana llueve.", "Mañana llueve."), ("Voy.\n\nUno.\n\nMañana llu", "Uno.\n\nMañana llueve."),
+    ("Voy.\n\nM", "Mañana llueve."), ("Voy.\n\nToma.\nMEDIA:/srv/a/x.pdf", "Toma.\nMEDIA:/srv/a/x.pdf"),
+])
+def test_a_final_of_only_the_last_message_repeats_nothing(said, final):
+    """`claude-cli` joins its messages in the deltas and ends with the last one (2026.12.22, live)."""
+    t = ChatTextTracker()
+    out = t.feed(_delta(said[:3], said[:3]))
+    t.tool_called()
+    out += t.feed(_delta(said[3:])) + t.feed(_delta("", "", replace=True)) + t.feed(_final(final))
+    assert out == said.partition("\n\n")[0] + "\n\n" + split_delivery(final)[0]
+
+
+def test_after_a_tool_a_replace_is_another_message():
+    """`claude-cli` with the `message` tool: no emptied text and no message of its own before it."""
+    t = ChatTextTracker()
+    out = t.feed(_delta("Voy a mirarl", "Voy a mirarl"))
+    t.tool_called()
+    out += t.feed(_delta("o.")) + t.feed(_delta("Aquí va.", "Aquí va.", replace=True))
+    assert out + t.feed(_final("Aquí va.")) == "Voy a mirarlo.\n\nAquí va."
+
+
+def test_a_late_delta_after_the_whole_message_repeats_nothing():
+    t = ChatTextTracker()
+    out = t.feed(_delta("Voy a mirarl", "Voy a mirarl"))
+    t.saw_whole("Voy a mirarlo.")
+    out += t.feed(_delta("o.")) + t.feed(_delta("", "", replace=True)) + t.feed(_delta("Ya.", "Ya.", replace=True))
+    t.saw_whole("Otro texto")  # not the message under way
+    assert out + t.feed(_final("Voy a mirarlo.\n\nYa.")) == "Voy a mirarlo.\n\nYa."
+
+
+def test_an_answer_rewritten_after_being_emptied_is_not_lost():
+    t = ChatTextTracker()
+    assert t.feed(_delta("Hola", "Hola")) + t.feed(_delta("", "", replace=True)) == "Hola"
+    assert t.feed(_final("Adiós")) == "Adiós"
+
+
+def test_a_message_in_blocks_never_shows_the_line():
+    def message(*texts):
+        return {"content": [{"type": "text", "text": x} if x else {"type": "toolCall"} for x in texts]}
+
+    line = "MEDIA:/srv/a/x.pdf"
+    for blocks, text in ((("Te lo paso.", "", line), "Te lo paso.\n"), ((line, "", "Listo."), "Listo."), (("una ", "sola"), "una sola")):
+        assert ChatTextTracker().feed({"state": "final", "message": message(*blocks)}) == text
+
+
+def test_many_small_deltas_stay_cheap():
+    for text in ("a" * 40_000, "MEDIA:/" + "a" * 40_000, "[" + "a" * 40_000, "Una línea.\n" * 4_000):
+        t = ChatTextTracker()
+        start = time.process_time()
+        for at in range(0, len(text), 4):
+            t.feed(_delta(text[at:at + 4]))
+        assert time.process_time() - start < 2
